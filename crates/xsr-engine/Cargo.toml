@@ -1,0 +1,16 @@
+[package]
+name = "xsr-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+xsr-audio = { path = "../xsr-audio" }
+xsr-core = { path = "../xsr-core" }
+xsr-kernels = { path = "../xsr-kernels" }
+xsr-text = { path = "../xsr-text" }
+
+[lints]
+workspace = true

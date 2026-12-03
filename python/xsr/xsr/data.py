@@ -1,0 +1,355 @@
+"""Seeded, duration-bucketed LibriSpeech parquet dataloaders for XSR Vocoder & Acoustic training.
+
+Reads directly from `/mnt/xbabe3-external/jsr/corpora/librispeech/hf_parquet/all/` without
+duplicating audio on disk, paired with `mfa_phones_train960_v1.npz` and our prebuilt F0/energy cache.
+"""
+from __future__ import annotations
+
+import glob
+import io
+import json
+import os
+from dataclasses import dataclass
+
+import numpy as np
+import pyarrow.parquet as pq
+import soundfile as sf
+import torch
+
+from xsr.features import (
+    HOP,
+    N_MELS,
+    WIN,
+    LogMel,
+    extract_f0_energy,
+    num_mel_frames,
+    pcm_to_float,
+    samples_for_frames,
+)
+from xsr.g2p import PAD_ID, MfaPhoneStore
+
+
+class F0EnergyCache:
+    """Fast lookup of precomputed 100 Hz (log_f0, vuv, log_e) from `prep_cache.py`."""
+
+    def __init__(self, npz_path: str):
+        z = np.load(npz_path, allow_pickle=False)
+        self.index = {u.decode("ascii"): i for i, u in enumerate(z["uids"])}
+        self.offsets = z["offsets"]
+        self.log_f0 = z["log_f0"]
+        self.vuv = z["vuv"]
+        self.log_e = z["log_e"]
+
+    def get(self, uid: str) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        i = self.index.get(uid)
+        if i is None:
+            return None
+        lo, hi = int(self.offsets[i]), int(self.offsets[i + 1])
+        return (
+            self.log_f0[lo:hi].astype(np.float32),
+            self.vuv[lo:hi].astype(np.float32),
+            self.log_e[lo:hi].astype(np.float32),
+        )
+
+
+@dataclass
+class AcousticBatch:
+    uids: list[str]
+    phone_ids: torch.Tensor     # (B, U) int64
+    phone_lens: torch.Tensor    # (B,) int64
+    durs_100: torch.Tensor      # (B, U) int64  (sum == mel_lens)
+    speaker_ids: torch.Tensor   # (B,) int64
+    mels: torch.Tensor          # (B, T_100, 80) float32 (raw log-mel; model applies GlobalCMVN)
+    mel_lens: torch.Tensor      # (B,) int64
+    log_f0: torch.Tensor        # (B, T_100) float32
+    vuv: torch.Tensor           # (B, T_100) float32
+    log_e: torch.Tensor         # (B, T_100) float32
+    wavs: list[torch.Tensor] | None = None  # optional raw waveforms for Stage 3 E2E
+
+    def to(self, device) -> AcousticBatch:
+        return AcousticBatch(
+            uids=self.uids,
+            phone_ids=self.phone_ids.to(device, non_blocking=True),
+            phone_lens=self.phone_lens.to(device, non_blocking=True),
+            durs_100=self.durs_100.to(device, non_blocking=True),
+            speaker_ids=self.speaker_ids.to(device, non_blocking=True),
+            mels=self.mels.to(device, non_blocking=True),
+            mel_lens=self.mel_lens.to(device, non_blocking=True),
+            log_f0=self.log_f0.to(device, non_blocking=True),
+            vuv=self.vuv.to(device, non_blocking=True),
+            log_e=self.log_e.to(device, non_blocking=True),
+            wavs=[w.to(device, non_blocking=True) for w in self.wavs] if self.wavs is not None else None,
+        )
+
+
+def collate_acoustic(items: list[dict], include_wav: bool = False) -> AcousticBatch:
+    B = len(items)
+    max_u = max(len(x["phones"]) for x in items)
+    max_t = max(x["mel"].shape[0] for x in items)
+    # Round T up to multiple of 4 so 100 Hz -> 25 Hz packing is always exact.
+    max_t = ((max_t + 3) // 4) * 4
+
+    phone_ids = torch.full((B, max_u), PAD_ID, dtype=torch.long)
+    durs_100 = torch.zeros((B, max_u), dtype=torch.long)
+    phone_lens = torch.zeros(B, dtype=torch.long)
+    speaker_ids = torch.zeros(B, dtype=torch.long)
+    mels = torch.zeros((B, max_t, N_MELS), dtype=torch.float32)
+    mel_lens = torch.zeros(B, dtype=torch.long)
+    log_f0 = torch.zeros((B, max_t), dtype=torch.float32)
+    vuv = torch.zeros((B, max_t), dtype=torch.float32)
+    log_e = torch.zeros((B, max_t), dtype=torch.float32)
+
+    for i, x in enumerate(items):
+        u = len(x["phones"])
+        t = x["mel"].shape[0]
+        phone_ids[i, :u] = torch.from_numpy(x["phones"])
+        durs_100[i, :u] = torch.from_numpy(x["durs"])
+        phone_lens[i] = u
+        speaker_ids[i] = x["speaker_idx"]
+        mels[i, :t] = x["mel"]
+        mel_lens[i] = t
+        log_f0[i, :t] = torch.from_numpy(x["log_f0"][:t])
+        vuv[i, :t] = torch.from_numpy(x["vuv"][:t])
+        log_e[i, :t] = torch.from_numpy(x["log_e"][:t])
+
+    return AcousticBatch(
+        uids=[x["uid"] for x in items],
+        phone_ids=phone_ids,
+        phone_lens=phone_lens,
+        durs_100=durs_100,
+        speaker_ids=speaker_ids,
+        mels=mels,
+        mel_lens=mel_lens,
+        log_f0=log_f0,
+        vuv=vuv,
+        log_e=log_e,
+        wavs=[x["wav"] for x in items] if include_wav else None,
+    )
+
+
+class VocoderParquetStream:
+    """Infinite seeded random-crop waveform+mel stream for Stage 1 XsrVocos training."""
+
+    def __init__(
+        self,
+        parquet_root: str,
+        splits: list[str],
+        crop_frames: int = 128,  # 1.28 s -> 20,720 samples (WIN + 127*HOP)
+        batch_size: int = 16,
+        seed: int = 2026,
+        rank: int = 0,
+        world_size: int = 1,
+        max_shards: int = 0,
+    ):
+        self.shards: list[str] = []
+        for s in splits:
+            self.shards.extend(sorted(glob.glob(os.path.join(parquet_root, s, "*.parquet"))))
+        if not self.shards:
+            raise FileNotFoundError(f"no shards under {parquet_root} for {splits}")
+        if max_shards > 0:
+            self.shards = self.shards[:max_shards]
+        self.crop_frames = crop_frames
+        self.crop_samples = samples_for_frames(crop_frames)
+        self.batch_size = batch_size
+        self.seed = seed
+        self.rank = rank
+        self.world_size = world_size
+        self.logmel = LogMel()
+
+    def __iter__(self):
+        epoch = 0
+        while True:
+            rng = np.random.default_rng(self.seed + epoch * 1009 + self.rank * 9173)
+            order = rng.permutation(len(self.shards))
+            # Partition shards across DDP ranks.
+            my_shards = [self.shards[i] for k, i in enumerate(order) if k % self.world_size == self.rank]
+            buf_wavs: list[torch.Tensor] = []
+            buf_mels: list[torch.Tensor] = []
+            for sp in my_shards:
+                tbl = pq.read_table(sp, columns=["audio"])
+                auds = tbl.column("audio").to_pylist()
+                row_ord = rng.permutation(len(auds))
+                for idx in row_ord:
+                    raw = auds[idx]["bytes"] if isinstance(auds[idx], dict) else auds[idx]
+                    pcm, sr = sf.read(io.BytesIO(raw), dtype="int16")
+                    if sr != 16000 or pcm.ndim != 1 or len(pcm) < self.crop_samples:
+                        continue
+                    max_off = len(pcm) - self.crop_samples
+                    # Align crop to random sample offset.
+                    off = int(rng.integers(0, max_off + 1)) if max_off > 0 else 0
+                    seg = pcm_to_float(pcm[off : off + self.crop_samples])
+                    mel = self.logmel(seg)
+                    if mel.shape[0] != self.crop_frames:
+                        continue
+                    buf_wavs.append(seg)
+                    buf_mels.append(mel)
+                    if len(buf_wavs) == self.batch_size:
+                        yield torch.stack(buf_wavs, dim=0), torch.stack(buf_mels, dim=0)
+                        buf_wavs.clear()
+                        buf_mels.clear()
+            epoch += 1
+
+
+class AcousticParquetStream:
+    """Seeded duration-bucketed LibriSpeech + MFA + F0/energy stream for Stage 2/3 training."""
+
+    def __init__(
+        self,
+        parquet_root: str,
+        splits: list[str],
+        mfa_path: str,
+        speakers_json: str,
+        f0_cache_path: str | None = None,
+        batch_seconds: float = 120.0,
+        max_batch_size: int = 24,
+        max_seconds: float = 16.0,
+        seed: int = 2026,
+        rank: int = 0,
+        world_size: int = 1,
+        include_wav: bool = False,
+        only_speaker_id: int | None = None,
+        max_utts: int = 0,
+    ):
+        self.shards: list[str] = []
+        for s in splits:
+            self.shards.extend(sorted(glob.glob(os.path.join(parquet_root, s, "*.parquet"))))
+        if not self.shards:
+            raise FileNotFoundError(f"no shards under {parquet_root} for {splits}")
+        self.mfa = MfaPhoneStore(mfa_path)
+        with open(speakers_json, encoding="utf-8") as fh:
+            meta = json.load(fh)
+        self.spk_to_idx: dict[int, int] = {int(k): int(v) for k, v in meta["id_to_idx"].items()}
+        self.f0_cache = F0EnergyCache(f0_cache_path) if (f0_cache_path and os.path.exists(f0_cache_path)) else None
+        self.batch_seconds = batch_seconds
+        self.max_batch_size = max_batch_size
+        self.max_seconds = max_seconds
+        self.seed = seed
+        self.rank = rank
+        self.world_size = world_size
+        self.include_wav = include_wav
+        self.only_speaker_id = only_speaker_id
+        self.max_utts = max_utts
+        self.logmel = LogMel()
+        self._cached_d0: list[dict] | None = None
+
+    def _decode_row(self, uid: str, spk: int, raw: bytes) -> dict | None:
+        if self.only_speaker_id is not None and spk != self.only_speaker_id:
+            return None
+        spk_idx = self.spk_to_idx.get(spk)
+        if spk_idx is None:
+            return None
+        pcm, sr = sf.read(io.BytesIO(raw), dtype="int16")
+        if sr != 16000 or pcm.ndim != 1:
+            return None
+        dur_s = len(pcm) / 16000.0
+        if dur_s < 0.5 or dur_s > self.max_seconds:
+            return None
+        n_fr = num_mel_frames(len(pcm))
+        aligned = self.mfa.aligned_tokens_and_durations(uid, n_fr)
+        if aligned is None:
+            return None
+        phones, durs = aligned
+        wav = pcm_to_float(pcm)
+        mel = self.logmel(wav)
+        if mel.shape[0] != n_fr:
+            return None
+        cached = self.f0_cache.get(uid) if self.f0_cache is not None else None
+        if cached is not None and len(cached[0]) >= n_fr:
+            lf0, vuv, le = cached[0][:n_fr], cached[1][:n_fr], cached[2][:n_fr]
+        else:
+            lf0, vuv, le, _ = extract_f0_energy(pcm)
+        item = {
+            "uid": uid,
+            "phones": phones,
+            "durs": durs,
+            "speaker_idx": spk_idx,
+            "mel": mel,
+            "log_f0": lf0,
+            "vuv": vuv,
+            "log_e": le,
+        }
+        if self.include_wav:
+            item["wav"] = wav
+        return item
+
+    def _load_d0_items(self) -> list[dict]:
+        if self._cached_d0 is not None:
+            return self._cached_d0
+        items: list[dict] = []
+        for sp in self.shards:
+            tbl = pq.read_table(sp, columns=["id", "speaker_id", "audio"])
+            for uid, spk, aud in zip(
+                tbl.column("id").to_pylist(),
+                tbl.column("speaker_id").to_pylist(),
+                tbl.column("audio").to_pylist(),
+                strict=True,
+            ):
+                if self.only_speaker_id is not None and int(spk) != self.only_speaker_id:
+                    continue
+                raw = aud["bytes"] if isinstance(aud, dict) else aud
+                row = self._decode_row(uid, int(spk), raw)
+                if row is not None:
+                    items.append(row)
+                    if self.max_utts > 0 and len(items) >= self.max_utts:
+                        self._cached_d0 = items
+                        return items
+        if not items:
+            raise RuntimeError(f"no D0 utterances found for speaker_id={self.only_speaker_id}")
+        self._cached_d0 = items
+        return items
+
+    def _yield_buckets(self, items: list[dict], rng: np.random.Generator):
+        # Duration bucket with small seeded jitter (mirrors JSR data.py).
+        items.sort(key=lambda x: x["mel"].shape[0] + float(rng.uniform(-15, 15)))
+        batches: list[list[dict]] = []
+        cur: list[dict] = []
+        max_len = 0
+        for it in items:
+            t = it["mel"].shape[0]
+            new_max = max(max_len, t)
+            if cur and (
+                len(cur) >= self.max_batch_size
+                or (new_max * (len(cur) + 1)) / 100.0 > self.batch_seconds
+            ):
+                batches.append(cur)
+                cur = [it]
+                max_len = t
+            else:
+                cur.append(it)
+                max_len = new_max
+        if cur:
+            batches.append(cur)
+        for bi in rng.permutation(len(batches)):
+            yield collate_acoustic(batches[bi], include_wav=self.include_wav)
+
+    def __iter__(self):
+        epoch = 0
+        if self.only_speaker_id is not None:
+            items = self._load_d0_items()
+            while True:
+                rng = np.random.default_rng(self.seed + epoch * 1009)
+                yield from self._yield_buckets(list(items), rng)
+                epoch += 1
+        while True:
+            rng = np.random.default_rng(self.seed + epoch * 1009 + self.rank * 9173)
+            order = rng.permutation(len(self.shards))
+            my_shards = [self.shards[i] for k, i in enumerate(order) if k % self.world_size == self.rank]
+            window: list[dict] = []
+            for sp in my_shards:
+                tbl = pq.read_table(sp, columns=["id", "speaker_id", "audio"])
+                for uid, spk, aud in zip(
+                    tbl.column("id").to_pylist(),
+                    tbl.column("speaker_id").to_pylist(),
+                    tbl.column("audio").to_pylist(),
+                    strict=True,
+                ):
+                    raw = aud["bytes"] if isinstance(aud, dict) else aud
+                    row = self._decode_row(uid, int(spk), raw)
+                    if row is not None:
+                        window.append(row)
+                if len(window) >= 384:
+                    yield from self._yield_buckets(window, rng)
+                    window.clear()
+            if window:
+                yield from self._yield_buckets(window, rng)
+            epoch += 1

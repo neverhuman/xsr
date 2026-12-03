@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xsr"
+version = "0.1.0"
+description = "XSR: Ultra-fast reverse-JSR streaming TTS training and export stack"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "torch>=2.4",
+    "safetensors",
+    "pyarrow",
+    "soundfile",
+    "pyworld",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["xsr*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

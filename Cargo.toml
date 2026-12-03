@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/xsr-core",
+  "crates/xsr-kernels",
+  "crates/xsr-audio",
+  "crates/xsr-text",
+  "crates/xsr-engine",
+  "crates/xsr-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/neverhuman/xsr"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "warn"
+
+[profile.release]
+debug = "line-tables-only"
+codegen-units = 1
+lto = "thin"
+
+[profile.bench]
+debug = "line-tables-only"
+
+[profile.dev.package.xsr-kernels]
+opt-level = 2
+
+[profile.dev.package.xsr-engine]
+opt-level = 2

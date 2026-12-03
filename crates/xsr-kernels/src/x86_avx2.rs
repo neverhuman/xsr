@@ -1,0 +1,561 @@
+//! x86-64 AVX2 + FMA kernels: bit-exact per-row centered INT8 GEMM (`vpmaddubsw` 4x16 tile),
+//! AVX2 `quantize_row`, AVX2 FP32 GEMM, and vectorized `add_scaled`.
+
+use std::arch::x86_64::*;
+
+use crate::quant::{PackedF32, PackedI8, NR};
+use crate::scalar;
+
+const MR8: usize = 4;
+const I8_PREFETCH: usize = 2048;
+
+pub(crate) fn quantize_row(x: &[f32], out: &mut [i8], qmax: f32) -> (f32, f32) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { quantize_row_avx2(x, out, qmax) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn q8(x: &[f32], i: usize, c: __m256, iv: __m256, qm: i32) -> __m256i {
+    assert!(i + 8 <= x.len());
+    // SAFETY: asserted bounds.
+    let v = unsafe { _mm256_loadu_ps(x.as_ptr().add(i)) };
+    let r = _mm256_cvtps_epi32(_mm256_mul_ps(_mm256_sub_ps(v, c), iv));
+    _mm256_min_epi32(
+        _mm256_max_epi32(r, _mm256_set1_epi32(-qm)),
+        _mm256_set1_epi32(qm),
+    )
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn quantize_row_avx2(x: &[f32], out: &mut [i8], qmax: f32) -> (f32, f32) {
+    let qm = qmax as i32;
+    assert_eq!(x.len(), out.len());
+    let n = x.len();
+    let main8 = n - n % 8;
+    let (mut lo, mut hi) = (
+        _mm256_set1_ps(f32::INFINITY),
+        _mm256_set1_ps(f32::NEG_INFINITY),
+    );
+    let mut bad = _mm256_setzero_ps();
+    let mut i = 0;
+    while i < main8 {
+        // SAFETY: i + 8 <= n.
+        let v = unsafe { _mm256_loadu_ps(x.as_ptr().add(i)) };
+        lo = _mm256_min_ps(lo, v);
+        hi = _mm256_max_ps(hi, v);
+        bad = _mm256_add_ps(bad, _mm256_mul_ps(v, _mm256_setzero_ps()));
+        i += 8;
+    }
+    let mut b8 = [0.0f32; 8];
+    // SAFETY: 8-element stack buffer.
+    unsafe { _mm256_storeu_ps(b8.as_mut_ptr(), bad) };
+    if b8.iter().any(|v| v.is_nan()) {
+        return scalar::finish_row(x, out, f32::NAN, f32::NAN, qmax);
+    }
+    let (mut l8, mut h8) = ([0.0f32; 8], [0.0f32; 8]);
+    // SAFETY: 8-element stack buffers.
+    unsafe {
+        _mm256_storeu_ps(l8.as_mut_ptr(), lo);
+        _mm256_storeu_ps(h8.as_mut_ptr(), hi);
+    }
+    let (tl, th) = scalar::row_range(&x[main8..]);
+    let lo_s = l8.iter().fold(tl, |a, &v| a.min(v));
+    let hi_s = h8.iter().fold(th, |a, &v| a.max(v));
+    let Some((c, scale, inv)) = scalar::row_params(lo_s, hi_s, qmax) else {
+        return scalar::finish_row(x, out, lo_s, hi_s, qmax);
+    };
+    let (cv, iv) = (_mm256_set1_ps(c), _mm256_set1_ps(inv));
+    let perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    let main32 = n - n % 32;
+    let mut i = 0;
+    while i < main32 {
+        let a = _mm256_packs_epi32(q8(x, i, cv, iv, qm), q8(x, i + 8, cv, iv, qm));
+        let b = _mm256_packs_epi32(q8(x, i + 16, cv, iv, qm), q8(x, i + 24, cv, iv, qm));
+        let p = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(a, b), perm);
+        // SAFETY: i + 32 <= n.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(i).cast(), p) };
+        i += 32;
+    }
+    for (o, &v) in out[main32..].iter_mut().zip(&x[main32..]) {
+        *o = ((v - c) * inv).round_ties_even().clamp(-qmax, qmax) as i8;
+    }
+    (scale, c)
+}
+
+pub(crate) fn gemm_i8(
+    w: &PackedI8,
+    a: &[i8],
+    sa: &[f32],
+    ca: &[f32],
+    rows: usize,
+    out: &mut [f32],
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { gemm_i8_avx2(w, a, sa, ca, rows, out) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn gemm_i8_avx2(w: &PackedI8, a: &[i8], sa: &[f32], ca: &[f32], rows: usize, out: &mut [f32]) {
+    let (n, kp) = (w.n, w.kp);
+    assert!(rows > 0 && a.len() >= rows * kp && out.len() >= rows * n);
+    for p in 0..w.panels() {
+        let panel = w.panel(p);
+        let sw = &w.scale[p * NR..(p + 1) * NR];
+        let ws = &w.wsum[p * NR..(p + 1) * NR];
+        let bias = &w.bias[p * NR..(p + 1) * NR];
+        let ncols = NR.min(n - p * NR);
+        let mut r = 0;
+        while r < rows {
+            let m = (rows - r).min(MR8);
+            let ar = &a[r * kp..(r + m) * kp];
+            let sr = &sa[r..r + m];
+            let cr = &ca[r..r + m];
+            let os = &mut out[r * n + p * NR..];
+            match m {
+                4 => tile_i8::<4>(ar, kp, panel, sw, ws, bias, sr, cr, os, n, ncols),
+                3 => tile_i8::<3>(ar, kp, panel, sw, ws, bias, sr, cr, os, n, ncols),
+                2 => tile_i8::<2>(ar, kp, panel, sw, ws, bias, sr, cr, os, n, ncols),
+                _ => tile_i8::<1>(ar, kp, panel, sw, ws, bias, sr, cr, os, n, ncols),
+            }
+            r += m;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn tile_i8<const M: usize>(
+    a: &[i8],
+    kp: usize,
+    panel: &[i8],
+    sw: &[f32],
+    wsum: &[f32],
+    bias: &[f32],
+    sa: &[f32],
+    ca: &[f32],
+    out: &mut [f32],
+    ldo: usize,
+    ncols: usize,
+) {
+    assert!(kp % 4 == 0 && a.len() >= M * kp && panel.len() >= kp * NR);
+    assert!(sw.len() >= NR && wsum.len() >= NR && bias.len() >= NR && ncols <= NR);
+    let ones = _mm256_set1_epi16(1);
+    let mut acc = [[_mm256_setzero_si256(); 2]; M];
+    let ap = a.as_ptr();
+    let wp = panel.as_ptr();
+    let groups = kp / 4;
+    for g in 0..groups {
+        _mm_prefetch::<_MM_HINT_T0>(wp.wrapping_add(g * 64 + I8_PREFETCH).cast());
+        // SAFETY: g * 64 + 64 <= kp * 16 <= panel.len().
+        let (w0, w1) = unsafe {
+            (
+                _mm256_loadu_si256(wp.add(g * 64).cast()),
+                _mm256_loadu_si256(wp.add(g * 64 + 32).cast()),
+            )
+        };
+        for (m, acc_m) in acc.iter_mut().enumerate() {
+            // SAFETY: m * kp + 4*g + 4 <= M * kp <= a.len().
+            let a4 = unsafe { std::ptr::read_unaligned(ap.add(m * kp + 4 * g).cast::<i32>()) };
+            let av = _mm256_set1_epi32(a4);
+            let aa = _mm256_abs_epi8(av);
+            // Zero-saturation guarantee: |aa|<=127, |w|<=127 -> pair sum <= 32,258 < 32,767.
+            let p0 = _mm256_maddubs_epi16(aa, _mm256_sign_epi8(w0, av));
+            let p1 = _mm256_maddubs_epi16(aa, _mm256_sign_epi8(w1, av));
+            acc_m[0] = _mm256_add_epi32(acc_m[0], _mm256_madd_epi16(p0, ones));
+            acc_m[1] = _mm256_add_epi32(acc_m[1], _mm256_madd_epi16(p1, ones));
+        }
+    }
+    // SAFETY: sw, wsum, bias have >= 16 floats.
+    let (sw0, sw1, ws0, ws1, b0, b1) = unsafe {
+        (
+            _mm256_loadu_ps(sw.as_ptr()),
+            _mm256_loadu_ps(sw.as_ptr().add(8)),
+            _mm256_loadu_ps(wsum.as_ptr()),
+            _mm256_loadu_ps(wsum.as_ptr().add(8)),
+            _mm256_loadu_ps(bias.as_ptr()),
+            _mm256_loadu_ps(bias.as_ptr().add(8)),
+        )
+    };
+    for m in 0..M {
+        let sa_v = _mm256_set1_ps(sa[m]);
+        let ca_v = _mm256_set1_ps(ca[m]);
+        let y0 = _mm256_fmadd_ps(
+            _mm256_cvtepi32_ps(acc[m][0]),
+            _mm256_mul_ps(sa_v, sw0),
+            _mm256_fmadd_ps(ca_v, ws0, b0),
+        );
+        let y1 = _mm256_fmadd_ps(
+            _mm256_cvtepi32_ps(acc[m][1]),
+            _mm256_mul_ps(sa_v, sw1),
+            _mm256_fmadd_ps(ca_v, ws1, b1),
+        );
+        let dst = &mut out[m * ldo..m * ldo + ncols];
+        if ncols == NR {
+            // SAFETY: ncols == 16.
+            unsafe {
+                _mm256_storeu_ps(dst.as_mut_ptr(), y0);
+                _mm256_storeu_ps(dst.as_mut_ptr().add(8), y1);
+            }
+        } else {
+            let mut tmp = [0.0f32; NR];
+            // SAFETY: 16-element stack buffer.
+            unsafe {
+                _mm256_storeu_ps(tmp.as_mut_ptr(), y0);
+                _mm256_storeu_ps(tmp.as_mut_ptr().add(8), y1);
+            }
+            dst.copy_from_slice(&tmp[..ncols]);
+        }
+    }
+}
+
+pub(crate) fn gemm_f32(w: &PackedF32, x: &[f32], rows: usize, out: &mut [f32]) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { gemm_f32_avx2(w, x, rows, out) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn gemm_f32_avx2(w: &PackedF32, x: &[f32], rows: usize, out: &mut [f32]) {
+    let (n, k) = (w.n, w.k);
+    for p in 0..w.panels() {
+        let panel = w.panel(p);
+        let ncols = NR.min(n - p * NR);
+        // SAFETY: w.bias has panels * NR floats.
+        let (b0, b1) = unsafe {
+            (
+                _mm256_loadu_ps(w.bias.as_ptr().add(p * NR)),
+                _mm256_loadu_ps(w.bias.as_ptr().add(p * NR + 8)),
+            )
+        };
+        for r in 0..rows {
+            let xr = &x[r * k..(r + 1) * k];
+            let (mut a0, mut a1) = (b0, b1);
+            for (kk, &xv) in xr.iter().enumerate() {
+                let xv_v = _mm256_set1_ps(xv);
+                // SAFETY: kk * 16 + 16 <= panel.len().
+                let (w0, w1) = unsafe {
+                    (
+                        _mm256_loadu_ps(panel.as_ptr().add(kk * NR)),
+                        _mm256_loadu_ps(panel.as_ptr().add(kk * NR + 8)),
+                    )
+                };
+                a0 = _mm256_fmadd_ps(xv_v, w0, a0);
+                a1 = _mm256_fmadd_ps(xv_v, w1, a1);
+            }
+            let dst = &mut out[r * n + p * NR..r * n + p * NR + ncols];
+            if ncols == NR {
+                // SAFETY: ncols == 16.
+                unsafe {
+                    _mm256_storeu_ps(dst.as_mut_ptr(), a0);
+                    _mm256_storeu_ps(dst.as_mut_ptr().add(8), a1);
+                }
+            } else {
+                let mut tmp = [0.0f32; NR];
+                // SAFETY: 16-element stack buffer.
+                unsafe {
+                    _mm256_storeu_ps(tmp.as_mut_ptr(), a0);
+                    _mm256_storeu_ps(tmp.as_mut_ptr().add(8), a1);
+                }
+                dst.copy_from_slice(&tmp[..ncols]);
+            }
+        }
+    }
+}
+
+pub(crate) fn add_scaled(x: &mut [f32], y: &[f32], alpha: f32) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { add_scaled_avx2(x, y, alpha) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn add_scaled_avx2(x: &mut [f32], y: &[f32], alpha: f32) {
+    let n = x.len().min(y.len());
+    let av = _mm256_set1_ps(alpha);
+    let main = n - n % 8;
+    let mut i = 0;
+    while i < main {
+        // SAFETY: i + 8 <= n.
+        unsafe {
+            let xv = _mm256_loadu_ps(x.as_ptr().add(i));
+            let yv = _mm256_loadu_ps(y.as_ptr().add(i));
+            _mm256_storeu_ps(x.as_mut_ptr().add(i), _mm256_fmadd_ps(yv, av, xv));
+        }
+        i += 8;
+    }
+    for j in main..n {
+        x[j] = y[j].mul_add(alpha, x[j]);
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn hsum(v: __m256) -> f32 {
+    // Exact lane order matching scalar::reduce8: ((l0+l4)+(l2+l6))+((l1+l5)+(l3+l7))
+    let lo = _mm256_castps256_ps128(v);
+    let hi = _mm256_extractf128_ps::<1>(v);
+    let sum4 = _mm_add_ps(lo, hi); // [l0+l4, l1+l5, l2+l6, l3+l7]
+    let shuf = _mm_movehl_ps(sum4, sum4); // [l2+l6, l3+l7, ...]
+    let sum2 = _mm_add_ps(sum4, shuf); // [(l0+l4)+(l2+l6), (l1+l5)+(l3+l7), ...]
+    let hi1 = _mm_shuffle_ps::<0b01>(sum2, sum2);
+    _mm_cvtss_f32(_mm_add_ss(sum2, hi1))
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn exp8(x: __m256) -> __m256 {
+    let x = _mm256_min_ps(
+        _mm256_max_ps(x, _mm256_set1_ps(scalar::EXP_LO)),
+        _mm256_set1_ps(scalar::EXP_HI),
+    );
+    let fx = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(
+        x,
+        _mm256_set1_ps(scalar::LOG2E),
+    ));
+    let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(scalar::LN2_HI), x);
+    let r = _mm256_fnmadd_ps(fx, _mm256_set1_ps(scalar::LN2_LO), r);
+    let z = _mm256_mul_ps(r, r);
+    let mut y = _mm256_set1_ps(scalar::EXP_P[0]);
+    for &c in &scalar::EXP_P[1..] {
+        y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(c));
+    }
+    let y = _mm256_add_ps(_mm256_fmadd_ps(y, z, r), _mm256_set1_ps(1.0));
+    let e = _mm256_add_epi32(_mm256_cvtps_epi32(fx), _mm256_set1_epi32(127));
+    let e = _mm256_min_epi32(
+        _mm256_max_epi32(e, _mm256_setzero_si256()),
+        _mm256_set1_epi32(255),
+    );
+    _mm256_mul_ps(y, _mm256_castsi256_ps(_mm256_slli_epi32::<23>(e)))
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn neg8(x: __m256) -> __m256 {
+    _mm256_xor_ps(x, _mm256_set1_ps(-0.0))
+}
+
+pub(crate) fn silu_inplace(x: &mut [f32]) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { silu_avx2(x) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn silu_avx2(x: &mut [f32]) {
+    let one = _mm256_set1_ps(1.0);
+    let mut chunks16 = x.chunks_exact_mut(16);
+    for c in &mut chunks16 {
+        // SAFETY: c.len() == 16.
+        unsafe {
+            let v0 = _mm256_loadu_ps(c.as_ptr());
+            let v1 = _mm256_loadu_ps(c.as_ptr().add(8));
+            let y0 = _mm256_div_ps(v0, _mm256_add_ps(one, exp8(neg8(v0))));
+            let y1 = _mm256_div_ps(v1, _mm256_add_ps(one, exp8(neg8(v1))));
+            _mm256_storeu_ps(c.as_mut_ptr(), y0);
+            _mm256_storeu_ps(c.as_mut_ptr().add(8), y1);
+        }
+    }
+    let mut chunks8 = chunks16.into_remainder().chunks_exact_mut(8);
+    for c in &mut chunks8 {
+        // SAFETY: c.len() == 8.
+        unsafe {
+            let v = _mm256_loadu_ps(c.as_ptr());
+            let y = _mm256_div_ps(v, _mm256_add_ps(one, exp8(neg8(v))));
+            _mm256_storeu_ps(c.as_mut_ptr(), y);
+        }
+    }
+    scalar::silu_inplace(chunks8.into_remainder());
+}
+
+pub(crate) fn glu(a: &[f32], d: usize, out: &mut [f32]) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { glu_avx2(a, d, out) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn glu_avx2(a: &[f32], d: usize, out: &mut [f32]) {
+    let one = _mm256_set1_ps(1.0);
+    let main = d - d % 8;
+    for (ar, or) in a.chunks_exact(2 * d).zip(out.chunks_exact_mut(d)) {
+        let mut c = 0;
+        while c < main {
+            // SAFETY: c + 8 <= d.
+            unsafe {
+                let v = _mm256_loadu_ps(ar.as_ptr().add(c));
+                let g = _mm256_loadu_ps(ar.as_ptr().add(d + c));
+                let s = _mm256_div_ps(one, _mm256_add_ps(one, exp8(neg8(g))));
+                _mm256_storeu_ps(or.as_mut_ptr().add(c), _mm256_mul_ps(v, s));
+            }
+            c += 8;
+        }
+        for c in main..d {
+            or[c] = ar[c] * (1.0 / (1.0 + scalar::exp_approx(-ar[d + c])));
+        }
+    }
+}
+
+pub(crate) fn layer_norm(
+    x: &[f32],
+    d: usize,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    out: &mut [f32],
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { layer_norm_avx2(x, d, g, b, out) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn layer_norm_avx2(x: &[f32], d: usize, g: Option<&[f32]>, b: Option<&[f32]>, out: &mut [f32]) {
+    if d % 8 != 0 {
+        scalar::layer_norm(x, d, g, b, out);
+        return;
+    }
+    for (xr, or) in x.chunks_exact(d).zip(out.chunks_exact_mut(d)) {
+        let mut s = _mm256_setzero_ps();
+        for i in (0..d).step_by(8) {
+            // SAFETY: i + 8 <= d.
+            s = _mm256_add_ps(s, unsafe { _mm256_loadu_ps(xr.as_ptr().add(i)) });
+        }
+        let mean = hsum(s) / (d as f32);
+        let mv = _mm256_set1_ps(mean);
+        let mut q = _mm256_setzero_ps();
+        for i in (0..d).step_by(8) {
+            // SAFETY: i + 8 <= d.
+            let c = _mm256_sub_ps(unsafe { _mm256_loadu_ps(xr.as_ptr().add(i)) }, mv);
+            q = _mm256_fmadd_ps(c, c, q);
+        }
+        let inv = _mm256_set1_ps(1.0 / (hsum(q) / (d as f32) + 1e-5).sqrt());
+        match (g, b) {
+            (Some(gv), Some(bv)) => {
+                for i in (0..d).step_by(8) {
+                    // SAFETY: i + 8 <= d.
+                    unsafe {
+                        let c = _mm256_sub_ps(_mm256_loadu_ps(xr.as_ptr().add(i)), mv);
+                        let y = _mm256_fmadd_ps(
+                            _mm256_mul_ps(c, inv),
+                            _mm256_loadu_ps(gv.as_ptr().add(i)),
+                            _mm256_loadu_ps(bv.as_ptr().add(i)),
+                        );
+                        _mm256_storeu_ps(or.as_mut_ptr().add(i), y);
+                    }
+                }
+            }
+            _ => {
+                for i in (0..d).step_by(8) {
+                    // SAFETY: i + 8 <= d.
+                    unsafe {
+                        let c = _mm256_sub_ps(_mm256_loadu_ps(xr.as_ptr().add(i)), mv);
+                        _mm256_storeu_ps(or.as_mut_ptr().add(i), _mm256_mul_ps(c, inv));
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { dot_avx2(a, b) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    let n = a.len();
+    let main = n - n % 16;
+    let (mut s0, mut s1) = (_mm256_setzero_ps(), _mm256_setzero_ps());
+    let mut i = 0;
+    while i < main {
+        // SAFETY: i + 16 <= n.
+        unsafe {
+            s0 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(a.as_ptr().add(i)),
+                _mm256_loadu_ps(b.as_ptr().add(i)),
+                s0,
+            );
+            s1 = _mm256_fmadd_ps(
+                _mm256_loadu_ps(a.as_ptr().add(i + 8)),
+                _mm256_loadu_ps(b.as_ptr().add(i + 8)),
+                s1,
+            );
+        }
+        i += 16;
+    }
+    let mut tail = 0.0f32;
+    for j in main..n {
+        tail = a[j].mul_add(b[j], tail);
+    }
+    hsum(_mm256_add_ps(s0, s1)) + tail
+}
+
+pub(crate) fn attention_scores_tile8(q: &[f32], kt: &[f32], scale: f32, out: &mut [f32; 8]) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { attention_scores_tile8_avx2(q, kt, scale, out) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn attention_scores_tile8_avx2(q: &[f32], kt: &[f32], scale: f32, out: &mut [f32; 8]) {
+    let dh = q.len();
+    assert!(kt.len() >= dh * 8);
+    let mut acc = _mm256_setzero_ps();
+    for (e, &qv) in q.iter().enumerate() {
+        let q_b = _mm256_set1_ps(qv);
+        // SAFETY: e * 8 + 8 <= dh * 8 <= kt.len().
+        let kv = unsafe { _mm256_loadu_ps(kt.as_ptr().add(e * 8)) };
+        acc = _mm256_fmadd_ps(q_b, kv, acc);
+    }
+    let scaled = _mm256_mul_ps(acc, _mm256_set1_ps(scale));
+    // SAFETY: out holds 8 floats.
+    unsafe { _mm256_storeu_ps(out.as_mut_ptr(), scaled) };
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn depthwise_conv_frame(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    d: usize,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { dw_conv_avx2(out, bias, hist, cur, weight, frame_idx, kernel, d) }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn dw_conv_avx2(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    d: usize,
+) {
+    let km1 = kernel - 1;
+    out.copy_from_slice(bias);
+    let main = d - d % 8;
+    for tap in 0..kernel {
+        let src = if frame_idx + tap < km1 {
+            let h_idx = frame_idx + tap;
+            &hist[h_idx * d..(h_idx + 1) * d]
+        } else {
+            let c_idx = frame_idx + tap - km1;
+            &cur[c_idx * d..(c_idx + 1) * d]
+        };
+        let wt = &weight[tap * d..(tap + 1) * d];
+        let mut c = 0;
+        while c < main {
+            // SAFETY: c + 8 <= d.
+            unsafe {
+                let sv = _mm256_loadu_ps(src.as_ptr().add(c));
+                let wv = _mm256_loadu_ps(wt.as_ptr().add(c));
+                let ov = _mm256_loadu_ps(out.as_ptr().add(c));
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), _mm256_fmadd_ps(sv, wv, ov));
+            }
+            c += 8;
+        }
+        for c in main..d {
+            out[c] = src[c].mul_add(wt[c], out[c]);
+        }
+    }
+}

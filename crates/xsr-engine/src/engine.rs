@@ -1,0 +1,1010 @@
+//! High-level `XsrEngine` & dual-streaming `XsrStream` executing the complete reverse-JSR
+//! TTS flow in pure Rust with:
+//! - Incremental LLM text-in (`push_text` / `finish_text`) via causal `TextEncoder` + `DurationPred`
+//! - Adaptive Chunk Schedule (`[4, 8, 16]` = 160 ms -> 320 ms -> 640 ms) for low TTFA + peak RT
+//! - Zero-alloc steady-state `StreamWorkspace` (0 heap allocations per audio chunk)
+//! - `KT_TILE = 8` tiled KV attention + 0-ULP per-row centered INT8 GEMM + portable 512-pt IRFFT OLA.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use xsr_audio::{PortableIstft512, HOP_SAMPLES, SAMPLE_RATE};
+use xsr_core::XsrError;
+use xsr_kernels::{
+    add_scaled, depthwise_conv_frame, layer_norm, silu_inplace, Isa, Precision, QuantScratch,
+};
+use xsr_text::{IncrementalTextBuffer, LexiconG2P};
+
+use crate::conformer::{run_trunk_chunk, run_trunk_full, TrunkState};
+use crate::layers::{Conv1d, DwConv1d, Norm, XsrModel};
+use crate::workspace::{grow_f32, StreamWorkspace};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkSchedule {
+    /// Sequence of 25 Hz chunk sizes; last entry repeats for all remaining chunks.
+    /// `0` means full-utterance offline batch.
+    pub steps: Vec<usize>,
+}
+
+impl ChunkSchedule {
+    /// Adaptive horizon ramp: `chunk 0 = 4` (160 ms, ultra-low TTFA), `chunk 1 = 8` (320 ms,
+    /// full `4x16` mid-block AVX2 saturation), `chunk 2+ = 16` (640 ms, offline throughput & prosody).
+    pub fn adaptive_default() -> Self {
+        Self {
+            steps: vec![4, 8, 16],
+        }
+    }
+
+    pub fn fixed(chunk25: usize) -> Self {
+        Self {
+            steps: vec![chunk25],
+        }
+    }
+
+    pub fn offline() -> Self {
+        Self { steps: vec![0] }
+    }
+
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let mut steps = Vec::new();
+        for part in spec.split(',') {
+            let v: usize = part
+                .trim()
+                .parse()
+                .map_err(|e| format!("bad chunk schedule entry '{part}': {e}"))?;
+            steps.push(v);
+        }
+        if steps.is_empty() {
+            return Err("chunk schedule cannot be empty".into());
+        }
+        Ok(Self { steps })
+    }
+
+    #[inline]
+    pub fn chunk_at(&self, idx: usize) -> usize {
+        self.steps[idx.min(self.steps.len() - 1)]
+    }
+
+    #[inline]
+    pub fn max_step(&self) -> usize {
+        self.steps.iter().copied().max().unwrap_or(4).max(1)
+    }
+
+    #[inline]
+    pub fn is_offline(&self) -> bool {
+        self.steps.len() == 1 && self.steps[0] == 0
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SynthTimings {
+    pub text_ms: f64,
+    pub acoustic_ms: f64,
+    pub vocos_ms: f64,
+    pub istft_ms: f64,
+    pub total_ms: f64,
+    pub ttfa_ms: f64,
+    pub audio_s: f64,
+    pub rtf_speed: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SynthOutput {
+    pub pcm: Vec<i16>,
+    pub mel_raw: Vec<f32>,
+    pub n_mel_frames: usize,
+    pub timings: SynthTimings,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChunkOutput {
+    pub chunk_idx: usize,
+    pub chunk_frames_25: usize,
+    pub pcm: Vec<i16>,
+    pub mel_raw: Vec<f32>,
+    pub acoustic_ms: f64,
+    pub vocos_ms: f64,
+    pub istft_ms: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct XsrEngine {
+    pub model: Arc<XsrModel>,
+    pub g2p: Arc<LexiconG2P>,
+    pub isa: Isa,
+    pub precision: Precision,
+}
+
+fn apply_norm(isa: Isa, nm: &Norm, x: &[f32], d: usize, out: &mut [f32]) {
+    layer_norm(isa, x, d, nm.g.as_deref(), nm.b.as_deref(), out);
+}
+
+fn run_conv1d_centered(
+    isa: Isa,
+    conv: &Conv1d,
+    x: &[f32],
+    rows: usize,
+    col: &mut Vec<f32>,
+    out: &mut [f32],
+    q: &mut QuantScratch,
+) {
+    let pad = conv.k / 2;
+    let k_in = conv.c_in * conv.k;
+    let col_s = grow_f32(col, rows * k_in);
+    col_s.fill(0.0);
+    for t in 0..rows {
+        let dst = &mut col_s[t * k_in..(t + 1) * k_in];
+        for tap in 0..conv.k {
+            let src_t = t as isize + tap as isize - pad as isize;
+            if src_t >= 0 && (src_t as usize) < rows {
+                let src = &x[src_t as usize * conv.c_in..(src_t as usize + 1) * conv.c_in];
+                for c in 0..conv.c_in {
+                    dst[c * conv.k + tap] = src[c];
+                }
+            }
+        }
+    }
+    q.run_linear(isa, &conv.lin, col_s, rows, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_conv1d_causal_stream(
+    isa: Isa,
+    conv: &Conv1d,
+    x: &[f32],
+    rows: usize,
+    hist: &mut [f32],
+    col: &mut Vec<f32>,
+    out: &mut [f32],
+    q: &mut QuantScratch,
+) {
+    let km1 = conv.k - 1;
+    let k_in = conv.c_in * conv.k;
+    let col_s = grow_f32(col, rows * k_in);
+    for t in 0..rows {
+        let dst = &mut col_s[t * k_in..(t + 1) * k_in];
+        for tap in 0..conv.k {
+            let src = if t + tap < km1 {
+                let hi = t + tap;
+                &hist[hi * conv.c_in..(hi + 1) * conv.c_in]
+            } else {
+                let ci = t + tap - km1;
+                &x[ci * conv.c_in..(ci + 1) * conv.c_in]
+            };
+            for c in 0..conv.c_in {
+                dst[c * conv.k + tap] = src[c];
+            }
+        }
+    }
+    q.run_linear(isa, &conv.lin, col_s, rows, out);
+    if rows >= km1 {
+        hist.copy_from_slice(&x[(rows - km1) * conv.c_in..rows * conv.c_in]);
+    } else if rows > 0 {
+        hist.copy_within(rows * conv.c_in..km1 * conv.c_in, 0);
+        hist[(km1 - rows) * conv.c_in..km1 * conv.c_in].copy_from_slice(x);
+    }
+}
+
+fn run_dw_causal_stream(
+    isa: Isa,
+    dw: &DwConv1d,
+    x: &[f32],
+    rows: usize,
+    hist: &mut [f32],
+    out: &mut [f32],
+) {
+    let km1 = dw.k - 1;
+    for i in 0..rows {
+        depthwise_conv_frame(
+            isa,
+            &mut out[i * dw.d..(i + 1) * dw.d],
+            &dw.b,
+            hist,
+            x,
+            &dw.w,
+            i,
+            dw.k,
+            dw.d,
+        );
+    }
+    if rows >= km1 {
+        hist.copy_from_slice(&x[(rows - km1) * dw.d..rows * dw.d]);
+    } else if rows > 0 {
+        hist.copy_within(rows * dw.d..km1 * dw.d, 0);
+        hist[(km1 - rows) * dw.d..km1 * dw.d].copy_from_slice(x);
+    }
+}
+
+/// Dual-streaming synthesis state (`push_text` -> incremental TextEnc/Dur/LR -> zero-alloc
+/// adaptive-chunk AcousticDecoder -> CausalUpStem -> PostNet -> XsrVocos -> PortableIstft512).
+pub struct XsrStream {
+    engine: XsrEngine,
+    speaker: usize,
+    dur_scale: f32,
+    schedule: ChunkSchedule,
+    chunk_idx: usize,
+    text_chunk: usize,
+
+    // Incremental text & length-regulator state
+    text_buf: IncrementalTextBuffer,
+    phone_queue: VecDeque<usize>,
+    txt_state: TrunkState,
+    dur_h1: Vec<f32>,
+    dur_h2: Vec<f32>,
+    lr_carry_100: Vec<f32>, // 0..3 leftover 100 Hz slots of width (d_txt + 2)
+    x25_queue: Vec<f32>,    // packed 25 Hz frames awaiting acoustic decode
+    x25_head: usize,        // frame index already consumed from x25_queue
+    len_100_total: usize,
+    frames_100_emitted: usize,
+    text_finished: bool,
+    audio_finished: bool,
+
+    // Acoustic decoder & vocoder streaming state
+    dec_state: TrunkState,
+    pros_h1: Vec<f32>,
+    pros_h2: Vec<f32>,
+    up_h1: Vec<f32>,
+    up_h2: Vec<f32>,
+    post_h: Vec<Vec<f32>>,
+    voc_in_h: Vec<f32>,
+    voc_dw_h: Vec<Vec<f32>>,
+    istft: PortableIstft512,
+    ws: StreamWorkspace,
+    pub text_ms: f64,
+}
+
+impl XsrStream {
+    pub fn is_finished(&self) -> bool {
+        self.audio_finished
+    }
+
+    pub fn ready_frames_25(&self) -> usize {
+        let d_dec = self.engine.model.arch.acoustic.decoder.d_model;
+        (self.x25_queue.len() / d_dec).saturating_sub(self.x25_head)
+    }
+
+    /// Push a streaming UTF-8 text delta (e.g. LLM token). Encodes committed phoneme chunks immediately
+    /// when dual-streaming (`text_chunk > 0` and `causal_dur_pred == true`).
+    pub fn push_text(&mut self, delta: &str) -> Result<(), XsrError> {
+        let t0 = Instant::now();
+        let ids = self.text_buf.push(delta, &self.engine.g2p);
+        self.push_phones_inner(&ids, false)?;
+        self.text_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        Ok(())
+    }
+
+    /// Push raw phoneme IDs directly (useful for parity tests or custom G2P).
+    pub fn push_phones(&mut self, ids: &[usize]) -> Result<(), XsrError> {
+        let t0 = Instant::now();
+        self.push_phones_inner(ids, false)?;
+        self.text_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        Ok(())
+    }
+
+    /// Signal end of input text; flushes trailing word, remaining phoneme chunk, and 0..3 LR carry frames.
+    pub fn finish_text(&mut self) -> Result<(), XsrError> {
+        if self.text_finished {
+            return Ok(());
+        }
+        let t0 = Instant::now();
+        let tail = self.text_buf.finish(&self.engine.g2p);
+        self.push_phones_inner(&tail, true)?;
+        self.flush_lr_carry();
+        self.text_finished = true;
+        self.text_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        Ok(())
+    }
+
+    /// Signal end of raw phoneme input (without running `IncrementalTextBuffer::finish`).
+    pub fn finish_phones(&mut self) -> Result<(), XsrError> {
+        if self.text_finished {
+            return Ok(());
+        }
+        let t0 = Instant::now();
+        self.push_phones_inner(&[], true)?;
+        self.flush_lr_carry();
+        self.text_finished = true;
+        self.text_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        Ok(())
+    }
+
+    fn push_phones_inner(&mut self, ids: &[usize], flush: bool) -> Result<(), XsrError> {
+        let vocab = self.engine.model.arch.acoustic.vocab_size;
+        for &pid in ids {
+            if pid >= vocab {
+                return Err(XsrError::Shape(format!("phone id {pid} >= {vocab}")));
+            }
+            self.phone_queue.push_back(pid);
+        }
+        let m = &self.engine.model;
+        let ac = &m.arch.acoustic;
+        let can_stream_text = self.text_chunk > 0 && ac.causal_dur_pred;
+        if can_stream_text {
+            while self.phone_queue.len() >= self.text_chunk {
+                let chunk: Vec<usize> = self.phone_queue.drain(..self.text_chunk).collect();
+                self.encode_text_chunk(&chunk, true);
+            }
+            if flush && !self.phone_queue.is_empty() {
+                let rem: Vec<usize> = self.phone_queue.drain(..).collect();
+                self.encode_text_chunk(&rem, true);
+            }
+        } else if flush && !self.phone_queue.is_empty() {
+            let all: Vec<usize> = self.phone_queue.drain(..).collect();
+            self.encode_text_chunk(&all, false);
+        }
+        Ok(())
+    }
+
+    fn encode_text_chunk(&mut self, phones: &[usize], causal: bool) {
+        let u = phones.len();
+        if u == 0 {
+            return;
+        }
+        let m = &self.engine.model;
+        let isa = self.engine.isa;
+        let ac = &m.arch.acoustic;
+        let d_txt = ac.text_enc.d_model;
+        let d_dec = ac.decoder.d_model;
+        let spk = &m.spk_emb[self.speaker * ac.d_spk..(self.speaker + 1) * ac.d_spk];
+
+        let emb = grow_f32(&mut self.ws.txt_emb, u * d_txt);
+        for (i, &pid) in phones.iter().enumerate() {
+            emb[i * d_txt..(i + 1) * d_txt]
+                .copy_from_slice(&m.phone_emb[pid * d_txt..(pid + 1) * d_txt]);
+        }
+        let h_txt = grow_f32(&mut self.ws.txt_h, u * d_txt);
+        if causal {
+            run_trunk_chunk(
+                isa,
+                &m.text_enc,
+                &mut self.txt_state,
+                &mut self.ws.conf,
+                &self.ws.txt_emb[..u * d_txt],
+                u,
+                h_txt,
+            );
+        } else {
+            run_trunk_full(
+                isa,
+                &m.text_enc,
+                &mut self.ws.conf,
+                &self.ws.txt_emb[..u * d_txt],
+                u,
+                Some(spk),
+                h_txt,
+            );
+        }
+
+        // Duration Predictor (causal streaming or full-utterance centered).
+        let b1 = grow_f32(&mut self.ws.dur_b1, u * d_txt);
+        let b2 = grow_f32(&mut self.ws.dur_b2, u * d_txt);
+        if ac.causal_dur_pred {
+            run_conv1d_causal_stream(
+                isa,
+                &m.dur_pred.c1,
+                &self.ws.txt_h[..u * d_txt],
+                u,
+                &mut self.dur_h1,
+                &mut self.ws.col,
+                b1,
+                &mut self.ws.conf.q,
+            );
+            apply_norm(isa, &m.dur_pred.n1, b1, d_txt, b2);
+            silu_inplace(isa, b2);
+            run_conv1d_causal_stream(
+                isa,
+                &m.dur_pred.c2,
+                b2,
+                u,
+                &mut self.dur_h2,
+                &mut self.ws.col,
+                b1,
+                &mut self.ws.conf.q,
+            );
+            apply_norm(isa, &m.dur_pred.n2, b1, d_txt, b2);
+            silu_inplace(isa, b2);
+        } else {
+            run_conv1d_centered(
+                isa,
+                &m.dur_pred.c1,
+                &self.ws.txt_h[..u * d_txt],
+                u,
+                &mut self.ws.col,
+                b1,
+                &mut self.ws.conf.q,
+            );
+            apply_norm(isa, &m.dur_pred.n1, b1, d_txt, b2);
+            silu_inplace(isa, b2);
+            run_conv1d_centered(
+                isa,
+                &m.dur_pred.c2,
+                b2,
+                u,
+                &mut self.ws.col,
+                b1,
+                &mut self.ws.conf.q,
+            );
+            apply_norm(isa, &m.dur_pred.n2, b1, d_txt, b2);
+            silu_inplace(isa, b2);
+        }
+        let log_dur = grow_f32(&mut self.ws.log_dur, u);
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.dur_pred.out, b2, u, log_dur);
+
+        let slot_dim = d_txt + 2;
+        let carry_slots = self.lr_carry_100.len() / slot_dim;
+        let mut new_100 = 0usize;
+        let mut durs = Vec::with_capacity(u);
+        for &ld in log_dur.iter() {
+            let d = ((ld.exp() - 1.0).max(0.0) * self.dur_scale)
+                .round()
+                .max(1.0) as usize;
+            durs.push(d);
+            new_100 += d;
+        }
+        self.len_100_total += new_100;
+
+        let total_slots = carry_slots + new_100;
+        let exp = grow_f32(&mut self.ws.exp100, total_slots * slot_dim);
+        if carry_slots > 0 {
+            exp[..carry_slots * slot_dim].copy_from_slice(&self.lr_carry_100);
+        }
+        let mut cursor = carry_slots;
+        for (idx, &d) in durs.iter().enumerate() {
+            let denom = d.saturating_sub(1).max(1) as f32;
+            let log_d = (d as f32 + 1.0).ln();
+            let h_u = &self.ws.txt_h[idx * d_txt..(idx + 1) * d_txt];
+            for k in 0..d {
+                let dst = &mut exp[(cursor + k) * slot_dim..(cursor + k + 1) * slot_dim];
+                dst[..d_txt].copy_from_slice(h_u);
+                dst[d_txt] = (k as f32) / denom;
+                dst[d_txt + 1] = log_d;
+            }
+            cursor += d;
+        }
+        let full_25 = total_slots / 4;
+        if full_25 > 0 {
+            let x_new = grow_f32(&mut self.ws.x25_new, full_25 * d_dec);
+            self.ws.conf.q.run_linear(
+                isa,
+                &m.lr_pack,
+                &self.ws.exp100[..full_25 * 4 * slot_dim],
+                full_25,
+                x_new,
+            );
+            self.x25_queue.extend_from_slice(&x_new[..full_25 * d_dec]);
+        }
+        let rem_slots = total_slots % 4;
+        self.lr_carry_100.clear();
+        if rem_slots > 0 {
+            let off = full_25 * 4 * slot_dim;
+            self.lr_carry_100
+                .extend_from_slice(&self.ws.exp100[off..off + rem_slots * slot_dim]);
+        }
+    }
+
+    fn flush_lr_carry(&mut self) {
+        let m = &self.engine.model;
+        let ac = &m.arch.acoustic;
+        let d_txt = ac.text_enc.d_model;
+        let d_dec = ac.decoder.d_model;
+        let slot_dim = d_txt + 2;
+        if self.lr_carry_100.is_empty() {
+            return;
+        }
+        let padded = grow_f32(&mut self.ws.exp100, 4 * slot_dim);
+        padded.fill(0.0);
+        padded[..self.lr_carry_100.len()].copy_from_slice(&self.lr_carry_100);
+        let x_new = grow_f32(&mut self.ws.x25_new, d_dec);
+        self.ws
+            .conf
+            .q
+            .run_linear(self.engine.isa, &m.lr_pack, padded, 1, x_new);
+        self.x25_queue.extend_from_slice(&x_new[..d_dec]);
+        self.lr_carry_100.clear();
+    }
+
+    /// Zero-allocation steady-state chunk step: writes decoded PCM16 and mel into caller buffers
+    /// and returns `Some((chunk_idx, n25, ac_ms, voc_ms, is_ms))`, or `None` if more text is needed
+    /// or synthesis is finished.
+    pub fn poll_chunk_into(
+        &mut self,
+        pcm_out: &mut Vec<i16>,
+        mel_out: &mut Vec<f32>,
+    ) -> Option<(usize, usize, f64, f64, f64)> {
+        if self.audio_finished {
+            return None;
+        }
+        let avail = self.ready_frames_25();
+        let target = self.schedule.chunk_at(self.chunk_idx);
+        let n25 = if target == 0 {
+            if !self.text_finished {
+                return None;
+            }
+            avail
+        } else if avail >= target {
+            target
+        } else if self.text_finished && avail > 0 {
+            avail
+        } else {
+            if self.text_finished && avail == 0 {
+                self.audio_finished = true;
+            }
+            return None;
+        };
+
+        let m = &self.engine.model;
+        let isa = self.engine.isa;
+        let ac = &m.arch.acoustic;
+        let d_dec = ac.decoder.d_model;
+        let d_up = ac.d_up;
+        let n_mels = ac.n_mels;
+
+        // If full offline mode (`target == 0`), make sure decoder KV cache holds all `n25` rows!
+        if target == 0 && n25 > self.dec_state.g25.ring_cap {
+            let spk = &m.spk_emb[self.speaker * ac.d_spk..(self.speaker + 1) * ac.d_spk];
+            self.dec_state = TrunkState::new(&m.decoder, isa, Some(spk), n25);
+        }
+
+        let t0_ac = Instant::now();
+        let x25_off = self.x25_head * d_dec;
+        let x25_chunk = &self.x25_queue[x25_off..x25_off + n25 * d_dec];
+
+        // 1. Causal 25 Hz Prosody Predictor (zero-alloc via StreamWorkspace)
+        let pa = grow_f32(&mut self.ws.pros_a, n25 * d_dec);
+        let pb = grow_f32(&mut self.ws.pros_b, n25 * d_dec);
+        run_dw_causal_stream(
+            isa,
+            &m.prosody_pred.c1,
+            x25_chunk,
+            n25,
+            &mut self.pros_h1,
+            pa,
+        );
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.prosody_pred.pw1, pa, n25, pb);
+        apply_norm(isa, &m.prosody_pred.n1, pb, d_dec, pa);
+        silu_inplace(isa, pa);
+
+        run_dw_causal_stream(isa, &m.prosody_pred.c2, pa, n25, &mut self.pros_h2, pb);
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.prosody_pred.pw2, pb, n25, pa);
+        apply_norm(isa, &m.prosody_pred.n2, pa, d_dec, pb);
+        silu_inplace(isa, pb);
+
+        let pros12 = grow_f32(&mut self.ws.pros12, n25 * 12);
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.prosody_pred.out, pb, n25, pros12);
+        for r in 0..n25 {
+            for c in 4..8 {
+                let v = pros12[r * 12 + c];
+                pros12[r * 12 + c] = 1.0 / (1.0 + (-v).exp());
+            }
+        }
+        let pros_emb = grow_f32(&mut self.ws.pros_emb, n25 * d_dec);
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.prosody_proj, pros12, n25, pros_emb);
+
+        let dec_in = grow_f32(&mut self.ws.dec_in, n25 * d_dec);
+        dec_in.copy_from_slice(x25_chunk);
+        add_scaled(isa, dec_in, pros_emb, 1.0);
+
+        // 2. Streaming Chunked/Multirate Conformer Acoustic Decoder
+        let dec_out = grow_f32(&mut self.ws.dec_out, n25 * d_dec);
+        run_trunk_chunk(
+            isa,
+            &m.decoder,
+            &mut self.dec_state,
+            &mut self.ws.conf,
+            &self.ws.dec_in[..n25 * d_dec],
+            n25,
+            dec_out,
+        );
+
+        // 3. Causal Upsampling Stem (25 Hz -> 50 Hz -> 100 Hz)
+        let n50 = n25 * 2;
+        let n100_chunk = n25 * 4;
+        let u1 = grow_f32(&mut self.ws.up1, n50 * d_up);
+        self.ws.conf.q.run_linear(
+            isa,
+            &m.up_stem.up1,
+            &self.ws.dec_out[..n25 * d_dec],
+            n25,
+            u1,
+        );
+        let u1_dw = grow_f32(&mut self.ws.up1_dw, n50 * d_up);
+        run_dw_causal_stream(isa, &m.up_stem.dw1, u1, n50, &mut self.up_h1, u1_dw);
+        let u1_n = grow_f32(&mut self.ws.up1_n, n50 * d_up);
+        apply_norm(isa, &m.up_stem.n1, u1_dw, d_up, u1_n);
+        silu_inplace(isa, u1_n);
+
+        let u2 = grow_f32(&mut self.ws.up2, n100_chunk * d_up);
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.up_stem.up2, u1_n, n50, u2);
+        let u2_dw = grow_f32(&mut self.ws.up2_dw, n100_chunk * d_up);
+        run_dw_causal_stream(isa, &m.up_stem.dw2, u2, n100_chunk, &mut self.up_h2, u2_dw);
+        let u2_n = grow_f32(&mut self.ws.up2_n, n100_chunk * d_up);
+        apply_norm(isa, &m.up_stem.n2, u2_dw, d_up, u2_n);
+        silu_inplace(isa, u2_n);
+
+        let mel_norm = grow_f32(&mut self.ws.mel_norm, n100_chunk * n_mels);
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.up_stem.mel_proj, u2_n, n100_chunk, mel_norm);
+
+        // 4. Causal PostNet (ping-pong buffers post_a / post_b, zero allocs)
+        if let Some(pn) = &m.postnet {
+            let max_c = ac.d_post.max(n_mels);
+            let pa_buf = grow_f32(&mut self.ws.post_a, n100_chunk * max_c);
+            pa_buf[..n100_chunk * n_mels].copy_from_slice(&self.ws.mel_norm[..n100_chunk * n_mels]);
+            let mut in_a = true;
+            for (i, conv) in pn.convs.iter().enumerate() {
+                let in_len = n100_chunk * conv.c_in;
+                let out_len = n100_chunk * conv.c_out;
+                if in_a {
+                    let out_s = grow_f32(&mut self.ws.post_b, out_len);
+                    run_conv1d_causal_stream(
+                        isa,
+                        conv,
+                        &self.ws.post_a[..in_len],
+                        n100_chunk,
+                        &mut self.post_h[i],
+                        &mut self.ws.col,
+                        out_s,
+                        &mut self.ws.conf.q,
+                    );
+                    if let Some(nm) = &pn.norms[i] {
+                        let normed = grow_f32(&mut self.ws.post_a, out_len);
+                        apply_norm(isa, nm, &self.ws.post_b[..out_len], conv.c_out, normed);
+                        silu_inplace(isa, normed);
+                        in_a = true;
+                    } else {
+                        in_a = false;
+                    }
+                } else {
+                    let out_s = grow_f32(&mut self.ws.post_a, out_len);
+                    run_conv1d_causal_stream(
+                        isa,
+                        conv,
+                        &self.ws.post_b[..in_len],
+                        n100_chunk,
+                        &mut self.post_h[i],
+                        &mut self.ws.col,
+                        out_s,
+                        &mut self.ws.conf.q,
+                    );
+                    if let Some(nm) = &pn.norms[i] {
+                        let normed = grow_f32(&mut self.ws.post_b, out_len);
+                        apply_norm(isa, nm, &self.ws.post_a[..out_len], conv.c_out, normed);
+                        silu_inplace(isa, normed);
+                        in_a = false;
+                    } else {
+                        in_a = true;
+                    }
+                }
+            }
+            let delta = if in_a {
+                &self.ws.post_a[..n100_chunk * n_mels]
+            } else {
+                &self.ws.post_b[..n100_chunk * n_mels]
+            };
+            add_scaled(
+                isa,
+                &mut self.ws.mel_norm[..n100_chunk * n_mels],
+                delta,
+                1.0,
+            );
+        }
+
+        let rem_100 = self.len_100_total.saturating_sub(self.frames_100_emitted);
+        let valid_100 = rem_100.min(n100_chunk);
+        self.frames_100_emitted += valid_100;
+
+        // 5. Inverse GlobalCMVN
+        let mel_raw = grow_f32(&mut self.ws.mel_raw, valid_100 * n_mels);
+        for t in 0..valid_100 {
+            for b in 0..n_mels {
+                mel_raw[t * n_mels + b] =
+                    self.ws.mel_norm[t * n_mels + b] * m.inv_cmvn_std[b] + m.inv_cmvn_mean[b];
+            }
+        }
+        mel_out.clear();
+        mel_out.extend_from_slice(&mel_raw[..valid_100 * n_mels]);
+        let acoustic_ms = t0_ac.elapsed().as_secs_f64() * 1000.0;
+
+        // 6. Causal 100 Hz XsrVocos -> 257x2 STFT (zero-alloc)
+        let t0_voc = Instant::now();
+        let vc = &m.arch.vocos;
+        let d_voc = vc.d_model;
+        let voc_in = grow_f32(&mut self.ws.voc_in, valid_100 * n_mels);
+        for t in 0..valid_100 {
+            for b in 0..n_mels {
+                voc_in[t * n_mels + b] =
+                    (self.ws.mel_raw[t * n_mels + b] - m.vocos.cmvn_mean[b]) * m.vocos.cmvn_istd[b];
+            }
+        }
+        let vx_raw = grow_f32(&mut self.ws.vx_raw, valid_100 * d_voc);
+        run_conv1d_causal_stream(
+            isa,
+            &m.vocos.in_conv,
+            &self.ws.voc_in[..valid_100 * n_mels],
+            valid_100,
+            &mut self.voc_in_h,
+            &mut self.ws.col,
+            vx_raw,
+            &mut self.ws.conf.q,
+        );
+        let vx = grow_f32(&mut self.ws.vx, valid_100 * d_voc);
+        apply_norm(isa, &m.vocos.in_norm, vx_raw, d_voc, vx);
+
+        let v_dw = grow_f32(&mut self.ws.v_dw, valid_100 * d_voc);
+        let v_ln = grow_f32(&mut self.ws.v_ln, valid_100 * d_voc);
+        let v_h = grow_f32(&mut self.ws.v_h, valid_100 * d_voc * vc.ffn_mult);
+        let v_y = grow_f32(&mut self.ws.v_y, valid_100 * d_voc);
+        for (bi, blk) in m.vocos.blocks.iter().enumerate() {
+            run_dw_causal_stream(isa, &blk.dw, vx, valid_100, &mut self.voc_dw_h[bi], v_dw);
+            apply_norm(isa, &blk.norm, v_dw, d_voc, v_ln);
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &blk.pw1, v_ln, valid_100, v_h);
+            silu_inplace(isa, v_h);
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &blk.pw2, v_h, valid_100, v_y);
+            add_scaled(isa, vx, v_y, 1.0);
+        }
+        let v_fin = grow_f32(&mut self.ws.v_fin, valid_100 * d_voc);
+        apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
+        let spec_stride = 2 * vc.n_bins;
+        let spec = grow_f32(&mut self.ws.spec, valid_100 * spec_stride);
+        self.ws
+            .conf
+            .q
+            .run_linear(isa, &m.vocos.head, v_fin, valid_100, spec);
+        let vocos_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
+
+        // 7. Portable 0-ULP 512-pt IRFFT + exact 400w/160h Hann OLA
+        let t0_istft = Instant::now();
+        self.ws.pcm_f32.clear();
+        for t in 0..valid_100 {
+            self.istft.push_logmag_phase_f32(
+                &spec[t * spec_stride..(t + 1) * spec_stride],
+                &mut self.ws.pcm_f32,
+            );
+        }
+        self.x25_head += n25;
+        let done_now = self.text_finished && self.ready_frames_25() == 0;
+        if done_now {
+            self.istft.flush_f32(&mut self.ws.pcm_f32);
+            self.audio_finished = true;
+        }
+        pcm_out.clear();
+        PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
+        let istft_ms = t0_istft.elapsed().as_secs_f64() * 1000.0;
+
+        // Compact x25_queue periodically so long conversations stay bounded in RAM.
+        if self.x25_head >= 64 {
+            let drain_elems = self.x25_head * d_dec;
+            self.x25_queue.drain(..drain_elems);
+            self.x25_head = 0;
+        }
+
+        let cur_idx = self.chunk_idx;
+        self.chunk_idx += 1;
+        Some((cur_idx, n25, acoustic_ms, vocos_ms, istft_ms))
+    }
+
+    /// Convenience wrapper returning an owned `ChunkOutput`.
+    pub fn poll_chunk(&mut self) -> Option<ChunkOutput> {
+        let mut pcm = Vec::with_capacity(self.schedule.max_step() * 4 * HOP_SAMPLES + 256);
+        let mut mel_raw = Vec::with_capacity(
+            self.schedule.max_step() * 4 * self.engine.model.arch.acoustic.n_mels,
+        );
+        let (chunk_idx, chunk_frames_25, acoustic_ms, vocos_ms, istft_ms) =
+            self.poll_chunk_into(&mut pcm, &mut mel_raw)?;
+        Some(ChunkOutput {
+            chunk_idx,
+            chunk_frames_25,
+            pcm,
+            mel_raw,
+            acoustic_ms,
+            vocos_ms,
+            istft_ms,
+        })
+    }
+
+    /// Legacy alias for `poll_chunk`.
+    pub fn next_chunk(&mut self) -> Option<ChunkOutput> {
+        self.poll_chunk()
+    }
+}
+
+impl XsrEngine {
+    pub fn load(dir: &Path, isa: Isa, prec: Precision, verify: bool) -> Result<Self, XsrError> {
+        if !isa.is_available() {
+            return Err(XsrError::Unsupported(format!(
+                "ISA {} unavailable",
+                isa.name()
+            )));
+        }
+        let model = Arc::new(XsrModel::load(dir, prec, verify)?);
+        let g2p = Arc::new(LexiconG2P::from_tsv(&dir.join("lexicon.tsv"))?);
+        Ok(Self {
+            model,
+            g2p,
+            isa,
+            precision: prec,
+        })
+    }
+
+    /// Create an incremental dual-streaming synthesizer (`push_text` / `poll_chunk` / `finish_text`).
+    pub fn create_stream(
+        &self,
+        speaker: usize,
+        schedule: ChunkSchedule,
+        dur_scale: f32,
+    ) -> Result<XsrStream, XsrError> {
+        self.create_stream_with_text_chunk(
+            speaker,
+            schedule,
+            self.model.arch.acoustic.text_enc.chunk,
+            dur_scale,
+        )
+    }
+
+    pub fn create_stream_with_text_chunk(
+        &self,
+        speaker: usize,
+        schedule: ChunkSchedule,
+        text_chunk: usize,
+        dur_scale: f32,
+    ) -> Result<XsrStream, XsrError> {
+        let m = &self.model;
+        let ac = &m.arch.acoustic;
+        if speaker >= ac.num_speakers {
+            return Err(XsrError::Shape(format!(
+                "speaker {speaker} >= num_speakers {}",
+                ac.num_speakers
+            )));
+        }
+        let spk = &m.spk_emb[speaker * ac.d_spk..(speaker + 1) * ac.d_spk];
+        let d_txt = ac.text_enc.d_model;
+        let d_dec = ac.decoder.d_model;
+        let txt_state = TrunkState::new(&m.text_enc, self.isa, Some(spk), text_chunk.max(16));
+        let dec_state =
+            TrunkState::new(&m.decoder, self.isa, Some(spk), schedule.max_step().max(16));
+        let post_h = m
+            .postnet
+            .as_ref()
+            .map(|pn| {
+                pn.convs
+                    .iter()
+                    .map(|c| vec![0.0f32; (c.k - 1) * c.c_in])
+                    .collect()
+            })
+            .unwrap_or_default();
+        let voc_dw_h = m
+            .vocos
+            .blocks
+            .iter()
+            .map(|b| vec![0.0f32; (b.dw.k - 1) * b.dw.d])
+            .collect();
+
+        // Pre-warm workspace to max schedule chunk so steady-state `poll_chunk_into` does 0 allocs!
+        let mut ws = StreamWorkspace::default();
+        let max_n25 = schedule.max_step();
+        let max_n100 = max_n25 * 4;
+        ws.pcm_f32.reserve(max_n100 * HOP_SAMPLES + 256);
+
+        Ok(XsrStream {
+            engine: self.clone(),
+            speaker,
+            dur_scale,
+            schedule,
+            chunk_idx: 0,
+            text_chunk,
+            text_buf: IncrementalTextBuffer::new(),
+            phone_queue: VecDeque::with_capacity(64),
+            txt_state,
+            dur_h1: vec![0.0; (m.dur_pred.c1.k - 1) * d_txt],
+            dur_h2: vec![0.0; (m.dur_pred.c2.k - 1) * d_txt],
+            lr_carry_100: Vec::with_capacity(4 * (d_txt + 2)),
+            x25_queue: Vec::with_capacity(256 * d_dec),
+            x25_head: 0,
+            len_100_total: 0,
+            frames_100_emitted: 0,
+            text_finished: false,
+            audio_finished: false,
+            dec_state,
+            pros_h1: vec![0.0; (m.prosody_pred.c1.k - 1) * d_dec],
+            pros_h2: vec![0.0; (m.prosody_pred.c2.k - 1) * d_dec],
+            up_h1: vec![0.0; (m.up_stem.dw1.k - 1) * ac.d_up],
+            up_h2: vec![0.0; (m.up_stem.dw2.k - 1) * ac.d_up],
+            post_h,
+            voc_in_h: vec![0.0; (m.vocos.in_conv.k - 1) * m.vocos.in_conv.c_in],
+            voc_dw_h,
+            istft: PortableIstft512::new(),
+            ws,
+            text_ms: 0.0,
+        })
+    }
+
+    pub fn synthesize_scheduled(
+        &self,
+        text: &str,
+        speaker: usize,
+        schedule: ChunkSchedule,
+        dur_scale: f32,
+    ) -> Result<SynthOutput, XsrError> {
+        let mut st = self.create_stream(speaker, schedule, dur_scale)?;
+        st.push_text(text)?;
+        st.finish_text()?;
+        let mut pcm = Vec::new();
+        let mut mel_raw = Vec::new();
+        let mut pcm_tmp = Vec::with_capacity(16 * 4 * HOP_SAMPLES + 256);
+        let mut mel_tmp = Vec::with_capacity(16 * 4 * self.model.arch.acoustic.n_mels);
+        let (mut ac_ms, mut voc_ms, mut is_ms) = (0.0, 0.0, 0.0);
+        let mut ttfa_ms = 0.0;
+        let mut first = true;
+        while let Some((_ci, _n25, a, v, i)) = st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp) {
+            if first {
+                ttfa_ms = st.text_ms + a + v + i;
+                first = false;
+            }
+            pcm.extend_from_slice(&pcm_tmp);
+            mel_raw.extend_from_slice(&mel_tmp);
+            ac_ms += a;
+            voc_ms += v;
+            is_ms += i;
+        }
+        let total_ms = st.text_ms + ac_ms + voc_ms + is_ms;
+        let audio_s = pcm.len() as f64 / f64::from(SAMPLE_RATE);
+        let rtf_speed = if total_ms > 0.0 {
+            audio_s / (total_ms / 1000.0)
+        } else {
+            0.0
+        };
+        Ok(SynthOutput {
+            pcm,
+            n_mel_frames: mel_raw.len() / self.model.arch.acoustic.n_mels,
+            mel_raw,
+            timings: SynthTimings {
+                text_ms: st.text_ms,
+                acoustic_ms: ac_ms,
+                vocos_ms: voc_ms,
+                istft_ms: is_ms,
+                total_ms,
+                ttfa_ms,
+                audio_s,
+                rtf_speed,
+            },
+        })
+    }
+
+    pub fn synthesize(
+        &self,
+        text: &str,
+        speaker: usize,
+        chunk25: usize,
+        dur_scale: f32,
+    ) -> Result<SynthOutput, XsrError> {
+        self.synthesize_scheduled(text, speaker, ChunkSchedule::fixed(chunk25), dur_scale)
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "xsr-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "xsr"
+path = "src/main.rs"
+
+[dependencies]
+xsr-audio = { path = "../xsr-audio" }
+xsr-core = { path = "../xsr-core" }
+xsr-engine = { path = "../xsr-engine" }
+xsr-kernels = { path = "../xsr-kernels" }
+
+[lints]
+workspace = true
