@@ -21,22 +21,22 @@ echo "[fleet_prep]   shard 1/3 -> xbabe2 (local NVMe, 32 workers)"
 echo "[fleet_prep]   shard 2/3 -> xbabe4 (M3 Ultra NVMe, 24 workers)"
 
 ssh xbabe1 "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  PYTHONPATH=/mnt/fast-scratch/xsr/repo/python/xsr \
+  PYTHONPATH=/dev/shm/xsr/repo/python/xsr \
   ~/jsr/.venv/bin/python -m xsr.prep_cache \
     --splits ${SPLITS} \
     --parquet-root ~/jsr-data/corpora/librispeech/hf_parquet/all \
-    --mfa /mnt/fast-scratch/xsr/mfa_phones_train960_v1.npz \
-    --out /mnt/fast-scratch/xsr/part_0 \
+    --mfa /dev/shm/xsr/mfa_phones_train960_v1.npz \
+    --out /dev/shm/xsr/part_0 \
     --workers 32 --shard-mod 3 --shard-rem 0" > "${PART_ROOT}/xbabe1.log" 2>&1 &
 PID1=$!
 
 ssh xbabe2 "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  PYTHONPATH=/mnt/fast-scratch/xsr/repo/python/xsr \
+  PYTHONPATH=/dev/shm/xsr/repo/python/xsr \
   ~/jsr/.venv/bin/python -m xsr.prep_cache \
     --splits ${SPLITS} \
     --parquet-root ~/jsr-data/corpora/librispeech/hf_parquet/all \
-    --mfa /mnt/fast-scratch/xsr/mfa_phones_train960_v1.npz \
-    --out /mnt/fast-scratch/xsr/part_1 \
+    --mfa /dev/shm/xsr/mfa_phones_train960_v1.npz \
+    --out /dev/shm/xsr/part_1 \
     --workers 32 --shard-mod 3 --shard-rem 1" > "${PART_ROOT}/xbabe2.log" 2>&1 &
 PID2=$!
 
@@ -61,9 +61,9 @@ fi
 echo "[fleet_prep] All 3 remote shards completed! Syncing partials back to xbabe3..."
 rm -rf "${PART_ROOT}/part_0" "${PART_ROOT}/part_1" "${PART_ROOT}/part_2"
 mkdir -p "${PART_ROOT}/part_0" "${PART_ROOT}/part_1" "${PART_ROOT}/part_2"
-rsync -a xbabe1:/mnt/fast-scratch/xsr/part_0/ "${PART_ROOT}/part_0/" &
+rsync -a xbabe1:/dev/shm/xsr/part_0/ "${PART_ROOT}/part_0/" &
 R1=$!
-rsync -a xbabe2:/mnt/fast-scratch/xsr/part_1/ "${PART_ROOT}/part_1/" &
+rsync -a xbabe2:/dev/shm/xsr/part_1/ "${PART_ROOT}/part_1/" &
 R2=$!
 rsync -a xbabe4:~/xsr-work/part_2/ "${PART_ROOT}/part_2/" &
 R4=$!
@@ -78,9 +78,11 @@ PYTHONPATH="${XSR_ROOT}/python/xsr" /home/ubuntu/jsr/.venv/bin/python -m xsr.pre
 echo "[fleet_prep] Distributing merged cache to xbabe4, xbabe1, xbabe2..."
 rsync -a "${OUT_DIR}/" xbabe4:~/xsr-work/cache/libri460_v1/ &
 D4=$!
-rsync -a "${OUT_DIR}/" xbabe1:/mnt/fast-scratch/xsr/cache/libri460_v1/ &
+rsync -a "${OUT_DIR}/" xbabe1:/dev/shm/xsr/cache/libri460_v1/ &
 D1=$!
-rsync -a "${OUT_DIR}/" xbabe2:/mnt/fast-scratch/xsr/cache/libri460_v1/ &
+rsync -a "${OUT_DIR}/" xbabe2:/dev/shm/xsr/cache/libri460_v1/ &
 D2=$!
 wait "${D4}" "${D1}" "${D2}"
+ssh xbabe1 "rm -rf /dev/shm/xsr/part_0" || true
+ssh xbabe2 "rm -rf /dev/shm/xsr/part_1" || true
 echo "[fleet_prep] DONE! libri460_v1 ready on all training hosts."

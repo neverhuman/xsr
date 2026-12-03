@@ -1,123 +1,301 @@
-"""Automated TTS evaluation: Mel-L1, F0-RMSE, Duration MAE, and Round-Trip Isosyll ASR WER."""
+"""Automated XSR v1.0.0 Dual-Oracle & 12-Detector TTS/Vocoder Evaluation Suite.
+
+Supports TWO modes:
+  1. `--mode bundle` (default): Synthesizes `dev_panel.json` prompts via the pure-Rust INT8 `xsr`
+     binary across `--schedules` (default `0` offline and `4,8,16` adaptive streaming), then scores
+     with Oracle A (`isosyll v5.0.0`), Oracle B (`faster-whisper`), MCD, F0-RMSE, VDE, and all
+     signal failure detectors + Streaming Parity Gap + Worst-5 Utterance WAV audit.
+  2. `--mode vocoder`: Copy-synthesizes real LibriSpeech `validation.clean` audio through a Stage 1
+     `XsrVocos` checkpoint and verifies the Vocoder Transparency Gate (`PESQ >= 3.70`,
+     `STOI >= 0.95`, `isosyll ΔWER <= +0.5%`, `MCD <= 3.5 dB`).
+"""
 from __future__ import annotations
 
 import argparse
+import glob
+import io
 import json
 import os
-import re
 import subprocess
 import tempfile
+import time
+from typing import Any
 
 import numpy as np
+import pyarrow.parquet as pq
 import soundfile as sf
 import torch
 
 from xsr.features import SAMPLE_RATE, LogMel, pcm_to_float
-from xsr.g2p import LexiconG2P
-from xsr.models.acoustic import AcousticConfig, XsrAcousticModel
 from xsr.models.vocos import VocosConfig, XsrVocos
+from xsr.quality_detectors import (
+    analyze_signal_quality,
+    compute_f0_vde,
+    compute_mcd_db,
+    compute_pesq_stoi,
+    compute_wer_cer,
+    evaluate_tts_batch,
+    transcribe_isosyll,
+)
+
+DEFAULT_ISOSYLL_BIN = "/mnt/xbabe3-external/xsr/tools/isosyll/isosyll-v5.0.0-x86_64-linux/bin/isosyll"
+DEFAULT_ISOSYLL_MODEL = "/mnt/xbabe3-external/xsr/tools/isosyll/model/isosyll-model"
 
 
-def _norm_words(text: str) -> list[str]:
-    return re.findall(r"[a-z']+", text.lower())
-
-
-def word_edits(ref: list[str], hyp: list[str]) -> int:
-    n, m = len(ref), len(hyp)
-    dp = list(range(m + 1))
-    for i in range(1, n + 1):
-        prev = dp[0]
-        dp[0] = i
-        for j in range(1, m + 1):
-            cur = dp[j]
-            cost = 0 if ref[i - 1] == hyp[j - 1] else 1
-            dp[j] = min(dp[j] + 1, dp[j - 1] + 1, prev + cost)
-            prev = cur
-    return dp[m]
-
-
-def compute_wer(refs: list[str], hyps: list[str]) -> float:
-    edits, words = 0, 0
-    for r, h in zip(refs, hyps, strict=True):
-        rw, hw = _norm_words(r), _norm_words(h)
-        edits += word_edits(rw, hw)
-        words += len(rw)
-    return 100.0 * edits / max(1, words)
-
-
-def transcribe_with_isosyll(wav_paths: list[str], isosyll_bin: str) -> list[str]:
-    """Run released `isosyll transcribe --json` on synthesized WAVs for objective intelligibility."""
-    cmd = [isosyll_bin, "transcribe", "--json", *wav_paths]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    hyps = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        obj = json.loads(line)
-        hyps.append(obj.get("text", ""))
-    return hyps
-
-
-def evaluate_copy_synth(vocos: XsrVocos, wavs: list[np.ndarray], device: torch.device) -> dict:
+def evaluate_vocoder_gate(
+    vocoder_ckpt: str,
+    parquet_root: str,
+    max_utts: int = 40,
+    isosyll_bin: str = DEFAULT_ISOSYLL_BIN,
+    isosyll_model: str = DEFAULT_ISOSYLL_MODEL,
+    device_str: str = "cpu",
+) -> dict[str, Any]:
+    """Evaluate Stage 1 XsrVocos transparency on real `validation.clean` utterances."""
+    t0 = time.time()
+    device = torch.device(device_str)
+    vck = torch.load(vocoder_ckpt, map_location=device, weights_only=False)
+    voc = XsrVocos(VocosConfig(**vck["cfg"])).to(device).eval()
+    voc.load_state_dict(vck.get("gen_ema", vck["gen"]))
     logmel = LogMel()
-    l1s = []
-    for pcm in wavs:
-        w = pcm_to_float(pcm).to(device)
-        mel = logmel(w).unsqueeze(0)
-        with torch.no_grad():
-            w_hat = vocos(mel)[0]
-            mel_hat = logmel(w_hat.cpu())
-        n = min(mel.shape[1], mel_hat.shape[0])
-        l1s.append(float((mel[0, :n].cpu() - mel_hat[:n]).abs().mean().item()))
-    return {"copy_synth_mel_l1": round(float(np.mean(l1s)), 4), "n": len(l1s)}
+
+    shards = sorted(glob.glob(os.path.join(parquet_root, "validation.clean", "*.parquet")))
+    if not shards:
+        raise FileNotFoundError(f"no validation.clean shards under {parquet_root}")
+
+    refs: list[str] = []
+    pesqs, stois, mcds, mel_l1s, f0s, vdes = [], [], [], [], [], []
+    n_dead, n_clip = 0, 0
+    with tempfile.TemporaryDirectory() as td:
+        ref_paths, syn_paths = [], []
+        for sp in shards:
+            tbl = pq.read_table(sp, columns=["id", "text", "audio"])
+            for uid, txt, aud in zip(
+                tbl.column("id").to_pylist(),
+                tbl.column("text").to_pylist(),
+                tbl.column("audio").to_pylist(),
+                strict=True,
+            ):
+                raw = aud["bytes"] if isinstance(aud, dict) else aud
+                pcm, sr = sf.read(io.BytesIO(raw), dtype="int16")
+                if sr != SAMPLE_RATE or len(pcm) < SAMPLE_RATE or len(pcm) > 12 * SAMPLE_RATE:
+                    continue
+                w_ref = pcm_to_float(pcm)
+                mel = logmel(w_ref).unsqueeze(0).to(device)
+                with torch.no_grad():
+                    w_hat = voc(mel)[0].float().cpu()
+                    mel_hat = logmel(w_hat)
+                n_m = min(mel.shape[1], mel_hat.shape[0])
+                mel_l1s.append(float((mel[0, :n_m].cpu() - mel_hat[:n_m]).abs().mean().item()))
+
+                ref_np = w_ref.numpy()
+                syn_np = np.clip(w_hat.numpy(), -1.0, 1.0)
+                p, st = compute_pesq_stoi(ref_np, syn_np, sr=SAMPLE_RATE)
+                if p > 0:
+                    pesqs.append(p)
+                if st > 0:
+                    stois.append(st)
+                mcds.append(compute_mcd_db(ref_np, syn_np, sr=SAMPLE_RATE))
+                f0r, vde = compute_f0_vde(ref_np, syn_np)
+                if f0r > 0:
+                    f0s.append(f0r)
+                vdes.append(vde)
+                sig = analyze_signal_quality(syn_np, sr=SAMPLE_RATE, ref_dur_s=len(ref_np) / SAMPLE_RATE)
+                if sig.dead_silence:
+                    n_dead += 1
+                if sig.clipping_pct > 0.1:
+                    n_clip += 1
+
+                rp = os.path.join(td, f"ref_{len(refs):04d}.wav")
+                sp_w = os.path.join(td, f"syn_{len(refs):04d}.wav")
+                sf.write(rp, np.clip(ref_np, -1.0, 1.0), SAMPLE_RATE)
+                sf.write(sp_w, syn_np, SAMPLE_RATE)
+                ref_paths.append(rp)
+                syn_paths.append(sp_w)
+                refs.append(txt)
+                if len(refs) >= max_utts:
+                    break
+            if len(refs) >= max_utts:
+                break
+
+        wer_ref, wer_syn, delta_wer = None, None, None
+        if os.path.exists(isosyll_bin) and os.path.exists(isosyll_model):
+            hyp_ref = transcribe_isosyll(ref_paths, isosyll_bin, isosyll_model)
+            hyp_syn = transcribe_isosyll(syn_paths, isosyll_bin, isosyll_model)
+            wer_ref, _, _ = compute_wer_cer(refs, hyp_ref)
+            wer_syn, _, _ = compute_wer_cer(refs, hyp_syn)
+            delta_wer = wer_syn - wer_ref
+
+    mean_pesq = float(np.mean(pesqs)) if pesqs else 0.0
+    mean_stoi = float(np.mean(stois)) if stois else 0.0
+    mean_mcd = float(np.mean(mcds)) if mcds else 99.0
+    gates = {
+        "pesq_ge_3_7": mean_pesq >= 3.70,
+        "stoi_ge_0_95": mean_stoi >= 0.95,
+        "zero_dead_or_clip": (n_dead == 0 and n_clip == 0),
+    }
+    if delta_wer is not None:
+        gates["delta_wer_le_0_5"] = delta_wer <= 0.5
+    return {
+        "mode": "vocoder",
+        "step": int(vck.get("step", 0)),
+        "n": len(refs),
+        "pesq": round(mean_pesq, 3),
+        "stoi": round(mean_stoi, 4),
+        "mcd_db": round(mean_mcd, 3),
+        "mel_l1": round(float(np.mean(mel_l1s)), 4),
+        "f0_rmse_hz": round(float(np.mean(f0s)), 2) if f0s else None,
+        "vde_pct": round(float(np.mean(vdes)), 2) if vdes else None,
+        "wer_ref_isosyll_pct": round(wer_ref, 3) if wer_ref is not None else None,
+        "wer_syn_isosyll_pct": round(wer_syn, 3) if wer_syn is not None else None,
+        "delta_wer_pct": round(delta_wer, 3) if delta_wer is not None else None,
+        "vocoder_gates": gates,
+        "vocoder_pass": all(gates.values()),
+        "elapsed_s": round(time.time() - t0, 1),
+    }
+
+
+def evaluate_bundle_gate(
+    bundle_dir: str,
+    xsr_bin: str,
+    dev_panel_path: str,
+    schedules: list[str],
+    max_utts: int = 50,
+    speaker: int = 0,
+    isosyll_bin: str = DEFAULT_ISOSYLL_BIN,
+    isosyll_model: str = DEFAULT_ISOSYLL_MODEL,
+    whisper_model: str = "small.en",
+    whisper_threads: int = 8,
+    worst_out_dir: str = "",
+) -> dict[str, Any]:
+    """Synthesize `dev_panel` in pure-Rust INT8 across schedules and run Dual-Oracle + 12 detectors."""
+    t0 = time.time()
+    with open(dev_panel_path, encoding="utf-8") as fh:
+        panel = json.load(fh)[:max_utts]
+
+    uids = [str(x["uid"]) for x in panel]
+    refs = [str(x["text"]) for x in panel]
+
+    by_sched: dict[str, Any] = {}
+    with tempfile.TemporaryDirectory() as td:
+        for sched in schedules:
+            s_tag = sched.replace(",", "_")
+            wav_paths: list[str] = []
+            for i, txt in enumerate(refs):
+                wp = os.path.join(td, f"s{s_tag}_{i:04d}.wav")
+                cmd = [
+                    xsr_bin,
+                    "speak",
+                    "--model",
+                    bundle_dir,
+                    "--text",
+                    txt,
+                    "--speaker",
+                    str(speaker),
+                    "--chunk-schedule",
+                    sched,
+                    "--out",
+                    wp,
+                ]
+                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                wav_paths.append(wp)
+
+            # Save worst-5 WAVs for the primary streaming schedule (or first schedule).
+            wdir = os.path.join(worst_out_dir, f"sched_{s_tag}") if worst_out_dir else ""
+            # Only run Whisper on the primary schedule (and offline if requested) to keep eval snappy.
+            w_mod = whisper_model if (sched != "0" or len(schedules) == 1) else ""
+            by_sched[sched] = evaluate_tts_batch(
+                uids=uids,
+                refs=refs,
+                wav_paths=wav_paths,
+                isosyll_bin=isosyll_bin,
+                isosyll_model=isosyll_model,
+                whisper_model=w_mod,
+                whisper_threads=whisper_threads,
+                worst_out_dir=wdir,
+            )
+
+    delta_stream_wer = None
+    if "0" in by_sched and "4,8,16" in by_sched:
+        w0 = by_sched["0"].get("wer_isosyll_pct")
+        ws = by_sched["4,8,16"].get("wer_isosyll_pct")
+        if w0 is not None and ws is not None:
+            delta_stream_wer = round(ws - w0, 3)
+
+    primary = by_sched.get("4,8,16", by_sched[schedules[0]])
+    v1_pass = bool(primary.get("v1_pass", False))
+    if delta_stream_wer is not None and delta_stream_wer > 0.5:
+        v1_pass = False
+
+    return {
+        "mode": "bundle",
+        "bundle": bundle_dir,
+        "speaker": speaker,
+        "n": len(refs),
+        "primary_schedule": "4,8,16" if "4,8,16" in by_sched else schedules[0],
+        "wer_isosyll_pct": primary.get("wer_isosyll_pct"),
+        "cer_isosyll_pct": primary.get("cer_isosyll_pct"),
+        "wer_whisper_pct": primary.get("wer_whisper_pct"),
+        "cer_whisper_pct": primary.get("cer_whisper_pct"),
+        "oracle_gap_pct": primary.get("oracle_gap_pct"),
+        "delta_wer_stream_pct": delta_stream_wer,
+        "dead_silence_pct": primary.get("dead_silence_pct"),
+        "clipping_utts_pct": primary.get("clipping_utts_pct"),
+        "alarm_counts": primary.get("alarm_counts"),
+        "v1_pass": v1_pass,
+        "by_schedule": by_sched,
+        "elapsed_s": round(time.time() - t0, 1),
+    }
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--acoustic-ckpt", required=True)
-    ap.add_argument("--vocoder-ckpt", required=True)
-    ap.add_argument("--lexicon", required=True)
-    ap.add_argument("--panel", required=True)
+    ap.add_argument("--mode", default="bundle", choices=["bundle", "vocoder"])
+    ap.add_argument("--bundle", default="")
+    ap.add_argument("--xsr-bin", default="/mnt/xbabe3-external/xsr/cargo-target/release/xsr")
+    ap.add_argument("--dev-panel", default="/mnt/xbabe3-external/xsr/cache/libri460_v1/dev_panel.json")
+    ap.add_argument("--schedules", nargs="+", default=["0", "4,8,16"])
     ap.add_argument("--speaker", type=int, default=0)
-    ap.add_argument("--chunk", type=int, default=4)
-    ap.add_argument("--isosyll-bin", default="")
-    ap.add_argument("--limit", type=int, default=50)
+    ap.add_argument("--vocoder-ckpt", default="")
+    ap.add_argument("--parquet-root", default="/mnt/xbabe3-external/jsr/corpora/librispeech/hf_parquet/all")
+    ap.add_argument("--max-utts", type=int, default=50)
+    ap.add_argument("--isosyll-bin", default=DEFAULT_ISOSYLL_BIN)
+    ap.add_argument("--isosyll-model", default=DEFAULT_ISOSYLL_MODEL)
+    ap.add_argument("--whisper-model", default="small.en")
+    ap.add_argument("--whisper-threads", type=int, default=8)
+    ap.add_argument("--worst-dir", default="")
+    ap.add_argument("--out-json", default="")
+    ap.add_argument("--device", default="cpu")
     a = ap.parse_args()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    ack = torch.load(a.acoustic_ckpt, map_location=device, weights_only=False)
-    vck = torch.load(a.vocoder_ckpt, map_location=device, weights_only=False)
-    ac = XsrAcousticModel(AcousticConfig.from_dict(ack["cfg"])).to(device).eval()
-    ac.load_state_dict(ack.get("ema", ack["model"]))
-    voc = XsrVocos(VocosConfig(**vck["cfg"])).to(device).eval()
-    voc.load_state_dict(vck.get("gen_ema", vck["gen"]))
-    g2p = LexiconG2P.from_tsv(a.lexicon)
+    if a.mode == "vocoder":
+        res = evaluate_vocoder_gate(
+            vocoder_ckpt=a.vocoder_ckpt,
+            parquet_root=a.parquet_root,
+            max_utts=a.max_utts,
+            isosyll_bin=a.isosyll_bin,
+            isosyll_model=a.isosyll_model,
+            device_str=a.device,
+        )
+    else:
+        res = evaluate_bundle_gate(
+            bundle_dir=a.bundle,
+            xsr_bin=a.xsr_bin,
+            dev_panel_path=a.dev_panel,
+            schedules=a.schedules,
+            max_utts=a.max_utts,
+            speaker=a.speaker,
+            isosyll_bin=a.isosyll_bin,
+            isosyll_model=a.isosyll_model,
+            whisper_model=a.whisper_model,
+            whisper_threads=a.whisper_threads,
+            worst_out_dir=a.worst_dir,
+        )
 
-    with open(a.panel, encoding="utf-8") as fh:
-        panel = json.load(fh)[: a.limit]
-
-    refs, wav_paths = [], []
-    with tempfile.TemporaryDirectory() as td:
-        for i, item in enumerate(panel):
-            ids = g2p.encode(item["text"])
-            pids = torch.tensor([ids], dtype=torch.long, device=device)
-            plens = torch.tensor([len(ids)], dtype=torch.long, device=device)
-            spk = torch.tensor([a.speaker], dtype=torch.long, device=device)
-            with torch.no_grad():
-                out = ac(pids, plens, spk, chunk=a.chunk)
-                n100 = int(out["len_100"][0].item())
-                wav = voc(out["mel_raw"][:, :n100])[0].cpu().numpy()
-            wp = os.path.join(td, f"{i:04d}.wav")
-            sf.write(wp, np.clip(wav, -1, 1), SAMPLE_RATE)
-            refs.append(item["text"])
-            wav_paths.append(wp)
-
-        res = {"n": len(refs), "chunk": a.chunk, "speaker": a.speaker}
-        if a.isosyll_bin and os.path.exists(a.isosyll_bin):
-            hyps = transcribe_with_isosyll(wav_paths, a.isosyll_bin)
-            res["round_trip_wer_pct"] = round(compute_wer(refs, hyps), 3)
-        print(json.dumps(res, indent=2))
+    if a.out_json:
+        os.makedirs(os.path.dirname(os.path.abspath(a.out_json)), exist_ok=True)
+        with open(a.out_json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, indent=2)
+    print(json.dumps(res, indent=2), flush=True)
 
 
 if __name__ == "__main__":

@@ -103,6 +103,12 @@ def main() -> None:
     ap.add_argument("--worker-rank", type=int, default=0, help="data shard rank (for multi-host StreamSync)")
     ap.add_argument("--worker-world", type=int, default=1, help="total data shard workers")
     ap.add_argument("--max-wall-sec", type=float, default=0.0, help=">0 stops cleanly after N wall seconds")
+    ap.add_argument("--jsr-critic-ckpt", default="", help="Frozen ~/jsr/ PyTorch ASR ckpt for differentiable CTC+LPIPS loss")
+    ap.add_argument("--jsr-tokenizer", default=os.path.join(JSR_DATA, "tokenizers/librispeech_train_bpe1024.model"))
+    ap.add_argument("--jsr-ctc-weight", type=float, default=0.10)
+    ap.add_argument("--jsr-feat-weight", type=float, default=0.25)
+    ap.add_argument("--jsr-start", type=int, default=5000, help="step to ramp in JSR ASR critic")
+    ap.add_argument("--jsr-ramp", type=int, default=3000, help="linear ramp steps for JSR ASR critic")
     a = ap.parse_args()
 
     rank, world, device = _init_ddp(a.device)
@@ -159,6 +165,18 @@ def main() -> None:
         vck = torch.load(a.vocoder_ckpt, map_location=device, weights_only=False)
         vocoder = XsrVocos(VocosConfig(**vck["cfg"])).to(device).eval()
         vocoder.load_state_dict(vck.get("gen_ema", vck["gen"]))
+
+    jsr_critic = None
+    if a.jsr_critic_ckpt and os.path.exists(a.jsr_critic_ckpt) and os.path.exists(a.jsr_tokenizer):
+        from xsr.jsr_critic import JsrAsrCritic
+
+        jsr_critic = JsrAsrCritic(a.jsr_critic_ckpt, a.jsr_tokenizer).to(device).eval()
+        if rank == 0:
+            print(
+                f"[train_acoustic] Loaded frozen JsrAsrCritic ({a.jsr_critic_ckpt}) "
+                f"w_ctc={a.jsr_ctc_weight} w_feat={a.jsr_feat_weight} start={a.jsr_start} ramp={a.jsr_ramp}",
+                flush=True,
+            )
 
     sync_client = None
     if a.streamsync_hub:
@@ -245,6 +263,17 @@ def main() -> None:
             else:
                 res = _ddp_losses(model_m, batch, chunk, t_chunk)
             loss = res["loss"]
+            l_jsr_ctc_val, l_jsr_feat_val = 0.0, 0.0
+            if jsr_critic is not None and step >= a.jsr_start and "mel_raw" in res:
+                ramp = min(1.0, (step - a.jsr_start + 1) / max(1, a.jsr_ramp))
+                jres = jsr_critic.losses(
+                    res["mel_raw"], batch.mels, batch.mel_lens, texts=batch.texts
+                )
+                l_jsr_ctc_val = float(jres["l_jsr_ctc"].detach().item())
+                l_jsr_feat_val = float(jres["l_jsr_feat"].detach().item())
+                loss = loss + ramp * (
+                    a.jsr_ctc_weight * jres["l_jsr_ctc"] + a.jsr_feat_weight * jres["l_jsr_feat"]
+                )
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
         opt.step()
@@ -266,10 +295,13 @@ def main() -> None:
                 "loss": round(float(loss.item()), 4),
                 "l1_pre": round(float(res["l1_pre"].item()), 4),
                 "l1_post": round(float(res["l1_post"].item()), 4),
+                "l_delta": round(float(res.get("l_delta", torch.tensor(0.0)).item()), 4),
                 "l_dur": round(float(res["l_dur"].item()), 4),
                 "l_f0": round(float(res["l_f0"].item()), 4),
                 "l_vuv": round(float(res["l_vuv"].item()), 4),
                 "l_e": round(float(res["l_e"].item()), 4),
+                "l_jsr_ctc": round(l_jsr_ctc_val, 4),
+                "l_jsr_feat": round(l_jsr_feat_val, 4),
                 "bal": round(float(res["balancer"].item()), 4),
                 "audio_h": round(total_frames / 360000.0, 4),
                 "elapsed": round(elapsed, 2),

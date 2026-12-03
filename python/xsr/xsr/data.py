@@ -65,6 +65,7 @@ class AcousticBatch:
     vuv: torch.Tensor           # (B, T_100) float32
     log_e: torch.Tensor         # (B, T_100) float32
     wavs: list[torch.Tensor] | None = None  # optional raw waveforms for Stage 3 E2E
+    texts: list[str] | None = None          # raw transcripts for differentiable JSR CTC critic
 
     def to(self, device) -> AcousticBatch:
         return AcousticBatch(
@@ -79,6 +80,7 @@ class AcousticBatch:
             vuv=self.vuv.to(device, non_blocking=True),
             log_e=self.log_e.to(device, non_blocking=True),
             wavs=[w.to(device, non_blocking=True) for w in self.wavs] if self.wavs is not None else None,
+            texts=self.texts,
         )
 
 
@@ -124,6 +126,7 @@ def collate_acoustic(items: list[dict], include_wav: bool = False) -> AcousticBa
         vuv=vuv,
         log_e=log_e,
         wavs=[x["wav"] for x in items] if include_wav else None,
+        texts=[x.get("text", "") for x in items],
     )
 
 
@@ -232,7 +235,7 @@ class AcousticParquetStream:
         self.logmel = LogMel()
         self._cached_d0: list[dict] | None = None
 
-    def _decode_row(self, uid: str, spk: int, raw: bytes) -> dict | None:
+    def _decode_row(self, uid: str, spk: int, raw: bytes, text: str = "") -> dict | None:
         if self.only_speaker_id is not None and spk != self.only_speaker_id:
             return None
         spk_idx = self.spk_to_idx.get(spk)
@@ -260,6 +263,7 @@ class AcousticParquetStream:
             lf0, vuv, le, _ = extract_f0_energy(pcm)
         item = {
             "uid": uid,
+            "text": text,
             "phones": phones,
             "durs": durs,
             "speaker_idx": spk_idx,
@@ -277,9 +281,10 @@ class AcousticParquetStream:
             return self._cached_d0
         items: list[dict] = []
         for sp in self.shards:
-            tbl = pq.read_table(sp, columns=["id", "speaker_id", "audio"])
-            for uid, spk, aud in zip(
+            tbl = pq.read_table(sp, columns=["id", "text", "speaker_id", "audio"])
+            for uid, txt, spk, aud in zip(
                 tbl.column("id").to_pylist(),
+                tbl.column("text").to_pylist(),
                 tbl.column("speaker_id").to_pylist(),
                 tbl.column("audio").to_pylist(),
                 strict=True,
@@ -287,7 +292,7 @@ class AcousticParquetStream:
                 if self.only_speaker_id is not None and int(spk) != self.only_speaker_id:
                     continue
                 raw = aud["bytes"] if isinstance(aud, dict) else aud
-                row = self._decode_row(uid, int(spk), raw)
+                row = self._decode_row(uid, int(spk), raw, text=txt)
                 if row is not None:
                     items.append(row)
                     if self.max_utts > 0 and len(items) >= self.max_utts:
@@ -336,15 +341,16 @@ class AcousticParquetStream:
             my_shards = [self.shards[i] for k, i in enumerate(order) if k % self.world_size == self.rank]
             window: list[dict] = []
             for sp in my_shards:
-                tbl = pq.read_table(sp, columns=["id", "speaker_id", "audio"])
-                for uid, spk, aud in zip(
+                tbl = pq.read_table(sp, columns=["id", "text", "speaker_id", "audio"])
+                for uid, txt, spk, aud in zip(
                     tbl.column("id").to_pylist(),
+                    tbl.column("text").to_pylist(),
                     tbl.column("speaker_id").to_pylist(),
                     tbl.column("audio").to_pylist(),
                     strict=True,
                 ):
                     raw = aud["bytes"] if isinstance(aud, dict) else aud
-                    row = self._decode_row(uid, int(spk), raw)
+                    row = self._decode_row(uid, int(spk), raw, text=txt)
                     if row is not None:
                         window.append(row)
                 if len(window) >= 384:

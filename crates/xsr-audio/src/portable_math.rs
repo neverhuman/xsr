@@ -113,3 +113,33 @@ pub fn fft_in_place_portable_with_bitrev<const N: usize>(
         len <<= 1;
     }
 }
+
+/// Portable 0-ULP deterministic `exp(x)` matching `xsr_kernels::scalar::exp_approx` (zero libm).
+#[inline]
+pub fn exp_portable(x: f32) -> f32 {
+    const EXP_HI: f32 = 88.376_26;
+    const EXP_LO: f32 = -88.376_26;
+    const LOG2E: f32 = std::f32::consts::LOG2_E;
+    const LN2_HI: f32 = 0.693_359_4;
+    const LN2_LO: f32 = -2.121_944_4e-4;
+    const EXP_P: [f32; 6] = [
+        1.987_569_1e-4,
+        1.398_199_9e-3,
+        8.333_452e-3,
+        4.166_579_6e-2,
+        1.666_666_5e-1,
+        0.5,
+    ];
+    let x = x.clamp(EXP_LO, EXP_HI);
+    let fx = (x * LOG2E).round_ties_even();
+    let r = (-fx).mul_add(LN2_HI, x);
+    let r = (-fx).mul_add(LN2_LO, r);
+    let z = r * r;
+    let mut y = EXP_P[0];
+    for &c in &EXP_P[1..] {
+        y = y.mul_add(r, c);
+    }
+    let y = y.mul_add(z, r) + 1.0;
+    let e = ((fx as i32 + 127).clamp(0, 255) as u32) << 23;
+    y * f32::from_bits(e)
+}

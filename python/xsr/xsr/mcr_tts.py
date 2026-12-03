@@ -76,6 +76,7 @@ def mcr_tts_losses(
         "l1_pre": res_stream["l1_pre"],
         "l1_post": res_stream["l1_post"],
         "l1_post_full": res_full["l1_post"],
+        "l_delta": res_stream["l_delta"],
         "l_dur": res_stream["l_dur"],
         "l_f0": res_stream["l_f0"],
         "l_vuv": res_stream["l_vuv"],

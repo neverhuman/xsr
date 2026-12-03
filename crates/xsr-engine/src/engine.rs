@@ -440,7 +440,7 @@ impl XsrStream {
         let mut new_100 = 0usize;
         let mut durs = Vec::with_capacity(u);
         for &ld in log_dur.iter() {
-            let d = ((ld.exp() - 1.0).max(0.0) * self.dur_scale)
+            let d = ((xsr_kernels::scalar::exp_approx(ld) - 1.0).max(0.0) * self.dur_scale)
                 .round()
                 .max(1.0) as usize;
             durs.push(d);
@@ -588,7 +588,7 @@ impl XsrStream {
         for r in 0..n25 {
             for c in 4..8 {
                 let v = pros12[r * 12 + c];
-                pros12[r * 12 + c] = 1.0 / (1.0 + (-v).exp());
+                pros12[r * 12 + c] = 1.0 / (1.0 + xsr_kernels::scalar::exp_approx(-v));
             }
         }
         let pros_emb = grow_f32(&mut self.ws.pros_emb, n25 * d_dec);

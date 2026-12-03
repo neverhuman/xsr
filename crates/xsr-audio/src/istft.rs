@@ -1,8 +1,8 @@
 //! Streaming 0-ULP portable 512-pt IRFFT + exact 400-win / 160-hop Hann OLA synthesizer.
 
 use crate::portable_math::{
-    build_portable_fft_bitrev, build_portable_fft_twiddles, fft_in_place_portable_with_bitrev,
-    sin_cos_portable,
+    build_portable_fft_bitrev, build_portable_fft_twiddles, exp_portable,
+    fft_in_place_portable_with_bitrev, sin_cos_portable,
 };
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -69,8 +69,7 @@ impl PortableIstft512 {
         let mut re = [0.0f64; FFT_SIZE];
         let mut im = [0.0f64; FFT_SIZE];
         for k in 0..N_BINS {
-            let lm = f64::from(spec514[k].clamp(-12.0, 6.0));
-            let mag = lm.exp();
+            let mag = f64::from(exp_portable(spec514[k].clamp(-12.0, 6.0)));
             let (s, c) = sin_cos_portable(f64::from(spec514[N_BINS + k]));
             re[k] = mag * c;
             im[k] = mag * s;

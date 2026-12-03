@@ -50,6 +50,10 @@ def main() -> None:
     ap.add_argument("--log-every", type=int, default=100)
     ap.add_argument("--save-every", type=int, default=2500)
     ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--jsr-critic-ckpt", default="")
+    ap.add_argument("--jsr-tokenizer", default=os.path.join(JSR_DATA, "tokenizers/librispeech_train_bpe1024.model"))
+    ap.add_argument("--jsr-ctc-weight", type=float, default=0.10)
+    ap.add_argument("--jsr-feat-weight", type=float, default=0.25)
     a = ap.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -74,6 +78,11 @@ def main() -> None:
     if "mrd" in vck:
         mrd.load_state_dict(vck["mrd"])
     mel_loss_fn = MultiScaleMelLoss().to(device)
+    jsr_critic = None
+    if a.jsr_critic_ckpt and os.path.exists(a.jsr_critic_ckpt) and os.path.exists(a.jsr_tokenizer):
+        from xsr.jsr_critic import JsrAsrCritic
+
+        jsr_critic = JsrAsrCritic(a.jsr_critic_ckpt, a.jsr_tokenizer).to(device).eval()
 
     ac_ema = copy.deepcopy(acoustic).eval()
     voc_ema = copy.deepcopy(vocos).eval()
@@ -151,6 +160,11 @@ def main() -> None:
         loss_adv = generator_hinge_loss(yg_p) + generator_hinge_loss(yg_r)
         loss_fm = feature_matching_loss(fmr_p, fmg_p) + feature_matching_loss(fmr_r, fmg_r)
         loss_g = 20.0 * ac_res["loss"] + 45.0 * loss_ms_mel + loss_adv + 2.0 * loss_fm + 0.05 * voc_bal.float()
+        l_jsr_ctc_val = 0.0
+        if jsr_critic is not None:
+            jres = jsr_critic.losses(ac_res["mel_raw"], batch.mels, batch.mel_lens, texts=batch.texts)
+            l_jsr_ctc_val = float(jres["l_jsr_ctc"].detach().item())
+            loss_g = loss_g + 20.0 * (a.jsr_ctc_weight * jres["l_jsr_ctc"] + a.jsr_feat_weight * jres["l_jsr_feat"])
         loss_g.backward()
         torch.nn.utils.clip_grad_norm_(list(acoustic.parameters()) + list(vocos.parameters()), 5.0)
         opt_g.step()

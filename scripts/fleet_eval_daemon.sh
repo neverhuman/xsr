@@ -1,85 +1,121 @@
 #!/usr/bin/env bash
-# Continuous Automated Round-Trip `isosyll` WER Eval Daemon.
-# Watches an XSR acoustic run directory (hub or local) for new checkpoints, exports to
-# xsr.bundle/v1 FP32 -> INT8, synthesizes DEV prompts via pure-Rust `xsr`, scores with
-# released `isosyll` v5 ASR, and appends JSONL rows to `/mnt/xbabe3-external/xsr/evals/scoreboard.jsonl`.
+# Continuous Automated Dual-Oracle (`isosyll v5.0.0` + `faster-whisper`) & 12-Detector Eval Daemon.
+# Watches BOTH Stage 1 Vocoder (`VOC_RUN_DIR`) and Stage 2/3 Acoustic (`AC_RUN_DIR`), scores every
+# new checkpoint on idle CPUs, logs to `/mnt/xbabe3-external/xsr/evals/scoreboard.jsonl`, exports
+# Top-5 Worst-WER WAVs for zero-surprise audit, and auto-promotes lowest-WER alarm-free checkpoints
+# to `best_release.pt`!
 set -euo pipefail
 
 XSR_ROOT="${XSR_ROOT:-/home/ubuntu/xsr}"
 XSR_DATA="${XSR_DATA:-/mnt/xbabe3-external/xsr}"
+JSR_DATA="${JSR_DATA:-/mnt/xbabe3-external/jsr}"
 PYTHON="${PYTHON:-/home/ubuntu/jsr/.venv/bin/python}"
 XSR_BIN="${XSR_BIN:-${XSR_DATA}/cargo-target/release/xsr}"
-ISOSYLL_DIR="${ISOSYLL_DIR:-${XSR_DATA}/tools/isosyll}"
-RUN_DIR="${1:-${XSR_DATA}/runs/acoustic_s_mr_libri460}"
-VOCODER_CKPT="${2:-${XSR_DATA}/runs/vocos_s_libri460/latest.pt}"
+ISOSYLL_BIN="${ISOSYLL_BIN:-${XSR_DATA}/tools/isosyll/isosyll-v5.0.0-x86_64-linux/bin/isosyll}"
+ISOSYLL_MODEL="${ISOSYLL_MODEL:-${XSR_DATA}/tools/isosyll/model/isosyll-model}"
+
+AC_RUN_DIR="${1:-${XSR_DATA}/runs/acoustic_s_mr_libri460}"
+VOC_RUN_DIR="${2:-${XSR_DATA}/runs/vocos_s_libri460}"
 CACHE_DIR="${3:-${XSR_DATA}/cache/libri460_v1}"
 EVAL_ROOT="${XSR_DATA}/evals"
 SCOREBOARD="${EVAL_ROOT}/scoreboard.jsonl"
 MAX_UTTS="${MAX_UTTS:-50}"
-POLL_SEC="${POLL_SEC:-120}"
+WHISPER_MODEL="${WHISPER_MODEL:-small.en}"
+POLL_SEC="${POLL_SEC:-90}"
 
-mkdir -p "${EVAL_ROOT}" "${ISOSYLL_DIR}"
+mkdir -p "${EVAL_ROOT}/worst"
+echo "[eval_daemon] Watching VOC=${VOC_RUN_DIR} & AC=${AC_RUN_DIR} every ${POLL_SEC}s"
+echo "[eval_daemon]   Oracle A: ${ISOSYLL_BIN} (${ISOSYLL_MODEL})"
+echo "[eval_daemon]   Oracle B: faster-whisper (${WHISPER_MODEL})"
 
-# Unpack released isosyll v5 binary + model once (to external storage, never /).
-if [ ! -x "${ISOSYLL_DIR}/isosyll" ] && [ -f /mnt/xbabe3-external/jsr/v5-dist/isosyll-v5.0.0-x86_64-linux.tar.gz ]; then
-  echo "[eval_daemon] Unpacking released isosyll v5.0.0 into ${ISOSYLL_DIR}..."
-  tar -xzf /mnt/xbabe3-external/jsr/v5-dist/isosyll-v5.0.0-x86_64-linux.tar.gz -C "${ISOSYLL_DIR}"
-fi
-if [ ! -d "${ISOSYLL_DIR}/model" ] && [ -f /mnt/xbabe3-external/jsr/v5-dist/isosyll-v5.0.0-model.tar.gz ]; then
-  mkdir -p "${ISOSYLL_DIR}/model"
-  tar -xzf /mnt/xbabe3-external/jsr/v5-dist/isosyll-v5.0.0-model.tar.gz -C "${ISOSYLL_DIR}/model"
-fi
-
-ISOSYLL_BIN="$(find "${ISOSYLL_DIR}" -maxdepth 3 -type f -name 'isosyll' -perm -111 | head -n 1 || true)"
-ISOSYLL_MODEL="$(find "${ISOSYLL_DIR}/model" -maxdepth 3 -type f -name 'MANIFEST.json' -printf '%h\n' | head -n 1 || true)"
-
-echo "[eval_daemon] Watching ${RUN_DIR} every ${POLL_SEC}s | isosyll=${ISOSYLL_BIN:-none} model=${ISOSYLL_MODEL:-none}"
-LAST_SEEN=""
+LAST_VOC=""
+LAST_AC=""
+BEST_WER="9999.0"
 
 while true; do
-  LATEST_TXT="${RUN_DIR}/latest.txt"
-  if [ -f "${LATEST_TXT}" ] && [ -f "${VOCODER_CKPT}" ]; then
-    CK_NAME="$(tr -d '[:space:]' < "${LATEST_TXT}")"
-    CK_PATH="${RUN_DIR}/${CK_NAME}"
-    if [ -n "${CK_NAME}" ] && [ "${CK_NAME}" != "${LAST_SEEN}" ] && [ -f "${CK_PATH}" ]; then
-      echo "[eval_daemon] New checkpoint detected: ${CK_PATH}"
-      TAG="${CK_NAME%.pt}"
-      B_FP32="${EVAL_ROOT}/tmp_fp32_${TAG}"
-      B_INT8="${EVAL_ROOT}/tmp_int8_${TAG}"
-      rm -rf "${B_FP32}" "${B_INT8}"
-
-      if PYTHONPATH="${XSR_ROOT}/python/xsr" "${PYTHON}" -m xsr.export \
-          --acoustic-ckpt "${CK_PATH}" \
-          --vocoder-ckpt "${VOCODER_CKPT}" \
-          --lexicon "${CACHE_DIR}/lexicon.tsv" \
-          --out "${B_FP32}" && \
-         "${XSR_BIN}" prepare-int8 --in-dir "${B_FP32}" --out-dir "${B_INT8}"; then
-        EXTRA_ASR=()
-        if [ -n "${ISOSYLL_BIN}" ] && [ -n "${ISOSYLL_MODEL}" ]; then
-          EXTRA_ASR=(--isosyll-bin "${ISOSYLL_BIN}" --isosyll-model "${ISOSYLL_MODEL}")
-        fi
-        OUT_JSON="${EVAL_ROOT}/eval_${TAG}.json"
-        PYTHONPATH="${XSR_ROOT}/python/xsr" "${PYTHON}" -m xsr.eval_tts \
-          --bundle "${B_INT8}" \
-          --xsr-bin "${XSR_BIN}" \
-          --dev-panel "${CACHE_DIR}/dev_panel.json" \
-          --max-utts "${MAX_UTTS}" \
-          --out-json "${OUT_JSON}" \
-          "${EXTRA_ASR[@]}" || true
-        if [ -f "${OUT_JSON}" ]; then
-          "${PYTHON}" -c "
+  # 1. Evaluate any new Stage 1 Vocoder checkpoint (PESQ + STOI + MCD + isosyll ΔWER)
+  if [ -f "${VOC_RUN_DIR}/latest.txt" ]; then
+    VCK_NAME="$(tr -d '[:space:]' < "${VOC_RUN_DIR}/latest.txt")"
+    VCK_PATH="${VOC_RUN_DIR}/${VCK_NAME}"
+    if [ -n "${VCK_NAME}" ] && [ "${VCK_NAME}" != "${LAST_VOC}" ] && [ -f "${VCK_PATH}" ]; then
+      echo "[eval_daemon] Scoring Vocoder ckpt: ${VCK_PATH}"
+      VOUT="${EVAL_ROOT}/voc_${VCK_NAME%.pt}.json"
+      if OMP_NUM_THREADS=8 PYTHONPATH="${XSR_ROOT}/python/xsr" "${PYTHON}" -m xsr.eval_tts \
+          --mode vocoder \
+          --vocoder-ckpt "${VCK_PATH}" \
+          --parquet-root "${JSR_DATA}/corpora/librispeech/hf_parquet/all" \
+          --max-utts 30 \
+          --isosyll-bin "${ISOSYLL_BIN}" \
+          --isosyll-model "${ISOSYLL_MODEL}" \
+          --out-json "${VOUT}"; then
+        "${PYTHON}" -c "
 import json, time
-with open('${OUT_JSON}') as fh: d = json.load(fh)
-d['ckpt'] = '${CK_NAME}'
-d['ts'] = int(time.time())
+with open('${VOUT}') as fh: d = json.load(fh)
+d['ckpt'] = '${VCK_NAME}'; d['ts'] = int(time.time())
 with open('${SCOREBOARD}', 'a') as out: out.write(json.dumps(d) + '\n')
-print('[eval_daemon] SCOREBOARD:', json.dumps(d), flush=True)
+print('[eval_daemon] VOC_SCORE:', json.dumps({k: d.get(k) for k in ('ckpt','pesq','stoi','mcd_db','delta_wer_pct','vocoder_pass')}), flush=True)
 "
-        fi
-        rm -rf "${B_FP32}" "${B_INT8}"
-        LAST_SEEN="${CK_NAME}"
+        LAST_VOC="${VCK_NAME}"
       fi
     fi
   fi
+
+  # 2. Evaluate any new Stage 2/3 Acoustic checkpoint (Export -> INT8 -> Dual-Oracle + 12 Detectors)
+  VOC_LATEST="${VOC_RUN_DIR}/latest.pt"
+  if [ ! -f "${VOC_LATEST}" ] && [ -f "${XSR_DATA}/runs/smoke_vocos_s/ckpt_0000300.pt" ]; then
+    VOC_LATEST="${XSR_DATA}/runs/smoke_vocos_s/ckpt_0000300.pt"
+  fi
+  if [ -f "${AC_RUN_DIR}/latest.txt" ] && [ -f "${VOC_LATEST}" ]; then
+    ACK_NAME="$(tr -d '[:space:]' < "${AC_RUN_DIR}/latest.txt")"
+    ACK_PATH="${AC_RUN_DIR}/${ACK_NAME}"
+    if [ -n "${ACK_NAME}" ] && [ "${ACK_NAME}" != "${LAST_AC}" ] && [ -f "${ACK_PATH}" ]; then
+      echo "[eval_daemon] Scoring Acoustic ckpt: ${ACK_PATH} (voc=${VOC_LATEST})"
+      TAG="${ACK_NAME%.pt}"
+      B_FP32="${EVAL_ROOT}/tmp_fp32_${TAG}"
+      B_INT8="${EVAL_ROOT}/tmp_int8_${TAG}"
+      rm -rf "${B_FP32}" "${B_INT8}"
+      if PYTHONPATH="${XSR_ROOT}/python/xsr" "${PYTHON}" -m xsr.export \
+          --acoustic-ckpt "${ACK_PATH}" \
+          --vocoder-ckpt "${VOC_LATEST}" \
+          --lexicon "${CACHE_DIR}/lexicon.tsv" \
+          --out "${B_FP32}" && \
+         "${XSR_BIN}" prepare-int8 --in-dir "${B_FP32}" --out-dir "${B_INT8}"; then
+        AOUT="${EVAL_ROOT}/ac_${TAG}.json"
+        if OMP_NUM_THREADS=8 PYTHONPATH="${XSR_ROOT}/python/xsr" "${PYTHON}" -m xsr.eval_tts \
+            --mode bundle \
+            --bundle "${B_INT8}" \
+            --xsr-bin "${XSR_BIN}" \
+            --dev-panel "${CACHE_DIR}/dev_panel.json" \
+            --schedules 0 4,8,16 \
+            --max-utts "${MAX_UTTS}" \
+            --isosyll-bin "${ISOSYLL_BIN}" \
+            --isosyll-model "${ISOSYLL_MODEL}" \
+            --whisper-model "${WHISPER_MODEL}" \
+            --whisper-threads 8 \
+            --worst-dir "${EVAL_ROOT}/worst/${TAG}" \
+            --out-json "${AOUT}"; then
+          BEST_WER="$("${PYTHON}" -c "
+import json, shutil, time
+with open('${AOUT}') as fh: d = json.load(fh)
+d['ckpt'] = '${ACK_NAME}'; d['voc_ckpt'] = '${VOC_LATEST}'; d['ts'] = int(time.time())
+with open('${SCOREBOARD}', 'a') as out: out.write(json.dumps(d) + '\n')
+wi = d.get('wer_isosyll_pct')
+ww = d.get('wer_whisper_pct')
+score = max(wi if wi is not None else 999.0, ww if ww is not None else 999.0)
+best = float('${BEST_WER}')
+if score < best and d.get('dead_silence_pct', 100.0) == 0.0 and d.get('clipping_utts_pct', 100.0) == 0.0:
+    shutil.copy2('${ACK_PATH}', '${AC_RUN_DIR}/best_release.pt')
+    best = score
+    print(f'[eval_daemon] NEW BEST RELEASE CKPT: {d[\"ckpt\"]} max_wer={score:.2f}%', flush=True)
+print('[eval_daemon] AC_SCORE:', json.dumps({k: d.get(k) for k in ('ckpt','wer_isosyll_pct','wer_whisper_pct','delta_wer_stream_pct','dead_silence_pct','v1_pass')}), flush=True)
+print(best)
+" | tail -n 1)"
+          LAST_AC="${ACK_NAME}"
+        fi
+        rm -rf "${B_FP32}" "${B_INT8}"
+      fi
+    fi
+  fi
+
   sleep "${POLL_SEC}"
 done

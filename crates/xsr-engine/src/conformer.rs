@@ -300,7 +300,7 @@ fn run_block_streaming(
                 }
                 let mut sum_e = 0.0f32;
                 for sc in scores[..nk].iter_mut() {
-                    let e = (*sc - mx).exp();
+                    let e = xsr_kernels::scalar::exp_approx(*sc - mx);
                     *sc = e;
                     sum_e += e;
                 }

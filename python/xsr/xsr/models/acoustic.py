@@ -411,6 +411,15 @@ class XsrAcousticModel(nn.Module):
             l1_pre = ((m_pre - target_norm).abs() * mel_mask[..., None]).sum() / denom_mel
             l1_post = ((m_post - target_norm).abs() * mel_mask[..., None]).sum() / denom_mel
             l2_post = (((m_post - target_norm) ** 2) * mel_mask[..., None]).sum() / denom_mel
+            # First-order temporal Delta-Mel L1 loss: sharpens transient plosives & consonant bursts!
+            if T > 1:
+                dm_mask = mel_mask[:, 1:] * mel_mask[:, :-1]
+                dm_denom = dm_mask.sum().clamp(min=1.0) * target_norm.shape[-1]
+                dm_pred = m_post[:, 1:] - m_post[:, :-1]
+                dm_tgt = target_norm[:, 1:] - target_norm[:, :-1]
+                l_delta = ((dm_pred - dm_tgt).abs() * dm_mask[..., None]).sum() / dm_denom
+            else:
+                l_delta = m_post.sum() * 0.0
 
             U = batch.phone_ids.shape[1]
             txt_mask = (torch.arange(U, device=target_norm.device)[None] < batch.phone_lens[:, None]).float()
@@ -431,6 +440,7 @@ class XsrAcousticModel(nn.Module):
                 l1_pre
                 + l1_post
                 + 0.5 * l2_post
+                + 0.5 * l_delta
                 + l_dur
                 + 0.5 * (l_f0 + 0.5 * l_vuv)
                 + 0.5 * l_e
@@ -441,6 +451,7 @@ class XsrAcousticModel(nn.Module):
             "l1_pre": l1_pre.detach(),
             "l1_post": l1_post.detach(),
             "l2_post": l2_post.detach(),
+            "l_delta": l_delta.detach(),
             "l_dur": l_dur.detach(),
             "l_f0": l_f0.detach(),
             "l_vuv": l_vuv.detach(),
