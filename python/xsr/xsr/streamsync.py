@@ -58,14 +58,9 @@ PAYLOAD_EF_INT8 = 2
 PAYLOAD_JSON = 3
 
 
-def tune_socket(sock: socket.socket, buf_bytes: int = 4 * 1024 * 1024) -> None:
-    """Configure low-latency, full-1GbE-throughput TCP socket options."""
+def tune_socket(sock: socket.socket) -> None:
+    """Configure low-latency TCP socket while preserving kernel TCP window autotuning."""
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
-        try:
-            sock.setsockopt(socket.SOL_SOCKET, opt, buf_bytes)
-        except OSError:
-            pass
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -323,6 +318,12 @@ class StreamSyncClient:
             "n_frags": self.n_frags,
             "frags": self.frags,
             "shapes": {k: list(v) for k, v in self.shapes.items()},
+            "cfg": self.model.cfg.to_dict() if hasattr(self.model, "cfg") and hasattr(self.model.cfg, "to_dict") else None,
+            "buffers": {
+                k: v.detach().float().cpu().tolist()
+                for k, v in self.model.named_buffers()
+                if v.numel() <= 256
+            },
         }
         send_frame(
             self._sock,

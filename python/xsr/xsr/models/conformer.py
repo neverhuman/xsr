@@ -66,10 +66,11 @@ def chunk_mask(t: int, chunk: int, left: int, device=None) -> torch.Tensor:
 
 
 def rope_tables(t: int, dim: int, device, dtype) -> tuple[torch.Tensor, torch.Tensor]:
-    """Double-precision rotary angle tables rounded to `dtype` (matches JSR v4.2.0 cross-ISA fix)."""
-    inv = 1.0 / (10000.0 ** (torch.arange(0, dim, 2, device=device, dtype=torch.float64) / dim))
-    ang = torch.arange(t, device=device, dtype=torch.float64)[:, None] * inv[None]
-    return ang.cos().to(dtype), ang.sin().to(dtype)
+    """Double-precision rotary angle tables rounded to `dtype` (MPS-safe via CPU f64)."""
+    calc_dev = torch.device("cpu") if (isinstance(device, torch.device) and device.type == "mps") else device
+    inv = 1.0 / (10000.0 ** (torch.arange(0, dim, 2, device=calc_dev, dtype=torch.float64) / dim))
+    ang = torch.arange(t, device=calc_dev, dtype=torch.float64)[:, None] * inv[None]
+    return ang.cos().to(device=device, dtype=dtype), ang.sin().to(device=device, dtype=dtype)
 
 
 def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:

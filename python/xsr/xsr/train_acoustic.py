@@ -91,7 +91,8 @@ def main() -> None:
     ap.add_argument("--d0-speaker", action="store_true", help="D0 single-speaker overfit gate")
     ap.add_argument("--d0-max-utts", type=int, default=64)
     ap.add_argument("--log-every", type=int, default=50)
-    ap.add_argument("--save-every", type=int, default=2500)
+    ap.add_argument("--save-every", type=int, default=1000)
+    ap.add_argument("--keep-last", type=int, default=3, help="rolling checkpoint cap to prevent disk overrun")
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--resume", default="")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
@@ -340,6 +341,15 @@ def main() -> None:
                 import shutil
 
                 shutil.copy2(ck_path, latest)
+            if a.keep_last > 0:
+                import glob as _glob
+
+                old = sorted(_glob.glob(os.path.join(a.out, "ckpt_*.pt")))
+                for p_old in old[: max(0, len(old) - a.keep_last)]:
+                    try:
+                        os.remove(p_old)
+                    except OSError:
+                        pass
 
             if vocoder is not None:
                 with torch.no_grad():

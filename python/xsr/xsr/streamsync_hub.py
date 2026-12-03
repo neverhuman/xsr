@@ -125,8 +125,12 @@ class StreamSyncHub:
         tmp = ck_path + ".tmp"
         sd_master = {k: torch.from_numpy(v.copy()) for k, v in self.master.items()}
         sd_ema = {k: torch.from_numpy(v.copy()) for k, v in self.ema.items()}
+        for bk, bv in self.ckpt_meta.get("_buffers", {}).items():
+            t = torch.tensor(bv, dtype=torch.float32)
+            sd_master[bk] = t
+            sd_ema[bk] = t
         payload = {
-            **self.ckpt_meta,
+            **{k: v for k, v in self.ckpt_meta.items() if not k.startswith("_")},
             "step": step_tag,
             "total_frames": self.total_frames,
             "frag_ver": list(self.frag_ver),
@@ -144,6 +148,15 @@ class StreamSyncHub:
             os.symlink(os.path.basename(ck_path), latest)
         except OSError:
             shutil.copy2(ck_path, latest)
+        # Rolling retention: keep only the latest 3 hub sync checkpoints (never overrun disk!).
+        import glob as _glob
+
+        old = sorted(_glob.glob(os.path.join(self.out_dir, "hub_sync_*.pt")))
+        for p_old in old[: max(0, len(old) - 3)]:
+            try:
+                os.remove(p_old)
+            except OSError:
+                pass
 
     def status_dict(self) -> dict[str, Any]:
         with self._lock:
@@ -186,6 +199,10 @@ class StreamSyncHub:
                     frags = [list(f) for f in meta["frags"]]
                     shapes = {k: tuple(v) for k, v in meta["shapes"].items()}
                     all_names = [n for f in frags for n in f]
+                    if meta.get("cfg") and "cfg" not in self.ckpt_meta:
+                        self.ckpt_meta["cfg"] = meta["cfg"]
+                    if meta.get("buffers") and "_buffers" not in self.ckpt_meta:
+                        self.ckpt_meta["_buffers"] = meta["buffers"]
 
                     with self._lock:
                         need_seed = not self.initialized

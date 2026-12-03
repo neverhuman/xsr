@@ -9,6 +9,8 @@ import glob
 import io
 import json
 import os
+import queue
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -160,6 +162,9 @@ class VocoderParquetStream:
         self.logmel = LogMel()
 
     def __iter__(self):
+        return _threaded_prefetch(self._iter_raw(), maxsize=8)
+
+    def _iter_raw(self):
         epoch = 0
         while True:
             rng = np.random.default_rng(self.seed + epoch * 1009 + self.rank * 9173)
@@ -191,6 +196,45 @@ class VocoderParquetStream:
                         buf_wavs.clear()
                         buf_mels.clear()
             epoch += 1
+
+
+def _threaded_prefetch(it, maxsize: int = 8):
+    """Overlap HDD/NVMe parquet decoding with GPU compute in a bounded daemon thread (<50 MB RAM)."""
+    q: queue.Queue = queue.Queue(maxsize=maxsize)
+    sentinel = object()
+    stop_ev = threading.Event()
+
+    def _worker() -> None:
+        try:
+            for item in it:
+                while not stop_ev.is_set():
+                    try:
+                        q.put(item, timeout=0.5)
+                        break
+                    except queue.Full:
+                        continue
+                if stop_ev.is_set():
+                    break
+        except BaseException as exc:  # noqa: BLE001
+            q.put(exc)
+        finally:
+            try:
+                q.put(sentinel, timeout=0.5)
+            except queue.Full:
+                pass
+
+    t = threading.Thread(target=_worker, name="xsr-prefetch", daemon=True)
+    t.start()
+    try:
+        while True:
+            item = q.get()
+            if item is sentinel:
+                break
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        stop_ev.set()
 
 
 class AcousticParquetStream:
@@ -328,6 +372,11 @@ class AcousticParquetStream:
             yield collate_acoustic(batches[bi], include_wav=self.include_wav)
 
     def __iter__(self):
+        if self.only_speaker_id is not None:
+            return self._iter_raw()
+        return _threaded_prefetch(self._iter_raw(), maxsize=8)
+
+    def _iter_raw(self):
         epoch = 0
         if self.only_speaker_id is not None:
             items = self._load_d0_items()
@@ -353,7 +402,7 @@ class AcousticParquetStream:
                     row = self._decode_row(uid, int(spk), raw, text=txt)
                     if row is not None:
                         window.append(row)
-                if len(window) >= 384:
+                if len(window) >= 192:
                     yield from self._yield_buckets(window, rng)
                     window.clear()
             if window:

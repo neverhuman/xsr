@@ -93,7 +93,8 @@ def main() -> None:
     ap.add_argument("--fm-weight", type=float, default=2.0)
     ap.add_argument("--adv-start", type=int, default=2000, help="pure mel warmup steps before GAN")
     ap.add_argument("--log-every", type=int, default=100)
-    ap.add_argument("--save-every", type=int, default=5000)
+    ap.add_argument("--save-every", type=int, default=2000)
+    ap.add_argument("--keep-last", type=int, default=3, help="rolling checkpoint cap to prevent disk overrun")
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--max-shards", type=int, default=0)
     ap.add_argument("--resume", default="")
@@ -264,6 +265,15 @@ def main() -> None:
                 import shutil
 
                 shutil.copy2(ck_path, latest)
+            if a.keep_last > 0:
+                import glob as _glob
+
+                old = sorted(_glob.glob(os.path.join(a.out, "ckpt_*.pt")))
+                for p_old in old[: max(0, len(old) - a.keep_last)]:
+                    try:
+                        os.remove(p_old)
+                    except OSError:
+                        pass
             with torch.no_grad():
                 syn = gen_ema(mel[:1]).float().cpu().numpy()[0]
                 ref = wav[0].float().cpu().numpy()
