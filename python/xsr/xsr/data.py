@@ -402,9 +402,9 @@ class AcousticParquetStream:
                     row = self._decode_row(uid, int(spk), raw, text=txt)
                     if row is not None:
                         window.append(row)
-                if len(window) >= 192:
-                    yield from self._yield_buckets(window, rng)
-                    window.clear()
+                        if len(window) >= 192:
+                            yield from self._yield_buckets(window, rng)
+                            window.clear()
             if window:
                 yield from self._yield_buckets(window, rng)
             epoch += 1

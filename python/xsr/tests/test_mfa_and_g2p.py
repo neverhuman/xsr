@@ -22,7 +22,7 @@ from xsr.g2p import (
 
 def test_text_norm_and_g2p():
     toks = normalize_text_tokens("Dr. Smith paid 42 dollars, then left!")
-    assert toks == ["DOCTOR", ".", "SMITH", "PAID", "FORTY", "TWO", "DOLLARS", ",", "THEN", "LEFT", "."]
+    assert toks == ["DOCTOR", "SMITH", "PAID", "FORTY", "TWO", "DOLLARS", ",", "THEN", "LEFT", "."]
 
     g2p = LexiconG2P({"HELLO": [33 + 6, 22 + 6, 42 + 6, 46 + 6]})
     ids = g2p.encode("Hello, world!")

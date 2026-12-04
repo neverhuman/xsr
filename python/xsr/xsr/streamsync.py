@@ -59,8 +59,18 @@ PAYLOAD_JSON = 3
 
 
 def tune_socket(sock: socket.socket) -> None:
-    """Configure low-latency TCP socket while preserving kernel TCP window autotuning."""
+    """Configure low-latency TCP socket with keepalives while preserving kernel window autotuning."""
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        if hasattr(socket, "TCP_KEEPIDLE"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 30)
+        if hasattr(socket, "TCP_KEEPINTVL"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10)
+        if hasattr(socket, "TCP_KEEPCNT"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+    except OSError:
+        pass
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -159,10 +169,23 @@ class EFInt8Compressor:
         self,
         names: list[str],
         deltas: dict[str, np.ndarray],
+        commit: bool = True,
     ) -> tuple[bytes, dict[str, np.ndarray]]:
         """Compress a fragment of FP32 numpy arrays -> (wire_bytes, dequantized_dict)."""
+        wire, deq, next_res = self.compress_fragment_staged(names, deltas)
+        if commit:
+            self.residuals.update(next_res)
+        return wire, deq
+
+    def compress_fragment_staged(
+        self,
+        names: list[str],
+        deltas: dict[str, np.ndarray],
+    ) -> tuple[bytes, dict[str, np.ndarray], dict[str, np.ndarray]]:
+        """Stage EF-INT8 compression without mutating residuals until ACK."""
         parts: list[bytes] = [struct.pack("<I", len(names))]
         deq: dict[str, np.ndarray] = {}
+        next_res: dict[str, np.ndarray] = {}
         for name in names:
             arr = np.asarray(deltas[name], dtype=np.float32)
             res = self.residuals.get(name)
@@ -175,16 +198,16 @@ class EFInt8Compressor:
                 scale = 0.0
                 q = np.zeros(eff.shape, dtype=np.int8)
                 dq = np.zeros(eff.shape, dtype=np.float32)
-                self.residuals[name] = eff
+                next_res[name] = eff
             else:
                 scale = amax / 127.0
                 q = np.clip(np.rint(eff / scale), -127, 127).astype(np.int8)
                 dq = q.astype(np.float32) * np.float32(scale)
-                self.residuals[name] = eff - dq
+                next_res[name] = eff - dq
             parts.append(struct.pack("<fI", scale, q.size))
             parts.append(q.tobytes())
             deq[name] = dq
-        return b"".join(parts), deq
+        return b"".join(parts), deq, next_res
 
 
 def decompress_ef_int8(
@@ -287,17 +310,33 @@ class StreamSyncClient:
         self._sock: socket.socket | None = None
         self._in_flight: int | None = None
         self._in_flight_snap: dict[str, np.ndarray] | None = None
+        self._in_flight_next_res: dict[str, np.ndarray] | None = None
         self._next_frag = 0
         self._frames_per_frag = [0] * self.n_frags
 
         # Telemetry
         self.syncs_completed = 0
         self.resets_received = 0
+        self.reconnects = 0
+        self.connected = True
+        self.hub_total_syncs = 0
         self.total_tx_bytes = 0
         self.total_rx_bytes = 0
         self.last_rtt_ms = 0.0
         self.last_error: str | None = None
 
+        self._hello_meta = {
+            "worker_id": self.worker_id,
+            "n_frags": self.n_frags,
+            "frags": self.frags,
+            "shapes": {k: list(v) for k, v in self.shapes.items()},
+            "cfg": self.model.cfg.to_dict() if hasattr(self.model, "cfg") and hasattr(self.model.cfg, "to_dict") else None,
+            "buffers": {
+                k: v.detach().float().cpu().tolist()
+                for k, v in self.model.named_buffers()
+                if v.numel() <= 256
+            },
+        }
         self._connect_and_hello()
         self._io_thread = threading.Thread(
             target=self._io_loop, name=f"streamsync-{worker_id}", daemon=True
@@ -310,35 +349,43 @@ class StreamSyncClient:
         s.settimeout(self.timeout_s)
         return s
 
-    @torch.no_grad()
-    def _connect_and_hello(self) -> None:
-        self._sock = self._open_socket()
-        meta = {
-            "worker_id": self.worker_id,
-            "n_frags": self.n_frags,
-            "frags": self.frags,
-            "shapes": {k: list(v) for k, v in self.shapes.items()},
-            "cfg": self.model.cfg.to_dict() if hasattr(self.model, "cfg") and hasattr(self.model.cfg, "to_dict") else None,
-            "buffers": {
-                k: v.detach().float().cpu().tolist()
-                for k, v in self.model.named_buffers()
-                if v.numel() <= 256
-            },
-        }
+    def _close_sock(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+    def _hello_handshake(self, sock: socket.socket) -> tuple[dict[str, np.ndarray] | None, list[int], int]:
+        """Run OP_HELLO_INIT over `sock`; returns (master_arrs_or_None_if_need_seed, frag_ver, hub_syncs)."""
         send_frame(
-            self._sock,
+            sock,
             OP_HELLO_INIT,
             255,
             PAYLOAD_JSON,
             0,
             0,
-            json.dumps(meta).encode("utf-8"),
+            json.dumps(self._hello_meta).encode("utf-8"),
         )
-        op, _, flags, _, _, payload = recv_frame(self._sock)
+        op, _, flags, _, hub_syncs, payload = recv_frame(sock)
         if op == OP_ERR_RESP:
             raise RuntimeError(f"StreamSync hub rejected HELLO: {payload.decode('utf-8', 'replace')}")
-
         if flags == PAYLOAD_NONE:
+            return None, [0] * self.n_frags, int(hub_syncs)
+        if flags == PAYLOAD_FP32:
+            master_arrs = unpack_fp32_fragment(payload, self.all_names, self.shapes)
+            _, _, _, _, hub_syncs2, ver_payload = recv_frame(sock)
+            vers = json.loads(ver_payload.decode("utf-8"))
+            return master_arrs, [int(v) for v in vers["frag_ver"]], int(vers.get("total_syncs", hub_syncs2))
+        raise RuntimeError(f"Unexpected HELLO reply flags={flags}")
+
+    @torch.no_grad()
+    def _connect_and_hello(self) -> None:
+        self._close_sock()
+        self._sock = self._open_socket()
+        master_arrs, frag_ver, hub_syncs = self._hello_handshake(self._sock)
+        if master_arrs is None:
             # Hub is uninitialized and asks us (first worker) to seed master weights!
             init_arrs = {
                 n: self.params[n].detach().float().cpu().numpy().copy() for n in self.all_names
@@ -350,21 +397,56 @@ class StreamSyncClient:
                 raise RuntimeError(f"StreamSync seed failed: op={op2}")
             vers = json.loads(payload2.decode("utf-8"))
             self.frag_ver = [int(v) for v in vers["frag_ver"]]
+            self.hub_total_syncs = int(vers.get("total_syncs", 0))
             self.anchor = init_arrs
-        elif flags == PAYLOAD_FP32:
-            # Hub already has master weights -> pull full FP32 weights into local model + anchor!
-            master_arrs = unpack_fp32_fragment(payload, self.all_names, self.shapes)
-            # Next frame carries frag_ver json.
-            _, _, _, _, _, ver_payload = recv_frame(self._sock)
-            vers = json.loads(ver_payload.decode("utf-8"))
-            self.frag_ver = [int(v) for v in vers["frag_ver"]]
+        else:
+            self.frag_ver = frag_ver
+            self.hub_total_syncs = hub_syncs
             self.anchor = master_arrs
             for n, arr in master_arrs.items():
                 p = self.params[n]
                 p.copy_(torch.from_numpy(arr).to(device=p.device, dtype=p.dtype))
-        else:
-            raise RuntimeError(f"Unexpected HELLO reply flags={flags}")
         self.compressor.reset()
+        self.connected = True
+
+    def _reconnect_in_io(self) -> tuple[dict[str, np.ndarray] | None, list[int], int] | None:
+        """Exponential-backoff reconnect + re-HELLO inside `_io_loop`."""
+        backoff = 1.0
+        while not self._stop_ev.is_set():
+            self._close_sock()
+            try:
+                sock = self._open_socket()
+                master_arrs, frag_ver, hub_syncs = self._hello_handshake(sock)
+                if master_arrs is None:
+                    # Hub restarted blank: seed from our last anchor so training progress is preserved.
+                    wire = pack_fp32_fragment(self.all_names, self.anchor)
+                    send_frame(sock, OP_HELLO_INIT, 255, PAYLOAD_FP32, 0, 0, wire)
+                    op2, _, _, _, _, payload2 = recv_frame(sock)
+                    if op2 != OP_OK_RESP:
+                        raise RuntimeError(f"StreamSync re-seed failed: op={op2}")
+                    vers = json.loads(payload2.decode("utf-8"))
+                    frag_ver = [int(v) for v in vers["frag_ver"]]
+                    hub_syncs = int(vers.get("total_syncs", 0))
+                    master_arrs = {n: self.anchor[n].copy() for n in self.all_names}
+                self._sock = sock
+                self.connected = True
+                self.reconnects += 1
+                print(
+                    f"[StreamSync] RECONNECTED worker={self.worker_id} "
+                    f"(reconnects={self.reconnects}, hub_syncs={hub_syncs})",
+                    flush=True,
+                )
+                return master_arrs, frag_ver, hub_syncs
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = str(exc)
+                print(
+                    f"[StreamSync] WARN worker={self.worker_id} reconnect failed ({exc}); "
+                    f"retrying in {backoff:.0f}s...",
+                    flush=True,
+                )
+                self._stop_ev.wait(backoff)
+                backoff = min(15.0, backoff * 2.0)
+        return None
 
     def _io_loop(self) -> None:
         while not self._stop_ev.is_set():
@@ -377,7 +459,8 @@ class StreamSyncClient:
             frag_id, anchor_ver, n_frames, wire = item
             t0 = time.perf_counter()
             try:
-                assert self._sock is not None
+                if self._sock is None:
+                    raise ConnectionError("socket closed")
                 send_frame(
                     self._sock,
                     OP_SYNC_FRAG,
@@ -388,20 +471,26 @@ class StreamSyncClient:
                     wire,
                 )
                 self.total_tx_bytes += HEADER_SIZE + len(wire)
-                op, r_frag, flags, new_ver, _, resp = recv_frame(self._sock)
+                op, r_frag, flags, new_ver, hub_syncs, resp = recv_frame(self._sock)
                 self.total_rx_bytes += HEADER_SIZE + len(resp)
                 rtt_ms = (time.perf_counter() - t0) * 1000.0
-                self._rx_q.put((op, r_frag, flags, new_ver, resp, rtt_ms, None))
+                self._rx_q.put((op, r_frag, flags, new_ver, hub_syncs, resp, rtt_ms, None, None))
             except Exception as exc:  # noqa: BLE001
+                self.connected = False
                 self.last_error = str(exc)
-                self._rx_q.put((OP_ERR_RESP, frag_id, PAYLOAD_NONE, anchor_ver, b"", 0.0, exc))
+                print(
+                    f"[StreamSync] WARN worker={self.worker_id} socket lost ({exc}); reconnecting...",
+                    flush=True,
+                )
+                resync = self._reconnect_in_io()
+                self._rx_q.put((OP_ERR_RESP, frag_id, PAYLOAD_NONE, anchor_ver, 0, b"", 0.0, exc, resync))
 
     @torch.no_grad()
     def _apply_completed(self, block: bool = False) -> bool:
         if self._in_flight is None:
             return False
         try:
-            op, r_frag, flags, new_ver, resp, rtt_ms, exc = (
+            op, r_frag, flags, new_ver, hub_syncs, resp, rtt_ms, exc, resync = (
                 self._rx_q.get(timeout=self.timeout_s) if block else self._rx_q.get_nowait()
             )
         except queue.Empty:
@@ -409,12 +498,24 @@ class StreamSyncClient:
 
         frag_id = self._in_flight
         snap = self._in_flight_snap
+        next_res = self._in_flight_next_res
         self._in_flight = None
         self._in_flight_snap = None
+        self._in_flight_next_res = None
 
         if exc is not None or op == OP_ERR_RESP:
-            # Non-fatal: keep training locally and reconnect lazily if needed.
+            # Rollback uncommitted EF-INT8 residuals; if reconnect succeeded, resync full anchor!
             self.last_error = str(exc) if exc else resp.decode("utf-8", "replace")
+            if resync is not None:
+                master_arrs, frag_ver, h_syncs = resync
+                if master_arrs is not None:
+                    self.anchor = master_arrs
+                    self.frag_ver = frag_ver
+                    self.hub_total_syncs = h_syncs
+                    self.compressor.reset()
+                    for n, arr in master_arrs.items():
+                        p = self.params[n]
+                        p.copy_(torch.from_numpy(arr).to(device=p.device, dtype=p.dtype))
             return False
 
         assert r_frag == frag_id and snap is not None
@@ -425,6 +526,9 @@ class StreamSyncClient:
             self.compressor.reset(names)
             self.resets_received += 1
         elif op == OP_OK_RESP and flags == PAYLOAD_EF_INT8:
+            # Hub ACKed our EF-INT8 uplink -> commit staged error-feedback residuals!
+            if next_res is not None:
+                self.compressor.residuals.update(next_res)
             diff_out = decompress_ef_int8(resp, names, self.shapes)
             new_anchor = {n: self.anchor[n] + diff_out[n] for n in names}
         else:
@@ -438,6 +542,8 @@ class StreamSyncClient:
             self.anchor[n] = new_anchor[n]
 
         self.frag_ver[frag_id] = int(new_ver)
+        if hub_syncs > 0:
+            self.hub_total_syncs = int(hub_syncs)
         self.syncs_completed += 1
         self.last_rtt_ms = rtt_ms
         return True
@@ -459,24 +565,28 @@ class StreamSyncClient:
         # If previous fragment is still in flight (rare; only if network < compute), wait for it.
         if self._in_flight is not None:
             merged = self._apply_completed(block=True) or merged
+            if self._in_flight is not None:
+                # Reconnect still in progress; skip queueing duplicate sync until recovered.
+                return merged
 
         frag_id = self._next_frag
         self._next_frag = (self._next_frag + 1) % self.n_frags
         names = self.frags[frag_id]
 
-        # Fast snapshot into CPU FP32 + EF-INT8 compress (~1.5 ms for 10M params).
+        # Fast snapshot into CPU FP32 + staged EF-INT8 compress (residuals committed only on ACK!).
         snap: dict[str, np.ndarray] = {}
         deltas: dict[str, np.ndarray] = {}
         for n in names:
             arr = self.params[n].detach().float().cpu().numpy().copy()
             snap[n] = arr
             deltas[n] = self.anchor[n] - arr
-        wire, _ = self.compressor.compress_fragment(names, deltas)
+        wire, _, next_res = self.compressor.compress_fragment_staged(names, deltas)
         frames_contributed = self._frames_per_frag[frag_id]
         self._frames_per_frag[frag_id] = 0
 
         self._in_flight = frag_id
         self._in_flight_snap = snap
+        self._in_flight_next_res = next_res
         self._tx_q.put((frag_id, self.frag_ver[frag_id], frames_contributed, wire))
         return merged
 

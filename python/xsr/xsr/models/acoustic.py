@@ -307,6 +307,7 @@ class XsrAcousticModel(nn.Module):
         text_chunk: int | None = None,
         dur_scale: float = 1.0,
         return_balancer: bool = False,
+        use_pred_prosody: bool = False,
     ) -> dict[str, torch.Tensor]:
         B, U = phone_ids.shape
         device = phone_ids.device
@@ -336,7 +337,7 @@ class XsrAcousticModel(nn.Module):
         vuv_logit = pros_raw[..., 4:8].reshape(B, t25 * 4)
         e_pred = pros_raw[..., 8:12].reshape(B, t25 * 4)
 
-        if log_f0 is not None and vuv is not None and log_e is not None:
+        if (log_f0 is not None and vuv is not None and log_e is not None) and not use_pred_prosody:
             # Pack ground-truth 100 Hz prosody into 25 Hz 12-dim conditioning vector.
             pros_in = torch.cat(
                 [
@@ -347,11 +348,13 @@ class XsrAcousticModel(nn.Module):
                 dim=-1,
             ).to(x_25.dtype)
         else:
+            # Inference or scheduled sampling: feed predicted prosody (detached during training SS).
+            p_raw = pros_raw.detach() if (log_f0 is not None and use_pred_prosody) else pros_raw
             pros_in = torch.cat(
                 [
-                    pros_raw[..., 0:4],
-                    torch.sigmoid(pros_raw[..., 4:8]),
-                    pros_raw[..., 8:12],
+                    p_raw[..., 0:4],
+                    torch.sigmoid(p_raw[..., 4:8]),
+                    p_raw[..., 8:12],
                 ],
                 dim=-1,
             ).to(x_25.dtype)
@@ -387,6 +390,7 @@ class XsrAcousticModel(nn.Module):
         chunk: int | None = None,
         text_chunk: int | None = None,
         balancer_weight: float = 0.05,
+        use_pred_prosody: bool = False,
     ) -> dict[str, torch.Tensor]:
         out = self.forward(
             phone_ids=batch.phone_ids,
@@ -399,6 +403,7 @@ class XsrAcousticModel(nn.Module):
             chunk=chunk,
             text_chunk=text_chunk,
             return_balancer=balancer_weight > 0.0,
+            use_pred_prosody=use_pred_prosody,
         )
         with torch.autocast(device_type=batch.mels.device.type, enabled=False):
             target_norm = self.cmvn(batch.mels.float())
@@ -423,8 +428,16 @@ class XsrAcousticModel(nn.Module):
 
             U = batch.phone_ids.shape[1]
             txt_mask = (torch.arange(U, device=target_norm.device)[None] < batch.phone_lens[:, None]).float()
-            log_dur_tgt = torch.log1p(batch.durs_100.float())
-            l_dur = (((out["log_dur_pred"].float() - log_dur_tgt) ** 2) * txt_mask).sum() / txt_mask.sum().clamp(min=1.0)
+            txt_denom = txt_mask.sum().clamp(min=1.0)
+            durs_f = batch.durs_100.float()
+            log_dur_tgt = torch.log1p(durs_f)
+            log_dur_p = out["log_dur_pred"].float()
+            l_dur_log = (((log_dur_p - log_dur_tgt) ** 2) * txt_mask).sum() / txt_denom
+            # Linear-domain duration L1 calibration eliminates Jensen's inequality speaking-rate bias!
+            pred_durs_lin = torch.expm1(log_dur_p.clamp(min=-2.0, max=6.0)).clamp(min=0.0)
+            mean_dur = ((durs_f * txt_mask).sum() / txt_denom).clamp(min=1.0)
+            l_dur_lin = ((pred_durs_lin - durs_f).abs() * txt_mask).sum() / (txt_denom * mean_dur)
+            l_dur = l_dur_log + 0.25 * l_dur_lin
 
             denom_f = mel_mask.sum().clamp(min=1.0)
             l_f0 = (((out["f0_pred"][:, :T].float() - batch.log_f0.float()) ** 2) * mel_mask).sum() / denom_f

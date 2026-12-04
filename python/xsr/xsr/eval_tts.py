@@ -161,19 +161,21 @@ def evaluate_bundle_gate(
     schedules: list[str],
     max_utts: int = 50,
     speaker: int = 0,
+    speakers: list[int] | None = None,
     isosyll_bin: str = DEFAULT_ISOSYLL_BIN,
     isosyll_model: str = DEFAULT_ISOSYLL_MODEL,
     whisper_model: str = "small.en",
     whisper_threads: int = 8,
     worst_out_dir: str = "",
 ) -> dict[str, Any]:
-    """Synthesize `dev_panel` in pure-Rust INT8 across schedules and run Dual-Oracle + 12 detectors."""
+    """Synthesize `dev_panel` in pure-Rust INT8 across schedules & speakers and run Dual-Oracle + 12 detectors."""
     t0 = time.time()
     with open(dev_panel_path, encoding="utf-8") as fh:
         panel = json.load(fh)[:max_utts]
 
     uids = [str(x["uid"]) for x in panel]
     refs = [str(x["text"]) for x in panel]
+    spk_list = speakers if speakers else [speaker]
 
     by_sched: dict[str, Any] = {}
     with tempfile.TemporaryDirectory() as td:
@@ -181,6 +183,7 @@ def evaluate_bundle_gate(
             s_tag = sched.replace(",", "_")
             wav_paths: list[str] = []
             for i, txt in enumerate(refs):
+                spk_i = spk_list[i % len(spk_list)]
                 wp = os.path.join(td, f"s{s_tag}_{i:04d}.wav")
                 cmd = [
                     xsr_bin,
@@ -190,7 +193,7 @@ def evaluate_bundle_gate(
                     "--text",
                     txt,
                     "--speaker",
-                    str(speaker),
+                    str(spk_i),
                     "--chunk-schedule",
                     sched,
                     "--out",
@@ -201,25 +204,30 @@ def evaluate_bundle_gate(
 
             # Save worst-5 WAVs for the primary streaming schedule (or first schedule).
             wdir = os.path.join(worst_out_dir, f"sched_{s_tag}") if worst_out_dir else ""
-            # Only run Whisper on the primary schedule (and offline if requested) to keep eval snappy.
-            w_mod = whisper_model if (sched != "0" or len(schedules) == 1) else ""
+            # Run BOTH Oracle A (isosyll) and Oracle B (faster-whisper) on ALL schedules so
+            # streaming parity gap (`delta_wer_stream`) is independently verified on both oracles!
             by_sched[sched] = evaluate_tts_batch(
                 uids=uids,
                 refs=refs,
                 wav_paths=wav_paths,
                 isosyll_bin=isosyll_bin,
                 isosyll_model=isosyll_model,
-                whisper_model=w_mod,
+                whisper_model=whisper_model,
                 whisper_threads=whisper_threads,
                 worst_out_dir=wdir,
             )
 
     delta_stream_wer = None
+    delta_stream_whisper = None
     if "0" in by_sched and "4,8,16" in by_sched:
         w0 = by_sched["0"].get("wer_isosyll_pct")
         ws = by_sched["4,8,16"].get("wer_isosyll_pct")
         if w0 is not None and ws is not None:
             delta_stream_wer = round(ws - w0, 3)
+        ww0 = by_sched["0"].get("wer_whisper_pct")
+        wws = by_sched["4,8,16"].get("wer_whisper_pct")
+        if ww0 is not None and wws is not None:
+            delta_stream_whisper = round(wws - ww0, 3)
 
     primary = by_sched.get("4,8,16", by_sched[schedules[0]])
     v1_pass = bool(primary.get("v1_pass", False))
@@ -230,6 +238,7 @@ def evaluate_bundle_gate(
         "mode": "bundle",
         "bundle": bundle_dir,
         "speaker": speaker,
+        "speakers": spk_list,
         "n": len(refs),
         "primary_schedule": "4,8,16" if "4,8,16" in by_sched else schedules[0],
         "wer_isosyll_pct": primary.get("wer_isosyll_pct"),
@@ -238,6 +247,7 @@ def evaluate_bundle_gate(
         "cer_whisper_pct": primary.get("cer_whisper_pct"),
         "oracle_gap_pct": primary.get("oracle_gap_pct"),
         "delta_wer_stream_pct": delta_stream_wer,
+        "delta_wer_stream_whisper_pct": delta_stream_whisper,
         "dead_silence_pct": primary.get("dead_silence_pct"),
         "clipping_utts_pct": primary.get("clipping_utts_pct"),
         "alarm_counts": primary.get("alarm_counts"),
@@ -255,6 +265,7 @@ def main() -> None:
     ap.add_argument("--dev-panel", default="/mnt/xbabe3-external/xsr/cache/libri460_v1/dev_panel.json")
     ap.add_argument("--schedules", nargs="+", default=["0", "4,8,16"])
     ap.add_argument("--speaker", type=int, default=0)
+    ap.add_argument("--speakers", type=int, nargs="*", default=None, help="Multi-speaker round-robin list")
     ap.add_argument("--vocoder-ckpt", default="")
     ap.add_argument("--parquet-root", default="/mnt/xbabe3-external/jsr/corpora/librispeech/hf_parquet/all")
     ap.add_argument("--max-utts", type=int, default=50)
@@ -284,6 +295,7 @@ def main() -> None:
             schedules=a.schedules,
             max_utts=a.max_utts,
             speaker=a.speaker,
+            speakers=a.speakers,
             isosyll_bin=a.isosyll_bin,
             isosyll_model=a.isosyll_model,
             whisper_model=a.whisper_model,

@@ -72,6 +72,8 @@ pub struct VocosArch {
     pub conv_kernel: usize,
     pub layer_scale_init: f32,
     pub n_bins: usize,
+    #[serde(default)]
+    pub lookahead: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

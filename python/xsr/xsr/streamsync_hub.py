@@ -15,7 +15,9 @@ import http.server
 import json
 import math
 import os
+import queue
 import shutil
+import signal
 import socket
 import threading
 import time
@@ -102,34 +104,42 @@ class StreamSyncHub:
         self._srv_sock: socket.socket | None = None
         self._http_srv: http.server.ThreadingHTTPServer | None = None
         self._threads: list[threading.Thread] = []
+        self._ckpt_q: queue.Queue = queue.Queue(maxsize=1)
+        self._ckpt_thread: threading.Thread | None = None
 
         if self.out_dir:
             os.makedirs(self.out_dir, exist_ok=True)
+            self._ckpt_thread = threading.Thread(
+                target=self._ckpt_writer_loop, name="streamsync-ckpt-writer", daemon=True
+            )
+            self._ckpt_thread.start()
         if self.init_ckpt and os.path.exists(self.init_ckpt):
             ck = torch.load(self.init_ckpt, map_location="cpu", weights_only=False)
             self.ckpt_meta = {k: v for k, v in ck.items() if k not in ("model", "ema", "opt")}
             self._preloaded_sd = {k: v.detach().float().cpu().numpy().copy() for k, v in ck["model"].items()}
+            self.total_syncs = int(ck.get("step", 0))
+            self.total_frames = int(ck.get("total_frames", 0))
         else:
             self._preloaded_sd = None
 
-    def _active_worker_count(self, now: float) -> int:
-        cnt = sum(1 for st in self.worker_stats.values() if now - st["last_seen"] <= 120.0)
-        return max(1, cnt)
+    def _raw_active_worker_count(self, now: float) -> int:
+        return sum(1 for st in self.worker_stats.values() if now - st["last_seen"] <= 120.0)
 
-    def _save_checkpoint_locked(self) -> None:
+    def _active_worker_count(self, now: float) -> int:
+        return max(1, self._raw_active_worker_count(now))
+
+    def _build_ckpt_snapshot_locked(self) -> dict[str, Any] | None:
+        """Fast (~35 ms) in-RAM numpy snapshot under lock; NEVER touches disk under lock!"""
         if not self.out_dir or not self.initialized:
-            return
-        # Shallow copy references under lock, serialize outside or quickly.
+            return None
         step_tag = self.total_syncs
-        ck_path = os.path.join(self.out_dir, f"hub_sync_{step_tag:07d}.pt")
-        tmp = ck_path + ".tmp"
         sd_master = {k: torch.from_numpy(v.copy()) for k, v in self.master.items()}
         sd_ema = {k: torch.from_numpy(v.copy()) for k, v in self.ema.items()}
         for bk, bv in self.ckpt_meta.get("_buffers", {}).items():
             t = torch.tensor(bv, dtype=torch.float32)
             sd_master[bk] = t
             sd_ema[bk] = t
-        payload = {
+        return {
             **{k: v for k, v in self.ckpt_meta.items() if not k.startswith("_")},
             "step": step_tag,
             "total_frames": self.total_frames,
@@ -137,6 +147,11 @@ class StreamSyncHub:
             "model": sd_master,
             "ema": sd_ema,
         }
+
+    def _write_ckpt_payload(self, payload: dict[str, Any]) -> None:
+        step_tag = int(payload["step"])
+        ck_path = os.path.join(self.out_dir, f"hub_sync_{step_tag:07d}.pt")
+        tmp = ck_path + ".tmp"
         torch.save(payload, tmp)
         os.replace(tmp, ck_path)
         latest = os.path.join(self.out_dir, "latest.pt")
@@ -148,7 +163,6 @@ class StreamSyncHub:
             os.symlink(os.path.basename(ck_path), latest)
         except OSError:
             shutil.copy2(ck_path, latest)
-        # Rolling retention: keep only the latest 3 hub sync checkpoints (never overrun disk!).
         import glob as _glob
 
         old = sorted(_glob.glob(os.path.join(self.out_dir, "hub_sync_*.pt")))
@@ -157,6 +171,38 @@ class StreamSyncHub:
                 os.remove(p_old)
             except OSError:
                 pass
+
+    def _ckpt_writer_loop(self) -> None:
+        while True:
+            payload = self._ckpt_q.get()
+            if payload is None:
+                self._ckpt_q.task_done()
+                break
+            try:
+                self._write_ckpt_payload(payload)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[hub] WARN async checkpoint save failed: {exc}", flush=True)
+            finally:
+                self._ckpt_q.task_done()
+
+    def _save_checkpoint_locked(self, sync_wait: bool = False) -> None:
+        payload = self._build_ckpt_snapshot_locked()
+        if payload is None:
+            return
+        if sync_wait or self._ckpt_thread is None:
+            self._write_ckpt_payload(payload)
+            return
+        # Non-blocking handoff: drop superseded pending snapshot if disk is still flushing older one.
+        if self._ckpt_q.full():
+            try:
+                self._ckpt_q.get_nowait()
+                self._ckpt_q.task_done()
+            except queue.Empty:
+                pass
+        try:
+            self._ckpt_q.put_nowait(payload)
+        except queue.Full:
+            pass
 
     def status_dict(self) -> dict[str, Any]:
         with self._lock:
@@ -172,7 +218,7 @@ class StreamSyncHub:
                 "audio_hours_seen": round(self.total_frames / 360000.0, 4),
                 "audio_hours_per_min": round((self.total_frames / 360000.0) / (dt / 60.0), 4),
                 "uptime_sec": round(dt, 1),
-                "active_workers": self._active_worker_count(now),
+                "active_workers": self._raw_active_worker_count(now),
                 "workers": {k: dict(v) for k, v in self.worker_stats.items()},
             }
 
@@ -227,12 +273,12 @@ class StreamSyncHub:
                                 break
                             wire = pack_fp32_fragment(self.all_names, self.master)
                             self._register_worker_locked(worker_id)
-                            vers = json.dumps({"frag_ver": self.frag_ver}).encode("utf-8")
-                            send_frame(conn, OP_OK_RESP, 255, PAYLOAD_FP32, 0, 0, wire)
-                            send_frame(conn, OP_OK_RESP, 255, PAYLOAD_JSON, 0, 0, vers)
+                            vers = json.dumps({"frag_ver": self.frag_ver, "total_syncs": self.total_syncs}).encode("utf-8")
+                            send_frame(conn, OP_OK_RESP, 255, PAYLOAD_FP32, 0, self.total_syncs, wire)
+                            send_frame(conn, OP_OK_RESP, 255, PAYLOAD_JSON, 0, self.total_syncs, vers)
                             print(
                                 f"[hub] worker={worker_id} joined (syncs={self.total_syncs}, "
-                                f"active={self._active_worker_count(time.time())})",
+                                f"active={self._raw_active_worker_count(time.time())})",
                                 flush=True,
                             )
 
@@ -246,8 +292,8 @@ class StreamSyncHub:
                             if not self.initialized:
                                 self._init_from_arrays_locked(frags, shapes, all_names, seed_arrs)
                             self._register_worker_locked(worker_id)
-                            vers = json.dumps({"frag_ver": self.frag_ver}).encode("utf-8")
-                            send_frame(conn, OP_OK_RESP, 255, PAYLOAD_JSON, 0, 0, vers)
+                            vers = json.dumps({"frag_ver": self.frag_ver, "total_syncs": self.total_syncs}).encode("utf-8")
+                            send_frame(conn, OP_OK_RESP, 255, PAYLOAD_JSON, 0, self.total_syncs, vers)
                             print(
                                 f"[hub] seeded by worker={worker_id} "
                                 f"({sum(v.size for v in self.master.values())/1e6:.2f}M params, "
@@ -295,6 +341,7 @@ class StreamSyncHub:
                             self.total_resets += 1
                             new_ver = cur_ver
                             resp_op, resp_flags, resp_wire = OP_FULL_RESET_RESP, PAYLOAD_FP32, wire_reset
+                            hub_syncs_snap = self.total_syncs
                         else:
                             # Normalize per-worker frame weight strictly against the mean of active
                             # workers' EWMA frames/sync -> guarantees exact 1.0 weight for K=1 and
@@ -354,8 +401,9 @@ class StreamSyncHub:
 
                             if self.out_dir and self.save_every_syncs > 0 and self.total_syncs % self.save_every_syncs == 0:
                                 self._save_checkpoint_locked()
+                            hub_syncs_snap = self.total_syncs
 
-                    send_frame(conn, resp_op, frag_id, resp_flags, new_ver, 0, resp_wire)
+                    send_frame(conn, resp_op, frag_id, resp_flags, new_ver, hub_syncs_snap, resp_wire)
                     _ = time.perf_counter() - t0
                     continue
 
@@ -451,6 +499,14 @@ class StreamSyncHub:
 
     def serve_forever(self) -> None:
         _, port = self.start_background()
+        def _sig_handler(_signum, _frame):
+            self._stop_ev.set()
+
+        try:
+            signal.signal(signal.SIGTERM, _sig_handler)
+            signal.signal(signal.SIGINT, _sig_handler)
+        except ValueError:
+            pass  # Not main thread (e.g. unit test).
         print(
             f"[hub] XSR-StreamSync listening on tcp://{self.host}:{port} "
             f"(http://{self.host}:{self.http_port}/status) "
@@ -459,7 +515,7 @@ class StreamSyncHub:
         )
         try:
             while not self._stop_ev.is_set():
-                time.sleep(1.0)
+                time.sleep(0.5)
         except KeyboardInterrupt:
             pass
         finally:
@@ -479,7 +535,14 @@ class StreamSyncHub:
             self._srv_sock = None
         if self.out_dir and self.initialized:
             with self._lock:
-                self._save_checkpoint_locked()
+                self._save_checkpoint_locked(sync_wait=True)
+        if self._ckpt_thread is not None:
+            try:
+                self._ckpt_q.put(None, timeout=2.0)
+                self._ckpt_thread.join(timeout=15.0)
+            except Exception:  # noqa: BLE001
+                pass
+            self._ckpt_thread = None
 
 
 def main() -> None:

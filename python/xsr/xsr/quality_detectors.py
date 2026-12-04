@@ -30,7 +30,7 @@ import soundfile as sf
 import torch
 from scipy.fft import dct
 
-from xsr.features import SAMPLE_RATE, LogMel, extract_f0_energy
+from xsr.features import LOG_F0_MEAN, LOG_F0_STD, N_MELS, SAMPLE_RATE, LogMel, extract_f0_energy
 
 
 def norm_words(text: str) -> list[str]:
@@ -242,15 +242,24 @@ _LOGMEL_DET = LogMel()
 
 
 def compute_mcd_db(ref_wav: np.ndarray, syn_wav: np.ndarray, sr: int = SAMPLE_RATE) -> float:
-    """DTW-aligned 13-dim Mel-Cepstral Distortion (dB) using JSR Log-Mel + DCT-II (zero librosa)."""
+    """DTW-aligned 13-dim Mel-Cepstral Distortion (dB) calibrated to standard amplitude log-mel MCEP.
+
+    Note: `_LOGMEL_DET` outputs natural-log POWER spectrum (`2 * ln(|X|)`), so multiplying by `0.5`
+    converts to natural-log amplitude before standard Type-II DCT cepstra (`c_1..c_13`, normalized
+    by `sqrt(2 / N_MELS)` matching SPTK/librosa amplitude-scale MCEP so high-quality speech ~3-6 dB).
+    """
     _ = sr
     r = np.asarray(ref_wav, dtype=np.float32)
     s = np.asarray(syn_wav, dtype=np.float32)
     if len(r) < 400 or len(s) < 400:
         return 99.0
-    mr = dct(_LOGMEL_DET(torch.from_numpy(r)).numpy(), type=2, axis=-1, norm="ortho")[:, 1:14]
-    ms = dct(_LOGMEL_DET(torch.from_numpy(s)).numpy(), type=2, axis=-1, norm="ortho")[:, 1:14]
-    # Fast Euclidean cost matrix + standard DTW (banded if very long).
+    # Textbook cepstral series: c_k = (2/M) * sum_m ln|S_m| cos(...), where ln|S_m| = 0.5 * ln(|S_m|^2).
+    # Since scipy `dct(..., norm='ortho')` multiplies by sqrt(2/M), multiplying by sqrt(2/M) once more
+    # yields exact (2/M) amplitude-scale mel-cepstra directly matching standard MCD (dB).
+    scale = math.sqrt(2.0 / float(N_MELS))
+    mr = dct(0.5 * _LOGMEL_DET(torch.from_numpy(r)).numpy(), type=2, axis=-1, norm="ortho")[:, 1:14] * scale
+    ms = dct(0.5 * _LOGMEL_DET(torch.from_numpy(s)).numpy(), type=2, axis=-1, norm="ortho")[:, 1:14] * scale
+    # Fast Euclidean cost matrix + standard DTW.
     diff = mr[:, None, :] - ms[None, :, :]
     cost = np.sqrt(np.sum(diff * diff, axis=-1))  # (T1, T2)
     t1, t2 = cost.shape
@@ -290,8 +299,9 @@ def compute_f0_vde(ref_wav: np.ndarray, syn_wav: np.ndarray) -> tuple[float, flo
     vde_pct = float(100.0 * np.mean(vr != vs))
     both = vr & vs
     if np.any(both):
-        f0_r = np.exp(lf0_r[:n][both])
-        f0_s = np.exp(lf0_s[:n][both])
+        # IMPORTANT: `extract_f0_energy` returns normalized `(ln(f0) - LOG_F0_MEAN) / LOG_F0_STD`!
+        f0_r = np.exp(lf0_r[:n][both] * LOG_F0_STD + LOG_F0_MEAN)
+        f0_s = np.exp(lf0_s[:n][both] * LOG_F0_STD + LOG_F0_MEAN)
         f0_rmse = float(np.sqrt(np.mean((f0_r - f0_s) ** 2)))
     else:
         f0_rmse = 0.0

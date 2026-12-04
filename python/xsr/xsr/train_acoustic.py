@@ -110,6 +110,10 @@ def main() -> None:
     ap.add_argument("--jsr-feat-weight", type=float, default=0.25)
     ap.add_argument("--jsr-start", type=int, default=5000, help="step to ramp in JSR ASR critic")
     ap.add_argument("--jsr-ramp", type=int, default=3000, help="linear ramp steps for JSR ASR critic")
+    ap.add_argument("--init-weights", default="", help="Warm-start model weights (supports expanding spk_emb!)")
+    ap.add_argument("--prosody-ss-prob", type=float, default=0.30, help="Prosody scheduled-sampling probability")
+    ap.add_argument("--prosody-ss-start", type=int, default=1000, help="Step to enable prosody scheduled sampling")
+    ap.add_argument("--sync-lr-from-hub", action="store_true", help="Align cosine LR schedule across StreamSync workers via hub_total_syncs")
     a = ap.parse_args()
 
     rank, world, device = _init_ddp(a.device)
@@ -152,8 +156,32 @@ def main() -> None:
         ck = torch.load(a.resume, map_location=device, weights_only=False)
         model.load_state_dict(ck["model"])
         ema.load_state_dict(ck.get("ema", ck["model"]))
-        opt.load_state_dict(ck["opt"])
-        step0 = int(ck["step"])
+        if "opt" in ck:
+            opt.load_state_dict(ck["opt"])
+        step0 = int(ck.get("step", 0))
+    elif a.init_weights and os.path.exists(a.init_weights):
+        ck = torch.load(a.init_weights, map_location=device, weights_only=False)
+        src_sd = ck.get("ema", ck["model"])
+        cur_sd = model.state_dict()
+        loaded_sd = {}
+        for k, v in src_sd.items():
+            if k in cur_sd and cur_sd[k].shape == v.shape:
+                loaded_sd[k] = v
+            elif k == "spk_emb.weight" and k in cur_sd and v.shape[1] == cur_sd[k].shape[1] and v.shape[0] <= cur_sd[k].shape[0]:
+                # Preserve original speaker embeddings verbatim & init appended 960h speakers with matched std!
+                w_new = cur_sd[k].clone()
+                old_n = v.shape[0]
+                w_new[:old_n] = v.to(device=w_new.device, dtype=w_new.dtype)
+                if old_n < w_new.shape[0]:
+                    std = float(v.float().std().item()) or 0.02
+                    torch.nn.init.normal_(w_new[old_n:], mean=0.0, std=std)
+                loaded_sd[k] = w_new
+                if rank == 0:
+                    print(f"[train_acoustic] Expanded spk_emb {old_n} -> {w_new.shape[0]} (preserved 0..{old_n-1})", flush=True)
+        model.load_state_dict(loaded_sd, strict=False)
+        ema.load_state_dict(model.state_dict())
+        if rank == 0:
+            print(f"[train_acoustic] Warm-started weights from {a.init_weights}", flush=True)
 
     model_m = (
         DDP(model, device_ids=[device.index] if device.type == "cuda" else None)
@@ -239,14 +267,26 @@ def main() -> None:
     chunk_modes = list(a.chunk_modes)
     text_chunk_modes = list(a.text_chunk_modes)
 
+    ss_rng = np.random.default_rng(a.seed + data_rank * 7919)
+
     for step in range(step0, a.steps):
         batch = next(it).to(device)
         batch_frames = int(batch.mel_lens.sum().item())
-        lr = _cosine_lr(step, a.steps, min(a.warmup, a.steps // 5), a.lr)
+        lr_step = (
+            max(step, sync_client.hub_total_syncs * a.streamsync_h_frag)
+            if (sync_client is not None and a.sync_lr_from_hub)
+            else step
+        )
+        lr = _cosine_lr(lr_step, a.steps, min(a.warmup, a.steps // 5), a.lr)
         for pg in opt.param_groups:
             pg["lr"] = lr
         chunk = chunk_modes[step % len(chunk_modes)]
         t_chunk = text_chunk_modes[step % len(text_chunk_modes)]
+        use_pred_prosody = (
+            a.prosody_ss_prob > 0.0
+            and step >= a.prosody_ss_start
+            and float(ss_rng.random()) < a.prosody_ss_prob
+        )
 
         opt.zero_grad(set_to_none=True)
         use_mcr = a.mcr_weight > 0.0 and step >= a.mcr_start and world == 1
@@ -257,10 +297,17 @@ def main() -> None:
                 sc = chunk if chunk > 0 else 4
                 stc = t_chunk if t_chunk > 0 else 8
                 res = mcr_tts_losses(
-                    model, batch, stream_chunk=sc, stream_text_chunk=stc, mcr_weight=a.mcr_weight
+                    model,
+                    batch,
+                    stream_chunk=sc,
+                    stream_text_chunk=stc,
+                    mcr_weight=a.mcr_weight,
+                    use_pred_prosody=use_pred_prosody,
                 )
             elif world == 1:
-                res = model.losses(batch, chunk=chunk, text_chunk=t_chunk)
+                res = model.losses(
+                    batch, chunk=chunk, text_chunk=t_chunk, use_pred_prosody=use_pred_prosody
+                )
             else:
                 res = _ddp_losses(model_m, batch, chunk, t_chunk)
             loss = res["loss"]
@@ -310,6 +357,8 @@ def main() -> None:
             }
             if sync_client is not None:
                 rec["syncs"] = sync_client.syncs_completed
+                rec["reconn"] = sync_client.reconnects
+                rec["conn"] = int(sync_client.connected)
                 rec["rtt_ms"] = round(sync_client.last_rtt_ms, 1)
             print(f"[acoustic] {json.dumps(rec)}", flush=True)
             with open(metrics_path, "a", encoding="utf-8") as fh:

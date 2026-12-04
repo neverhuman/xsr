@@ -115,8 +115,42 @@ const ONES: [&str; 20] = [
     "EIGHTEEN",
     "NINETEEN",
 ];
+const ORD_ONES: [&str; 20] = [
+    "ZEROTH",
+    "FIRST",
+    "SECOND",
+    "THIRD",
+    "FOURTH",
+    "FIFTH",
+    "SIXTH",
+    "SEVENTH",
+    "EIGHTH",
+    "NINTH",
+    "TENTH",
+    "ELEVENTH",
+    "TWELFTH",
+    "THIRTEENTH",
+    "FOURTEENTH",
+    "FIFTEENTH",
+    "SIXTEENTH",
+    "SEVENTEENTH",
+    "EIGHTEENTH",
+    "NINETEENTH",
+];
 const TENS: [&str; 10] = [
     "", "", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY",
+];
+const ORD_TENS: [&str; 10] = [
+    "",
+    "",
+    "TWENTIETH",
+    "THIRTIETH",
+    "FORTIETH",
+    "FIFTIETH",
+    "SIXTIETH",
+    "SEVENTIETH",
+    "EIGHTIETH",
+    "NINETIETH",
 ];
 
 fn sym_id(s: &str) -> Option<usize> {
@@ -163,6 +197,41 @@ pub fn int_to_words(n: u64) -> String {
     }
 }
 
+pub fn ordinal_to_words(n: u64) -> String {
+    if n < 20 {
+        ORD_ONES[n as usize].to_string()
+    } else if n < 100 {
+        let (t, r) = (n / 10, n % 10);
+        if r == 0 {
+            ORD_TENS[t as usize].to_string()
+        } else {
+            format!("{} {}", TENS[t as usize], ORD_ONES[r as usize])
+        }
+    } else if n < 1000 {
+        let (h, r) = (n / 100, n % 100);
+        if r == 0 {
+            format!("{} HUNDREDTH", ONES[h as usize])
+        } else {
+            format!("{} HUNDRED {}", ONES[h as usize], ordinal_to_words(r))
+        }
+    } else {
+        int_to_words(n)
+    }
+}
+
+pub fn year_to_words(y: u64) -> String {
+    let (hi, lo) = (y / 100, y % 100);
+    if lo == 0 {
+        int_to_words(y)
+    } else if y >= 2000 && lo < 10 {
+        format!("TWO THOUSAND {}", ONES[lo as usize])
+    } else if lo < 10 {
+        format!("{} OH {}", int_to_words(hi), ONES[lo as usize])
+    } else {
+        format!("{} {}", int_to_words(hi), int_to_words(lo))
+    }
+}
+
 fn expand_abbrev(u: &str) -> Option<&'static str> {
     match u {
         "MR" => Some("MISTER"),
@@ -179,13 +248,88 @@ fn expand_abbrev(u: &str) -> Option<&'static str> {
     }
 }
 
+fn parse_int_with_commas(chars: &[char], mut i: usize) -> (u64, usize, bool) {
+    let n = chars.len();
+    let mut digits = String::new();
+    let mut has_comma = false;
+    while i < n {
+        if chars[i].is_ascii_digit() {
+            digits.push(chars[i]);
+            i += 1;
+        } else if chars[i] == ','
+            && i + 3 < n
+            && chars[i + 1].is_ascii_digit()
+            && chars[i + 2].is_ascii_digit()
+            && chars[i + 3].is_ascii_digit()
+        {
+            has_comma = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    let v = digits.parse::<u64>().unwrap_or(0);
+    (v, i, has_comma)
+}
+
 pub fn normalize_text_tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = text
+        .chars()
+        .map(|c| {
+            if matches!(c, '\u{2019}' | '\u{2018}') {
+                '\''
+            } else {
+                c
+            }
+        })
+        .collect();
     let n = chars.len();
     let mut i = 0;
     while i < n {
         let c = chars[i];
+        // Currency: $42 or $1,250.50
+        if c == '$' && i + 1 < n && chars[i + 1].is_ascii_digit() {
+            i += 1;
+            let (dollars, next_i, _) = parse_int_with_commas(&chars, i);
+            i = next_i;
+            for p in int_to_words(dollars).split_whitespace() {
+                out.push(p.to_string());
+            }
+            out.push(if dollars == 1 { "DOLLAR" } else { "DOLLARS" }.to_string());
+            if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                i += 1;
+                let fstart = i;
+                while i < n && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let fstr: String = chars[fstart..i].iter().collect();
+                if fstr.len() <= 2 {
+                    let padded = if fstr.len() == 1 {
+                        format!("{fstr}0")
+                    } else {
+                        fstr
+                    };
+                    let cents = padded.parse::<u64>().unwrap_or(0);
+                    if cents > 0 {
+                        out.push("AND".to_string());
+                        for p in int_to_words(cents).split_whitespace() {
+                            out.push(p.to_string());
+                        }
+                        out.push(if cents == 1 { "CENT" } else { "CENTS" }.to_string());
+                    }
+                } else {
+                    out.push("POINT".to_string());
+                    for dch in fstr.chars() {
+                        if let Some(d) = dch.to_digit(10) {
+                            out.push(ONES[d as usize].to_string());
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
         if c.is_ascii_alphabetic() {
             let start = i;
             i += 1;
@@ -206,25 +350,68 @@ pub fn normalize_text_tokens(text: &str) -> Vec<String> {
                 for p in exp.split_whitespace() {
                     out.push(p.to_string());
                 }
+                if i < n && chars[i] == '.' && word != "ETC" {
+                    i += 1;
+                }
             } else {
                 out.push(word);
             }
         } else if c.is_ascii_digit() {
-            let start = i;
-            i += 1;
-            while i < n && chars[i].is_ascii_digit() {
+            let (val, next_i, has_comma) = parse_int_with_commas(&chars, i);
+            i = next_i;
+            if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
                 i += 1;
-            }
-            let s: String = chars[start..i].iter().collect();
-            if let Ok(v) = s.parse::<u64>() {
-                for p in int_to_words(v).split_whitespace() {
+                let fstart = i;
+                while i < n && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                for p in int_to_words(val).split_whitespace() {
+                    out.push(p.to_string());
+                }
+                out.push("POINT".to_string());
+                for &dch in &chars[fstart..i] {
+                    if let Some(d) = dch.to_digit(10) {
+                        out.push(ONES[d as usize].to_string());
+                    }
+                }
+            } else if i + 2 <= n
+                && matches!(
+                    (
+                        chars[i].to_ascii_uppercase(),
+                        chars[i + 1].to_ascii_uppercase()
+                    ),
+                    ('S', 'T') | ('N', 'D') | ('R', 'D') | ('T', 'H')
+                )
+                && (i + 2 == n || !chars[i + 2].is_ascii_alphabetic())
+            {
+                i += 2;
+                for p in ordinal_to_words(val).split_whitespace() {
+                    out.push(p.to_string());
+                }
+            } else if !has_comma && (1900..=2099).contains(&val) {
+                for p in year_to_words(val).split_whitespace() {
+                    out.push(p.to_string());
+                }
+            } else {
+                for p in int_to_words(val).split_whitespace() {
                     out.push(p.to_string());
                 }
             }
+            if i < n && chars[i] == '%' {
+                i += 1;
+                out.push("PERCENT".to_string());
+            }
+        } else if c == '-' {
+            let prev_alpha = i > 0 && chars[i - 1].is_ascii_alphabetic();
+            let next_alpha = i + 1 < n && chars[i + 1].is_ascii_alphabetic();
+            if !(prev_alpha && next_alpha) {
+                out.push(",".to_string());
+            }
+            i += 1;
         } else if matches!(c, '.' | '!' | '?') {
             out.push(".".to_string());
             i += 1;
-        } else if matches!(c, ',' | ';' | ':' | '-' | '—') {
+        } else if matches!(c, ',' | ';' | ':' | '\u{2014}' | '\u{2013}') {
             out.push(",".to_string());
             i += 1;
         } else {
@@ -234,11 +421,12 @@ pub fn normalize_text_tokens(text: &str) -> Vec<String> {
     out
 }
 
-const DIGRAPHS: [(&str, &[&str]); 29] = [
+const DIGRAPHS: [(&str, &[&str]); 30] = [
     ("TION", &["SH", "AH0", "N"]),
     ("SION", &["ZH", "AH0", "N"]),
     ("IGHT", &["AY1", "T"]),
     ("OUGH", &["OW1"]),
+    ("OUS", &["AH0", "S"]),
     ("TCH", &["CH"]),
     ("DGE", &["JH"]),
     ("SH", &["SH"]),
@@ -265,6 +453,81 @@ const DIGRAPHS: [(&str, &[&str]); 29] = [
     ("IR", &["ER1"]),
     ("OR", &["AO1", "R"]),
 ];
+
+fn letter_phones(c: u8) -> &'static [&'static str] {
+    match c {
+        b'A' => &["EY1"],
+        b'B' => &["B", "IY1"],
+        b'C' => &["S", "IY1"],
+        b'D' => &["D", "IY1"],
+        b'E' => &["IY1"],
+        b'F' => &["EH1", "F"],
+        b'G' => &["JH", "IY1"],
+        b'H' => &["EY1", "CH"],
+        b'I' => &["AY1"],
+        b'J' => &["JH", "EY1"],
+        b'K' => &["K", "EY1"],
+        b'L' => &["EH1", "L"],
+        b'M' => &["EH1", "M"],
+        b'N' => &["EH1", "N"],
+        b'O' => &["OW1"],
+        b'P' => &["P", "IY1"],
+        b'Q' => &["K", "Y", "UW1"],
+        b'R' => &["AA1", "R"],
+        b'S' => &["EH1", "S"],
+        b'T' => &["T", "IY1"],
+        b'U' => &["Y", "UW1"],
+        b'V' => &["V", "IY1"],
+        b'W' => &["D", "AH1", "B", "AH0", "L", "Y", "UW0"],
+        b'X' => &["EH1", "K", "S"],
+        b'Y' => &["W", "AY1"],
+        b'Z' => &["Z", "IY1"],
+        _ => &[],
+    }
+}
+
+fn is_known_acronym(w: &str) -> bool {
+    matches!(
+        w,
+        "CPU"
+            | "GPU"
+            | "API"
+            | "TTS"
+            | "ASR"
+            | "XSR"
+            | "JSR"
+            | "SSH"
+            | "TCP"
+            | "UDP"
+            | "HTTP"
+            | "HTTPS"
+            | "JSON"
+            | "RAM"
+            | "VRAM"
+            | "SQL"
+            | "URL"
+            | "CLI"
+            | "TUI"
+            | "LLM"
+            | "MFA"
+            | "PCM"
+            | "WAV"
+            | "ISA"
+            | "SIMD"
+            | "AVX"
+            | "NEON"
+            | "UI"
+            | "OS"
+            | "IO"
+            | "AI"
+            | "ML"
+            | "PR"
+            | "ID"
+            | "VIP"
+            | "USA"
+            | "UK"
+    )
+}
 
 fn char_phones(c: u8) -> &'static [&'static str] {
     match c {
@@ -304,16 +567,49 @@ pub fn fallback_g2p_word(word: &str) -> Vec<usize> {
         .filter(|c| c.is_ascii_alphabetic())
         .map(|c| c.to_ascii_uppercase())
         .collect();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    if is_known_acronym(&clean) {
+        let mut ps: Vec<&str> = Vec::new();
+        for &ch in clean.as_bytes() {
+            ps.extend_from_slice(letter_phones(ch));
+        }
+        return ps.into_iter().filter_map(sym_id).collect();
+    }
+
     let b = clean.as_bytes();
     let n = b.len();
     let mut phones: Vec<&str> = Vec::new();
     let mut i = 0;
+    if clean.starts_with("KN") && n > 2 {
+        phones.push("N");
+        i = 2;
+    } else if clean.starts_with("WR") && n > 2 {
+        phones.push("R");
+        i = 2;
+    } else if clean.starts_with("GN") && n > 2 {
+        phones.push("N");
+        i = 2;
+    } else if clean.starts_with("PS") && n > 2 {
+        phones.push("S");
+        i = 2;
+    }
+
     while i < n {
         if i == n - 1 && b[i] == b'E' && n > 2 && !phones.is_empty() {
             i += 1;
             continue;
         }
+        if i == n - 1 && b[i] == b'B' && i > 0 && b[i - 1] == b'M' {
+            i += 1;
+            continue;
+        }
         let rest = &clean[i..];
+        if rest.starts_with("GH") && i > 0 && matches!(b[i - 1], b'A' | b'E' | b'I' | b'O' | b'U') {
+            i += 2;
+            continue;
+        }
         let mut matched = false;
         if rest.starts_with("UR") {
             phones.push("ER1");
@@ -334,7 +630,16 @@ pub fn fallback_g2p_word(word: &str) -> Vec<usize> {
                 i += 1;
                 continue;
             }
-            phones.extend_from_slice(char_phones(b[i]));
+            let nxt = if i + 1 < n { b[i + 1] } else { 0 };
+            if b[i] == b'C' && matches!(nxt, b'E' | b'I' | b'Y') {
+                phones.push("S");
+            } else if b[i] == b'G' && matches!(nxt, b'E' | b'I' | b'Y') {
+                phones.push("JH");
+            } else if b[i] == b'Y' && i == n - 1 && n > 2 {
+                phones.push("IY0");
+            } else {
+                phones.extend_from_slice(char_phones(b[i]));
+            }
             i += 1;
         }
     }
@@ -344,6 +649,44 @@ pub fn fallback_g2p_word(word: &str) -> Vec<usize> {
 #[derive(Debug, Clone, Default)]
 pub struct LexiconG2P {
     lex: HashMap<String, Vec<usize>>,
+}
+
+const BRIT_TO_US: [(&str, &str); 7] = [
+    ("ISATION", "IZATION"),
+    ("ISED", "IZED"),
+    ("ISING", "IZING"),
+    ("ISE", "IZE"),
+    ("OURS", "ORS"),
+    ("OUR", "OR"),
+    ("TRE", "TER"),
+];
+
+const MORPH_SUFFIXES: [(&str, &[&str]); 7] = [
+    ("ENCY", &["AH0", "N", "S", "IY0"]),
+    ("ANCY", &["AH0", "N", "S", "IY0"]),
+    ("NESS", &["N", "AH0", "S"]),
+    ("MENT", &["M", "AH0", "N", "T"]),
+    ("ABLE", &["AH0", "B", "AH0", "L"]),
+    ("ING", &["IH0", "NG"]),
+    ("LY", &["L", "IY0"]),
+];
+
+fn is_voiceless_phone(id: usize) -> bool {
+    matches!(
+        SYMBOLS.get(id).copied(),
+        Some("P" | "T" | "K" | "F" | "TH" | "S" | "SH" | "CH")
+    )
+}
+
+fn is_sibilant_phone(id: usize) -> bool {
+    matches!(
+        SYMBOLS.get(id).copied(),
+        Some("S" | "Z" | "SH" | "ZH" | "CH" | "JH")
+    )
+}
+
+fn is_td_phone(id: usize) -> bool {
+    matches!(SYMBOLS.get(id).copied(), Some("T" | "D"))
 }
 
 impl LexiconG2P {
@@ -365,6 +708,91 @@ impl LexiconG2P {
             }
         }
         Ok(Self { lex })
+    }
+
+    pub fn lookup_with_morphology(&self, tok: &str) -> Option<Vec<usize>> {
+        if let Some(ids) = self.lex.get(tok) {
+            return Some(ids.clone());
+        }
+        // 1. British -> American spelling variant
+        for &(brit, us) in &BRIT_TO_US {
+            if tok.len() > brit.len() + 2 && tok.ends_with(brit) {
+                let cand = format!("{}{}", &tok[..tok.len() - brit.len()], us);
+                if let Some(ids) = self.lex.get(&cand) {
+                    return Some(ids.clone());
+                }
+            }
+        }
+        // 2. Possessive / past-tense / plural inflections
+        if tok.len() > 3 && tok.ends_with("'S") {
+            if let Some(stem) = self.lex.get(&tok[..tok.len() - 2]) {
+                let mut out = stem.clone();
+                if let Some(&last) = stem.last() {
+                    if is_sibilant_phone(last) {
+                        out.extend(sym_id("IH0"));
+                        out.extend(sym_id("Z"));
+                    } else if is_voiceless_phone(last) {
+                        out.extend(sym_id("S"));
+                    } else {
+                        out.extend(sym_id("Z"));
+                    }
+                }
+                return Some(out);
+            }
+        }
+        if tok.len() > 4 && tok.ends_with("ED") {
+            for st in [&tok[..tok.len() - 2], &tok[..tok.len() - 1]] {
+                if let Some(stem) = self.lex.get(st) {
+                    let mut out = stem.clone();
+                    if let Some(&last) = stem.last() {
+                        if is_td_phone(last) {
+                            out.extend(sym_id("IH0"));
+                            out.extend(sym_id("D"));
+                        } else if is_voiceless_phone(last) {
+                            out.extend(sym_id("T"));
+                        } else {
+                            out.extend(sym_id("D"));
+                        }
+                    }
+                    return Some(out);
+                }
+            }
+        }
+        if tok.len() > 3 && tok.ends_with('S') {
+            if let Some(stem) = self.lex.get(&tok[..tok.len() - 1]) {
+                let mut out = stem.clone();
+                if let Some(&last) = stem.last() {
+                    if is_sibilant_phone(last) {
+                        out.extend(sym_id("IH0"));
+                        out.extend(sym_id("Z"));
+                    } else if is_voiceless_phone(last) {
+                        out.extend(sym_id("S"));
+                    } else {
+                        out.extend(sym_id("Z"));
+                    }
+                }
+                return Some(out);
+            }
+        }
+        // 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY)
+        for &(suf, phs) in &MORPH_SUFFIXES {
+            if tok.len() > suf.len() + 2 && tok.ends_with(suf) {
+                let base = &tok[..tok.len() - suf.len()];
+                let base_e = format!("{base}E");
+                for cand in [base, base_e.as_str()] {
+                    if let Some(stem) = self.lex.get(cand) {
+                        let mut out = stem.clone();
+                        for &p in phs {
+                            if let Some(id) = sym_id(p) {
+                                out.push(id);
+                            }
+                        }
+                        return Some(out);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn len(&self) -> usize {
@@ -396,8 +824,8 @@ impl LexiconG2P {
                 ) {
                     out.push(SP_LONG_ID);
                 }
-            } else if let Some(ids) = self.lex.get(&tok) {
-                out.extend_from_slice(ids);
+            } else if let Some(ids) = self.lookup_with_morphology(&tok) {
+                out.extend_from_slice(&ids);
             } else {
                 out.extend(fallback_g2p_word(&tok));
             }
@@ -425,8 +853,8 @@ impl LexiconG2P {
                 out.push(SP_LONG_ID);
                 *last = Some(SP_LONG_ID);
             }
-        } else if let Some(ids) = self.lex.get(tok) {
-            out.extend_from_slice(ids);
+        } else if let Some(ids) = self.lookup_with_morphology(tok) {
+            out.extend_from_slice(&ids);
             if let Some(&l) = ids.last() {
                 *last = Some(l);
             }
@@ -458,6 +886,8 @@ impl IncrementalTextBuffer {
     }
 
     /// Append a streaming text delta and return newly committed phoneme token IDs.
+    /// Commits at whitespace boundaries so compound tokens (`$42.50`, `3.14`, `real-time`, `Dr.`)
+    /// stay 100% intact across arbitrary byte/token splits.
     pub fn push(&mut self, delta: &str, g2p: &LexiconG2P) -> Vec<usize> {
         if self.finished || delta.is_empty() {
             return Vec::new();
@@ -465,7 +895,7 @@ impl IncrementalTextBuffer {
         self.pending.push_str(delta);
         let mut split_at = 0usize;
         for (idx, ch) in self.pending.char_indices() {
-            if !ch.is_ascii_alphanumeric() && ch != '\'' {
+            if ch.is_whitespace() {
                 split_at = idx + ch.len_utf8();
             }
         }
@@ -517,11 +947,13 @@ mod tests {
 
     #[test]
     fn norm_matches_python_spec() {
-        let toks = normalize_text_tokens("Dr. Smith paid 42 dollars, then left!");
+        let toks = normalize_text_tokens("Dr. Smith paid $42.50 in 2026 for 99.5% real-time, 1st!");
         assert_eq!(
             toks,
             vec![
-                "DOCTOR", ".", "SMITH", "PAID", "FORTY", "TWO", "DOLLARS", ",", "THEN", "LEFT", "."
+                "DOCTOR", "SMITH", "PAID", "FORTY", "TWO", "DOLLARS", "AND", "FIFTY", "CENTS",
+                "IN", "TWENTY", "TWENTY", "SIX", "FOR", "NINETY", "NINE", "POINT", "FIVE",
+                "PERCENT", "REAL", "TIME", ",", "FIRST", "."
             ]
         );
         let g2p = LexiconG2P::default();
@@ -533,9 +965,30 @@ mod tests {
     }
 
     #[test]
+    fn context_sensitive_oov_and_morphology() {
+        // Soft C before Y/I/E -> S (NOT K!), acronym CPU spelled out
+        let ins = fallback_g2p_word("INSISTENCY");
+        let syms: Vec<&str> = ins.iter().map(|&i| SYMBOLS[i]).collect();
+        assert!(
+            !syms.contains(&"K"),
+            "INSISTENCY must not pronounce C as K: {syms:?}"
+        );
+        assert!(
+            syms.ends_with(&["S", "IY0"]),
+            "expected trailing S IY0: {syms:?}"
+        );
+
+        let cpu: Vec<&str> = fallback_g2p_word("CPU")
+            .iter()
+            .map(|&i| SYMBOLS[i])
+            .collect();
+        assert_eq!(cpu, vec!["S", "IY1", "P", "IY1", "Y", "UW1"]);
+    }
+
+    #[test]
     fn incremental_text_buffer_matches_batch_for_any_slice_size() {
         let g2p = LexiconG2P::default();
-        let text = "Dr. Smith paid 42 dollars, didn't he? Yes, in 2026!";
+        let text = "Dr. Smith paid $42.50 in 2026 for 99.5% real-time, didn't he? Yes, 1st & 21st!";
         let expected = g2p.encode(text, true);
         for step in [1usize, 2, 3, 5, 7, 13, 64] {
             let mut buf = IncrementalTextBuffer::new();

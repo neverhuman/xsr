@@ -28,7 +28,8 @@ struct SharedAudioState {
     rms_bits: AtomicU32,
     peak_bits: AtomicU32,
     playing: AtomicBool,
-    stop_flag: AtomicBool,
+    /// Monotonic generation counter bumped on every `stop()`. Eliminates stop/push race!
+    gen_id: AtomicU64,
     samples_played: AtomicU64,
     waveform: Mutex<VecDeque<f32>>,
 }
@@ -43,10 +44,20 @@ impl SharedAudioState {
             rms_bits: AtomicU32::new((-80.0f32).to_bits()),
             peak_bits: AtomicU32::new((-80.0f32).to_bits()),
             playing: AtomicBool::new(false),
-            stop_flag: AtomicBool::new(false),
+            gen_id: AtomicU64::new(1),
             samples_played: AtomicU64::new(0),
             waveform: Mutex::new(wf),
         }
+    }
+
+    #[inline]
+    fn current_gen(&self) -> u64 {
+        self.gen_id.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn is_stale(&self, gen: u64) -> bool {
+        self.gen_id.load(Ordering::Acquire) != gen
     }
 
     fn record_block(&self, pcm: &[i16]) {
@@ -105,9 +116,97 @@ pub struct AudioSink {
 }
 
 enum AudioCmd {
-    Push(Vec<i16>),
+    Push { gen: u64, pcm: Vec<i16> },
     Clear,
     Shutdown,
+}
+
+/// Stateful 4-tap Catmull-Rom cubic resampler carrying history and exact integer-ratio phase
+/// across streaming chunks (0 floating-point drift, 0 chunk-boundary clicks at 16 -> 48 kHz).
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct CubicResampler {
+    in_rate: u64,
+    out_rate: u64,
+    phase_num: u64,
+    hist: [f32; 3],
+    primed: bool,
+}
+
+#[allow(dead_code)]
+impl CubicResampler {
+    pub fn new(in_rate: u32, out_rate: u32) -> Self {
+        Self {
+            in_rate: u64::from(in_rate.max(1)),
+            out_rate: u64::from(out_rate.max(1)),
+            phase_num: 0,
+            hist: [0.0; 3],
+            primed: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.phase_num = 0;
+        self.hist = [0.0; 3];
+        self.primed = false;
+    }
+
+    pub fn resample_chunk(&mut self, pcm: &[i16], out: &mut Vec<f32>) {
+        out.clear();
+        if pcm.is_empty() {
+            return;
+        }
+        let n = pcm.len();
+        let inv_scale = 1.0 / 32768.0f32;
+        if !self.primed {
+            let s0 = f32::from(pcm[0]) * inv_scale;
+            self.hist = [s0, s0, s0];
+            self.primed = true;
+        }
+        // Evaluate Catmull-Rom strictly over known samples (1-sample = 0.0625 ms causal delay)
+        // so chunked streaming output is BIT-IDENTICAL to full-utterance resampling!
+        let sample_at = |idx: isize| -> f32 {
+            if idx < 0 {
+                let hi = (idx + 3).clamp(0, 2) as usize;
+                self.hist[hi]
+            } else {
+                let ui = (idx as usize).min(n - 1);
+                f32::from(pcm[ui]) * inv_scale
+            }
+        };
+        let limit = (n as u64) * self.out_rate;
+        let inv_out = 1.0 / (self.out_rate as f32);
+        while self.phase_num < limit {
+            let i = (self.phase_num / self.out_rate) as isize;
+            let t = (self.phase_num % self.out_rate) as f32 * inv_out;
+            // Anchor p1 at (i - 2), p2 at (i - 1), p3 at i -> always strictly in-bounds with zero clamping!
+            let p0 = sample_at(i - 3);
+            let p1 = sample_at(i - 2);
+            let p2 = sample_at(i - 1);
+            let p3 = sample_at(i);
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let v = 0.5
+                * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+            out.push(v.clamp(-1.0, 1.0));
+            self.phase_num += self.in_rate;
+        }
+        self.phase_num -= limit;
+        if n >= 3 {
+            self.hist[0] = f32::from(pcm[n - 3]) * inv_scale;
+            self.hist[1] = f32::from(pcm[n - 2]) * inv_scale;
+            self.hist[2] = f32::from(pcm[n - 1]) * inv_scale;
+        } else {
+            for &s in pcm {
+                self.hist[0] = self.hist[1];
+                self.hist[1] = self.hist[2];
+                self.hist[2] = f32::from(s) * inv_scale;
+            }
+        }
+    }
 }
 
 impl AudioSink {
@@ -166,12 +265,12 @@ impl AudioSink {
         if pcm.is_empty() {
             return;
         }
-        self.state.stop_flag.store(false, Ordering::Relaxed);
-        let _ = self.tx.send(AudioCmd::Push(pcm));
+        let gen = self.state.current_gen();
+        let _ = self.tx.send(AudioCmd::Push { gen, pcm });
     }
 
     pub fn stop(&self) {
-        self.state.stop_flag.store(true, Ordering::Relaxed);
+        self.state.gen_id.fetch_add(1, Ordering::AcqRel);
         self.state.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(AudioCmd::Clear);
     }
@@ -204,7 +303,7 @@ impl AudioSink {
 
 impl Drop for AudioSink {
     fn drop(&mut self) {
-        self.state.stop_flag.store(true, Ordering::Relaxed);
+        self.state.gen_id.fetch_add(1, Ordering::AcqRel);
         let _ = self.tx.send(AudioCmd::Shutdown);
     }
 }
@@ -216,10 +315,13 @@ fn paced_silent_loop(rx: std::sync::mpsc::Receiver<AudioCmd>, state: Arc<SharedA
             AudioCmd::Clear => {
                 state.playing.store(false, Ordering::Relaxed);
             }
-            AudioCmd::Push(pcm) => {
+            AudioCmd::Push { gen, pcm } => {
+                if state.is_stale(gen) {
+                    continue;
+                }
                 state.playing.store(true, Ordering::Relaxed);
                 for chunk in pcm.chunks(320) {
-                    if state.stop_flag.load(Ordering::Relaxed) {
+                    if state.is_stale(gen) {
                         break;
                     }
                     state.record_block(chunk);
@@ -304,8 +406,8 @@ fn linux_pipe_loop(
                 kill_child(&mut child);
                 state.playing.store(false, Ordering::Relaxed);
             }
-            AudioCmd::Push(pcm) => {
-                if state.stop_flag.load(Ordering::Relaxed) {
+            AudioCmd::Push { gen, pcm } => {
+                if state.is_stale(gen) {
                     continue;
                 }
                 if child.is_none() {
@@ -336,7 +438,7 @@ fn linux_pipe_loop(
                 } else {
                     kill_child(&mut child);
                     for chunk in pcm.chunks(320) {
-                        if state.stop_flag.load(Ordering::Relaxed) {
+                        if state.is_stale(gen) {
                             break;
                         }
                         state.record_block(chunk);
@@ -367,26 +469,38 @@ fn spawn_macos_cpal(
         .map(|d| d.name().to_string())
         .unwrap_or_else(|_| "CoreAudio".into());
 
-    // 4 seconds of lock-free ring buffer at native hardware rate (mono f32).
+    // 4 seconds of lock-free ring buffer at native hardware rate: tagged `(gen_id, sample)` so
+    // stopping playback NEVER cancels the next utterance even under rapid Enter presses!
     let ring_cap = (out_rate as usize * 4).max(65536);
-    let (mut prod, mut cons) = rtrb::RingBuffer::<f32>::new(ring_cap);
+    let (mut prod, mut cons) = rtrb::RingBuffer::<(u64, f32)>::new(ring_cap);
 
     let st_cb = Arc::clone(&state);
+    let mut last_out_sample = 0.0f32;
     let write_samples = move |data: &mut [f32]| {
         let mut any = false;
         let mut sum_sq = 0.0f64;
         let mut peak = 0.0f32;
+        let cur_gen = st_cb.current_gen();
         let frames = data.len() / channels.max(1);
         for f in 0..frames {
-            let s = if st_cb.stop_flag.load(Ordering::Relaxed) {
-                while cons.pop().is_ok() {}
-                0.0
-            } else if let Ok(v) = cons.pop() {
-                any = true;
-                v
-            } else {
-                0.0
+            let s = loop {
+                match cons.pop() {
+                    Ok((g, v)) if g == cur_gen => {
+                        any = true;
+                        break v;
+                    }
+                    Ok(_) => continue, // Drop stale generation cleanly!
+                    Err(_) => {
+                        // Gentle 5 ms anti-click decay to zero on stop/end.
+                        last_out_sample *= 0.92;
+                        if last_out_sample.abs() < 1e-5 {
+                            last_out_sample = 0.0;
+                        }
+                        break last_out_sample;
+                    }
+                }
             };
+            last_out_sample = s;
             let av = s.abs();
             if av > peak {
                 peak = av;
@@ -449,33 +563,34 @@ fn spawn_macos_cpal(
     let st_feed = Arc::clone(&state);
     std::thread::spawn(move || {
         let _keep_alive = stream;
-        let ratio = f64::from(out_rate) / f64::from(SAMPLE_RATE);
+        let mut resampler = CubicResampler::new(SAMPLE_RATE, out_rate);
+        let mut resampled = Vec::with_capacity(out_rate as usize / 2);
+        let mut active_gen = 0u64;
         while let Ok(cmd) = rx.recv() {
             match cmd {
                 AudioCmd::Shutdown => break,
                 AudioCmd::Clear => {
-                    st_feed.stop_flag.store(true, Ordering::Relaxed);
+                    resampler.reset();
                 }
-                AudioCmd::Push(pcm) => {
+                AudioCmd::Push { gen, pcm } => {
+                    if st_feed.is_stale(gen) {
+                        continue;
+                    }
+                    if gen != active_gen {
+                        resampler.reset();
+                        active_gen = gen;
+                    }
                     st_feed.record_block(&pcm);
-                    // Linear resample 16 kHz -> native CoreAudio rate and push into lock-free ring.
-                    let out_n = ((pcm.len() as f64) * ratio).round() as usize;
-                    for i in 0..out_n {
-                        if st_feed.stop_flag.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let pos = (i as f64) / ratio;
-                        let idx = (pos as usize).min(pcm.len().saturating_sub(1));
-                        let nxt = (idx + 1).min(pcm.len().saturating_sub(1));
-                        let frac = (pos - idx as f64) as f32;
-                        let s0 = f32::from(pcm[idx]) / 32768.0;
-                        let s1 = f32::from(pcm[nxt]) / 32768.0;
-                        let sample = s0 + (s1 - s0) * frac;
-                        while prod.push(sample).is_err() {
-                            if st_feed.stop_flag.load(Ordering::Relaxed) {
+                    resampler.resample_chunk(&pcm, &mut resampled);
+                    for &sample in &resampled {
+                        while prod.push((gen, sample)).is_err() {
+                            if st_feed.is_stale(gen) {
                                 break;
                             }
                             std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if st_feed.is_stale(gen) {
+                            break;
                         }
                     }
                 }
@@ -484,4 +599,42 @@ fn spawn_macos_cpal(
     });
 
     Some(format!("CoreAudio ({dev_name} @ {}Hz)", out_rate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cubic_resampler_continuous_across_chunks() {
+        // 440 Hz sine wave at 16 kHz resampled to 48 kHz in 1 chunk vs 8 small chunks -> smooth continuity!
+        let n = 1600usize;
+        let pcm: Vec<i16> = (0..n)
+            .map(|i| {
+                let t = i as f32 / 16000.0;
+                ((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 20000.0) as i16
+            })
+            .collect();
+        let mut r_full = CubicResampler::new(16000, 48000);
+        let mut out_full = Vec::new();
+        r_full.resample_chunk(&pcm, &mut out_full);
+
+        let mut r_chunked = CubicResampler::new(16000, 48000);
+        let mut out_chunked = Vec::new();
+        let mut tmp = Vec::new();
+        for ch in pcm.chunks(200) {
+            r_chunked.resample_chunk(ch, &mut tmp);
+            out_chunked.extend_from_slice(&tmp);
+        }
+        assert_eq!(out_full.len(), out_chunked.len());
+        // Check zero boundary pop (max step difference small on smooth 440 Hz tone)
+        for w in out_chunked.windows(2) {
+            assert!(
+                (w[1] - w[0]).abs() < 0.08,
+                "click detected at boundary: {} -> {}",
+                w[0],
+                w[1]
+            );
+        }
+    }
 }

@@ -173,11 +173,31 @@ _ONES = (
     "TEN", "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN",
     "SEVENTEEN", "EIGHTEEN", "NINETEEN",
 )
+_ORD_ONES = (
+    "ZEROTH", "FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH",
+    "TENTH", "ELEVENTH", "TWELFTH", "THIRTEENTH", "FOURTEENTH", "FIFTEENTH", "SIXTEENTH",
+    "SEVENTEENTH", "EIGHTEENTH", "NINETEENTH",
+)
 _TENS = ("", "", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY")
+_ORD_TENS = ("", "", "TWENTIETH", "THIRTIETH", "FORTIETH", "FIFTIETH", "SIXTIETH", "SEVENTIETH", "EIGHTIETH", "NINETIETH")
 _ABBREV = {
     "MR": "MISTER", "MRS": "MISSUS", "MS": "MIZ", "DR": "DOCTOR",
     "ST": "SAINT", "JR": "JUNIOR", "SR": "SENIOR", "PROF": "PROFESSOR",
     "VS": "VERSUS", "ETC": "ET CETERA",
+}
+_LETTER_PHONES: dict[str, tuple[str, ...]] = {
+    "A": ("EY1",), "B": ("B", "IY1"), "C": ("S", "IY1"), "D": ("D", "IY1"),
+    "E": ("IY1",), "F": ("EH1", "F"), "G": ("JH", "IY1"), "H": ("EY1", "CH"),
+    "I": ("AY1",), "J": ("JH", "EY1"), "K": ("K", "EY1"), "L": ("EH1", "L"),
+    "M": ("EH1", "M"), "N": ("EH1", "N"), "O": ("OW1",), "P": ("P", "IY1"),
+    "Q": ("K", "Y", "UW1"), "R": ("AA1", "R"), "S": ("EH1", "S"), "T": ("T", "IY1"),
+    "U": ("Y", "UW1"), "V": ("V", "IY1"), "W": ("D", "AH1", "B", "AH0", "L", "Y", "UW0"),
+    "X": ("EH1", "K", "S"), "Y": ("W", "AY1"), "Z": ("Z", "IY1"),
+}
+_KNOWN_ACRONYMS = {
+    "CPU", "GPU", "API", "TTS", "ASR", "XSR", "JSR", "SSH", "TCP", "UDP", "HTTP", "HTTPS",
+    "JSON", "RAM", "VRAM", "SQL", "URL", "CLI", "TUI", "LLM", "MFA", "PCM", "WAV", "ISA",
+    "SIMD", "AVX", "NEON", "UI", "OS", "IO", "AI", "ML", "PR", "ID", "VIP", "USA", "UK",
 }
 
 
@@ -201,25 +221,145 @@ def int_to_words(n: int) -> str:
     return " ".join(_ONES[int(ch)] for ch in str(n))
 
 
-_TOKEN_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?|\d+|[.,!?;:\-—]")
+def ordinal_to_words(n: int) -> str:
+    if n < 20:
+        return _ORD_ONES[n]
+    if n < 100:
+        t, r = divmod(n, 10)
+        return _ORD_TENS[t] if r == 0 else f"{_TENS[t]} {_ORD_ONES[r]}"
+    if n < 1000:
+        h, r = divmod(n, 100)
+        return f"{_ONES[h]} HUNDREDTH" if r == 0 else f"{_ONES[h]} HUNDRED {ordinal_to_words(r)}"
+    return int_to_words(n)
+
+
+def year_to_words(y: int) -> str:
+    hi, lo = divmod(y, 100)
+    if lo == 0:
+        return int_to_words(y)
+    if y >= 2000 and lo < 10:
+        return f"TWO THOUSAND {_ONES[lo]}"
+    if lo < 10:
+        return f"{int_to_words(hi)} OH {_ONES[lo]}"
+    return f"{int_to_words(hi)} {int_to_words(lo)}"
+
+
+def _parse_int_with_commas(chars: str, i: int) -> tuple[int, int, bool]:
+    n = len(chars)
+    digits = []
+    has_comma = False
+    while i < n:
+        if chars[i].isdigit():
+            digits.append(chars[i])
+            i += 1
+        elif chars[i] == "," and i + 3 < n and chars[i + 1 : i + 4].isdigit():
+            has_comma = True
+            i += 1
+        else:
+            break
+    return int("".join(digits)), i, has_comma
 
 
 def normalize_text_tokens(text: str) -> list[str]:
-    """Normalize English text into uppercase words and canonical pause markers (',' / '.')."""
+    """Normalize English text into uppercase words and canonical pause markers (',' / '.').
+    100% mirrored in `crates/xsr-text/src/lib.rs`.
+    """
+    s = text.replace("\u2019", "'").replace("\u2018", "'")
+    n = len(s)
     out: list[str] = []
-    for tok in _TOKEN_RE.findall(text):
-        if tok in (".", "!", "?"):
-            out.append(".")
-        elif tok in (",", ";", ":", "—", "-"):
-            out.append(",")
-        elif tok.isdigit():
-            out.extend(int_to_words(int(tok)).split())
-        else:
-            u = tok.upper()
+    i = 0
+    while i < n:
+        c = s[i]
+        # Currency: $42 or $1,250.50
+        if c == "$" and i + 1 < n and s[i + 1].isdigit():
+            i += 1
+            dollars, i, _ = _parse_int_with_commas(s, i)
+            out.extend(int_to_words(dollars).split())
+            out.append("DOLLAR" if dollars == 1 else "DOLLARS")
+            if i + 1 < n and s[i] == "." and s[i + 1].isdigit():
+                i += 1
+                fstart = i
+                while i < n and s[i].isdigit():
+                    i += 1
+                fstr = s[fstart:i]
+                if len(fstr) <= 2:
+                    cents = int(fstr.ljust(2, "0"))
+                    if cents > 0:
+                        out.append("AND")
+                        out.extend(int_to_words(cents).split())
+                        out.append("CENT" if cents == 1 else "CENTS")
+                else:
+                    out.append("POINT")
+                    for dch in fstr:
+                        out.append(_ONES[int(dch)])
+            continue
+
+        # Alphabetic word (with optional internal apostrophe)
+        if c.isascii() and c.isalpha():
+            start = i
+            i += 1
+            while i < n and s[i].isascii() and s[i].isalpha():
+                i += 1
+            if i + 1 < n and s[i] == "'" and s[i + 1].isascii() and s[i + 1].isalpha():
+                i += 1
+                while i < n and s[i].isascii() and s[i].isalpha():
+                    i += 1
+            raw_word = s[start:i]
+            u = raw_word.upper()
             if u in _ABBREV:
                 out.extend(_ABBREV[u].split())
+                # Consume title period (e.g. "Dr. Smith") so it doesn't emit a sentence pause!
+                if i < n and s[i] == "." and u != "ETC":
+                    i += 1
             else:
                 out.append(u)
+            continue
+
+        # Numbers, decimals, ordinals, years, percentages
+        if c.isdigit():
+            val, i, has_comma = _parse_int_with_commas(s, i)
+            if i + 1 < n and s[i] == "." and s[i + 1].isdigit():
+                i += 1
+                fstart = i
+                while i < n and s[i].isdigit():
+                    i += 1
+                out.extend(int_to_words(val).split())
+                out.append("POINT")
+                for dch in s[fstart:i]:
+                    out.append(_ONES[int(dch)])
+            elif (
+                i + 2 <= n
+                and s[i : i + 2].upper() in ("ST", "ND", "RD", "TH")
+                and (i + 2 == n or not (s[i + 2].isascii() and s[i + 2].isalpha()))
+            ):
+                i += 2
+                out.extend(ordinal_to_words(val).split())
+            elif not has_comma and 1900 <= val <= 2099:
+                out.extend(year_to_words(val).split())
+            else:
+                out.extend(int_to_words(val).split())
+            if i < n and s[i] == "%":
+                i += 1
+                out.append("PERCENT")
+            continue
+
+        # Hyphen between letters ("real-time") is a word joiner, NOT a comma pause!
+        if c == "-":
+            prev_alpha = i > 0 and s[i - 1].isascii() and s[i - 1].isalpha()
+            next_alpha = i + 1 < n and s[i + 1].isascii() and s[i + 1].isalpha()
+            if not (prev_alpha and next_alpha):
+                out.append(",")
+            i += 1
+            continue
+
+        if c in (".", "!", "?"):
+            out.append(".")
+            i += 1
+        elif c in (",", ";", ":", "\u2014", "\u2013"):
+            out.append(",")
+            i += 1
+        else:
+            i += 1
     return out
 
 
@@ -229,6 +369,7 @@ _DIGRAPH_RULES: list[tuple[str, tuple[str, ...]]] = [
     ("SION", ("ZH", "AH0", "N")),
     ("IGHT", ("AY1", "T")),
     ("OUGH", ("OW1",)),
+    ("OUS", ("AH0", "S")),
     ("TCH", ("CH",)),
     ("DGE", ("JH",)),
     ("SH", ("SH",)),
@@ -268,17 +409,46 @@ _CHAR_RULES: dict[str, tuple[str, ...]] = {
 
 
 def fallback_g2p_word(word: str) -> list[int]:
-    """Deterministic rule-based OOV grapheme-to-phoneme fallback (returns XSR token IDs)."""
+    """Context-sensitive deterministic rule-based OOV G2P (exact mirror in Rust)."""
     w = re.sub(r"[^A-Z]", "", word.upper())
     if not w:
         return []
+    # Spell out known tech/uppercase acronyms (CPU, API, TTS, XSR, ...)
+    if w in _KNOWN_ACRONYMS:
+        ps_acr: list[str] = []
+        for ch in w:
+            ps_acr.extend(_LETTER_PHONES.get(ch, ()))
+        return [SYM_TO_ID[p] for p in ps_acr if p in SYM_TO_ID]
+
     phones: list[str] = []
     i = 0
     n = len(w)
+    # Initial silent-consonant digraphs
+    if w.startswith("KN") and n > 2:
+        phones.append("N")
+        i = 2
+    elif w.startswith("WR") and n > 2:
+        phones.append("R")
+        i = 2
+    elif w.startswith("GN") and n > 2:
+        phones.append("N")
+        i = 2
+    elif w.startswith("PS") and n > 2:
+        phones.append("S")
+        i = 2
+
     while i < n:
         # Silent trailing E for words longer than 2 letters.
         if i == n - 1 and w[i] == "E" and n > 2 and phones:
             i += 1
+            continue
+        # Trailing silent B after M (e.g. LAMB, THUMB)
+        if i == n - 1 and w[i] == "B" and i > 0 and w[i - 1] == "M":
+            i += 1
+            continue
+        # Silent GH after vowel (e.g. THROUGH, HIGH)
+        if w.startswith("GH", i) and i > 0 and w[i - 1] in "AEIOU":
+            i += 2
             continue
         matched = False
         for pat, ps in _DIGRAPH_RULES:
@@ -292,10 +462,90 @@ def fallback_g2p_word(word: str) -> list[int]:
             if i + 1 < n and w[i] == w[i + 1] and w[i] not in "AEIOU":
                 i += 1
                 continue
-            ps = _CHAR_RULES.get(w[i], ())
-            phones.extend(ps)
+            ch = w[i]
+            nxt = w[i + 1] if i + 1 < n else ""
+            if ch == "C" and nxt in ("E", "I", "Y"):
+                phones.append("S")
+            elif ch == "G" and nxt in ("E", "I", "Y"):
+                phones.append("JH")
+            elif ch == "Y" and i == n - 1 and n > 2:
+                phones.append("IY0")
+            else:
+                phones.extend(_CHAR_RULES.get(ch, ()))
             i += 1
     return [SYM_TO_ID[p] for p in phones if p in SYM_TO_ID]
+
+
+_BRIT_TO_US: tuple[tuple[str, str], ...] = (
+    ("ISATION", "IZATION"),
+    ("ISED", "IZED"),
+    ("ISING", "IZING"),
+    ("ISE", "IZE"),
+    ("OURS", "ORS"),
+    ("OUR", "OR"),
+    ("TRE", "TER"),
+)
+
+_VOICELESS_END = {SYM_TO_ID[p] for p in ("P", "T", "K", "F", "TH", "S", "SH", "CH")}
+_SIBILANT_END = {SYM_TO_ID[p] for p in ("S", "Z", "SH", "ZH", "CH", "JH")}
+_TD_END = {SYM_TO_ID["T"], SYM_TO_ID["D"]}
+
+_MORPH_SUFFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("ENCY", ("AH0", "N", "S", "IY0")),
+    ("ANCY", ("AH0", "N", "S", "IY0")),
+    ("NESS", ("N", "AH0", "S")),
+    ("MENT", ("M", "AH0", "N", "T")),
+    ("ABLE", ("AH0", "B", "AH0", "L")),
+    ("ING", ("IH0", "NG")),
+    ("LY", ("L", "IY0")),
+)
+
+
+def _lookup_with_morphology(lex: dict[str, list[int]], tok: str) -> list[int] | None:
+    """Resolve OOV words via British->US spelling & morphological suffix composition against MFA lexicon."""
+    if tok in lex:
+        return lex[tok]
+    # 1. British -> American spelling variant
+    for brit, us in _BRIT_TO_US:
+        if len(tok) > len(brit) + 2 and tok.endswith(brit):
+            cand = tok[: -len(brit)] + us
+            if cand in lex:
+                return lex[cand]
+    # 2. Possessive / plural / past-tense inflections
+    if tok.endswith("'S") and len(tok) > 3 and tok[:-2] in lex:
+        stem = lex[tok[:-2]]
+        last = stem[-1]
+        if last in _SIBILANT_END:
+            return stem + [SYM_TO_ID["IH0"], SYM_TO_ID["Z"]]
+        if last in _VOICELESS_END:
+            return stem + [SYM_TO_ID["S"]]
+        return stem + [SYM_TO_ID["Z"]]
+    if tok.endswith("ED") and len(tok) > 4:
+        for st in (tok[:-2], tok[:-1]):
+            if st in lex:
+                stem = lex[st]
+                last = stem[-1]
+                if last in _TD_END:
+                    return stem + [SYM_TO_ID["IH0"], SYM_TO_ID["D"]]
+                if last in _VOICELESS_END:
+                    return stem + [SYM_TO_ID["T"]]
+                return stem + [SYM_TO_ID["D"]]
+    if tok.endswith("S") and len(tok) > 3 and tok[:-1] in lex:
+        stem = lex[tok[:-1]]
+        last = stem[-1]
+        if last in _SIBILANT_END:
+            return stem + [SYM_TO_ID["IH0"], SYM_TO_ID["Z"]]
+        if last in _VOICELESS_END:
+            return stem + [SYM_TO_ID["S"]]
+        return stem + [SYM_TO_ID["Z"]]
+    # 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY!)
+    for suf, phs in _MORPH_SUFFIXES:
+        if len(tok) > len(suf) + 2 and tok.endswith(suf):
+            base = tok[: -len(suf)]
+            for cand in (base, base + "E"):
+                if cand in lex:
+                    return lex[cand] + [SYM_TO_ID[p] for p in phs]
+    return None
 
 
 @dataclass
@@ -342,7 +592,7 @@ class LexiconG2P:
                 if out and out[-1] not in (SIL_ID, SP_SHORT_ID, SP_LONG_ID):
                     out.append(SP_LONG_ID)
             else:
-                ids = self.lexicon.get(tok)
+                ids = _lookup_with_morphology(self.lexicon, tok)
                 if ids is None:
                     ids = fallback_g2p_word(tok)
                 out.extend(ids)

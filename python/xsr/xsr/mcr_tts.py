@@ -26,10 +26,17 @@ def mcr_tts_losses(
     stream_text_chunk: int = 8,
     mcr_weight: float = 0.5,
     balancer_weight: float = 0.05,
+    use_pred_prosody: bool = False,
 ) -> dict[str, torch.Tensor]:
-    res_full = model.losses(batch, chunk=0, text_chunk=0, balancer_weight=balancer_weight)
+    res_full = model.losses(
+        batch, chunk=0, text_chunk=0, balancer_weight=balancer_weight, use_pred_prosody=False
+    )
     res_stream = model.losses(
-        batch, chunk=stream_chunk, text_chunk=stream_text_chunk, balancer_weight=balancer_weight
+        batch,
+        chunk=stream_chunk,
+        text_chunk=stream_text_chunk,
+        balancer_weight=balancer_weight,
+        use_pred_prosody=use_pred_prosody,
     )
     of = res_full["out"]
     os_ = res_stream["out"]

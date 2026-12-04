@@ -249,6 +249,7 @@ pub struct XsrStream {
     up_h2: Vec<f32>,
     post_h: Vec<Vec<f32>>,
     voc_in_h: Vec<f32>,
+    voc_la_primed: usize,
     voc_dw_h: Vec<Vec<f32>>,
     istft: PortableIstft512,
     ws: StreamWorkspace,
@@ -727,70 +728,98 @@ impl XsrStream {
         mel_out.extend_from_slice(&mel_raw[..valid_100 * n_mels]);
         let acoustic_ms = t0_ac.elapsed().as_secs_f64() * 1000.0;
 
-        // 6. Causal 100 Hz XsrVocos -> 257x2 STFT (zero-alloc)
+        // 6. Causal (or bounded lookahead) 100 Hz XsrVocos -> 257x2 STFT (zero-alloc)
         let t0_voc = Instant::now();
         let vc = &m.arch.vocos;
         let d_voc = vc.d_model;
-        let voc_in = grow_f32(&mut self.ws.voc_in, valid_100 * n_mels);
+        let la = vc.lookahead.min(m.vocos.in_conv.k.saturating_sub(1));
+        self.x25_head += n25;
+        let done_now = self.text_finished && self.ready_frames_25() == 0;
+
+        let voc_in = grow_f32(&mut self.ws.voc_in, (valid_100 + la) * n_mels);
         for t in 0..valid_100 {
             for b in 0..n_mels {
                 voc_in[t * n_mels + b] =
                     (self.ws.mel_raw[t * n_mels + b] - m.vocos.cmvn_mean[b]) * m.vocos.cmvn_istd[b];
             }
         }
-        let vx_raw = grow_f32(&mut self.ws.vx_raw, valid_100 * d_voc);
-        run_conv1d_causal_stream(
-            isa,
-            &m.vocos.in_conv,
-            &self.ws.voc_in[..valid_100 * n_mels],
-            valid_100,
-            &mut self.voc_in_h,
-            &mut self.ws.col,
-            vx_raw,
-            &mut self.ws.conf.q,
-        );
-        let vx = grow_f32(&mut self.ws.vx, valid_100 * d_voc);
-        apply_norm(isa, &m.vocos.in_norm, vx_raw, d_voc, vx);
-
-        let v_dw = grow_f32(&mut self.ws.v_dw, valid_100 * d_voc);
-        let v_ln = grow_f32(&mut self.ws.v_ln, valid_100 * d_voc);
-        let v_h = grow_f32(&mut self.ws.v_h, valid_100 * d_voc * vc.ffn_mult);
-        let v_y = grow_f32(&mut self.ws.v_y, valid_100 * d_voc);
-        for (bi, blk) in m.vocos.blocks.iter().enumerate() {
-            run_dw_causal_stream(isa, &blk.dw, vx, valid_100, &mut self.voc_dw_h[bi], v_dw);
-            apply_norm(isa, &blk.norm, v_dw, d_voc, v_ln);
-            self.ws
-                .conf
-                .q
-                .run_linear(isa, &blk.pw1, v_ln, valid_100, v_h);
-            silu_inplace(isa, v_h);
-            self.ws
-                .conf
-                .q
-                .run_linear(isa, &blk.pw2, v_h, valid_100, v_y);
-            add_scaled(isa, vx, v_y, 1.0);
+        // Shift first `la` frames of the utterance into `voc_in_h` without emitting yet;
+        // on `done_now`, append `voc_la_primed` zero frames to flush the final `la` frames bit-exact!
+        let need_prime = la.saturating_sub(self.voc_la_primed);
+        let prime_now = need_prime.min(valid_100);
+        if prime_now > 0 {
+            let km1 = m.vocos.in_conv.k - 1;
+            if prime_now >= km1 {
+                self.voc_in_h.copy_from_slice(
+                    &self.ws.voc_in[(prime_now - km1) * n_mels..prime_now * n_mels],
+                );
+            } else {
+                self.voc_in_h
+                    .copy_within(prime_now * n_mels..km1 * n_mels, 0);
+                self.voc_in_h[(km1 - prime_now) * n_mels..km1 * n_mels]
+                    .copy_from_slice(&self.ws.voc_in[..prime_now * n_mels]);
+            }
+            self.voc_la_primed += prime_now;
         }
-        let v_fin = grow_f32(&mut self.ws.v_fin, valid_100 * d_voc);
-        apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
+        let mut emit_100 = valid_100 - prime_now;
+        if done_now && self.voc_la_primed > 0 {
+            let z_start = valid_100 * n_mels;
+            let z_end = (valid_100 + self.voc_la_primed) * n_mels;
+            self.ws.voc_in[z_start..z_end].fill(0.0);
+            emit_100 += self.voc_la_primed;
+            self.voc_la_primed = 0;
+        }
+
         let spec_stride = 2 * vc.n_bins;
-        let spec = grow_f32(&mut self.ws.spec, valid_100 * spec_stride);
-        self.ws
-            .conf
-            .q
-            .run_linear(isa, &m.vocos.head, v_fin, valid_100, spec);
+        if emit_100 > 0 {
+            let vx_raw = grow_f32(&mut self.ws.vx_raw, emit_100 * d_voc);
+            run_conv1d_causal_stream(
+                isa,
+                &m.vocos.in_conv,
+                &self.ws.voc_in[prime_now * n_mels..(prime_now + emit_100) * n_mels],
+                emit_100,
+                &mut self.voc_in_h,
+                &mut self.ws.col,
+                vx_raw,
+                &mut self.ws.conf.q,
+            );
+            let vx = grow_f32(&mut self.ws.vx, emit_100 * d_voc);
+            apply_norm(isa, &m.vocos.in_norm, vx_raw, d_voc, vx);
+
+            let v_dw = grow_f32(&mut self.ws.v_dw, emit_100 * d_voc);
+            let v_ln = grow_f32(&mut self.ws.v_ln, emit_100 * d_voc);
+            let v_h = grow_f32(&mut self.ws.v_h, emit_100 * d_voc * vc.ffn_mult);
+            let v_y = grow_f32(&mut self.ws.v_y, emit_100 * d_voc);
+            for (bi, blk) in m.vocos.blocks.iter().enumerate() {
+                run_dw_causal_stream(isa, &blk.dw, vx, emit_100, &mut self.voc_dw_h[bi], v_dw);
+                apply_norm(isa, &blk.norm, v_dw, d_voc, v_ln);
+                self.ws
+                    .conf
+                    .q
+                    .run_linear(isa, &blk.pw1, v_ln, emit_100, v_h);
+                silu_inplace(isa, v_h);
+                self.ws.conf.q.run_linear(isa, &blk.pw2, v_h, emit_100, v_y);
+                add_scaled(isa, vx, v_y, 1.0);
+            }
+            let v_fin = grow_f32(&mut self.ws.v_fin, emit_100 * d_voc);
+            apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
+            let spec = grow_f32(&mut self.ws.spec, emit_100 * spec_stride);
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &m.vocos.head, v_fin, emit_100, spec);
+        }
         let vocos_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
 
         // 7. Portable 0-ULP 512-pt IRFFT + exact 400w/160h Hann OLA
         let t0_istft = Instant::now();
         self.ws.pcm_f32.clear();
-        for t in 0..valid_100 {
+        for t in 0..emit_100 {
             self.istft.push_logmag_phase_f32(
-                &spec[t * spec_stride..(t + 1) * spec_stride],
+                &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
                 &mut self.ws.pcm_f32,
             );
         }
-        self.x25_head += n25;
-        let done_now = self.text_finished && self.ready_frames_25() == 0;
         if done_now {
             self.istft.flush_f32(&mut self.ws.pcm_f32);
             self.audio_finished = true;
@@ -939,6 +968,7 @@ impl XsrEngine {
             up_h2: vec![0.0; (m.up_stem.dw2.k - 1) * ac.d_up],
             post_h,
             voc_in_h: vec![0.0; (m.vocos.in_conv.k - 1) * m.vocos.in_conv.c_in],
+            voc_la_primed: 0,
             voc_dw_h,
             istft: PortableIstft512::new(),
             ws,

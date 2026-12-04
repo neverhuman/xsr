@@ -31,15 +31,17 @@ class VocosConfig:
     conv_kernel: int = 7
     layer_scale_init: float = 0.1
     n_bins: int = N_BINS  # 257 (512-pt RFFT)
+    lookahead: int = 0  # Future 100 Hz mel frames seen by in_conv (0 = strict causal; 2 = 20 ms)
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 VOCOS_PRESETS: dict[str, VocosConfig] = {
-    "VOCOS_TINY": VocosConfig(d_model=64, ffn_mult=2, n_blocks=2, conv_kernel=5),
-    "VOCOS_S": VocosConfig(d_model=256, ffn_mult=3, n_blocks=8, conv_kernel=7),
-    "VOCOS_M": VocosConfig(d_model=384, ffn_mult=3, n_blocks=8, conv_kernel=7),
+    "VOCOS_TINY": VocosConfig(d_model=64, ffn_mult=2, n_blocks=2, conv_kernel=5, lookahead=0),
+    "VOCOS_S": VocosConfig(d_model=256, ffn_mult=3, n_blocks=8, conv_kernel=7, lookahead=0),
+    "VOCOS_M": VocosConfig(d_model=384, ffn_mult=3, n_blocks=8, conv_kernel=7, lookahead=0),
+    "VOCOS_M_LA2": VocosConfig(d_model=384, ffn_mult=3, n_blocks=8, conv_kernel=7, lookahead=2),
 }
 
 
@@ -66,6 +68,7 @@ class XsrVocos(nn.Module):
         self.cfg = cfg
         self.cmvn = GlobalCMVN(cfg.n_mels)
         self.k_in = cfg.conv_kernel
+        self.lookahead = max(0, min(int(cfg.lookahead), cfg.conv_kernel - 1))
         self.in_conv = nn.Conv1d(cfg.n_mels, cfg.d_model, cfg.conv_kernel)
         self.in_norm = nn.LayerNorm(cfg.d_model)
         self.blocks = nn.ModuleList(
@@ -84,11 +87,17 @@ class XsrVocos(nn.Module):
     ):
         """mel: (B, T, 80) -> (re, im) each (B, T, 257), plus optional balancer loss."""
         x = mel if already_normalized else self.cmvn(mel)
-        x = self.in_conv(F.pad(x.transpose(1, 2), (self.k_in - 1, 0))).transpose(1, 2)
+        pad_l = self.k_in - 1 - self.lookahead
+        pad_r = self.lookahead
+        x = self.in_conv(F.pad(x.transpose(1, 2), (pad_l, pad_r))).transpose(1, 2)
         x = self.in_norm(x)
+        bal = x.new_zeros(())
         for blk in self.blocks:
             x = blk(x)
-        bal = activation_balancer_loss(x) if return_balancer else x.new_zeros(())
+            if return_balancer:
+                bal = bal + activation_balancer_loss(x)
+        if return_balancer and len(self.blocks) > 0:
+            bal = bal / float(len(self.blocks))
         x = self.final_norm(x)
         out = self.head(x.float())
         log_mag, phase = out.chunk(2, dim=-1)
@@ -246,23 +255,59 @@ class MultiScaleMelLoss(nn.Module):
         return loss / (1 + len(self.scales))
 
 
+class MultiResolutionSTFTLoss(nn.Module):
+    """Multi-resolution linear STFT spectral convergence + log-magnitude L1 loss.
+
+    Sharpens high-frequency harmonics and plosive phase coherence beyond mel-only losses.
+    """
+
+    def __init__(
+        self,
+        scales: tuple[tuple[int, int, int], ...] = (
+            (512, 128, 512),
+            (1024, 256, 1024),
+            (2048, 512, 2048),
+        ),
+    ):
+        super().__init__()
+        self.scales = scales
+        for i, (_, _, win) in enumerate(scales):
+            self.register_buffer(f"win_{i}", torch.hann_window(win), persistent=False)
+
+    def forward(self, y: torch.Tensor, y_hat: torch.Tensor) -> torch.Tensor:
+        y, y_hat = y.float(), y_hat.float()
+        loss = y.new_zeros(())
+        for i, (n_fft, hop, win) in enumerate(self.scales):
+            w = getattr(self, f"win_{i}")
+            mr = torch.stft(y, n_fft, hop, win, window=w, return_complex=True).abs()
+            mg = torch.stft(y_hat, n_fft, hop, win, window=w, return_complex=True).abs()
+            sc = torch.linalg.vector_norm(mr - mg, dim=(-2, -1)) / torch.linalg.vector_norm(
+                mr, dim=(-2, -1)
+            ).clamp(min=1e-5)
+            l_mag = F.l1_loss(torch.log(mg + 1e-5), torch.log(mr + 1e-5))
+            loss = loss + sc.mean() + l_mag
+        return loss / float(len(self.scales))
+
+
 def discriminator_hinge_loss(real_outs: list[torch.Tensor], fake_outs: list[torch.Tensor]) -> torch.Tensor:
     loss = real_outs[0].new_zeros(())
     for dr, dg in zip(real_outs, fake_outs, strict=True):
         loss = loss + torch.mean(F.relu(1.0 - dr)) + torch.mean(F.relu(1.0 + dg))
-    return loss
+    return loss / float(max(1, len(real_outs)))
 
 
 def generator_hinge_loss(fake_outs: list[torch.Tensor]) -> torch.Tensor:
     loss = fake_outs[0].new_zeros(())
     for dg in fake_outs:
         loss = loss + torch.mean(F.relu(1.0 - dg))
-    return loss
+    return loss / float(max(1, len(fake_outs)))
 
 
 def feature_matching_loss(fms_r: list[list[torch.Tensor]], fms_g: list[list[torch.Tensor]]) -> torch.Tensor:
     loss = fms_r[0][0].new_zeros(())
+    n_terms = 0
     for fr_list, fg_list in zip(fms_r, fms_g, strict=True):
         for fr, fg in zip(fr_list, fg_list, strict=True):
             loss = loss + F.l1_loss(fg, fr.detach())
-    return loss
+            n_terms += 1
+    return loss / float(max(1, n_terms))

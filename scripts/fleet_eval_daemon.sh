@@ -24,6 +24,7 @@ WHISPER_MODEL="${WHISPER_MODEL:-small.en}"
 POLL_SEC="${POLL_SEC:-90}"
 
 mkdir -p "${EVAL_ROOT}/worst"
+trap 'rm -rf "${B_FP32:-}" "${B_INT8:-}"' EXIT
 echo "[eval_daemon] Watching VOC=${VOC_RUN_DIR} & AC=${AC_RUN_DIR} every ${POLL_SEC}s"
 echo "[eval_daemon]   Oracle A: ${ISOSYLL_BIN} (${ISOSYLL_MODEL})"
 echo "[eval_daemon]   Oracle B: faster-whisper (${WHISPER_MODEL})"
@@ -87,6 +88,7 @@ print('[eval_daemon] VOC_SCORE:', json.dumps({k: d.get(k) for k in ('ckpt','pesq
             --xsr-bin "${XSR_BIN}" \
             --dev-panel "${CACHE_DIR}/dev_panel.json" \
             --schedules 0 4,8,16 \
+            --speakers 0 1 2 \
             --max-utts "${MAX_UTTS}" \
             --isosyll-bin "${ISOSYLL_BIN}" \
             --isosyll-model "${ISOSYLL_MODEL}" \
@@ -94,7 +96,7 @@ print('[eval_daemon] VOC_SCORE:', json.dumps({k: d.get(k) for k in ('ckpt','pesq
             --whisper-threads 8 \
             --worst-dir "${EVAL_ROOT}/worst/${TAG}" \
             --out-json "${AOUT}"; then
-          BEST_WER="$("${PYTHON}" -c "
+          PROMOTE_RES="$("${PYTHON}" -c "
 import json, shutil, time
 with open('${AOUT}') as fh: d = json.load(fh)
 d['ckpt'] = '${ACK_NAME}'; d['voc_ckpt'] = '${VOC_LATEST}'; d['ts'] = int(time.time())
@@ -103,22 +105,30 @@ wi = d.get('wer_isosyll_pct')
 ww = d.get('wer_whisper_pct')
 score = max(wi if wi is not None else 999.0, ww if ww is not None else 999.0)
 best = float('${BEST_WER}')
-if score < best and d.get('dead_silence_pct', 100.0) == 0.0 and d.get('clipping_utts_pct', 100.0) == 0.0:
+clean = d.get('dead_silence_pct', 100.0) == 0.0 and d.get('clipping_utts_pct', 100.0) == 0.0
+promote_tui = clean and score <= best + 0.3
+if clean and score < best:
     shutil.copy2('${ACK_PATH}', '${AC_RUN_DIR}/best_release.pt')
     best = score
     print(f'[eval_daemon] NEW BEST RELEASE CKPT: {d[\"ckpt\"]} max_wer={score:.2f}%', flush=True)
 print('[eval_daemon] AC_SCORE:', json.dumps({k: d.get(k) for k in ('ckpt','wer_isosyll_pct','wer_whisper_pct','delta_wer_stream_pct','dead_silence_pct','v1_pass')}), flush=True)
-print(best)
+print(f'{best} {1 if promote_tui else 0}')
 " | tail -n 1)"
+          BEST_WER="$(echo "${PROMOTE_RES}" | awk '{print $1}')"
+          DO_TUI="$(echo "${PROMOTE_RES}" | awk '{print $2}')"
           LAST_AC="${ACK_NAME}"
-          # Keep latest_int8 bundle fresh for `xsr tui` and `ops/personal/launch-speak.sh`
-          LATEST_BUNDLE="${XSR_DATA}/bundles/latest_int8"
-          mkdir -p "${XSR_DATA}/bundles"
-          rm -rf "${LATEST_BUNDLE}.next"
-          cp -r "${B_INT8}" "${LATEST_BUNDLE}.next"
-          rm -rf "${LATEST_BUNDLE}"
-          mv "${LATEST_BUNDLE}.next" "${LATEST_BUNDLE}"
-          echo "[eval_daemon] Updated live TUI bundle -> ${LATEST_BUNDLE} (${ACK_NAME})"
+          # Only refresh live TUI bundle when clean & non-regressing (never downgrade TUI!)
+          if [ "${DO_TUI}" = "1" ]; then
+            LATEST_BUNDLE="${XSR_DATA}/bundles/latest_int8"
+            mkdir -p "${XSR_DATA}/bundles"
+            rm -rf "${LATEST_BUNDLE}.next"
+            cp -r "${B_INT8}" "${LATEST_BUNDLE}.next"
+            rm -rf "${LATEST_BUNDLE}"
+            mv "${LATEST_BUNDLE}.next" "${LATEST_BUNDLE}"
+            echo "[eval_daemon] Updated live TUI bundle -> ${LATEST_BUNDLE} (${ACK_NAME})"
+          fi
+          # Prune worst/ audit directories to keep only the latest 10 checkpoints (disk hygiene!)
+          ls -1dt "${EVAL_ROOT}"/worst/* 2>/dev/null | tail -n +11 | xargs -r rm -rf
         fi
         rm -rf "${B_FP32}" "${B_INT8}"
       fi

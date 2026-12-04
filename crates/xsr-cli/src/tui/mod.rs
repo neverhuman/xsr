@@ -80,6 +80,13 @@ enum SynthCmd {
         schedule: ChunkSchedule,
         dur_scale: f32,
     },
+    LiveDelta {
+        delta: String,
+        speaker: usize,
+        schedule: ChunkSchedule,
+        dur_scale: f32,
+    },
+    LiveFinish,
     Shutdown,
 }
 
@@ -249,16 +256,124 @@ fn spawn_synth_worker(
     std::thread::spawn(move || {
         let mut pcm_tmp = Vec::with_capacity(16 * 4 * 160 + 256);
         let mut mel_tmp = Vec::with_capacity(16 * 4 * 80);
+        let mut live_stream: Option<(xsr_engine::XsrStream, usize, f64, f64, f64, f64, f64)> = None;
 
         while let Ok(cmd) = rx.recv() {
             match cmd {
                 SynthCmd::Shutdown => break,
+                SynthCmd::LiveFinish => {
+                    if let Some((
+                        mut st,
+                        _spk,
+                        mut tot_a,
+                        mut tot_c,
+                        mut s_ac,
+                        mut s_voc,
+                        mut s_is,
+                    )) = live_stream.take()
+                    {
+                        let _ = st.finish_text();
+                        let mut prev_txt = st.text_ms;
+                        while let Some((ci, n25, ac, voc, is)) =
+                            st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
+                        {
+                            let d_txt = st.text_ms - prev_txt;
+                            prev_txt = st.text_ms;
+                            let comp_ms = d_txt + ac + voc + is;
+                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(SAMPLE_RATE) / 1000.0);
+                            tot_c += comp_ms;
+                            let headroom_ms = tot_a - tot_c;
+                            tot_a += aud_ms;
+                            s_ac += ac;
+                            s_voc += voc;
+                            s_is += is;
+                            let _ = tx.send(SynthMsg::Chunk {
+                                row: ChunkRow {
+                                    idx: ci,
+                                    frames_25: n25,
+                                    audio_ms: aud_ms,
+                                    compute_ms: comp_ms,
+                                    headroom_ms,
+                                    underrun: ci > 0 && headroom_ms < 0.0,
+                                },
+                                text_ms: st.text_ms,
+                                ac_ms: s_ac,
+                                voc_ms: s_voc,
+                                istft_ms: s_is,
+                                pcm: pcm_tmp.clone(),
+                            });
+                        }
+                    }
+                }
+                SynthCmd::LiveDelta {
+                    delta,
+                    speaker,
+                    schedule,
+                    dur_scale,
+                } => {
+                    if delta.is_empty() {
+                        continue;
+                    }
+                    if live_stream
+                        .as_ref()
+                        .is_none_or(|(_, spk, ..)| *spk != speaker)
+                    {
+                        match engine.create_stream(speaker, schedule, dur_scale) {
+                            Ok(st) => {
+                                live_stream = Some((st, speaker, 0.0, 0.0, 0.0, 0.0, 0.0));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(SynthMsg::Error(e.to_string()));
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some((st, _, tot_a, tot_c, s_ac, s_voc, s_is)) = live_stream.as_mut() {
+                        let prev_txt = st.text_ms;
+                        if let Err(e) = st.push_text(&delta) {
+                            let _ = tx.send(SynthMsg::Error(e.to_string()));
+                            live_stream = None;
+                            continue;
+                        }
+                        let mut ptxt = prev_txt;
+                        while let Some((ci, n25, ac, voc, is)) =
+                            st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
+                        {
+                            let d_txt = st.text_ms - ptxt;
+                            ptxt = st.text_ms;
+                            let comp_ms = d_txt + ac + voc + is;
+                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(SAMPLE_RATE) / 1000.0);
+                            *tot_c += comp_ms;
+                            let headroom_ms = *tot_a - *tot_c;
+                            *tot_a += aud_ms;
+                            *s_ac += ac;
+                            *s_voc += voc;
+                            *s_is += is;
+                            let _ = tx.send(SynthMsg::Chunk {
+                                row: ChunkRow {
+                                    idx: ci,
+                                    frames_25: n25,
+                                    audio_ms: aud_ms,
+                                    compute_ms: comp_ms,
+                                    headroom_ms,
+                                    underrun: ci > 0 && headroom_ms < 0.0,
+                                },
+                                text_ms: st.text_ms,
+                                ac_ms: *s_ac,
+                                voc_ms: *s_voc,
+                                istft_ms: *s_is,
+                                pcm: pcm_tmp.clone(),
+                            });
+                        }
+                    }
+                }
                 SynthCmd::Speak {
                     text,
                     speaker,
                     schedule,
                     dur_scale,
                 } => {
+                    live_stream = None;
                     if text.trim().is_empty() {
                         continue;
                     }
@@ -561,8 +676,12 @@ fn handle_key(
         KeyCode::Char('l') if ctrl => {
             app.live_type = !app.live_type;
             app.live_sent_len = app.input.len();
+            if !app.live_type {
+                let _ = cmd_tx.send(SynthCmd::LiveFinish);
+            }
             app.status_note = if app.live_type {
-                "Live-Type Mode ON: speaks each completed phrase on punctuation/space!".into()
+                "Live-Type Mode ON: streams incrementally word-by-word via XsrStream::push_text!"
+                    .into()
             } else {
                 "Live-Type Mode OFF: press Enter to synthesize full line.".into()
             };
@@ -590,12 +709,28 @@ fn handle_key(
                 app.status_note = "No audio synthesized yet to save.".into();
             } else {
                 app.save_counter += 1;
-                let fname = format!("xsr_tui_{:03}.wav", app.save_counter);
-                match write_wav_pcm16(&PathBuf::from(&fname), SAMPLE_RATE, &app.last_pcm) {
-                    Ok(()) => app.status_note = format!("Saved {fname}"),
+                let out_dir = std::env::var_os("XSR_OUT_DIR")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME")
+                            .map(|h| PathBuf::from(h).join("Downloads"))
+                            .filter(|p| p.is_dir())
+                    })
+                    .unwrap_or_else(std::env::temp_dir);
+                let out_path = out_dir.join(format!("xsr_tui_{:03}.wav", app.save_counter));
+                match write_wav_pcm16(&out_path, SAMPLE_RATE, &app.last_pcm) {
+                    Ok(()) => app.status_note = format!("Saved {}", out_path.display()),
                     Err(e) => app.status_note = format!("Save failed: {e}"),
                 }
             }
+        }
+        KeyCode::F(9) => {
+            app.dur_scale = (app.dur_scale - 0.05).clamp(0.70, 1.50);
+            app.status_note = format!("Duration scale -> {:.2}x (faster)", app.dur_scale);
+        }
+        KeyCode::F(10) => {
+            app.dur_scale = (app.dur_scale + 0.05).clamp(0.70, 1.50);
+            app.status_note = format!("Duration scale -> {:.2}x (slower)", app.dur_scale);
         }
         KeyCode::F(n @ 5..=8) => {
             let demo = DEMO_PROMPTS[(n - 5) as usize].to_string();
@@ -659,19 +794,29 @@ fn handle_key(
             let prev = prev_char_boundary(&app.input, app.cursor);
             app.input.replace_range(prev..app.cursor, "");
             app.cursor = prev;
-            app.live_sent_len = app.live_sent_len.min(app.input.len());
+            if app.live_sent_len > app.input.len() || !app.input.is_char_boundary(app.live_sent_len)
+            {
+                app.live_sent_len = prev_char_boundary(&app.input, app.input.len());
+            }
             app.update_phonemes(engine);
         }
         KeyCode::Char(c) if !ctrl => {
             app.input.insert(app.cursor, c);
             app.cursor += c.len_utf8();
             app.update_phonemes(engine);
-            if app.live_type && matches!(c, '.' | '!' | '?' | ',' | ';') {
-                let slice = app.input[app.live_sent_len..].trim().to_string();
-                if !slice.is_empty() {
+            if app.live_type && c.is_whitespace() {
+                let start = if app.live_sent_len <= app.input.len()
+                    && app.input.is_char_boundary(app.live_sent_len)
+                {
+                    app.live_sent_len
+                } else {
+                    0
+                };
+                let delta = app.input[start..].to_string();
+                if !delta.trim().is_empty() {
                     app.live_sent_len = app.input.len();
-                    let _ = cmd_tx.send(SynthCmd::Speak {
-                        text: slice,
+                    let _ = cmd_tx.send(SynthCmd::LiveDelta {
+                        delta,
                         speaker: app.speaker,
                         schedule: app.current_schedule(),
                         dur_scale: app.dur_scale,

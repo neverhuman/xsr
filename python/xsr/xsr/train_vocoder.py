@@ -24,6 +24,7 @@ from xsr.models.vocos import (
     VOCOS_PRESETS,
     MultiPeriodDiscriminator,
     MultiResolutionDiscriminator,
+    MultiResolutionSTFTLoss,
     MultiScaleMelLoss,
     XsrVocos,
     discriminator_hinge_loss,
@@ -90,7 +91,9 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--warmup", type=int, default=2000)
     ap.add_argument("--mel-weight", type=float, default=45.0)
+    ap.add_argument("--mr-stft-weight", type=float, default=15.0)
     ap.add_argument("--fm-weight", type=float, default=2.0)
+    ap.add_argument("--bal-weight", type=float, default=0.10)
     ap.add_argument("--adv-start", type=int, default=2000, help="pure mel warmup steps before GAN")
     ap.add_argument("--log-every", type=int, default=100)
     ap.add_argument("--save-every", type=int, default=2000)
@@ -115,6 +118,7 @@ def main() -> None:
     mpd = MultiPeriodDiscriminator().to(device)
     mrd = MultiResolutionDiscriminator().to(device)
     mel_loss_fn = MultiScaleMelLoss().to(device)
+    stft_loss_fn = MultiResolutionSTFTLoss().to(device)
 
     gen_ema = copy.deepcopy(gen).eval()
     for p in gen_ema.parameters():
@@ -202,7 +206,8 @@ def main() -> None:
         # 3. Generator update
         opt_g.zero_grad(set_to_none=True)
         loss_mel = mel_loss_fn(wav, wav_hat)
-        loss_g = a.mel_weight * loss_mel + 0.05 * bal.float()
+        loss_stft = stft_loss_fn(wav, wav_hat) if a.mr_stft_weight > 0 else loss_mel.new_zeros(())
+        loss_g = a.mel_weight * loss_mel + a.mr_stft_weight * loss_stft + a.bal_weight * bal.float()
         loss_adv_val, loss_fm_val = 0.0, 0.0
         if use_gan:
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
@@ -226,6 +231,7 @@ def main() -> None:
                 "step": step + 1,
                 "lr": round(lr, 7),
                 "loss_mel": round(float(loss_mel.item()), 4),
+                "loss_stft": round(float(loss_stft.item()), 4),
                 "loss_adv": round(loss_adv_val, 4),
                 "loss_fm": round(loss_fm_val, 4),
                 "loss_d": round(loss_d_val, 4),

@@ -18,6 +18,7 @@ import collections
 import glob
 import io
 import json
+import multiprocessing
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -83,11 +84,12 @@ def build_cache(
     out_dir: str,
     parquet_root: str = DEFAULT_PARQUET,
     mfa_path: str = DEFAULT_MFA,
-    workers: int = 32,
+    workers: int = 16,
     max_seconds: float = 18.0,
     max_shards: int = 0,
     shard_mod: int = 1,
     shard_rem: int = 0,
+    preserve_speakers: str = "",
 ) -> None:
     t0 = time.time()
     os.makedirs(out_dir, exist_ok=True)
@@ -105,10 +107,9 @@ def build_cache(
 
     print(
         f"[prep_cache] Processing {len(shards)} parquet shards "
-        f"(mod={shard_mod} rem={shard_rem}) across {workers} workers...",
+        f"(mod={shard_mod} rem={shard_rem}) across {workers} spawn workers...",
         flush=True,
     )
-    mfa = MfaPhoneStore(mfa_path)
 
     mel_sum = np.zeros(N_MELS, dtype=np.float64)
     mel_sq = np.zeros(N_MELS, dtype=np.float64)
@@ -126,9 +127,13 @@ def build_cache(
 
     from concurrent.futures import as_completed
 
+    # IMPORTANT: Use `spawn` context AND load MfaPhoneStore ONLY in parent after spawning pool
+    # so worker processes never copy the 506 MB MFA alignment dictionary (prevents OOM on 64+ cores!).
+    mp_ctx = multiprocessing.get_context("spawn")
     n_done = 0
-    with ProcessPoolExecutor(max_workers=workers) as ex:
+    with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as ex:
         futs = [ex.submit(_process_shard, (s, max_seconds)) for s in shards]
+        mfa = MfaPhoneStore(mfa_path)
         for fut in as_completed(futs):
             shard_path, ms, msq, mc, rows = fut.result()
             mel_sum += ms
@@ -202,11 +207,29 @@ def build_cache(
     istd = (1.0 / np.sqrt(var)).astype(np.float32)
     np.savez(os.path.join(out_dir, "global_cmvn.npz"), mean=mean, istd=istd, frames=np.int64(mel_count))
 
-    # 2. Speakers table ranked by median SNR (descending) so speaker 0..9 are the cleanest voices!
+    # 2. Speakers table: preserve prior speaker indices verbatim if --preserve-speakers is given,
+    #    then append new speakers ranked by median SNR descending!
     spk_rows = []
     for spk, vals in spk_snrs.items():
         spk_rows.append((spk, len(vals), float(np.median(vals))))
-    spk_rows.sort(key=lambda x: (-x[2], -x[1], x[0]))
+    if preserve_speakers and os.path.exists(preserve_speakers):
+        with open(preserve_speakers, encoding="utf-8") as fh:
+            prev_meta = json.load(fh)
+        prev_order = [int(s["speaker_id"]) for s in prev_meta.get("speakers", [])]
+        by_spk = {spk: (spk, cnt, med) for spk, cnt, med in spk_rows}
+        ordered = []
+        seen = set()
+        for spk in prev_order:
+            seen.add(spk)
+            if spk in by_spk:
+                ordered.append(by_spk[spk])
+            else:
+                ordered.append((spk, 0, 0.0))
+        extra = [row for row in spk_rows if row[0] not in seen]
+        extra.sort(key=lambda x: (-x[2], -x[1], x[0]))
+        spk_rows = ordered + extra
+    else:
+        spk_rows.sort(key=lambda x: (-x[2], -x[1], x[0]))
     spk_meta = {
         "splits": splits,
         "num_speakers": len(spk_rows),
@@ -239,9 +262,40 @@ def build_cache(
     )
 
 
+ADVERSARIAL_PROMPTS: list[dict[str, str]] = [
+    {"uid": "adv-001", "text": "Dr. Smith paid $42.50 in 2026 for 99.5% real-time CPU synthesis."},
+    {"uid": "adv-002", "text": "He almost exclaimed out loud at the insistency of this materialised thing."},
+    {"uid": "adv-003", "text": "Don't forget Mrs. Jones's 1st, 2nd, 3rd, and 21st quarterly reports!"},
+    {"uid": "adv-004", "text": "The quick brown fox jumps over the lazy dog — state-of-the-art clarity."},
+    {"uid": "adv-005", "text": "In 1984, 3.14 billion bytes flowed through our API without a single glitch."},
+    {"uid": "adv-006", "text": "Can you hear XSR streaming at 100 Hz with zero underruns? Yes, crystal clear!"},
+    {"uid": "adv-007", "text": "Prof. Miller compared TTS vs ASR latency on ARM64 and AVX2 hardware."},
+    {"uid": "adv-008", "text": "She couldn't realise why the knight wrote a subtle lamb rhythm on his thumb."},
+    {"uid": "adv-009", "text": "Wait: check the temperature, 72.8 degrees, and confirm the $1,250.00 invoice."},
+    {"uid": "adv-010", "text": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!"},
+    {"uid": "adv-011", "text": "Hello."},
+    {"uid": "adv-012", "text": "Stop right there!"},
+    {"uid": "adv-013", "text": "The organisation's centre prioritised colour, honour, and favour over speed."},
+    {"uid": "adv-014", "text": "Emergency: call 911 immediately if voltage exceeds 240 volts or 15.5 amps."},
+    {"uid": "adv-015", "text": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30."},
+    {"uid": "adv-016", "text": "Quantization preserves exact bit-level parity across heterogeneous silicon."},
+    {"uid": "adv-017", "text": "Why did the psychology professor criticise the cynical physician's cycle?"},
+    {"uid": "adv-018", "text": "Every single millisecond counts when building low-latency conversational agents."},
+    {"uid": "adv-019", "text": "We shipped v1.0.0 with 40% lower memory usage and 3.5x faster throughput."},
+    {"uid": "adv-020", "text": "Although the night was rough, they thought through the thorough breakthrough."},
+    {"uid": "adv-021", "text": "A gentle giraffe gingerly judged the giant gemstone in Geneva."},
+    {"uid": "adv-022", "text": "Please verify the SSH, TCP, HTTP, and JSON endpoints before midnight."},
+    {"uid": "adv-023", "text": "No row, no rope, no role — pronounce every final consonant distinctly."},
+    {"uid": "adv-024", "text": "How much wood would a woodchuck chuck if a woodchuck could chuck wood?"},
+    {"uid": "adv-025", "text": "Good morning! Today is December 4th, 2026, and all systems are nominal."},
+]
+
+
 def _write_dev_panel(parquet_root: str, out_dir: str) -> None:
+    """Build a STRATIFIED multi-speaker 200-utt dev_panel across ALL validation.clean speakers,
+    plus a 25-prompt adversarial_panel.json covering numbers, currency, OOVs, and punctuation."""
     dev_shards = sorted(glob.glob(os.path.join(parquet_root, "validation.clean", "*.parquet")))
-    dev_panel = []
+    by_spk: dict[int, list[dict]] = collections.defaultdict(list)
     for ds in dev_shards:
         dt = pq.read_table(ds, columns=["id", "text", "speaker_id"])
         for u, t, s in zip(
@@ -251,13 +305,29 @@ def _write_dev_panel(parquet_root: str, out_dir: str) -> None:
             strict=True,
         ):
             if 20 <= len(t) <= 180:
-                dev_panel.append({"uid": u, "text": t, "speaker_id": int(s)})
-            if len(dev_panel) >= 200:
-                break
-        if len(dev_panel) >= 200:
+                by_spk[int(s)].append({"uid": u, "text": t, "speaker_id": int(s)})
+
+    # Round-robin across all speakers (sorted deterministically) so first 50 utts span all ~40 speakers!
+    dev_panel: list[dict] = []
+    spks = sorted(by_spk.keys())
+    pos = {s: 0 for s in spks}
+    while len(dev_panel) < 200:
+        added = False
+        for s in spks:
+            idx = pos[s]
+            if idx < len(by_spk[s]):
+                dev_panel.append(by_spk[s][idx])
+                pos[s] = idx + 1
+                added = True
+                if len(dev_panel) >= 200:
+                    break
+        if not added:
             break
+
     with open(os.path.join(out_dir, "dev_panel.json"), "w", encoding="utf-8") as fh:
         json.dump(dev_panel, fh, indent=2)
+    with open(os.path.join(out_dir, "adversarial_panel.json"), "w", encoding="utf-8") as fh:
+        json.dump(ADVERSARIAL_PROMPTS, fh, indent=2)
 
 
 def merge_caches(partial_dirs: list[str], out_dir: str, parquet_root: str = DEFAULT_PARQUET) -> None:
@@ -366,6 +436,11 @@ def main() -> None:
     ap.add_argument("--shard-mod", type=int, default=1, help="Multi-host sharding modulus K")
     ap.add_argument("--shard-rem", type=int, default=0, help="Multi-host shard index 0..K-1")
     ap.add_argument("--merge", nargs="+", default=[], help="Merge partial cache dirs into --out")
+    ap.add_argument(
+        "--preserve-speakers",
+        default="",
+        help="Optional prior speakers.json whose speaker_id -> idx mapping is preserved verbatim",
+    )
     a = ap.parse_args()
     if a.merge:
         merge_caches(a.merge, out_dir=a.out, parquet_root=a.parquet_root)
@@ -380,6 +455,7 @@ def main() -> None:
         max_shards=a.max_shards,
         shard_mod=a.shard_mod,
         shard_rem=a.shard_rem,
+        preserve_speakers=a.preserve_speakers,
     )
 
 
