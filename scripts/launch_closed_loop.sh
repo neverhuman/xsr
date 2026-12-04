@@ -82,7 +82,14 @@ sleep 3
 ssh xbabe1 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
 ssh xbabe2 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
 ssh xbabe4 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
-sleep 2
+pkill -KILL -f '[x]sr\.streamsync_hub' 2>/dev/null || true
+pkill -KILL -f '[f]leet_eval_daemon' 2>/dev/null || true
+for _ in $(seq 1 10); do
+  if ! curl -sf http://127.0.0.1:8766/status >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
 
 echo "[closed-loop] 3. Start hardened XSR-StreamSync Hub on xbabe3:8765/:8766..."
 INIT_HUB_ARG=()

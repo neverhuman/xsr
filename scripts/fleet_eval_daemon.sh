@@ -35,7 +35,7 @@ echo "[eval_daemon]   Oracle B: faster-whisper (${WHISPER_MODEL})"
 
 LAST_VOC=""
 LAST_AC=""
-BEST_WER="9999.0"
+BEST_WER="${BEST_WER:-5.5}"
 
 while true; do
   # 1. Evaluate any new Stage 1 Vocoder checkpoint (PESQ + STOI + MCD + F0-RMSE + isosyll ΔWER)
