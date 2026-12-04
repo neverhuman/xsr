@@ -69,6 +69,22 @@ class AcousticBatch:
     wavs: list[torch.Tensor] | None = None  # optional raw waveforms for Stage 3 E2E
     texts: list[str] | None = None          # raw transcripts for differentiable JSR CTC critic
 
+    def pin_memory(self) -> AcousticBatch:
+        return AcousticBatch(
+            uids=self.uids,
+            phone_ids=self.phone_ids.pin_memory(),
+            phone_lens=self.phone_lens.pin_memory(),
+            durs_100=self.durs_100.pin_memory(),
+            speaker_ids=self.speaker_ids.pin_memory(),
+            mels=self.mels.pin_memory(),
+            mel_lens=self.mel_lens.pin_memory(),
+            log_f0=self.log_f0.pin_memory(),
+            vuv=self.vuv.pin_memory(),
+            log_e=self.log_e.pin_memory(),
+            wavs=[w.pin_memory() for w in self.wavs] if self.wavs is not None else None,
+            texts=self.texts,
+        )
+
     def to(self, device) -> AcousticBatch:
         return AcousticBatch(
             uids=self.uids,
@@ -256,6 +272,10 @@ class AcousticParquetStream:
         include_wav: bool = False,
         only_speaker_id: int | None = None,
         max_utts: int = 0,
+        hard_uids_path: str = "",
+        hard_mix_ratio: float = 0.20,
+        prefetch_workers: int = 1,
+        pin_memory: bool = False,
     ):
         self.shards: list[str] = []
         for s in splits:
@@ -276,8 +296,27 @@ class AcousticParquetStream:
         self.include_wav = include_wav
         self.only_speaker_id = only_speaker_id
         self.max_utts = max_utts
+        self.hard_uids_path = hard_uids_path
+        self.hard_mix_ratio = float(hard_mix_ratio)
+        self.prefetch_workers = max(1, int(prefetch_workers))
+        self.pin_memory = bool(pin_memory)
+        self._hard_uids: set[str] = set()
+        self._hard_mtime: float = 0.0
+        self._reload_hard_uids()
         self.logmel = LogMel()
         self._cached_d0: list[dict] | None = None
+
+    def _reload_hard_uids(self) -> None:
+        if not self.hard_uids_path or not os.path.exists(self.hard_uids_path):
+            return
+        try:
+            mt = os.path.getmtime(self.hard_uids_path)
+            if mt != self._hard_mtime:
+                with open(self.hard_uids_path, encoding="utf-8") as fh:
+                    self._hard_uids = set(json.load(fh).get("hard_uids", []))
+                self._hard_mtime = mt
+        except Exception:  # noqa: BLE001
+            pass
 
     def _decode_row(self, uid: str, spk: int, raw: bytes, text: str = "") -> dict | None:
         if self.only_speaker_id is not None and spk != self.only_speaker_id:
@@ -373,10 +412,64 @@ class AcousticParquetStream:
 
     def __iter__(self):
         if self.only_speaker_id is not None:
-            return self._iter_raw()
-        return _threaded_prefetch(self._iter_raw(), maxsize=8)
+            return self._iter_raw(worker_idx=0, n_workers=1)
+        if self.prefetch_workers <= 1:
+            return _threaded_prefetch(
+                self._iter_raw(worker_idx=0, n_workers=1, do_pin=self.pin_memory), maxsize=8
+            )
+        return self._iter_multiworker(self.prefetch_workers)
 
-    def _iter_raw(self):
+    def _iter_multiworker(self, n_workers: int):
+        """Spawn `n_workers` concurrent daemon threads sharding Parquet/FLAC/LogMel decoding!"""
+        q: queue.Queue = queue.Queue(maxsize=max(12, n_workers * 3))
+        stop_ev = threading.Event()
+        err_box: list[BaseException] = []
+
+        def _worker(w_idx: int) -> None:
+            try:
+                for batch in self._iter_raw(
+                    worker_idx=w_idx, n_workers=n_workers, do_pin=self.pin_memory, stop_ev=stop_ev
+                ):
+                    if stop_ev.is_set():
+                        return
+                    while not stop_ev.is_set():
+                        try:
+                            q.put(batch, timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
+            except BaseException as exc:  # noqa: BLE001
+                err_box.append(exc)
+                stop_ev.set()
+
+        threads = [
+            threading.Thread(target=_worker, args=(i,), daemon=True, name=f"xsr-prefetch-{i}")
+            for i in range(n_workers)
+        ]
+        for t in threads:
+            t.start()
+        try:
+            while True:
+                if err_box:
+                    raise err_box[0]
+                try:
+                    yield q.get(timeout=0.5)
+                except queue.Empty:
+                    if err_box:
+                        raise err_box[0]
+                    continue
+        finally:
+            stop_ev.set()
+            for t in threads:
+                t.join(timeout=2.0)
+
+    def _iter_raw(
+        self,
+        worker_idx: int = 0,
+        n_workers: int = 1,
+        do_pin: bool = False,
+        stop_ev: threading.Event | None = None,
+    ):
         epoch = 0
         if self.only_speaker_id is not None:
             items = self._load_d0_items()
@@ -384,12 +477,17 @@ class AcousticParquetStream:
                 rng = np.random.default_rng(self.seed + epoch * 1009)
                 yield from self._yield_buckets(list(items), rng)
                 epoch += 1
+        eff_rank = self.rank * n_workers + worker_idx
+        eff_world = max(1, self.world_size * n_workers)
         while True:
-            rng = np.random.default_rng(self.seed + epoch * 1009 + self.rank * 9173)
+            rng = np.random.default_rng(self.seed + epoch * 1009 + eff_rank * 9173)
             order = rng.permutation(len(self.shards))
-            my_shards = [self.shards[i] for k, i in enumerate(order) if k % self.world_size == self.rank]
+            my_shards = [self.shards[i] for k, i in enumerate(order) if k % eff_world == eff_rank]
+            if not my_shards:
+                my_shards = [self.shards[int(order[eff_rank % len(order)])]]
             window: list[dict] = []
             for sp in my_shards:
+                self._reload_hard_uids()
                 tbl = pq.read_table(sp, columns=["id", "text", "speaker_id", "audio"])
                 for uid, txt, spk, aud in zip(
                     tbl.column("id").to_pylist(),
@@ -398,13 +496,21 @@ class AcousticParquetStream:
                     tbl.column("audio").to_pylist(),
                     strict=True,
                 ):
+                    if stop_ev is not None and stop_ev.is_set():
+                        return
                     raw = aud["bytes"] if isinstance(aud, dict) else aud
                     row = self._decode_row(uid, int(spk), raw, text=txt)
                     if row is not None:
                         window.append(row)
+                        # Active closed-loop hard-example curriculum: upsample JSR-misrecognized utts 3x!
+                        if self._hard_uids and uid in self._hard_uids and self.hard_mix_ratio > 0:
+                            window.append(row)
+                            window.append(row)
                         if len(window) >= 192:
-                            yield from self._yield_buckets(window, rng)
+                            for b in self._yield_buckets(window, rng):
+                                yield b.pin_memory() if do_pin else b
                             window.clear()
             if window:
-                yield from self._yield_buckets(window, rng)
+                for b in self._yield_buckets(window, rng):
+                    yield b.pin_memory() if do_pin else b
             epoch += 1

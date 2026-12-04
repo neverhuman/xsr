@@ -171,12 +171,76 @@ class CausalProsodyPredictor(nn.Module):
         return self.out(y)
 
 
+def soft_upsample_100hz(
+    h_txt: torch.Tensor,          # (B, U, D)
+    pred_durs: torch.Tensor,      # (B, U) continuous >= 0.5
+    phone_lens: torch.Tensor,     # (B,)
+    max_t100: int | None = None,
+    sigma_scale: float = 0.35,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Differentiable Gaussian monotonic alignment from predicted durations -> 100 Hz (B, T, D+2).
+
+    Unblocks end-to-end JSR RNN-T / CTC / Speech-LPIPS gradients all the way back into
+    `DurationPredictor` and `TextEncoder` (used strictly during closed-loop training; 0 inference cost).
+    """
+    B, U, _D = h_txt.shape
+    device = h_txt.device
+    mask = torch.arange(U, device=device)[None] < phone_lens[:, None]
+    d = pred_durs.float().clamp(min=0.5, max=80.0) * mask.float()
+    ends = torch.cumsum(d, dim=1)                                   # (B, U)
+    total_f = ends.gather(1, (phone_lens - 1).clamp(min=0)[:, None]).squeeze(1)  # (B,)
+    t100 = int(max_t100) if max_t100 is not None else int(torch.ceil(total_f.max()).item())
+    t100 = max(4, ((t100 + 3) // 4) * 4)
+
+    centers = ends - 0.5 * d                                        # (B, U)
+    starts = ends - d                                               # (B, U)
+    sigmas = (sigma_scale * d).clamp(min=0.5)                       # (B, U)
+    t = torch.arange(t100, device=device, dtype=torch.float32)[None, :, None] + 0.5  # (1, T, 1)
+    logits = -0.5 * ((t - centers[:, None, :]) / sigmas[:, None, :]) ** 2
+    logits = logits.masked_fill(~mask[:, None, :], -1e9)
+    w = torch.softmax(logits, dim=-1)                               # (B, T, U)
+
+    h_exp = torch.bmm(w, h_txt.float())                             # (B, T, D)
+    rel = ((t - starts[:, None, :]) / d.clamp(min=1.0)[:, None, :]).clamp(0.0, 1.0)
+    rel_exp = (w * rel).sum(dim=-1, keepdim=True)                   # (B, T, 1)
+    ld_exp = (w * torch.log1p(d)[:, None, :]).sum(dim=-1, keepdim=True)  # (B, T, 1)
+    expanded = torch.cat([h_exp, rel_exp, ld_exp], dim=-1).to(h_txt.dtype)
+
+    len_100 = total_f.round().long().clamp(min=4, max=t100)
+    len_25 = torch.div(len_100 + 3, 4, rounding_mode="floor").clamp(min=1)
+    return expanded, len_25, len_100
+
+
 class SubFrameLengthRegulator(nn.Module):
     """Expands phoneme states onto 100 Hz with intra-phone phase features, then packs 4:1 -> 25 Hz."""
 
     def __init__(self, d_txt: int, d_dec: int):
         super().__init__()
         self.pack = nn.Linear(4 * (d_txt + 2), d_dec)
+
+    def forward_soft(
+        self,
+        h_txt: torch.Tensor,      # (B, U, d_txt)
+        pred_durs: torch.Tensor,  # (B, U) continuous >= 0.5
+        phone_lens: torch.Tensor, # (B,)
+        max_t100: int | None = None,
+        use_ste: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Differentiable Soft-LR (optionally Straight-Through with hard inference durations)."""
+        soft_exp, len_25, len_100 = soft_upsample_100hz(
+            h_txt, pred_durs, phone_lens, max_t100=max_t100
+        )
+        B, t100, _ = soft_exp.shape
+        x25_soft = self.pack(soft_exp.reshape(B, t100 // 4, -1))
+        if not use_ste:
+            return x25_soft, len_25, len_100
+        # Straight-Through Estimator: exact discrete inference forward, smooth soft duration grads!
+        with torch.no_grad():
+            mask = torch.arange(h_txt.shape[1], device=h_txt.device)[None] < phone_lens[:, None]
+            d_hard = pred_durs.detach().round().long().clamp(min=1).masked_fill(~mask, 0)
+            x25_hard, len_25_h, len_100_h = self.forward(h_txt.detach(), d_hard, max_t100=t100)
+        x25 = x25_hard + (x25_soft - x25_soft.detach())
+        return x25, len_25_h, len_100_h.clamp(max=t100)
 
     def forward(
         self,
@@ -379,6 +443,63 @@ class XsrAcousticModel(nn.Module):
             "f0_pred": f0_pred,
             "vuv_logit": vuv_logit,
             "e_pred": e_pred,
+            "len_100": len_100,
+            "len_25": len_25,
+            "balancer": bal,
+        }
+
+    def forward_closed_loop(
+        self,
+        phone_ids: torch.Tensor,
+        phone_lens: torch.Tensor,
+        speaker_ids: torch.Tensor,
+        chunk: int | None = None,
+        text_chunk: int | None = None,
+        max_t100: int | None = None,
+        use_ste: bool = True,
+    ) -> dict[str, torch.Tensor]:
+        """Free-running differentiable synthesis path (`Soft-LR` + predicted prosody) for Stage 3
+        closed-loop JSR RNN-T TTS-MWER & waveform training.
+
+        Gradients flow smoothly from JSR ASR -> XsrVocos -> PostNet -> Decoder -> ProsodyPred ->
+        DurationPredictor -> TextEncoder with ZERO teacher-forcing crutch!
+        """
+        B, U = phone_ids.shape
+        device = phone_ids.device
+        spk = self.spk_emb(speaker_ids)
+        tc = self.cfg.text_enc.chunk if text_chunk is None else text_chunk
+        h_txt = self.text_encoder(self.phone_emb(phone_ids), phone_lens, spk=spk, chunk=tc)
+        txt_pad = torch.arange(U, device=device)[None] >= phone_lens[:, None]
+        log_dur_pred = self.dur_pred(h_txt, txt_pad)
+        pred_durs = torch.expm1(log_dur_pred.float().clamp(min=-2.0, max=4.4)).clamp(min=0.5, max=80.0)
+
+        x_25, len_25, len_100 = self.lr.forward_soft(
+            h_txt, pred_durs, phone_lens, max_t100=max_t100, use_ste=use_ste
+        )
+        t25 = x_25.shape[1]
+        pad_25 = torch.arange(t25, device=device)[None] >= len_25[:, None]
+
+        # Differentiable predicted prosody (gradients flow into prosody_pred too!)
+        pros_raw = self.prosody_pred(x_25, pad_25)
+        pros_in = torch.cat(
+            [
+                pros_raw[..., 0:4],
+                torch.sigmoid(pros_raw[..., 4:8]),
+                pros_raw[..., 8:12],
+            ],
+            dim=-1,
+        ).to(x_25.dtype)
+        dec_in = x_25 + self.prosody_proj(pros_in)
+        dec_out, bal = self.decoder(dec_in, len_25, spk=spk, chunk=chunk, return_balancer=True)
+        mel_pre_norm = self.up_stem(dec_out)
+        mel_post_norm = self.postnet(mel_pre_norm) if self.postnet is not None else mel_pre_norm
+        mel_raw = self.inv_cmvn(mel_post_norm.float())
+        return {
+            "mel_pre_norm": mel_pre_norm,
+            "mel_post_norm": mel_post_norm,
+            "mel_raw": mel_raw,
+            "log_dur_pred": log_dur_pred,
+            "pred_durs": pred_durs,
             "len_100": len_100,
             "len_25": len_25,
             "balancer": bal,

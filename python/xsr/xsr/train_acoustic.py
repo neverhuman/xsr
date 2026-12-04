@@ -114,6 +114,8 @@ def main() -> None:
     ap.add_argument("--prosody-ss-prob", type=float, default=0.30, help="Prosody scheduled-sampling probability")
     ap.add_argument("--prosody-ss-start", type=int, default=1000, help="Step to enable prosody scheduled sampling")
     ap.add_argument("--sync-lr-from-hub", action="store_true", help="Align cosine LR schedule across StreamSync workers via hub_total_syncs")
+    ap.add_argument("--hard-uids", default="", help="Optional xbabe0 hard_uids.json for active hard-utterance upsampling")
+    ap.add_argument("--hard-mix-ratio", type=float, default=0.25, help="Fraction of hard utterances to upsample 3x")
     a = ap.parse_args()
 
     rank, world, device = _init_ddp(a.device)
@@ -237,6 +239,8 @@ def main() -> None:
         world_size=data_world,
         only_speaker_id=only_spk,
         max_utts=a.d0_max_utts if a.d0_speaker else 0,
+        hard_uids_path=a.hard_uids,
+        hard_mix_ratio=a.hard_mix_ratio,
     )
     it = iter(stream)
 

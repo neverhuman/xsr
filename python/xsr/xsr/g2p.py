@@ -491,18 +491,26 @@ _SIBILANT_END = {SYM_TO_ID[p] for p in ("S", "Z", "SH", "ZH", "CH", "JH")}
 _TD_END = {SYM_TO_ID["T"], SYM_TO_ID["D"]}
 
 _MORPH_SUFFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("IZATION", ("AH0", "Z", "EY1", "SH", "AH0", "N")),
+    ("ISATION", ("AH0", "Z", "EY1", "SH", "AH0", "N")),
     ("ENCY", ("AH0", "N", "S", "IY0")),
     ("ANCY", ("AH0", "N", "S", "IY0")),
     ("NESS", ("N", "AH0", "S")),
     ("MENT", ("M", "AH0", "N", "T")),
     ("ABLE", ("AH0", "B", "AH0", "L")),
+    ("LESS", ("L", "AH0", "S")),
+    ("FUL", ("F", "AH0", "L")),
+    ("ITY", ("IH0", "T", "IY0")),
+    ("IVE", ("IH0", "V")),
     ("ING", ("IH0", "NG")),
+    ("EST", ("IH0", "S", "T")),
     ("LY", ("L", "IY0")),
+    ("ER", ("ER0",)),
 )
 
 
 def _lookup_with_morphology(lex: dict[str, list[int]], tok: str) -> list[int] | None:
-    """Resolve OOV words via British->US spelling & morphological suffix composition against MFA lexicon."""
+    """Resolve OOV words via British->US spelling, suffix composition, & compound-word splitting."""
     if tok in lex:
         return lex[tok]
     # 1. British -> American spelling variant
@@ -538,13 +546,19 @@ def _lookup_with_morphology(lex: dict[str, list[int]], tok: str) -> list[int] | 
         if last in _VOICELESS_END:
             return stem + [SYM_TO_ID["S"]]
         return stem + [SYM_TO_ID["Z"]]
-    # 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY!)
+    # 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY, IDEALISATION -> IDEAL + IZATION!)
     for suf, phs in _MORPH_SUFFIXES:
         if len(tok) > len(suf) + 2 and tok.endswith(suf):
             base = tok[: -len(suf)]
             for cand in (base, base + "E"):
                 if cand in lex:
                     return lex[cand] + [SYM_TO_ID[p] for p in phs]
+    # 4. Compound-word lexicon split (e.g. HOMECOMING -> HOME + COMING, BREAKTHROUGH -> BREAK + THROUGH!)
+    if len(tok) >= 7 and tok.isalpha():
+        for k in range(len(tok) - 3, 2, -1):
+            left, right = tok[:k], tok[k:]
+            if left in lex and right in lex:
+                return lex[left] + lex[right]
     return None
 
 

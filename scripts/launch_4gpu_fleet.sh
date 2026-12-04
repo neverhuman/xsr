@@ -85,6 +85,7 @@ ssh -n -f xbabe1 "setsid env OMP_NUM_THREADS=8 PYTHONPATH=/dev/shm/xsr/repo/pyth
     --jsr-ctc-weight 0.05 --jsr-feat-weight 0.05 --jsr-start 0 --jsr-ramp 100 \
     --prosody-ss-prob 0.30 --prosody-ss-start 200 \
     --mcr-weight 0.5 --mcr-start 0 \
+    --hard-uids /dev/shm/xsr/hard_uids.json --hard-mix-ratio 0.25 \
     --log-every 50 --save-every 50000 --keep-last 1 \
   > /dev/shm/xsr/runs/acoustic_xbabe1/worker.log 2>&1 < /dev/null &"
 
@@ -116,6 +117,7 @@ ssh -n -f xbabe2 "setsid env OMP_NUM_THREADS=8 PYTHONPATH=/dev/shm/xsr/repo/pyth
     --jsr-ctc-weight 0.05 --jsr-feat-weight 0.05 --jsr-start 0 --jsr-ramp 100 \
     --prosody-ss-prob 0.30 --prosody-ss-start 200 \
     --mcr-weight 0.5 --mcr-start 0 \
+    --hard-uids /dev/shm/xsr/hard_uids.json --hard-mix-ratio 0.25 \
     --log-every 50 --save-every 50000 --keep-last 1 \
   > /dev/shm/xsr/runs/acoustic_xbabe2/worker.log 2>&1 < /dev/null &"
 
@@ -138,6 +140,7 @@ ssh -n -f xbabe4 "nohup env OMP_NUM_THREADS=8 PYTHONPATH=\"\$HOME/xsr-work/repo/
     --jsr-ctc-weight 0.05 --jsr-feat-weight 0.05 --jsr-start 0 --jsr-ramp 100 \
     --prosody-ss-prob 0.30 --prosody-ss-start 200 \
     --mcr-weight 0.5 --mcr-start 0 \
+    --hard-uids \"\$HOME/xsr-work/hard_uids.json\" --hard-mix-ratio 0.25 \
     --log-every 25 --save-every 5000 --keep-last 2 \
   > \"\$HOME/xsr-work/runs/acoustic_s_mr_${CACHE_NAME}/worker.log\" 2>&1 < /dev/null &"
 

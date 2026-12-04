@@ -661,14 +661,22 @@ const BRIT_TO_US: [(&str, &str); 7] = [
     ("TRE", "TER"),
 ];
 
-const MORPH_SUFFIXES: [(&str, &[&str]); 7] = [
+const MORPH_SUFFIXES: [(&str, &[&str]); 15] = [
+    ("IZATION", &["AH0", "Z", "EY1", "SH", "AH0", "N"]),
+    ("ISATION", &["AH0", "Z", "EY1", "SH", "AH0", "N"]),
     ("ENCY", &["AH0", "N", "S", "IY0"]),
     ("ANCY", &["AH0", "N", "S", "IY0"]),
     ("NESS", &["N", "AH0", "S"]),
     ("MENT", &["M", "AH0", "N", "T"]),
     ("ABLE", &["AH0", "B", "AH0", "L"]),
+    ("LESS", &["L", "AH0", "S"]),
+    ("FUL", &["F", "AH0", "L"]),
+    ("ITY", &["IH0", "T", "IY0"]),
+    ("IVE", &["IH0", "V"]),
     ("ING", &["IH0", "NG"]),
+    ("EST", &["IH0", "S", "T"]),
     ("LY", &["L", "IY0"]),
+    ("ER", &["ER0"]),
 ];
 
 fn is_voiceless_phone(id: usize) -> bool {
@@ -774,7 +782,7 @@ impl LexiconG2P {
                 return Some(out);
             }
         }
-        // 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY)
+        // 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY, IDEALISATION -> IDEAL + IZATION)
         for &(suf, phs) in &MORPH_SUFFIXES {
             if tok.len() > suf.len() + 2 && tok.ends_with(suf) {
                 let base = &tok[..tok.len() - suf.len()];
@@ -789,6 +797,17 @@ impl LexiconG2P {
                         }
                         return Some(out);
                     }
+                }
+            }
+        }
+        // 4. Compound-word lexicon split (e.g. HOMECOMING -> HOME + COMING, BREAKTHROUGH -> BREAK + THROUGH)
+        if tok.len() >= 7 && tok.bytes().all(|b| b.is_ascii_alphabetic()) {
+            for k in (3..=tok.len() - 3).rev() {
+                if let (Some(l), Some(r)) = (self.lex.get(&tok[..k]), self.lex.get(&tok[k..])) {
+                    let mut out = Vec::with_capacity(l.len() + r.len());
+                    out.extend_from_slice(l);
+                    out.extend_from_slice(r);
+                    return Some(out);
                 }
             }
         }

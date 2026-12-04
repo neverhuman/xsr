@@ -19,6 +19,7 @@ import os
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -166,6 +167,7 @@ def evaluate_bundle_gate(
     isosyll_model: str = DEFAULT_ISOSYLL_MODEL,
     whisper_model: str = "small.en",
     whisper_threads: int = 8,
+    synth_workers: int = 16,
     worst_out_dir: str = "",
 ) -> dict[str, Any]:
     """Synthesize `dev_panel` in pure-Rust INT8 across schedules & speakers and run Dual-Oracle + 12 detectors."""
@@ -181,26 +183,34 @@ def evaluate_bundle_gate(
     with tempfile.TemporaryDirectory() as td:
         for sched in schedules:
             s_tag = sched.replace(",", "_")
-            wav_paths: list[str] = []
-            for i, txt in enumerate(refs):
-                spk_i = spk_list[i % len(spk_list)]
-                wp = os.path.join(td, f"s{s_tag}_{i:04d}.wav")
-                cmd = [
-                    xsr_bin,
-                    "speak",
-                    "--model",
-                    bundle_dir,
-                    "--text",
-                    txt,
-                    "--speaker",
-                    str(spk_i),
-                    "--chunk-schedule",
-                    sched,
-                    "--out",
-                    wp,
-                ]
+            jobs = [
+                (
+                    [
+                        xsr_bin,
+                        "speak",
+                        "--model",
+                        bundle_dir,
+                        "--text",
+                        txt,
+                        "--speaker",
+                        str(spk_list[i % len(spk_list)]),
+                        "--chunk-schedule",
+                        sched,
+                        "--out",
+                        os.path.join(td, f"s{s_tag}_{i:04d}.wav"),
+                    ],
+                    os.path.join(td, f"s{s_tag}_{i:04d}.wav"),
+                )
+                for i, txt in enumerate(refs)
+            ]
+
+            def _run_synth(item: tuple[list[str], str]) -> str:
+                cmd, wp = item
                 subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                wav_paths.append(wp)
+                return wp
+
+            with ThreadPoolExecutor(max_workers=max(1, min(synth_workers, len(jobs)))) as ex:
+                wav_paths = list(ex.map(_run_synth, jobs))
 
             # Save worst-5 WAVs for the primary streaming schedule (or first schedule).
             wdir = os.path.join(worst_out_dir, f"sched_{s_tag}") if worst_out_dir else ""
@@ -245,7 +255,10 @@ def evaluate_bundle_gate(
         "cer_isosyll_pct": primary.get("cer_isosyll_pct"),
         "wer_whisper_pct": primary.get("wer_whisper_pct"),
         "cer_whisper_pct": primary.get("cer_whisper_pct"),
+        "wer_whisper_norm_pct": primary.get("wer_whisper_norm_pct"),
+        "cer_whisper_norm_pct": primary.get("cer_whisper_norm_pct"),
         "oracle_gap_pct": primary.get("oracle_gap_pct"),
+        "oracle_gap_norm_pct": primary.get("oracle_gap_norm_pct"),
         "delta_wer_stream_pct": delta_stream_wer,
         "delta_wer_stream_whisper_pct": delta_stream_whisper,
         "dead_silence_pct": primary.get("dead_silence_pct"),

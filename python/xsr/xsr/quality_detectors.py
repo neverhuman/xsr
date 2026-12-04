@@ -31,10 +31,37 @@ import torch
 from scipy.fft import dct
 
 from xsr.features import LOG_F0_MEAN, LOG_F0_STD, N_MELS, SAMPLE_RATE, LogMel, extract_f0_energy
+from xsr.g2p import normalize_text_tokens
 
 
 def norm_words(text: str) -> list[str]:
     return re.findall(r"[a-z']+", text.lower())
+
+
+def eval_norm_words(text: str) -> list[str]:
+    """ASR-fair text normalizer for Whisper comparisons: expands digits ('1906'->'nineteen oh six',
+    '7'->'seven'), currency, ordinals, and strips punctuation without changing spoken words."""
+    toks = normalize_text_tokens(text)
+    words = [t.lower() for t in toks if t not in (",", ".")]
+    # Standardize common LibriSpeech vs Whisper digit/O spelling ('nineteen o six' == 'nineteen oh six')
+    return ["oh" if w == "o" else w for w in words]
+
+
+def compute_wer_cer_normalized(refs: list[str], hyps: list[str]) -> tuple[float, float, list[float]]:
+    """Compute ASR-normalized WER/CER (separates real speech errors from digit formatting diffs)."""
+    w_edits, w_tot = 0, 0
+    c_edits, c_tot = 0, 0
+    per_utt: list[float] = []
+    for r, h in zip(refs, hyps, strict=True):
+        rw, hw = eval_norm_words(r), eval_norm_words(h)
+        we = edit_distance(rw, hw)
+        w_edits += we
+        w_tot += len(rw)
+        per_utt.append(100.0 * we / max(1, len(rw)))
+        rc, hc = list(" ".join(rw)), list(" ".join(hw))
+        c_edits += edit_distance(rc, hc)
+        c_tot += len(rc)
+    return 100.0 * w_edits / max(1, w_tot), 100.0 * c_edits / max(1, c_tot), per_utt
 
 
 def norm_chars(text: str) -> list[str]:
@@ -346,17 +373,32 @@ def evaluate_tts_batch(
 
     hyps_iso: list[str] | None = None
     wer_iso, cer_iso, per_iso = None, None, [0.0] * n
-    if isosyll_bin and isosyll_model and os.path.exists(isosyll_bin) and os.path.exists(isosyll_model):
-        hyps_iso = transcribe_isosyll(wav_paths, isosyll_bin, isosyll_model)
-        wer_iso, cer_iso, per_iso = compute_wer_cer(refs, hyps_iso)
-
     hyps_whisp: list[str] | None = None
     wer_whisp, cer_whisp, per_whisp = None, None, [0.0] * n
-    if whisper_model:
+    wer_whisp_norm, cer_whisp_norm = None, None
+
+    run_iso = bool(isosyll_bin and isosyll_model and os.path.exists(isosyll_bin) and os.path.exists(isosyll_model))
+    run_whisp = bool(whisper_model)
+    if run_iso and run_whisp:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_iso = ex.submit(transcribe_isosyll, wav_paths, isosyll_bin, isosyll_model, max(8, whisper_threads))
+            f_wh = ex.submit(transcribe_faster_whisper, wav_paths, whisper_model, "cpu", "int8", whisper_threads)
+            hyps_iso = f_iso.result()
+            hyps_whisp = f_wh.result()
+    elif run_iso:
+        hyps_iso = transcribe_isosyll(wav_paths, isosyll_bin, isosyll_model, threads=max(8, whisper_threads))
+    elif run_whisp:
         hyps_whisp = transcribe_faster_whisper(
             wav_paths, model_size=whisper_model, cpu_threads=whisper_threads
         )
+
+    if hyps_iso is not None:
+        wer_iso, cer_iso, per_iso = compute_wer_cer(refs, hyps_iso)
+    if hyps_whisp is not None:
         wer_whisp, cer_whisp, per_whisp = compute_wer_cer(refs, hyps_whisp)
+        wer_whisp_norm, cer_whisp_norm, _ = compute_wer_cer_normalized(refs, hyps_whisp)
 
     sig_reports: list[SignalQualityReport] = []
     mcds: list[float] = []
@@ -387,6 +429,11 @@ def evaluate_tts_batch(
     oracle_gap = (
         abs(wer_whisp - wer_iso)
         if (wer_iso is not None and wer_whisp is not None)
+        else None
+    )
+    oracle_gap_norm = (
+        abs(wer_whisp_norm - wer_iso)
+        if (wer_iso is not None and wer_whisp_norm is not None)
         else None
     )
 
@@ -445,7 +492,10 @@ def evaluate_tts_batch(
         "cer_isosyll_pct": round(cer_iso, 3) if cer_iso is not None else None,
         "wer_whisper_pct": round(wer_whisp, 3) if wer_whisp is not None else None,
         "cer_whisper_pct": round(cer_whisp, 3) if cer_whisp is not None else None,
+        "wer_whisper_norm_pct": round(wer_whisp_norm, 3) if wer_whisp_norm is not None else None,
+        "cer_whisper_norm_pct": round(cer_whisp_norm, 3) if cer_whisp_norm is not None else None,
         "oracle_gap_pct": round(oracle_gap, 3) if oracle_gap is not None else None,
+        "oracle_gap_norm_pct": round(oracle_gap_norm, 3) if oracle_gap_norm is not None else None,
         "mcd_db": round(float(np.mean(mcds)), 3) if mcds else None,
         "f0_rmse_hz": round(float(np.mean(f0_rmses)), 2) if f0_rmses else None,
         "vde_pct": round(float(np.mean(vdes)), 2) if vdes else None,
