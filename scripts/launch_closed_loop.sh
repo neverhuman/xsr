@@ -19,6 +19,7 @@ INIT_AC="${INIT_AC:-${XSR_DATA}/runs/acoustic_s_mr_v1_hardened/latest.pt}"
 VOC_FROZEN="${VOC_FROZEN:-${XSR_DATA}/runs/vocos_s_libri460/latest.pt}"
 HARD_UIDS="${HARD_UIDS:-${XSR_DATA}/cache/hard_uids.json}"
 QAT_FLAG="${QAT_FLAG:-}"
+LR="${LR:-8.0e-5}"
 RESET_RUN="${RESET_RUN:-0}"
 
 mkdir -p "${RUN_VOC}" "${XSR_DATA}/evals" "${XSR_DATA}/logs"
@@ -130,7 +131,7 @@ ssh -n -f xbabe1 "setsid env OMP_NUM_THREADS=8 PYTORCH_CUDA_ALLOC_CONF=expandabl
     --hard-uids /dev/shm/xsr/hard_uids.json --hard-mix-ratio 0.25 \
     --out /dev/shm/xsr/runs/closedloop_xbabe1 \
     ${INIT_W_ARG} ${QAT_FLAG} \
-    --steps 60000 --warmup 200 --lr 8.0e-5 \
+    --steps 60000 --warmup 200 --lr ${LR} \
     --batch-seconds 420.0 --max-batch-size 72 --prefetch-workers 6 \
     --cl-every 2 --cl-max-utts 6 --cl-max-frames 650 \
     --mwer-weight 0.08 --rnnt-weight 0.04 --ctc-weight 0.03 --feat-weight 0.05 --len-ratio-weight 0.50 --mwer-beam 4 \
@@ -164,7 +165,7 @@ ssh -n -f xbabe2 "setsid env OMP_NUM_THREADS=8 PYTORCH_CUDA_ALLOC_CONF=expandabl
     --hard-uids /dev/shm/xsr/hard_uids.json --hard-mix-ratio 0.25 \
     --out /dev/shm/xsr/runs/closedloop_xbabe2 \
     ${QAT_FLAG} \
-    --steps 60000 --warmup 200 --lr 8.0e-5 \
+    --steps 60000 --warmup 200 --lr ${LR} \
     --batch-seconds 340.0 --max-batch-size 56 --prefetch-workers 6 \
     --cl-every 2 --cl-max-utts 5 --cl-max-frames 650 \
     --mwer-weight 0.08 --rnnt-weight 0.04 --ctc-weight 0.03 --feat-weight 0.05 --len-ratio-weight 0.50 --mwer-beam 4 \
@@ -189,7 +190,7 @@ ssh -n -f xbabe4 "nohup env OMP_NUM_THREADS=8 PYTHONPATH=\"\$HOME/xsr-work/repo/
     --hard-uids \"\$HOME/xsr-work/hard_uids.json\" --hard-mix-ratio 0.25 \
     --out \"\$HOME/xsr-work/runs/closedloop_${CACHE_NAME}\" \
     ${QAT_FLAG} \
-    --steps 60000 --warmup 200 --lr 8.0e-5 \
+    --steps 60000 --warmup 200 --lr ${LR} \
     --batch-seconds 320.0 --max-batch-size 48 --prefetch-workers 4 \
     --cl-every 2 --cl-max-utts 4 --cl-max-frames 600 \
     --mwer-weight 0.08 --rnnt-weight 0.04 --ctc-weight 0.03 --feat-weight 0.05 --len-ratio-weight 0.50 --mwer-beam 4 \

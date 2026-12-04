@@ -11,6 +11,7 @@ if [[ -z "${binary}" ]]; then
   for cand in \
     "${repo}/target/aarch64-apple-darwin/release/xsr" \
     "${repo}/target/release/xsr" \
+    "${HOME}/.local/bin/xsr" \
     "/mnt/xbabe3-external/xsr/cargo-target/release/xsr" \
     "${HOME}/xsr-work/repo/target/release/xsr"; do
     if [[ -x "${cand}" ]]; then

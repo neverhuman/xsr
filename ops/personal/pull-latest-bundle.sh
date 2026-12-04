@@ -8,12 +8,12 @@ XSR_DATA="${XSR_DATA:-/mnt/xbabe3-external/xsr}"
 PYTHON="${PYTHON:-/home/ubuntu/jsr/.venv/bin/python}"
 XSR_BIN="${XSR_BIN:-${XSR_DATA}/cargo-target/release/xsr}"
 
-AC_CKPT="${1:-${XSR_DATA}/runs/acoustic_s_mr_libri460/best_release.pt}"
+AC_CKPT="${1:-${XSR_DATA}/runs/acoustic_s_mr_stage3b_qat_libri960_v1/best_release.pt}"
 if [ ! -f "${AC_CKPT}" ]; then
-  AC_CKPT="${XSR_DATA}/runs/acoustic_s_mr_libri460/latest.pt"
+  AC_CKPT="${XSR_DATA}/runs/stage3a_archive/stage3a_best_500.pt"
 fi
-VOC_CKPT="${2:-${XSR_DATA}/runs/vocos_s_libri460/latest.pt}"
-LEXICON="${3:-${XSR_DATA}/cache/libri460_v1/lexicon.tsv}"
+VOC_CKPT="${2:-${XSR_DATA}/runs/vocos_m_la2_libri460_v1/latest.pt}"
+LEXICON="${3:-${XSR_DATA}/cache/libri960_v1/lexicon.tsv}"
 
 OUT_FP32="${XSR_DATA}/bundles/latest_fp32"
 OUT_INT8="${XSR_DATA}/bundles/latest_int8"
