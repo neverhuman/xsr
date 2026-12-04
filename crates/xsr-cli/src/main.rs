@@ -1,8 +1,11 @@
 //! `xsr` CLI: pure-Rust INT8 dual-streaming & offline TTS synthesizer, INT8 packer, and benchmarker.
 
+mod tui;
+
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use xsr_audio::{write_wav_pcm16, SAMPLE_RATE};
@@ -31,6 +34,7 @@ fn usage() {
     eprintln!(
         "xsr — ultra-fast pure-Rust INT8 dual-streaming TTS (exact reverse of JSR/Isosyll)\n\n\
          Commands:\n  \
+           xsr tui    --model DIR [--speaker 0] [--chunk-schedule 4,8,16] [--theme obsidian|ember|phosphor|paper|high-contrast] [--no-audio]\n  \
            xsr speak  --model DIR --text TEXT [-o out.wav] [--speaker 0] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|scalar]\n  \
            xsr stream --model DIR (--text TEXT | --stdin) [--chunk-schedule 4,8,16] [--raw-pcm] [-o out.wav] [--telemetry-stderr]\n  \
            xsr prepare-int8 --in FP32_DIR --out INT8_DIR\n  \
@@ -65,6 +69,58 @@ fn run() -> Result<(), String> {
     };
 
     match cmd {
+        "tui" => {
+            if has_flag("-h") || has_flag("--help") {
+                println!(
+                    "xsr tui — interactive colorful streaming TTS studio\n\n\
+                     USAGE:\n  \
+                       xsr tui --model DIR [OPTIONS]\n\n\
+                     OPTIONS:\n  \
+                       --model DIR              INT8 or FP32 xsr.bundle/v1 directory\n  \
+                       --speaker N              initial speaker index (default 0)\n  \
+                       --chunk-schedule S       25 Hz ramp schedule (default 4,8,16)\n  \
+                       --dur-scale F            speaking-rate multiplier (default 1.0)\n  \
+                       --theme NAME             obsidian|ember|phosphor|paper|high-contrast\n  \
+                       --prec int8|fp32         weight precision (default int8)\n  \
+                       --isa auto|avx2|neon|scalar\n  \
+                       --no-audio               visual-only mode (no speaker output)\n  \
+                       --smoke-render           render 5 themes to TestBackend and exit"
+                );
+                return Ok(());
+            }
+            let dir = PathBuf::from(get_opt("--model").ok_or("--model required")?);
+            let speaker: usize = get_opt("--speaker")
+                .unwrap_or_else(|| "0".into())
+                .parse()
+                .map_err(|e| format!("--speaker: {e}"))?;
+            let schedule = parse_schedule(ChunkSchedule::adaptive_default())?;
+            let dur_scale: f32 = get_opt("--dur-scale")
+                .unwrap_or_else(|| "1.0".into())
+                .parse()
+                .map_err(|e| format!("--dur-scale: {e}"))?;
+            let theme = tui::theme::ThemeKind::parse(
+                &get_opt("--theme").unwrap_or_else(|| "obsidian".into()),
+            )?;
+            let isa = parse_isa(&get_opt("--isa").unwrap_or_else(|| "auto".into()))?;
+            let prec = parse_prec(&get_opt("--prec").unwrap_or_else(|| "int8".into()))?;
+            let no_audio = has_flag("--no-audio");
+            let smoke_render = has_flag("--smoke-render");
+
+            let engine =
+                Arc::new(XsrEngine::load(&dir, isa, prec, true).map_err(|e| e.to_string())?);
+            tui::run_tui(
+                engine,
+                tui::TuiConfig {
+                    model_dir: dir,
+                    speaker,
+                    schedule,
+                    dur_scale,
+                    theme,
+                    no_audio,
+                    smoke_render,
+                },
+            )
+        }
         "verify" => {
             let dir = PathBuf::from(get_opt("--model").ok_or("--model required")?);
             let m = verify_manifest(&dir).map_err(|e| e.to_string())?;

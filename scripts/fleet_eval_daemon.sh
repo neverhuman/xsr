@@ -79,7 +79,7 @@ print('[eval_daemon] VOC_SCORE:', json.dumps({k: d.get(k) for k in ('ckpt','pesq
           --vocoder-ckpt "${VOC_LATEST}" \
           --lexicon "${CACHE_DIR}/lexicon.tsv" \
           --out "${B_FP32}" && \
-         "${XSR_BIN}" prepare-int8 --in-dir "${B_FP32}" --out-dir "${B_INT8}"; then
+         "${XSR_BIN}" prepare-int8 --in "${B_FP32}" --out "${B_INT8}"; then
         AOUT="${EVAL_ROOT}/ac_${TAG}.json"
         if OMP_NUM_THREADS=8 PYTHONPATH="${XSR_ROOT}/python/xsr" "${PYTHON}" -m xsr.eval_tts \
             --mode bundle \

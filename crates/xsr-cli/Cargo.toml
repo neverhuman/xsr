@@ -10,10 +10,17 @@ name = "xsr"
 path = "src/main.rs"
 
 [dependencies]
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+rtrb = "0.3"
 xsr-audio = { path = "../xsr-audio" }
 xsr-core = { path = "../xsr-core" }
 xsr-engine = { path = "../xsr-engine" }
 xsr-kernels = { path = "../xsr-kernels" }
+xsr-text = { path = "../xsr-text" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = "0.18"
 
 [lints]
 workspace = true
