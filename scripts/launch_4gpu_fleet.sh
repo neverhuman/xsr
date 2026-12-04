@@ -22,17 +22,21 @@ sleep 4
 ssh xbabe1 "pkill -KILL -f '[j]ope\.distributed' 2>/dev/null || true; nvidia-smi --query-gpu=name,memory.used,memory.free --format=csv,noheader"
 ssh xbabe2 "pkill -KILL -f '[j]ope\.distributed' 2>/dev/null || true; nvidia-smi --query-gpu=name,memory.used,memory.free --format=csv,noheader"
 
-echo "[4gpu] 2. Stage JSR Critic (235 MB) into /dev/shm RAM tmpfs on xbabe1 & xbabe2..."
-ssh xbabe1 "mkdir -p /dev/shm/xsr/jsr_critic /dev/shm/xsr/runs/acoustic_xbabe1" &
+echo "[4gpu] 2. Sync latest xsr Python code + JSR Critic (235 MB) into /dev/shm RAM tmpfs on xbabe1 & xbabe2..."
+ssh xbabe1 "mkdir -p /dev/shm/xsr/jsr_critic /dev/shm/xsr/runs/acoustic_xbabe1 /dev/shm/xsr/repo/python" &
 S1=$!
-ssh xbabe2 "mkdir -p /dev/shm/xsr/jsr_critic /dev/shm/xsr/runs/acoustic_xbabe2" &
+ssh xbabe2 "mkdir -p /dev/shm/xsr/jsr_critic /dev/shm/xsr/runs/acoustic_xbabe2 /dev/shm/xsr/repo/python" &
 S2=$!
 wait $S1 $S2
+rsync -a --exclude '__pycache__' /home/ubuntu/xsr/python/ xbabe1:/dev/shm/xsr/repo/python/ &
+P1=$!
+rsync -a --exclude '__pycache__' /home/ubuntu/xsr/python/ xbabe2:/dev/shm/xsr/repo/python/ &
+P2=$!
 rsync -a "${JSR_DATA}/runs/train/D2_S_960h/model-00100000.pt" "${JSR_DATA}/tokenizers/librispeech_train_bpe1024.model" xbabe1:/dev/shm/xsr/jsr_critic/ &
 C1=$!
 rsync -a "${JSR_DATA}/runs/train/D2_S_960h/model-00100000.pt" "${JSR_DATA}/tokenizers/librispeech_train_bpe1024.model" xbabe2:/dev/shm/xsr/jsr_critic/ &
 C2=$!
-wait $C1 $C2
+wait $P1 $P2 $C1 $C2
 
 echo "[4gpu] 3. Verify XSR-StreamSync Hub on xbabe3:8765/:8766 (keep live, or resume if down)..."
 if ! curl -sf http://127.0.0.1:8766/status >/dev/null 2>&1; then
@@ -51,8 +55,12 @@ if ! curl -sf http://127.0.0.1:8766/status >/dev/null 2>&1; then
 fi
 
 echo "[4gpu] 4. Join xbabe1 (RTX 4090) & xbabe2 (RTX 3090) into LIVE XSR-StreamSync Hub..."
-ssh -n -f xbabe1 'pkill -f "[f]leet_gpu_watcher|[x]sr\.train_acoustic" 2>/dev/null || true; sleep 1; \
-  setsid env OMP_NUM_THREADS=8 PYTHONPATH=/dev/shm/xsr/repo/python/xsr \
+# IMPORTANT: run pkill in a separate SSH call before launching setsid so pkill -f never matches its own SSH shell!
+ssh xbabe1 'pkill -f "[f]leet_gpu_watcher|[x]sr\.train_acoustic" 2>/dev/null || true'
+ssh xbabe2 'pkill -f "[f]leet_gpu_watcher|[x]sr\.train_acoustic" 2>/dev/null || true'
+sleep 2
+
+ssh -n -f xbabe1 'setsid env OMP_NUM_THREADS=8 PYTHONPATH=/dev/shm/xsr/repo/python/xsr \
   "$HOME/jsr/.venv/bin/python" -m xsr.train_acoustic \
     --preset XSR_S_MR \
     --parquet-root "$HOME/jsr-data/corpora/librispeech/hf_parquet/all" \
@@ -60,7 +68,7 @@ ssh -n -f xbabe1 'pkill -f "[f]leet_gpu_watcher|[x]sr\.train_acoustic" 2>/dev/nu
     --cache-dir /dev/shm/xsr/cache/libri460_v1 \
     --out /dev/shm/xsr/runs/acoustic_xbabe1 \
     --steps 150000 --warmup 200 --lr 5e-4 \
-    --batch-seconds 180.0 --max-batch-size 36 \
+    --batch-seconds 450.0 --max-batch-size 84 \
     --device cuda --amp-dtype bf16 \
     --streamsync-hub 192.168.68.54:8765 --streamsync-worker-id xbabe1-4090 \
     --streamsync-frags 4 --streamsync-h-frag 8 \
@@ -72,8 +80,7 @@ ssh -n -f xbabe1 'pkill -f "[f]leet_gpu_watcher|[x]sr\.train_acoustic" 2>/dev/nu
     --log-every 50 --save-every 50000 --keep-last 1 \
   > /dev/shm/xsr/runs/acoustic_xbabe1/worker.log 2>&1 < /dev/null &'
 
-ssh -n -f xbabe2 'pkill -f "[f]leet_gpu_watcher|[x]sr\.train_acoustic" 2>/dev/null || true; sleep 1; \
-  setsid env OMP_NUM_THREADS=8 PYTHONPATH=/dev/shm/xsr/repo/python/xsr \
+ssh -n -f xbabe2 'setsid env OMP_NUM_THREADS=8 PYTHONPATH=/dev/shm/xsr/repo/python/xsr \
   "$HOME/jsr/.venv/bin/python" -m xsr.train_acoustic \
     --preset XSR_S_MR \
     --parquet-root "$HOME/jsr-data/corpora/librispeech/hf_parquet/all" \
@@ -81,7 +88,7 @@ ssh -n -f xbabe2 'pkill -f "[f]leet_gpu_watcher|[x]sr\.train_acoustic" 2>/dev/nu
     --cache-dir /dev/shm/xsr/cache/libri460_v1 \
     --out /dev/shm/xsr/runs/acoustic_xbabe2 \
     --steps 150000 --warmup 200 --lr 5e-4 \
-    --batch-seconds 140.0 --max-batch-size 28 \
+    --batch-seconds 360.0 --max-batch-size 68 \
     --device cuda --amp-dtype bf16 \
     --streamsync-hub 192.168.68.54:8765 --streamsync-worker-id xbabe2-3090 \
     --streamsync-frags 4 --streamsync-h-frag 8 \

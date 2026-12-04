@@ -111,6 +111,14 @@ print('[eval_daemon] AC_SCORE:', json.dumps({k: d.get(k) for k in ('ckpt','wer_i
 print(best)
 " | tail -n 1)"
           LAST_AC="${ACK_NAME}"
+          # Keep latest_int8 bundle fresh for `xsr tui` and `ops/personal/launch-speak.sh`
+          LATEST_BUNDLE="${XSR_DATA}/bundles/latest_int8"
+          mkdir -p "${XSR_DATA}/bundles"
+          rm -rf "${LATEST_BUNDLE}.next"
+          cp -r "${B_INT8}" "${LATEST_BUNDLE}.next"
+          rm -rf "${LATEST_BUNDLE}"
+          mv "${LATEST_BUNDLE}.next" "${LATEST_BUNDLE}"
+          echo "[eval_daemon] Updated live TUI bundle -> ${LATEST_BUNDLE} (${ACK_NAME})"
         fi
         rm -rf "${B_FP32}" "${B_INT8}"
       fi
