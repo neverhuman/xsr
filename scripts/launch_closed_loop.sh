@@ -21,11 +21,39 @@ HARD_UIDS="${HARD_UIDS:-${XSR_DATA}/cache/hard_uids.json}"
 QAT_FLAG="${QAT_FLAG:-}"
 RESET_RUN="${RESET_RUN:-0}"
 
+mkdir -p "${RUN_VOC}" "${XSR_DATA}/evals" "${XSR_DATA}/logs"
+
+if [ ! -f "${VOC_FROZEN}" ]; then
+  echo "[closed-loop] FATAL: VOC_FROZEN vocoder checkpoint does not exist: ${VOC_FROZEN}" >&2
+  exit 1
+fi
+
+echo "[closed-loop] 1. Stop previous acoustic workers, hub, eval daemon & old xbabe0 miner (NEVER touch VOCOS_M_LA2!)..."
+ssh xbabe0 'pkill -TERM -f "[x]sr\.mine_hard_utts" 2>/dev/null || true'
+ssh xbabe1 'pkill -TERM -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
+ssh xbabe2 'pkill -TERM -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
+ssh xbabe4 'pkill -TERM -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
+pkill -TERM -f '[x]sr\.streamsync_hub' 2>/dev/null || true
+pkill -TERM -f '[f]leet_eval_daemon' 2>/dev/null || true
+sleep 3
+ssh xbabe1 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
+ssh xbabe2 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
+ssh xbabe4 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
+pkill -KILL -f '[x]sr\.streamsync_hub' 2>/dev/null || true
+pkill -KILL -f '[f]leet_eval_daemon' 2>/dev/null || true
+for _ in $(seq 1 10); do
+  if ! curl -sf http://127.0.0.1:8766/status >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+# Reset AFTER stopping old hub so old hub's SIGTERM flush can never recreate latest.pt!
 if [ "${RESET_RUN}" = "1" ]; then
-  echo "[closed-loop] RESET_RUN=1: clearing ${RUN_AC} before clean re-seed..."
+  echo "[closed-loop] RESET_RUN=1: clearing ${RUN_AC} cleanly AFTER hub stopped..."
   rm -rf "${RUN_AC}"
 fi
-mkdir -p "${RUN_VOC}" "${RUN_AC}" "${XSR_DATA}/evals" "${XSR_DATA}/logs"
+mkdir -p "${RUN_AC}"
 
 # Fail-fast immutable seed snapshot so rolling --keep-last pruning can NEVER silently cause random init!
 SEED_SNAPSHOT="${RUN_AC}/seed_init_snapshot.pt"
@@ -37,12 +65,8 @@ if [ ! -f "${RUN_AC}/latest.pt" ]; then
   cp "${INIT_AC}" "${SEED_SNAPSHOT}"
   echo "[closed-loop] Snapshotted immutable seed: ${INIT_AC} -> ${SEED_SNAPSHOT} ($(du -h "${SEED_SNAPSHOT}" | cut -f1))"
 fi
-if [ ! -f "${VOC_FROZEN}" ]; then
-  echo "[closed-loop] FATAL: VOC_FROZEN vocoder checkpoint does not exist: ${VOC_FROZEN}" >&2
-  exit 1
-fi
 
-echo "[closed-loop] 1. Sync xsr Python code + ${CACHE_NAME} cache + JSR BPE-4096 + frozen Vocos + hard_uids across xbabe0/1/2/4..."
+echo "[closed-loop] 2. Sync xsr Python code + ${CACHE_NAME} cache + JSR BPE-4096 + frozen Vocos + hard_uids across xbabe0/1/2/4..."
 ssh xbabe0 "mkdir -p /dev/shm/xsr/repo/python /dev/shm/xsr/miner" &
 ssh xbabe1 "mkdir -p /dev/shm/xsr/jsr_critic /dev/shm/xsr/runs/closedloop_xbabe1 /dev/shm/xsr/repo/python /dev/shm/xsr/cache/${CACHE_NAME}" &
 ssh xbabe2 "mkdir -p /dev/shm/xsr/jsr_critic /dev/shm/xsr/runs/closedloop_xbabe2 /dev/shm/xsr/repo/python /dev/shm/xsr/cache/${CACHE_NAME}" &
@@ -70,26 +94,6 @@ if [ -f "${HARD_UIDS}" ]; then
   rsync -a "${HARD_UIDS}" xbabe4:~/xsr-work/hard_uids.json &
   wait
 fi
-
-echo "[closed-loop] 2. Stop previous acoustic workers, hub, eval daemon & old xbabe0 miner (NEVER touch VOCOS_M_LA2!)..."
-ssh xbabe0 'pkill -TERM -f "[x]sr\.mine_hard_utts" 2>/dev/null || true'
-ssh xbabe1 'pkill -TERM -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
-ssh xbabe2 'pkill -TERM -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
-ssh xbabe4 'pkill -TERM -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
-pkill -TERM -f '[x]sr\.streamsync_hub' 2>/dev/null || true
-pkill -TERM -f '[f]leet_eval_daemon' 2>/dev/null || true
-sleep 3
-ssh xbabe1 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
-ssh xbabe2 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
-ssh xbabe4 'pkill -KILL -f "[x]sr\.train_(acoustic|closed_loop)" 2>/dev/null || true'
-pkill -KILL -f '[x]sr\.streamsync_hub' 2>/dev/null || true
-pkill -KILL -f '[f]leet_eval_daemon' 2>/dev/null || true
-for _ in $(seq 1 10); do
-  if ! curl -sf http://127.0.0.1:8766/status >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
 
 echo "[closed-loop] 3. Start hardened XSR-StreamSync Hub on xbabe3:8765/:8766..."
 INIT_HUB_ARG=()
@@ -214,5 +218,6 @@ echo "[closed-loop] 7. Launch 16-Worker Parallel Dual-Oracle Eval Daemon on xbab
 setsid env MAX_UTTS=50 WHISPER_MODEL=small.en POLL_SEC=60 \
   /home/ubuntu/xsr/scripts/fleet_eval_daemon.sh "${RUN_AC}" "${RUN_VOC}" "${CACHE_DIR}" \
   >> "${XSR_DATA}/logs/eval_daemon.log" 2>&1 < /dev/null &
+sleep 2
 
 echo "[closed-loop] FULL-COMPUTE 5-NODE CLOSED-LOOP XSR <-> JSR FLEET LIVE!"
