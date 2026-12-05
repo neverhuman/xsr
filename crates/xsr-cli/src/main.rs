@@ -2,13 +2,14 @@
 
 mod tui;
 
-use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, BufRead, Seek, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use xsr_audio::write_wav_pcm16;
+use xsr_audio::{wav::wav_pcm16_header, write_wav_pcm16};
 use xsr_core::manifest::verify_manifest;
 use xsr_engine::{
     prepare_int8_bundle, speed_to_dur_scale, ChunkSchedule, Isa, Precision, XsrEngine, MAX_SPEED,
@@ -458,14 +459,25 @@ fn run() -> Result<(), String> {
             }
 
             let mut stdout = io::stdout().lock();
-            let mut all_pcm = Vec::new();
+            // Keep the destination unopened until synthesis completes, as with offline export.
+            let mut wav_pcm = out_wav
+                .as_ref()
+                .map(|path| {
+                    let parent = path
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                        .unwrap_or(Path::new("."));
+                    tempfile::tempfile_in(parent).or_else(|_| tempfile::tempfile())
+                })
+                .transpose()
+                .map_err(|e| e.to_string())?;
             let vc = &engine.model.arch.vocos;
             let frames = schedule.max_step() * 4;
             let mut pcm_tmp = Vec::with_capacity(
                 frames * vc.effective_hop_samples() + vc.effective_win_samples(),
             );
             let mut pcm_bytes = Vec::new();
-            if raw_pcm {
+            if raw_pcm || wav_pcm.is_some() {
                 pcm_bytes.reserve(pcm_tmp.capacity() * 2);
             }
             let mut mel_tmp = Vec::with_capacity(frames * vc.n_mels);
@@ -494,16 +506,18 @@ fn run() -> Result<(), String> {
                     let headroom_ms = total_audio_ms - total_compute_ms;
                     total_audio_ms += aud_ms;
                     sample_count += pcm_tmp.len();
-                    if raw_pcm {
+                    if raw_pcm || wav_pcm.is_some() {
                         pcm_bytes.clear();
                         for &s in &pcm_tmp {
                             pcm_bytes.extend_from_slice(&s.to_le_bytes());
                         }
-                        stdout.write_all(&pcm_bytes).map_err(|e| e.to_string())?;
-                        stdout.flush().map_err(|e| e.to_string())?;
-                    }
-                    if out_wav.is_some() {
-                        all_pcm.extend_from_slice(&pcm_tmp);
+                        if raw_pcm {
+                            stdout.write_all(&pcm_bytes).map_err(|e| e.to_string())?;
+                            stdout.flush().map_err(|e| e.to_string())?;
+                        }
+                        if let Some(file) = &mut wav_pcm {
+                            file.write_all(&pcm_bytes).map_err(|e| e.to_string())?;
+                        }
                     }
                     if telemetry {
                         onset.push(&pcm_tmp, sr);
@@ -563,8 +577,13 @@ fn run() -> Result<(), String> {
                 );
             }
 
-            if let Some(p) = out_wav {
-                write_wav_pcm16(&p, sr, &all_pcm).map_err(|e| e.to_string())?;
+            if let (Some(path), Some(mut pcm)) = (out_wav, wav_pcm) {
+                let header = wav_pcm16_header(sr, sample_count).map_err(|e| e.to_string())?;
+                pcm.rewind().map_err(|e| e.to_string())?;
+                let mut wav = File::create(path).map_err(|e| e.to_string())?;
+                wav.write_all(&header).map_err(|e| e.to_string())?;
+                io::copy(&mut pcm, &mut wav).map_err(|e| e.to_string())?;
+                wav.flush().map_err(|e| e.to_string())?;
             }
             if !raw_pcm {
                 let rtf = if total_compute_ms > 0.0 {

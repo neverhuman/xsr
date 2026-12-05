@@ -75,6 +75,15 @@ def test_v2_cli_and_chunk_tail(tmp_path):
     meta = json.loads(res.stderr.splitlines()[-1])
     assert meta["sample_rate_hz"] == 24000 and meta["first_commit_ms"] <= meta["first_pcm_ms"]
     assert batch.read_bytes() == stream.read_bytes()
+    res = run("stream", *args, "--stdin-deltas", "--raw-pcm", "-o", stream, input=deltas)
+    assert stream.read_bytes() == batch.read_bytes()
+    assert res.stdout == stream.read_bytes()[44:]
+    error = subprocess.run(
+        [binary, "stream", *map(str, args), "--stdin-deltas", "-o", stream],
+        input=b'"Did you hear that? "\ninvalid JSON\n', capture_output=True,
+    )
+    assert error.returncode and b"invalid JSON text delta" in error.stderr
+    assert stream.read_bytes() == batch.read_bytes()
     pcm, sr = sf.read(batch, dtype="int16")
     assert sr == 24000 and np.any(pcm)
     metric = json.loads(run("bench", *args, "--dual-stream", "--iters", "1", "--json", "--text", text).stdout)

@@ -14,6 +14,7 @@ crossterm = "0.29"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 rtrb = "0.3"
 serde_json.workspace = true
+tempfile = "3.27"
 xsr-audio = { path = "../xsr-audio" }
 xsr-core = { path = "../xsr-core" }
 xsr-engine = { path = "../xsr-engine" }
