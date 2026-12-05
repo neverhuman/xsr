@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "xsr-jsr-bridge"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure-Rust Forward-JSR <-> Reverse-XSR 100 Hz forced aligner, 25 Hz latent extractor, and zero-copy round-trip verifier/miner."
+
+[dependencies]
+ultra-engine = { path = "../../../jsr/crates/ultra-engine", default-features = false }
+xsr-audio = { path = "../../crates/xsr-audio" }
+xsr-core = { path = "../../crates/xsr-core" }
+xsr-engine = { path = "../../crates/xsr-engine" }
+xsr-text = { path = "../../crates/xsr-text" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+debug = "line-tables-only"
+codegen-units = 1
+lto = "thin"
