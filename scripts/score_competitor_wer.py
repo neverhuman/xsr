@@ -180,8 +180,11 @@ def main() -> None:
         if args.remap_prefix and "=" in args.remap_prefix:
             old_p, new_p = args.remap_prefix.split("=", 1)
             wavs = [w.replace(old_p, new_p, 1) if w.startswith(old_p) else w for w in wavs]
-        if args.require_complete and (not utts or len(utts) != len(all_utts)
-                                      or any(not Path(w).is_file() or sf.info(w).frames == 0 for w in wavs)):
+        if args.require_complete and (
+            not utts or len(utts) != meta.get("n_prompts", len(all_utts))
+            or len(utts) != len(all_utts) or len({r["uid"] for r in utts}) != len(utts)
+            or any(not Path(w).is_file() or sf.info(w).frames == 0 for w in wavs)
+        ):
             raise ValueError(f"Incomplete synthesis receipt: {p}")
         cats = [u.get("category", "default") for u in utts]
 
