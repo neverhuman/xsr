@@ -15,8 +15,11 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import time
+from contextlib import closing
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +28,16 @@ import numpy as np
 import soundfile as sf
 from faster_whisper import WhisperModel
 from whisper_normalizer.english import EnglishTextNormalizer
+
+
+WHISPER_OPTIONS = {
+    "language": "en",
+    "beam_size": 1,
+    "best_of": 1,
+    "temperature": 0.0,
+    "condition_on_previous_text": False,
+    "vad_filter": False,
+}
 
 
 def normalize_plain(s: str) -> str:
@@ -80,32 +93,57 @@ def compute_wer_cer_ci(
     }
 
 
+def transcribe_utterance(model: WhisperModel, path: str) -> str:
+    audio, sr = sf.read(path, dtype="float32")
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    if audio.size < 160:
+        return ""
+    # faster-whisper interprets NumPy inputs as 16 kHz. Passing a path lets
+    # its decoder resample native-rate bundles to the judge's input rate.
+    source = audio if sr == 16_000 else path
+    segments, _ = model.transcribe(source, **WHISPER_OPTIONS)
+    return " ".join(segment.text.strip() for segment in segments).strip()
+
+
 def transcribe_whisper(model: WhisperModel, wav_paths: list[str]) -> list[str]:
-    hyps: list[str] = []
-    for p in wav_paths:
-        if not os.path.exists(p):
-            hyps.append("")
-            continue
-        audio, sr = sf.read(p, dtype="float32")
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1)
-        if audio.size < 160:
-            hyps.append("")
-            continue
-        # faster-whisper interprets NumPy inputs as 16 kHz. Passing a path lets
-        # its decoder resample native-rate bundles to the judge's input rate.
-        source = audio if sr == 16_000 else p
-        segs, _ = model.transcribe(
-            source,
-            language="en",
-            beam_size=1,
-            best_of=1,
-            temperature=0.0,
-            condition_on_previous_text=False,
-            vad_filter=False,
+    return [transcribe_utterance(model, path) if os.path.exists(path) else "" for path in wav_paths]
+
+
+def transcribe_checkpointed(
+    model: WhisperModel, wav_paths: list[str], checkpoint: Path, judge_hash: str,
+) -> list[str]:
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    hypotheses = []
+    reused = 0
+    with closing(sqlite3.connect(checkpoint, timeout=30)) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS transcript (judge TEXT, wav TEXT, text TEXT NOT NULL, "
+            "PRIMARY KEY (judge, wav))"
         )
-        hyps.append(" ".join(s.text.strip() for s in segs).strip())
-    return hyps
+        for path in wav_paths:
+            if not os.path.exists(path):
+                hypotheses.append("")
+            else:
+                wav_hash = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                key = (judge_hash, wav_hash)
+                row = db.execute("SELECT text FROM transcript WHERE judge = ? AND wav = ?", key).fetchone()
+                if row is None:
+                    text = transcribe_utterance(model, path)
+                    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != wav_hash:
+                        raise ValueError(f"Synthesis changed during scoring: {path}")
+                    with db:
+                        inserted = db.execute("INSERT OR IGNORE INTO transcript VALUES (?, ?, ?)", (*key, text))
+                        if not inserted.rowcount:
+                            text = db.execute("SELECT text FROM transcript WHERE judge = ? AND wav = ?", key).fetchone()[0]
+                else:
+                    text = row[0]
+                    reused += 1
+                hypotheses.append(text)
+            done = len(hypotheses)
+            if done % 10 == 0 or done == len(wav_paths):
+                print(f"[scorer] {done}/{len(wav_paths)} transcripts ready ({reused} reused)", flush=True)
+    return hypotheses
 
 
 def transcribe_isosyll(wav_paths: list[str], isosyll_bin: str, isosyll_model: str, threads: int = 4) -> list[str]:
@@ -143,6 +181,7 @@ def main() -> None:
     ap.add_argument("--out-json", required=True, help="Output scored summary JSON")
     ap.add_argument("--primary-model", default="large-v3-turbo", help="faster-whisper primary neutral model")
     ap.add_argument("--primary-revision", help="Pin the neutral judge to this model revision")
+    ap.add_argument("--primary-checkpoint", type=Path, help="Save and reuse completed primary transcripts")
     ap.add_argument("--require-complete", action="store_true", help="Fail on missing or empty synthesis")
     ap.add_argument("--secondary-model", default="small.en", help="faster-whisper secondary model (or 'none')")
     ap.add_argument("--cpu-threads", type=int, default=8)
@@ -152,6 +191,18 @@ def main() -> None:
     ap.add_argument("--isosyll-model", default=None)
     ap.add_argument("--remap-prefix", default=None, help="Optional OLD=NEW prefix remap for wav_path")
     args = ap.parse_args()
+    if args.primary_checkpoint:
+        if not args.primary_revision or not re.fullmatch(r"[0-9a-f]{40}", args.primary_revision):
+            ap.error("--primary-checkpoint needs a full commit SHA in --primary-revision")
+        if Path(args.primary_model).exists():
+            ap.error("checkpoint reuse requires a revision-pinned Hugging Face judge")
+        judge = {
+            "model": args.primary_model, "revision": args.primary_revision,
+            "device": args.device, "compute_type": args.compute_type, "cpu_threads": args.cpu_threads,
+            "packages": {name: version(name) for name in ("faster-whisper", "ctranslate2", "av", "soundfile")},
+            "decode": WHISPER_OPTIONS, "audio_input": "native-rate-wav-v1",
+        }
+        judge_hash = hashlib.sha256(json.dumps(judge, sort_keys=True).encode()).hexdigest()
 
     t0 = time.time()
     norm = EnglishTextNormalizer()
@@ -189,7 +240,10 @@ def main() -> None:
         cats = [u.get("category", "default") for u in utts]
 
         print(f"[scorer] Transcribing {meta.get('engine')} | {meta.get('suite')} ({len(wavs)} utts)...", flush=True)
-        hyps_p = transcribe_whisper(w_primary, wavs)
+        if args.primary_checkpoint:
+            hyps_p = transcribe_checkpointed(w_primary, wavs, args.primary_checkpoint, judge_hash)
+        else:
+            hyps_p = transcribe_whisper(w_primary, wavs)
         score_p_norm = compute_wer_cer_ci(refs, hyps_p, normalizer=norm)
         score_p_raw = compute_wer_cer_ci(refs, hyps_p, normalizer=None)
 
@@ -265,6 +319,9 @@ def main() -> None:
         "primary_revision": args.primary_revision,
         "results": results,
     }
+    if args.primary_checkpoint:
+        payload["primary_judge_config"] = judge
+        payload["primary_judge_sha256"] = judge_hash
     out_path.write_text(json.dumps(payload, indent=2) + "\n")
     print(f"[scorer] Wrote {out_path} in {payload['elapsed_s']}s", flush=True)
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -77,17 +79,21 @@ def main() -> None:
     voice.add_argument("--voice")
     voice.add_argument("--speaker")
     ap.add_argument("--delay-ms", type=float, default=35)
+    ap.add_argument("--max-lead-sil-ms", type=int, default=30)
+    ap.add_argument("--out-wavs", type=Path, help="Save the two renderings of each prompt")
     ap.add_argument("--out", required=True, type=Path)
     args = ap.parse_args()
-    if args.delay_ms < 0:
-        ap.error("--delay-ms must be nonnegative")
+    if min(args.delay_ms, args.max_lead_sil_ms) < 0:
+        ap.error("delay and opening-silence cap must be nonnegative")
+    if args.out_wavs:
+        args.out_wavs.mkdir(parents=True, exist_ok=True)
     selection = ["--voice", args.voice] if args.voice else ["--speaker", args.speaker] if args.speaker else []
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         wav = str(Path(tmp) / "sample.wav")
         cmd = [args.bin, "stream", "--model", str(args.bundle), "--stdin-deltas",
                "--telemetry-stderr", "--trace-durations", "--speed", "1",
-               "--chunk-schedule", "4,8,16", "--max-lead-sil-ms", "0", "-o", wav, *selection]
+               "--chunk-schedule", "4,8,16", "--max-lead-sil-ms", str(args.max_lead_sil_ms), "-o", wav, *selection]
         for uid, text in PROMPTS.items():
             for mode, deltas, delay in (("whole", [text], 0.0),
                                        ("paced", re.findall(r"\w+|[^\w]", text), args.delay_ms / 1000)):
@@ -96,7 +102,11 @@ def main() -> None:
                 hop = NATIVE_V2.hop_samples if sr == NATIVE_V2.sample_rate else LEGACY.hop_samples
                 durations = [{"phone": ID_TO_SYM[pid], "ms": steps * hop * 1000 / sr}
                              for pid, steps in receipt["phone_durations_frames"]]
+                if args.out_wavs:
+                    shutil.copyfile(wav, args.out_wavs / f"{uid}-{mode}.wav")
                 results.append({"prompt": uid, "text": text, "input_mode": mode,
+                                "input_delay_ms": delay * 1000, "max_lead_sil_ms": args.max_lead_sil_ms,
+                                "wav_sha256": hashlib.sha256(Path(wav).read_bytes()).hexdigest(),
                                 "duration_ms": len(pcm) * 1000 / sr, "phone_durations": durations,
                                 **delivery_stats(pcm, sr), "stream": receipt})
     args.out.write_text(json.dumps(results, indent=2) + "\n")

@@ -67,24 +67,24 @@ def compare(rows: list[dict], seed: int) -> dict:
     return groups
 
 
-def release_bench(binary, bundle, text, selection):
-    # The v1.1.0 binary predates JSON and reports wall time to its first poll.
+def release_stream(binary, bundle, text, selection, max_lead_sil_ms):
+    # The published CLI exposes the silence cap on stream, and prints rounded timings.
     command = [
-        str(binary.resolve()), "bench", "--model", str(bundle), "--text", text,
-        "--speed", "1", "--chunk-schedule", "4,8,16", "--dual-stream", "--iters", "1",
+        str(binary.resolve()), "stream", "--model", str(bundle), "--text", text,
+        "--speed", "1", "--chunk-schedule", "4,8,16", "--max-lead-sil-ms", str(max_lead_sil_ms),
         *selection,
     ]
     stdout = subprocess.check_output(command, text=True)
-    match = re.search(r"median=([\d.]+)x RT \| TTFA=([\d.]+)ms", stdout)
+    match = re.search(r"([\d.]+)x RT \| TTFA=([\d.]+)ms \| compute=([\d.]+)ms", stdout)
     if match is None:
-        raise ValueError(f"Unexpected v1.1.0 benchmark output: {stdout}")
-    return {"rtfx_rounded": float(match[1]), "first_poll_wall_ms": float(match[2])}
+        raise ValueError(f"Unexpected v1.1.0 stream output: {stdout}")
+    return {"rtfx_rounded": float(match[1]), "ttfa_ms_rounded": float(match[2]), "compute_ms_rounded": float(match[3])}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", required=True, type=Path)
-    parser.add_argument("--incumbent-release-bin", type=Path, help="Also measure the official v1.1 bench")
+    parser.add_argument("--incumbent-release-bin", type=Path, help="Also measure the official v1.1 stream")
     parser.add_argument("--incumbent", required=True, type=Path)
     parser.add_argument("--candidate", required=True, type=Path)
     parser.add_argument("--voice")
@@ -92,7 +92,7 @@ def main() -> None:
     parser.add_argument("--prompts", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--repeats", type=int, default=10)
-    parser.add_argument("--max-lead-sil-ms", type=int, default=0)
+    parser.add_argument("--max-lead-sil-ms", type=int, default=30)
     parser.add_argument("--token-delay-ms", type=int, default=0)
     parser.add_argument("--input", choices=("whole", "paced", "both", "unpaced"), default="both")
     parser.add_argument("--profile", action="store_true")
@@ -102,8 +102,8 @@ def main() -> None:
     a = parser.parse_args()
     if a.repeats < 1:
         parser.error("repeats must be positive")
-    if a.token_delay_ms < 0:
-        parser.error("token delay must be nonnegative")
+    if min(a.token_delay_ms, a.max_lead_sil_ms) < 0:
+        parser.error("token delay and opening-silence cap must be nonnegative")
     prompts = json.loads(a.prompts.read_text())
     if isinstance(prompts, dict):
         prompts = prompts["prompts"]
@@ -149,8 +149,8 @@ def main() -> None:
             key = {"uid": prompt_ids[i], "category": prompt.get("category", "all"), "repeat": j}
             order = ("v1", "v2") if (i + j) % 2 == 0 else ("v2", "v1")
             if a.incumbent_release_bin and (i + j) % 2 == 0:
-                release_rows.append({**key, **release_bench(
-                    a.incumbent_release_bin, a.incumbent, prompt["text"], models["v1"][1],
+                release_rows.append({**key, **release_stream(
+                    a.incumbent_release_bin, a.incumbent, prompt["text"], models["v1"][1], a.max_lead_sil_ms,
                 )})
             for mode in modes if (i + j) % 2 == 0 else reversed(modes):
                 row = dict(key, order=order)
@@ -159,8 +159,8 @@ def main() -> None:
                     row[version] = trial(bundle, prompt["text"], selection, mode)
                 rows[mode].append(row)
             if a.incumbent_release_bin and (i + j) % 2:
-                release_rows.append({**key, **release_bench(
-                    a.incumbent_release_bin, a.incumbent, prompt["text"], models["v1"][1],
+                release_rows.append({**key, **release_stream(
+                    a.incumbent_release_bin, a.incumbent, prompt["text"], models["v1"][1], a.max_lead_sil_ms,
                 )})
     report = {
         "host": platform.uname()._asdict(), "cpu": a.cpu,
@@ -175,7 +175,7 @@ def main() -> None:
         "trials": rows,
     }
     if a.incumbent_release_bin:
-        report["published_v11_bench"] = {
+        report["published_v11_stream"] = {
             "binary_sha256": digest(a.incumbent_release_bin), "input": "unpaced",
             "trials": release_rows,
         }

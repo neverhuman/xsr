@@ -63,7 +63,7 @@ def main():
         "--parquet-root", str(corpus), "--mfa", str(a.alignment), "--cache-dir", str(cache),
         "--uid-list", str(uids), "--data-manifest", str(a.manifest), "--train-cmvn",
         "--prefetch-workers", "1", "--seed", str(a.seed), "--steps", str(a.steps),
-        "--crop-frames", "48", "--past-ctx-frames", "48",
+        "--crop-frames", "48", "--past-ctx-frames", "48", "--max-lead-sil-ms", "30",
         "--qat-int8", "--export-int8-bin", str(a.rust_bin.resolve()),
         "--add-punctuation-prosody", "--device", a.device,
     ]

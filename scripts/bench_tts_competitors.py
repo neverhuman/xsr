@@ -202,9 +202,12 @@ class BaseEngine:
 
 
 class XsrCliEngine(BaseEngine):
-    """Official unmodified XSR v1.0.0 pure-Rust INT8 binary."""
+    """Measure an XSR Rust INT8 binary and bundle."""
 
-    def __init__(self, mode: str, xsr_bin: str, model_dir: str, speaker: int | None = None, voice: str | None = None):
+    def __init__(
+        self, mode: str, xsr_bin: str, model_dir: str, speaker: int | None = None,
+        voice: str | None = None, max_lead_sil_ms: int | None = None,
+    ):
         self.mode = mode  # "dual_stream", "stream", "offline"
         self.xsr_bin = xsr_bin
         self.model_dir = model_dir
@@ -213,6 +216,9 @@ class XsrCliEngine(BaseEngine):
         self.selection = ["--voice", voice] if voice is not None else []
         if speaker is not None:
             self.selection = ["--speaker", str(speaker)]
+        self.max_lead_sil_ms = max_lead_sil_ms
+        self.speaker = speaker
+        self.voice = voice
         self.streaming = mode in ("dual_stream", "stream")
         self.name = f"xsr_{mode}"
         self.artifact_mb = round(dir_size_mb([model_dir]), 2)
@@ -220,7 +226,7 @@ class XsrCliEngine(BaseEngine):
         self.runtime_desc = f"Pure-Rust INT8 ({mode})"
         self._peak_rss_mb: float | None = None
 
-    def _measure_rss_once(self, text: str, tmp_wav: Path) -> float | None:
+    def _command(self, text: str, tmp_wav: Path) -> list[str]:
         cmd = [
             self.xsr_bin,
             "stream" if self.mode == "dual_stream" else "speak",
@@ -228,6 +234,8 @@ class XsrCliEngine(BaseEngine):
             self.model_dir,
             "--text",
             text,
+            "--speed",
+            "1",
             *self.selection,
             "-o",
             str(tmp_wav),
@@ -236,6 +244,12 @@ class XsrCliEngine(BaseEngine):
             cmd += ["--chunk", "0"]
         else:
             cmd += ["--chunk-schedule", "4,8,16"]
+        if self.max_lead_sil_ms is not None:
+            cmd += ["--max-lead-sil-ms", str(self.max_lead_sil_ms)]
+        return cmd
+
+    def _measure_rss_once(self, text: str, tmp_wav: Path) -> float | None:
+        cmd = self._command(text, tmp_wav)
         if sys.platform == "darwin":
             r = subprocess.run(["/usr/bin/time", "-l", *cmd], capture_output=True, text=True, check=True)
             m = re.search(r"(\d+)\s+maximum resident set size", r.stderr)
@@ -252,21 +266,8 @@ class XsrCliEngine(BaseEngine):
         if self._peak_rss_mb is None:
             self._peak_rss_mb = self._measure_rss_once(text, out_wav_tmp)
 
+        res = subprocess.run(self._command(text, out_wav_tmp), capture_output=True, text=True, check=True)
         if self.mode == "dual_stream":
-            cmd = [
-                self.xsr_bin,
-                "stream",
-                "--model",
-                self.model_dir,
-                "--text",
-                text,
-                *self.selection,
-                "--chunk-schedule",
-                "4,8,16",
-                "-o",
-                str(out_wav_tmp),
-            ]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=True)
             # Streamed 4.76s @ 16 kHz | 78.2x RT | TTFA=2.36ms | compute=60.90ms
             m_ttfa = re.search(r"TTFA=([0-9.]+)ms", res.stdout)
             m_comp = re.search(r"compute=([0-9.]+)ms", res.stdout)
@@ -275,22 +276,6 @@ class XsrCliEngine(BaseEngine):
             ttfb_ms = float(m_ttfa.group(1))
             total_ms = float(m_comp.group(1))
         else:
-            cmd = [
-                self.xsr_bin,
-                "speak",
-                "--model",
-                self.model_dir,
-                "--text",
-                text,
-                *self.selection,
-                "-o",
-                str(out_wav_tmp),
-            ]
-            if self.mode == "offline":
-                cmd += ["--chunk", "0"]
-            else:
-                cmd += ["--chunk-schedule", "4,8,16"]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=True)
             # Wrote ... | 78.2x RT | total=60.90ms (...) | TTFA=5.02ms
             m_tot = re.search(r"total=([0-9.]+)ms", res.stdout)
             m_ttfa = re.search(r"TTFA=([0-9.]+)ms", res.stdout)
@@ -528,12 +513,11 @@ class KittenNanoEngine(BaseEngine):
 
 def build_engine(args: argparse.Namespace) -> BaseEngine:
     eng = args.engine
-    if eng == "xsr_dual_stream":
-        return XsrCliEngine("dual_stream", args.xsr_bin, args.xsr_model, args.xsr_speaker, args.xsr_voice)
-    if eng == "xsr_stream":
-        return XsrCliEngine("stream", args.xsr_bin, args.xsr_model, args.xsr_speaker, args.xsr_voice)
-    if eng == "xsr_offline":
-        return XsrCliEngine("offline", args.xsr_bin, args.xsr_model, args.xsr_speaker, args.xsr_voice)
+    if eng in ("xsr_dual_stream", "xsr_stream", "xsr_offline"):
+        return XsrCliEngine(
+            eng.removeprefix("xsr_"), args.xsr_bin, args.xsr_model,
+            args.xsr_speaker, args.xsr_voice, args.xsr_max_lead_sil_ms,
+        )
     if eng == "phonon_31m":
         return Phonon31MEngine(quant="q8")
     if eng == "nano_edge_v23":
@@ -584,6 +568,7 @@ def main() -> None:
     voice_selection = ap.add_mutually_exclusive_group()
     voice_selection.add_argument("--xsr-speaker", type=int)
     voice_selection.add_argument("--xsr-voice")
+    ap.add_argument("--xsr-max-lead-sil-ms", type=int, help="Pin opening silence; the v1.1 release receipt uses 30 ms")
     ap.add_argument("--native-wav", action="store_true", help="Keep each model's native sample rate in exported WAVs")
     ap.add_argument("--xsr-model", default=str(Path.home() / ".local/share/xsr/model"))
     ap.add_argument("--nano-edge-dir", default="/tmp/xsr-bench/models/nano_edge_v23")
@@ -595,6 +580,8 @@ def main() -> None:
         default="/tmp/xsr-bench/models/piper/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
     )
     args = ap.parse_args()
+    if args.xsr_max_lead_sil_ms is not None and args.xsr_max_lead_sil_ms < 0:
+        ap.error("--xsr-max-lead-sil-ms must be nonnegative")
 
     prompts = load_prompts(Path(args.prompts), limit=args.limit)
     wav_dir = Path(args.wav_dir)
@@ -635,6 +622,12 @@ def main() -> None:
             "host": meta,
             "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+        if isinstance(engine, XsrCliEngine):
+            header["xsr_settings"] = {
+                "speaker": engine.speaker, "voice": engine.voice, "speed": 1.0,
+                "chunk_schedule": [0] if engine.mode == "offline" else [4, 8, 16],
+                "max_lead_sil_ms": engine.max_lead_sil_ms,
+            }
         fout.write(json.dumps(header) + "\n")
 
         for i, item in enumerate(prompts):
