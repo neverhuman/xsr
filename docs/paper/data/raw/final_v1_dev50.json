@@ -1,0 +1,183 @@
+{
+  "mode": "bundle",
+  "bundle": "/mnt/xbabe3-external/xsr/bundles/v1.0.0_int8",
+  "speaker": 0,
+  "speakers": [
+    0,
+    1,
+    2
+  ],
+  "n": 50,
+  "primary_schedule": "4,8,16",
+  "wer_isosyll_pct": 3.86,
+  "cer_isosyll_pct": 1.504,
+  "wer_whisper_pct": 5.263,
+  "cer_whisper_pct": 2.063,
+  "wer_whisper_norm_pct": 4.211,
+  "cer_whisper_norm_pct": 1.139,
+  "oracle_gap_pct": 1.404,
+  "oracle_gap_norm_pct": 0.351,
+  "delta_wer_stream_pct": -0.117,
+  "delta_wer_stream_whisper_pct": 0.117,
+  "dead_silence_pct": 0.0,
+  "clipping_utts_pct": 0.0,
+  "alarm_counts": {},
+  "v1_pass": false,
+  "by_schedule": {
+    "0": {
+      "n": 50,
+      "wer_isosyll_pct": 3.977,
+      "cer_isosyll_pct": 1.569,
+      "wer_whisper_pct": 5.146,
+      "cer_whisper_pct": 2.063,
+      "wer_whisper_norm_pct": 4.094,
+      "cer_whisper_norm_pct": 1.139,
+      "oracle_gap_pct": 1.17,
+      "oracle_gap_norm_pct": 0.117,
+      "mcd_db": null,
+      "f0_rmse_hz": null,
+      "vde_pct": null,
+      "mean_rms_dbfs": -23.28,
+      "mean_dur_ratio": 0.907,
+      "dead_silence_pct": 0.0,
+      "clipping_utts_pct": 0.0,
+      "alarmed_utts_pct": 0.0,
+      "alarm_counts": {},
+      "v1_gates": {
+        "zero_dead_silence": true,
+        "zero_clipping": true,
+        "isosyll_wer_le_5": true,
+        "isosyll_cer_le_2_5": true,
+        "whisper_wer_le_5": false,
+        "whisper_cer_le_2_5": true,
+        "no_jsr_gaming": true
+      },
+      "v1_pass": false,
+      "worst5": [
+        {
+          "uid": "6295-244435-0000",
+          "ref": "CHAPTER SEVEN THE HOMECOMING",
+          "hyp_isosyll": "CHAPTER SEVEN THE HOME COMING",
+          "hyp_whisper": "Chapter 7 The Homecoming",
+          "wer_isosyll": 50.0,
+          "wer_whisper": 25.0,
+          "alarms": []
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "ALL IDEALISATION MAKES LIFE POORER",
+          "hyp_isosyll": "ALL IDEALIZATION MAKES LIFE POOR",
+          "hyp_whisper": "All idealization makes life poor.",
+          "wer_isosyll": 40.0,
+          "wer_whisper": 40.0,
+          "alarms": []
+        },
+        {
+          "uid": "5895-34629-0000",
+          "ref": "IT WAS ESTABLISHED AT SOUTHWARK",
+          "hyp_isosyll": "IT WAS ESTABLISHED AT SOUTHWARK",
+          "hyp_whisper": "It was established at South Wark.",
+          "wer_isosyll": 0.0,
+          "wer_whisper": 40.0,
+          "alarms": []
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "FORGOTTEN TOO THE NAME OF GILLIAN THE LOVELY CAPTIVE",
+          "hyp_isosyll": "FORGOTTEN TO THE NAME OF JELLY AND THE LOVELY CAPTIVE",
+          "hyp_whisper": "forgotten to the name of Jillian the lovely captive",
+          "wer_isosyll": 33.33,
+          "wer_whisper": 22.22,
+          "alarms": []
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_isosyll": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_whisper": "to make good homemade bread.",
+          "wer_isosyll": 0.0,
+          "wer_whisper": 33.33,
+          "alarms": []
+        }
+      ]
+    },
+    "4,8,16": {
+      "n": 50,
+      "wer_isosyll_pct": 3.86,
+      "cer_isosyll_pct": 1.504,
+      "wer_whisper_pct": 5.263,
+      "cer_whisper_pct": 2.063,
+      "wer_whisper_norm_pct": 4.211,
+      "cer_whisper_norm_pct": 1.139,
+      "oracle_gap_pct": 1.404,
+      "oracle_gap_norm_pct": 0.351,
+      "mcd_db": null,
+      "f0_rmse_hz": null,
+      "vde_pct": null,
+      "mean_rms_dbfs": -23.41,
+      "mean_dur_ratio": 0.907,
+      "dead_silence_pct": 0.0,
+      "clipping_utts_pct": 0.0,
+      "alarmed_utts_pct": 0.0,
+      "alarm_counts": {},
+      "v1_gates": {
+        "zero_dead_silence": true,
+        "zero_clipping": true,
+        "isosyll_wer_le_5": true,
+        "isosyll_cer_le_2_5": true,
+        "whisper_wer_le_5": false,
+        "whisper_cer_le_2_5": true,
+        "no_jsr_gaming": true
+      },
+      "v1_pass": false,
+      "worst5": [
+        {
+          "uid": "6295-244435-0000",
+          "ref": "CHAPTER SEVEN THE HOMECOMING",
+          "hyp_isosyll": "CHAPTER SEVEN THE HOME COMING",
+          "hyp_whisper": "Chapter 7 The Homecoming",
+          "wer_isosyll": 50.0,
+          "wer_whisper": 25.0,
+          "alarms": []
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "ALL IDEALISATION MAKES LIFE POORER",
+          "hyp_isosyll": "ALL IDEALIZATION MAKES LIFE POOR",
+          "hyp_whisper": "All idealization makes life poorer.",
+          "wer_isosyll": 40.0,
+          "wer_whisper": 20.0,
+          "alarms": []
+        },
+        {
+          "uid": "5895-34629-0000",
+          "ref": "IT WAS ESTABLISHED AT SOUTHWARK",
+          "hyp_isosyll": "IT WAS ESTABLISHED AT SOUTHWARK",
+          "hyp_whisper": "It was established at South Wark.",
+          "wer_isosyll": 0.0,
+          "wer_whisper": 40.0,
+          "alarms": []
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "FORGOTTEN TOO THE NAME OF GILLIAN THE LOVELY CAPTIVE",
+          "hyp_isosyll": "FORGOTTEN TO THE NAME OF JELLY AND THE LOVELY CAPTIVE",
+          "hyp_whisper": "forgotten to the name of Jillian the lovely captive",
+          "wer_isosyll": 33.33,
+          "wer_whisper": 22.22,
+          "alarms": []
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_isosyll": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_whisper": "to make good homemade bread.",
+          "wer_isosyll": 0.0,
+          "wer_whisper": 33.33,
+          "alarms": []
+        }
+      ]
+    }
+  },
+  "elapsed_s": 196.5
+}

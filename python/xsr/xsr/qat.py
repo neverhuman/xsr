@@ -51,24 +51,64 @@ class Int8Linear(nn.Linear):
             return F.linear(fake_quant_rows(x.float()), int8_weight_ste(self.weight.float()), b).to(x.dtype)
 
 
-def int8_qat_targets(model: nn.Module) -> list[str]:
-    """Select all INT8-eligible Linear modules matching `crates/xsr-engine::prepare_int8_bundle`."""
+class Int8Conv1d(nn.Conv1d):
+    """Dense nn.Conv1d (`groups == 1`) trained with exact Rust `layers.rs` im2col per-row INT8 arithmetic."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            b, c_in, _t = x.shape
+            k = self.kernel_size[0]
+            pad = self.padding[0]
+            stride = self.stride[0]
+            xp = F.pad(x.float(), (pad, pad)) if pad > 0 else x.float()
+            cols = xp.unfold(2, k, stride)  # (B, C_in, T_out, K)
+            t_out = cols.shape[2]
+            cols_2d = cols.permute(0, 2, 1, 3).reshape(b * t_out, c_in * k)
+            xq = fake_quant_rows(cols_2d)
+            wq = int8_weight_ste(self.weight.float().reshape(self.out_channels, c_in * k))
+            bf = None if self.bias is None else self.bias.float()
+            y = F.linear(xq, wq, bf)
+            return y.reshape(b, t_out, self.out_channels).transpose(1, 2).to(x.dtype)
+
+
+def _should_quantize_rust_exact(name: str, is_vocos: bool, postnet_layers: int) -> bool:
+    """Exact 1:1 mirror of `crates/xsr-engine/src/layers.rs::should_quantize_key`."""
+    if is_vocos:
+        return name != "head"
+    if (
+        name.endswith(".spk_film")
+        or name in ("dur_pred.out", "prosody_pred.out", "prosody_proj", "up_stem.mel_proj")
+    ):
+        return False
+    if postnet_layers > 0 and name == f"postnet.convs.{postnet_layers - 1}":
+        return False
+    return True
+
+
+def int8_qat_targets(
+    model: nn.Module, is_vocos: bool = False, postnet_layers: int = 3
+) -> list[str]:
+    """Select all INT8-eligible Linear and dense Conv1d modules matching Rust `prepare_int8_bundle`."""
     names: list[str] = []
     for name, mod in model.named_modules():
-        if not isinstance(mod, nn.Linear):
-            continue
-        # Keep tiny output heads / vocos final STFT head in FP32 (mirrors Rust prepare_int8_bundle).
-        if name in ("dur_pred.out", "prosody_pred.out", "head"):
-            continue
-        if mod.in_features >= 16 and mod.out_features >= 16:
-            names.append(name)
+        if isinstance(mod, nn.Linear):
+            if _should_quantize_rust_exact(name, is_vocos, postnet_layers):
+                names.append(name)
+        elif isinstance(mod, nn.Conv1d) and mod.groups == 1:
+            if _should_quantize_rust_exact(name, is_vocos, postnet_layers):
+                names.append(name)
     return names
 
 
-def apply_int8_qat(model: nn.Module) -> list[str]:
-    """Convert eligible `nn.Linear` modules in-place to `Int8Linear`; returns converted names."""
-    names = int8_qat_targets(model)
+def apply_int8_qat(
+    model: nn.Module, is_vocos: bool = False, postnet_layers: int = 3
+) -> list[str]:
+    """Convert eligible `nn.Linear` & dense `nn.Conv1d` modules in-place to Rust-exact INT8 QAT."""
+    names = int8_qat_targets(model, is_vocos=is_vocos, postnet_layers=postnet_layers)
     mods = dict(model.named_modules())
     for n in names:
-        mods[n].__class__ = Int8Linear
+        if isinstance(mods[n], nn.Linear):
+            mods[n].__class__ = Int8Linear
+        elif isinstance(mods[n], nn.Conv1d):
+            mods[n].__class__ = Int8Conv1d
     return names

@@ -1,0 +1,145 @@
+\section{Empirical Results}
+\label{sec:results}
+
+Every number in \cref{tab:cpu_measured,tab:hard_latency,tab:cross_hw,tab:vocoder} is generated deterministically from SHA-256-pinned receipts (\texttt{docs/paper/data/MANIFEST.txt}). Published third-party figures appear solely in the separated reference table (\cref{tab:reported_gpu}).
+
+\subsection{Primary End-User Benchmark: Apple~M4~Max (1 CPU Core)}
+
+\begin{table*}[t]
+\centering
+\caption{\ct{Measured head-to-head comparison on \texttt{dev\_clean100\_cased}} (100 unseen LibriSpeech \texttt{validation.clean} utterances, 40 speakers, sentence-cased with terminal periods; one neutral \texttt{openai/whisper-large-v3-turbo} judge with 1,000-resample bootstrap 95\% CIs and secondary \jsr{}~v5.0.0 WER). Top block: strictly pinned to \textbf{1 Apple~M4~Max CPU core}. Bottom block: measured GPU / Apple~Metal anchors on identical prompts. \textbf{TTFB}: compute arrival of first PCM frame. \textbf{Sil.}: leading silence to $-40$\,dBFS. \textbf{True TTFA}: $\text{TTFB}+\text{Sil.}$ \textbf{Str.}: native streaming (\texttt{T+A} dual-stream, \texttt{A} audio-stream, \texttt{No} utterance/sentence). $^{\dagger}$PiVo-1.4M rejects OOV words without manual overrides (\PiVoMFourOk{}/100 completed).}
+\label{tab:cpu_measured}
+\footnotesize
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}lcr rrr rrr cc@{}}
+\toprule
+ & & & \multicolumn{3}{c}{Latency p50 (ms)} & & RSS & Art. & \multicolumn{2}{c}{Clean WER (\%)} \\
+\cmidrule(lr){4-6} \cmidrule(lr){10-11}
+System & Str. & OK & TTFB & Sil. & True TTFA & RTFx & (MB) & (MB) & Whisper-v3-Turbo (95\% CI) & Isosyll \\
+\midrule
+\rawinput{data/table_cpu_measured.tex}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\cref{tab:cpu_measured} and \cref{fig:pareto} present our primary end-user comparison on a single Apple~M4~Max core:
+\begin{itemize}
+  \item \textbf{Fastest Full-Coverage Startup \& True Audible TTFA.} \xsr{}~v1.1.0 Dual-Stream delivers \textbf{\XsrMFourDualTtfb{}\,\text{ms}} median compute TTFB and \textbf{\XsrMFourDualTrueTtfa{}\,\text{ms}} True Audible TTFA---beating every 100\%-completion engine measured, including Gradium Phonon-31M (\PhononMFourTrueTtfa{}\,\text{ms}), RTX~3090 Soprano~1.1 (146.3\,ms), \texttt{nano-edge} v2.3 (350.4\,ms), and CPU Kokoro-82M (1,290\,ms)---while consuming only \textbf{\XsrMFourDualRss{}\,\text{MB}} peak RSS (\RamRatioPhonon{}\x{} leaner than Phonon-31M).
+  \item \textbf{Single-Core CPU Exceeds RTX~4090 Kokoro-82M.} At \textbf{\XsrMFourDualRtfx{}\x{} real time} on one Apple~M4~Max core, pure-Rust \xsr{} runs \SpeedRatioPhonon{}\x{} faster than Phonon-31M (\PhononMFourRtfx{}\x{}), \SpeedRatioKokoro{}\x{} faster than CPU Kokoro-82M (\KokoroMFourRtfx{}\x{}), $17.6\times$ faster than \texttt{Qwen3-TTS 0.6B} on the M4~Max Metal GPU (\QwenMlxRtfx{}\x{}), $26.7\times$ faster than \texttt{Soprano~1.1} on an NVIDIA~RTX~3090 (\SopranoGpuRtfx{}\x{}), and surpasses \texttt{Kokoro-82M} on an \textbf{NVIDIA~RTX~4090} (\KokoroGpuRtfx{}\x{}, \KokoroGpuTtfb{}\,\text{ms} TTFB, \KokoroGpuRss{}\,MB RAM + \KokoroGpuVram{}\,MB VRAM). Only the 3.27M-parameter harmonic-plus-noise distillation \texttt{nano-edge} v2.3 (\NanoEdgeMFourRtfx{}\x{}) runs faster in raw throughput, at $9.1\times$ higher RAM and $10.6\times$ slower compute TTFB.
+  \item \textbf{2.48\% Neutral WER Tying Phonon-31M with Zero Streaming Penalty.} On \texttt{whisper-large-v3-turbo}, \xsr{}~v1.1.0 Dual-Stream (\XsrMFourDualCleanWer{}\%) improves over v1.0.0 (\VOneZeroCleanWer{}\%) by 0.37\pp, matching Phonon-31M (\PhononMFourCleanWer{}\%) and outperforming Qwen3-TTS~0.6B MLX (\QwenMlxCleanWer{}\%), KittenTTS~Nano (\KittenMFourCleanWer{}\%), Piper~VITS (\PiperMFourCleanWer{}\%), and Soprano~1.1 GPU (\SopranoGpuCleanWer{}\%), while trailing Kokoro-82M (\KokoroMFourCleanWer{}\%), \texttt{nano-edge} v2.3 (\NanoEdgeMFourCleanWer{}\%), and Supertonic~3 (\SupertonicMFourCleanWer{}\%) by 0.7--0.8\pp.
+  \item \textbf{Leading Silence Decomposition (\cref{fig:ttfa_breakdown}).} Separating compute TTFB from leading silence revealed 120--550\,ms of prepended silence across non-AR and Speech-LLM baselines (\texttt{nano-edge}: 320\,ms; \texttt{Kokoro} RTX~4090: 325\,ms; \texttt{Qwen3-0.6B} MLX: 435\,ms; \texttt{Supertonic~3}: 549\,ms). In \xsr{}~v1.1.0, our runtime \texttt{--max-lead-sil-ms 30} clamp slashed leading silence from 315\,ms to \textbf{\XsrMFourDualLeadSil{}\,\text{ms}}, collapsing True Audible TTFA from \VOneZeroTrueTtfa{}\,\text{ms} straight down to \textbf{\XsrMFourDualTrueTtfa{}\,\text{ms}} ($3.8\times$ faster audible onset).
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\input{figures/ttfa_breakdown.tex}
+\caption{\ct{Compute TTFB vs.\ leading silence padding ($-40$\,dBFS) across all 13 measured configurations on \texttt{dev\_clean100\_cased}.} Pure-Rust \xsr{} Dual-Stream achieves the lowest full-coverage compute TTFB (\XsrMFourDualTtfb{}\,ms), while leading-silence duration dominates audible onset across \xsr{}, \texttt{nano-edge}, \texttt{Qwen3-0.6B}, \texttt{Kokoro~4090}, and \texttt{Supertonic~3}.}
+\label{fig:ttfa_breakdown}
+\end{figure*}
+
+\subsection{Hard Text Normalization \& Short/Long Latency Sweep}
+
+\begin{table*}[t]
+\centering
+\caption{\ct{Adversarial hard-text normalization (\texttt{adversarial\_panel}, 25 prompts) and short-turn vs.\ long-form sweep (\texttt{latency\_sweep\_20}, 10 backchannels + 10 paragraphs).} Scored by neutral \texttt{openai/whisper-large-v3-turbo}. Note reliability gaps: \texttt{PiVo-1.4M} rejects OOV words (17/25 adv, 14/20 sweep), and \texttt{KittenTTS Nano} crashes with an ONNX \texttt{/bert/Expand} shape error on 2/10 long paragraphs (18/20 sweep).}
+\label{tab:hard_latency}
+\footnotesize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}lcrcrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{\texttt{adversarial\_panel} (25)} & \multicolumn{5}{c}{\texttt{latency\_sweep\_20} (10 short / 10 long)} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-8}
+System & OK & WER (\%) & OK & Short TTFB & Short TTFA & Long RTFx & Long WER (\%) \\
+\midrule
+\rawinput{data/table_hard_latency.tex}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\cref{tab:hard_latency} exposes robustness differences invisible on clean read speech:
+\begin{itemize}
+  \item On \texttt{adversarial\_panel} (currency, dates, decimals, acronyms, versions), \xsr{} Dual-Stream achieves \textbf{\XsrMFourStreamAdvWer{}\%} WER with 25/25 completion---matching Piper~VITS (8.58\%) and outperforming PiVo-1.4M (9.25\%, 17/25 OK), Soprano~1.1 GPU (\SopranoGpuAdvWer{}\%), and KittenTTS~Nano (12.69\%), while trailing \texttt{nano-edge} v2.3 (\NanoEdgeMFourAdvWer{}\%), Supertonic~3 (5.22\%), Phonon-31M (\PhononMFourAdvWer{}\%), and Kokoro-82M (\KokoroMFourAdvWer{}\%).
+  \item On \texttt{latency\_sweep\_20}, \xsr{} maintains constant $\sim$3\,ms short-turn compute TTFB and \textbf{20/20 zero-error stability} on 100-word paragraphs without drift or crashes, whereas KittenTTS~Nano crashes on 2/10 long paragraphs and PiVo-1.4M rejects 6/20 prompts as OOV.
+\end{itemize}
+
+\subsection{Cross-Hardware Fleet Scaling \& 0-ULP Determinism}
+
+\begin{table*}[t]
+\centering
+\caption{\ct{Cross-hardware single-core CPU scaling across three machines:} End-user laptop (\textbf{Apple~M4~Max}, 1 core), desktop workstation (\textbf{\texttt{xbabe4} Apple~M3~Ultra}, 1 core), and quiet server x86-64 (\textbf{\texttt{xbabe0} AMD Threadripper PRO 3995WX Zen~2}, pinned \texttt{taskset -c 10}). \xsr{} produces 100\% bit-identical SHA-256 WAVs across all three machines.}
+\label{tab:cross_hw}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l rrr rr rr@{}}
+\toprule
+ & \multicolumn{3}{c}{Apple M4 Max (1c)} & \multicolumn{2}{c}{Apple M3 Ultra (1c)} & \multicolumn{2}{c}{Quiet AMD Zen 2 (1c)} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-6} \cmidrule(lr){7-8}
+System & TTFB (ms) & RTFx & RSS (MB) & TTFB (ms) & RTFx & TTFB (ms) & RTFx \\
+\midrule
+\rawinput{data/table_cross_hw.tex}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Across all three CPU SKUs (\cref{tab:cross_hw}), \xsr{} Dual-Stream scales predictably from \XsrZenDualRtfx{}\x{} RT (\XsrZenDualTtfb{}\,\text{ms} TTFB, \XsrZenDualRss{}\,MB RSS) on AMD~Zen~2 to \XsrMThreeDualRtfx{}\x{} RT (\XsrMThreeDualTtfb{}\,\text{ms} TTFB) on Apple~M3~Ultra and \XsrMFourDualRtfx{}\x{} RT (\XsrMFourDualTtfb{}\,\text{ms} TTFB) on Apple~M4~Max---outperforming Kokoro-82M by $22.4\times$ on Zen~2 ($1.36\times$ RT) and $20.0\times$ on M3~Ultra ($3.49\times$ RT). Crucially, SHA-256 verification across Apple~M4~Max (ARM64 NEON), Apple~M3~Ultra (ARM64 NEON), and AMD~Zen~2 (x86-64 AVX2) confirms \textbf{bit-exact 0-ULP waveform identity} (e.g., utterance \texttt{84-121123-0001}: \texttt{b1b3bb014837ab5a...} identically on all three hosts).
+
+\subsection{XSR~v1.1.0 Forensic Audio Quality, Exact-COLA, \& Joint E2E Cooldown}
+
+Forensic 2$\times$2 decomposition of \xsr{}~v1.0.0 revealed that INT8 quantization itself caused negligible degradation ($\Delta\text{PESQ}=-0.010$, 28.88\,dB SNR), whereas acoustic predicted-mel over-smoothing (losing 66\%--78\% of natural harmonic ripple) triggered a $+12.6$\,dB envelope modulation peak at the 100\,Hz STFT hop rate (\VOneZeroHopDb{}\,dB vs.\ 6.03\,dB natural speech). \xsr{}~v1.1.0 resolves every root cause simultaneously with zero inference slowdown: (i) exact-COLA 480w/160h periodic-Hann iSTFT ($\sum w^2=1.125$ exact), (ii) strict FP32 phase/head \& unstarved Complex Multi-Band STFTD + MPD + Anti-Wrapping Phase training, (iii) Stage~2 joint end-to-end acoustic+vocoder fine-tuning on predicted streaming mels with a 2D Mel PatchGAN, Frequency-Delta $L_1$, 4-group differential cosine-to-floor LR cooldown (0.25$\times$ text/dur encoder, 1.6$\times$ mel decoder/PostNet, 1.0$\times$ Vocos trunk, 0.6$\times$ FP32 phase head) + JSR WER guardrail + unified Rust-exact INT8 QAT, and (iv) a 32-tap Polyphase Kaiser-Sinc CoreAudio resampler ($>90$\,dB alias rejection) + runtime \texttt{--max-lead-sil-ms} onset clamping.
+
+\begin{table}[t]
+\centering
+\caption{\ct{Verified \xsr{}~v1.0.0 $\to$ v1.1.0 audio quality, latency, and WER ablation} (Pure-Rust INT8 \texttt{P11} on 20 \texttt{validation.clean} utterances and 100-utt \texttt{dev\_clean100\_cased} 1-core Apple~M4~Max benchmark; 0-ULP SHA-256 parity preserved across ARM64~NEON and x86-64~AVX2).}
+\label{tab:v11_quality}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Metric & v1.0.0 & \textbf{v1.1.0} & \textbf{Delta} \\
+\midrule
+\rawinput{data/table_v11_quality.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+As summarized in \cref{tab:v11_quality}, \xsr{}~v1.1.0 slashes end-to-end 100\,Hz buzz by \textbf{\VOneOneHopDeltaDb{}\,dB} (\VOneZeroHopDb{}\,\text{dB}$\to$\VOneOneHopDb{}\,\text{dB}, $>11\times$ power reduction), restores \textbf{+\VOneOneRippleLoPct{}\%} low-band and \textbf{+\VOneOneRippleHiPct{}\%} high-band harmonic mel ripple, cuts neutral \texttt{whisper-large-v3-turbo} WER from \VOneZeroCleanWer{}\% to \textbf{\XsrMFourDualCleanWer{}\%}, and drops True Audible TTFA from \VOneZeroTrueTtfa{}\,\text{ms} to \textbf{\XsrMFourDualTrueTtfa{}\,\text{ms}} while running slightly faster (\XsrMFourDualRtfx{}\x{} vs.\ 77.0\x{} RT).
+
+\subsection{Vocoder Transparency \& Casing-Trap Ablation}
+
+\begin{table}[t]
+\centering
+\caption{\ct{Stage~1 causal neural vocoder copy-synthesis on LibriSpeech \texttt{validation.clean}.} \texttt{VOCOS\_M\_LA2} (20\,ms lookahead) beats 72k-step \texttt{VOCOS\_S} in 10k steps with 0.000\% \jsr{} $\Delta$WER.}
+\label{tab:vocoder}
+\footnotesize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Vocoder (Step) & PESQ & STOI & MCD & Mel\,$L_1$ & $\Delta$WER \\
+\midrule
+\texttt{VOCOS\_S} (72k) & \VocosSPesq{} & \VocosSStoi{} & \VocosSMcd{} & \VocosSMel{} & 0.000\% \\
+\textbf{\texttt{VOCOS\_M\_LA2} (10k)} & \textbf{\VocosMLaPesq{}} & \textbf{\VocosMLaStoi{}} & \textbf{\VocosMLaMcd{}} & \textbf{\VocosMLaMel{}} & \textbf{\VocosMLaDeltaWer{}\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\runin{The All-Caps LibriSpeech Evaluation Trap}
+Running raw uppercase unpunctuated LibriSpeech transcripts (\texttt{dev\_clean100}) versus sentence-cased punctuated transcripts (\texttt{dev\_clean100\_cased}) uncovered a severe benchmarking pitfall: modern mixed-case TTS front-ends interpret short all-caps tokens as letter-by-letter acronyms or loop past missing terminal periods, inflating \texttt{whisper-large-v3-turbo} WER from \PhononMFourCleanWer{}\% to \CapsPhononWer{}\% (Phonon-31M), \NanoEdgeMFourCleanWer{}\% to \CapsNanoEdgeWer{}\% (\texttt{nano-edge}), \SupertonicMFourCleanWer{}\% to \CapsSupertonicWer{}\% (Supertonic~3), \QwenMlxCleanWer{}\% to \CapsQwenWer{}\% (Qwen3-TTS~0.6B MLX), and \PiVoMFourCleanWer{}\% to \CapsPiVoWer{}\% (PiVo-1.4M). We therefore mandate sentence casing and terminal punctuation for all LibriSpeech-derived TTS benchmarks.
+
+\subsection{Published December 2026 Frontier Context (\texttt{[reported]})}
+
+\begin{table*}[t]
+\centering
+\caption{\ct{Published December~2026 open-weight TTS frontier context (\texttt{[reported]} only).} Compiled from the Hugging Face Open TTS Leaderboard (2026-12-03 snapshot)~\cite{hfaudio2026leaderboard} and official model cards. Hardware, serving stacks, prompts, and ASR judges differ across rows; these figures are provided strictly for landscape context and are never mixed into our measured tables or figures.}
+\label{tab:reported_gpu}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}l l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X l@{}}
+\toprule
+Model & Params & Reported Hardware & Reported TTFA & Reported WER & License \\
+\midrule
+\rawinput{data/table_reported_gpu.tex}
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\cref{tab:reported_gpu} contextualizes our measured 1-core CPU and local GPU results against datacenter-scale Speech-LLMs and gated checkpoints (e.g., Kyutai Pocket~TTS, Zyphra ZONOS3-Mini, Qwen3-TTS~1.7B, Fun-CosyVoice~3, Fish~S2-Pro, and Ming-3.0-tts).

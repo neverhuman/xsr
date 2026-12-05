@@ -1,0 +1,1535 @@
+{
+  "scored_utc": "2026-12-04T20:43:05Z",
+  "elapsed_s": 709.9,
+  "primary_judge": "openai/whisper-large-v3-turbo",
+  "results": [
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/kitten_nano__dev_clean100_cased.jsonl",
+      "source_sha256": "71011869f83d25a460a3c3093009cd4992ba3a281895ec9d9669efb2e10e0130",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kitten_nano",
+        "suite": "dev_clean100_cased",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 24.0,
+        "license": "Apache-2.0",
+        "runtime": "kittentts ONNX (15M nano-0.1, 1T)",
+        "model_load_ms": 3962.06,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:09:02Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kitten_nano",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 458.18,
+        "ttfb_p95_ms": 722.89,
+        "lead_silence_p50_ms": 120.0,
+        "true_ttfa_p50_ms": 575.83,
+        "true_ttfa_p95_ms": 852.95,
+        "true_ttfa_p99_ms": 884.88,
+        "rtfx_median": 20.54,
+        "rtfx_pooled": 20.54,
+        "total_audio_s": 927.25,
+        "total_gen_s": 45.15,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 927.5,
+        "artifact_mb": 24.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.696,
+        "cer_pct": 0.96,
+        "wer_ci95_lo": 1.836,
+        "wer_ci95_hi": 3.696,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 51
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.125,
+        "cer_pct": 1.191,
+        "wer_ci95_lo": 2.266,
+        "wer_ci95_hi": 4.093,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 59
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.7,
+          "cer_pct": 1.351,
+          "wer_ci95_lo": 2.701,
+          "wer_ci95_hi": 4.817,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 70
+        },
+        "raw": {
+          "wer_pct": 4.449,
+          "cer_pct": 1.699,
+          "wer_ci95_lo": 3.414,
+          "wer_ci95_hi": 5.495,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 84
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 4.44,
+          "cer_pct": 1.91,
+          "wer_ci95_lo": 3.125,
+          "wer_ci95_hi": 5.902,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 84
+        },
+        "raw": {
+          "wer_pct": 4.661,
+          "cer_pct": 1.923,
+          "wer_ci95_lo": 3.375,
+          "wer_ci95_hi": 6.147,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 88
+        }
+      },
+      "worst5": [
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shaster Rambles and Mawdok Memories",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "84-121123-0004",
+          "ref": "D'avrigny rushed towards the old man and made him inhale a powerful restorative.",
+          "hyp_turbo": "Devrigne rushed towards the old men, and made him inhale a powerful restorative.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "174-50561-0005",
+          "ref": "Lady lady my rose white lady but will you not hear a roundel lady.",
+          "hyp_turbo": "Lady lady my rose white lady, but will you not tear around old lady?",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "6295-244435-0001",
+          "ref": "Colonel leonidas talbot regarded the white flag with feelings in which triumph and sadness were mingled strangely.",
+          "hyp_turbo": "colonel linida's tail-bought regarded the white flag with feelings in which triumph and sadness were mingled strangely",
+          "wer_pct": 17.65
+        },
+        {
+          "uid": "5536-43358-0000",
+          "ref": "The savage philosopher the dual mind.",
+          "hyp_turbo": "This savage philosopher, the dual mind,",
+          "wer_pct": 16.67
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/kokoro_82m__dev_clean100_cased.jsonl",
+      "source_sha256": "05bfe10950abb4c715848f7d77ca1fd656ab4ca883f84cfe2fd07c4b0de73e98",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kokoro_82m",
+        "suite": "dev_clean100_cased",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 114.99,
+        "license": "Apache-2.0",
+        "runtime": "kokoro-onnx (82M INT8 ONNX, 1T)",
+        "model_load_ms": 513.51,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:09:52Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kokoro_82m",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 1255.33,
+        "ttfb_p95_ms": 2145.49,
+        "lead_silence_p50_ms": 40.0,
+        "true_ttfa_p50_ms": 1290.33,
+        "true_ttfa_p95_ms": 2175.49,
+        "true_ttfa_p99_ms": 2244.6,
+        "rtfx_median": 4.67,
+        "rtfx_pooled": 4.69,
+        "total_audio_s": 594.62,
+        "total_gen_s": 126.72,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 749.5,
+        "artifact_mb": 114.99
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 1.797,
+        "cer_pct": 0.568,
+        "wer_ci95_lo": 1.055,
+        "wer_ci95_hi": 2.543,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 34
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.595,
+        "cer_pct": 0.986,
+        "wer_ci95_lo": 1.76,
+        "wer_ci95_hi": 3.52,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 49
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 2.696,
+          "cer_pct": 0.842,
+          "wer_ci95_lo": 1.84,
+          "wer_ci95_hi": 3.612,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 51
+        },
+        "raw": {
+          "wer_pct": 3.496,
+          "cer_pct": 1.279,
+          "wer_ci95_lo": 2.552,
+          "wer_ci95_hi": 4.548,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 66
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 2.326,
+          "cer_pct": 0.735,
+          "wer_ci95_lo": 1.506,
+          "wer_ci95_hi": 3.276,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 44
+        },
+        "raw": {
+          "wer_pct": 2.489,
+          "cer_pct": 0.781,
+          "wer_ci95_lo": 1.673,
+          "wer_ci95_hi": 3.439,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 47
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2078-142845-0009",
+          "ref": "Illustration italian millet.",
+          "hyp_turbo": "Italian millet",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "Then why indulge in prophetic phantasies.",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "8842-304647-0000",
+          "ref": "He lives thy loss he dies from every limb mangled by thee lightnings of godhead shine from which thy darkness hath not where to hide.",
+          "hyp_turbo": "He lives thy lossy dyes from every limb mangled by the lightnings of Godhead shine, from which thy darkness hath not where to hide.",
+          "wer_pct": 16.0
+        },
+        {
+          "uid": "3576-138058-0003",
+          "ref": "Who is touching me and untrussing me.",
+          "hyp_turbo": "who is touching me and untrusting me.",
+          "wer_pct": 14.29
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/nano_edge_v23__dev_clean100_cased.jsonl",
+      "source_sha256": "cbcd6cc7a3e77bf71fab5dbce338b01a192fd68dce53e61f2126d4330706de70",
+      "meta": {
+        "record_type": "meta",
+        "engine": "nano_edge_v23",
+        "suite": "dev_clean100_cased",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 63.45,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime (3.27M Kokoro distill, 1T)",
+        "model_load_ms": 477.61,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:08:12Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "nano_edge_v23",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 29.7,
+        "ttfb_p95_ms": 48.19,
+        "lead_silence_p50_ms": 320.0,
+        "true_ttfa_p50_ms": 350.42,
+        "true_ttfa_p95_ms": 386.14,
+        "true_ttfa_p99_ms": 390.11,
+        "rtfx_median": 226.42,
+        "rtfx_pooled": 222.37,
+        "total_audio_s": 648.17,
+        "total_gen_s": 2.91,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 741.7,
+        "artifact_mb": 63.45
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 1.638,
+        "cer_pct": 0.49,
+        "wer_ci95_lo": 0.989,
+        "wer_ci95_hi": 2.394,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 31
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.383,
+        "cer_pct": 0.888,
+        "wer_ci95_lo": 1.571,
+        "wer_ci95_hi": 3.348,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 45
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 2.326,
+          "cer_pct": 0.646,
+          "wer_ci95_lo": 1.574,
+          "wer_ci95_hi": 3.17,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 44
+        },
+        "raw": {
+          "wer_pct": 3.125,
+          "cer_pct": 1.084,
+          "wer_ci95_lo": 2.217,
+          "wer_ci95_hi": 4.213,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 59
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 1.586,
+          "cer_pct": 0.539,
+          "wer_ci95_lo": 0.918,
+          "wer_ci95_hi": 2.372,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 30
+        },
+        "raw": {
+          "wer_pct": 1.748,
+          "cer_pct": 0.586,
+          "wer_ci95_lo": 1.081,
+          "wer_ci95_hi": 2.619,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 33
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "Hurstwood walked the floor mentally arranging the chief points of his situation.",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta Rambles and MADOC Memories.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "Then why indulge in prophetic phantasies.",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "3576-138058-0003",
+          "ref": "Who is touching me and untrussing me.",
+          "hyp_turbo": "Who is touching me and untrusting me?",
+          "wer_pct": 14.29
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/phonon_31m__dev_clean100_cased.jsonl",
+      "source_sha256": "c797734ab36c35e84c9635711b1a5ebe949d5fc0e37cd9cad5ed657d2b354441",
+      "meta": {
+        "record_type": "meta",
+        "engine": "phonon_31m",
+        "suite": "dev_clean100_cased",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 64.5,
+        "license": "Apache-2.0",
+        "runtime": "ptts (Mimi 80ms stream, q8 GGUF)",
+        "model_load_ms": 316.83,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:07:53Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "phonon_31m",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 6.97,
+        "ttfb_p95_ms": 10.46,
+        "lead_silence_p50_ms": 145.0,
+        "true_ttfa_p50_ms": 155.18,
+        "true_ttfa_p95_ms": 225.81,
+        "true_ttfa_p99_ms": 230.44,
+        "rtfx_median": 35.85,
+        "rtfx_pooled": 35.77,
+        "total_audio_s": 577.52,
+        "total_gen_s": 16.14,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 1035.0,
+        "artifact_mb": 64.5
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.484,
+        "cer_pct": 0.725,
+        "wer_ci95_lo": 1.67,
+        "wer_ci95_hi": 3.396,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 47
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.125,
+        "cer_pct": 1.113,
+        "wer_ci95_lo": 2.195,
+        "wer_ci95_hi": 4.194,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 59
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 2.748,
+          "cer_pct": 0.94,
+          "wer_ci95_lo": 1.87,
+          "wer_ci95_hi": 3.734,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 52
+        },
+        "raw": {
+          "wer_pct": 3.496,
+          "cer_pct": 1.357,
+          "wer_ci95_lo": 2.508,
+          "wer_ci95_hi": 4.633,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 66
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 2.008,
+          "cer_pct": 0.852,
+          "wer_ci95_lo": 1.306,
+          "wer_ci95_hi": 2.908,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 38
+        },
+        "raw": {
+          "wer_pct": 2.278,
+          "cer_pct": 0.908,
+          "wer_ci95_lo": 1.55,
+          "wer_ci95_hi": 3.179,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 43
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta, Rambles and MODOK memories.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "Then why indulge in prophetic phantasies.",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "1462-170138-0002",
+          "ref": "I happen to have mac connell's box for tonight or there'd be no chance of our getting places.",
+          "hyp_turbo": "I happened to have Matt Cannell's box for tonight or there'd be no chance of our getting places.",
+          "wer_pct": 15.79
+        },
+        {
+          "uid": "2035-147960-0002",
+          "ref": "One day when I rode over to the shimerdas I found antonia starting off on foot for russian peter's house to borrow a spade ambrosch needed.",
+          "hyp_turbo": "One day when I rode over to the Shyamadas, I found Antonia starting off on foot for Russi and Peter's house to borrow a spade Ambroche needed.",
+          "wer_pct": 15.38
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/piper_vits__dev_clean100_cased.jsonl",
+      "source_sha256": "70e24b6e595e2b224e7e41785296c028a62dfeef8ca638722e7687e94f51e2b3",
+      "meta": {
+        "record_type": "meta",
+        "engine": "piper_vits",
+        "suite": "dev_clean100_cased",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 22050,
+        "artifact_mb": 60.28,
+        "license": "MIT/GPL",
+        "runtime": "piper-tts ONNX (VITS lessac-medium, 1T)",
+        "model_load_ms": 161.36,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:08:27Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "piper_vits",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 292.94,
+        "ttfb_p95_ms": 481.91,
+        "lead_silence_p50_ms": 59.86,
+        "true_ttfa_p50_ms": 355.94,
+        "true_ttfa_p95_ms": 571.25,
+        "true_ttfa_p99_ms": 617.03,
+        "rtfx_median": 18.36,
+        "rtfx_pooled": 19.0,
+        "total_audio_s": 537.12,
+        "total_gen_s": 28.27,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 576.2,
+        "artifact_mb": 60.28
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.748,
+        "cer_pct": 0.901,
+        "wer_ci95_lo": 1.854,
+        "wer_ci95_hi": 3.624,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 52
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.443,
+        "cer_pct": 1.289,
+        "wer_ci95_lo": 2.491,
+        "wer_ci95_hi": 4.525,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 65
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.7,
+          "cer_pct": 1.303,
+          "wer_ci95_lo": 2.671,
+          "wer_ci95_hi": 4.812,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 70
+        },
+        "raw": {
+          "wer_pct": 4.343,
+          "cer_pct": 1.699,
+          "wer_ci95_lo": 3.138,
+          "wer_ci95_hi": 5.647,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 82
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.594,
+          "cer_pct": 1.528,
+          "wer_ci95_lo": 2.571,
+          "wer_ci95_hi": 4.712,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 68
+        },
+        "raw": {
+          "wer_pct": 3.814,
+          "cer_pct": 1.572,
+          "wer_ci95_lo": 2.722,
+          "wer_ci95_hi": 5.014,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 72
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "Forgotten too the name of gillian the lovely captive.",
+          "hyp_turbo": "forgotten to the name of Jillywin the lovely captive.",
+          "wer_pct": 22.22
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shaster Rambles and Modoc Memories.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "Then why indulge in prophetic phantasies.",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "3576-138058-0003",
+          "ref": "Who is touching me and untrussing me.",
+          "hyp_turbo": "Who is touching me and untrusting me?",
+          "wer_pct": 14.29
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/pivo_1_4m__dev_clean100_cased.jsonl",
+      "source_sha256": "79e1893633d6212771bbf7a94b6d6af25cabc28ab0efc8c798fc801826b822f1",
+      "meta": {
+        "record_type": "meta",
+        "engine": "pivo_1_4m",
+        "suite": "dev_clean100_cased",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 5.57,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime + NumPy (1.40M, 1T)",
+        "model_load_ms": 70.39,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:08:17Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "pivo_1_4m",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 67,
+        "n_err": 33,
+        "ttfb_p50_ms": 1.6,
+        "ttfb_p95_ms": 2.5,
+        "lead_silence_p50_ms": 60.0,
+        "true_ttfa_p50_ms": 62.14,
+        "true_ttfa_p95_ms": 135.4,
+        "true_ttfa_p99_ms": 140.22,
+        "rtfx_median": 39.58,
+        "rtfx_pooled": 39.49,
+        "total_audio_s": 342.97,
+        "total_gen_s": 8.69,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 268.9,
+        "artifact_mb": 5.57
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 1.273,
+        "cer_pct": 0.239,
+        "wer_ci95_lo": 0.529,
+        "wer_ci95_hi": 2.073,
+        "n": 67,
+        "total_ref_words": 1257,
+        "total_word_edits": 16
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 1.752,
+        "cer_pct": 0.624,
+        "wer_ci95_lo": 0.792,
+        "wer_ci95_hi": 2.927,
+        "n": 67,
+        "total_ref_words": 1256,
+        "total_word_edits": 22
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 1.671,
+          "cer_pct": 0.388,
+          "wer_ci95_lo": 0.806,
+          "wer_ci95_hi": 2.698,
+          "n": 67,
+          "total_ref_words": 1257,
+          "total_word_edits": 21
+        },
+        "raw": {
+          "wer_pct": 2.309,
+          "cer_pct": 0.773,
+          "wer_ci95_lo": 1.266,
+          "wer_ci95_hi": 3.64,
+          "n": 67,
+          "total_ref_words": 1256,
+          "total_word_edits": 29
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 1.352,
+          "cer_pct": 0.358,
+          "wer_ci95_lo": 0.604,
+          "wer_ci95_hi": 2.248,
+          "n": 67,
+          "total_ref_words": 1257,
+          "total_word_edits": 17
+        },
+        "raw": {
+          "wer_pct": 1.513,
+          "cer_pct": 0.371,
+          "wer_ci95_lo": 0.787,
+          "wer_ci95_hi": 2.411,
+          "n": 67,
+          "total_ref_words": 1256,
+          "total_word_edits": 19
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "Forgotten too the name of gillian the lovely captive.",
+          "hyp_turbo": "forgotten to the name of Jillian the Lovely Captive.",
+          "wer_pct": 22.22
+        },
+        {
+          "uid": "2412-153954-0002",
+          "ref": "The streets were narrow and unpaved but very fairly clean.",
+          "hyp_turbo": "The streets were narrow and up paved but very fairly clean.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "2803-161169-0002",
+          "ref": "Why did he give that so odd a shape or so strange a covering.",
+          "hyp_turbo": "Why did he give that so out of shape or so strange a covering?",
+          "wer_pct": 14.29
+        },
+        {
+          "uid": "652-130726-0000",
+          "ref": "San francisco's care free spirit was fully exemplified before the ashes of the great fire of nineteen o six were cold.",
+          "hyp_turbo": "San Francisco's carefree spirit was fully exemplified before the ashes of the Great Fire of 1906 were cold.",
+          "wer_pct": 10.53
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/qwen3_tts_06b_mlx__dev_clean100_cased.jsonl",
+      "source_sha256": "39a182edffe25e91d3f35787a76667a687e757b936b609d825648d9abbe49631",
+      "meta": {
+        "record_type": "meta",
+        "engine": "qwen3_tts_06b_mlx",
+        "suite": "dev_clean100_cased",
+        "streaming": true,
+        "hardware_class": "apple_silicon_gpu_mlx",
+        "native_sr": 24000,
+        "artifact_mb": 720.0,
+        "license": "Apache-2.0",
+        "runtime": "mlx-audio (mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit, Metal GPU)",
+        "model_load_ms": 2348.34,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "device": "Metal GPU"
+        },
+        "timestamp_utc": "2026-12-04T20:15:44Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "qwen3_tts_06b_mlx",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 72.09,
+        "ttfb_p95_ms": 81.11,
+        "lead_silence_p50_ms": 435.0,
+        "true_ttfa_p50_ms": 510.47,
+        "true_ttfa_p95_ms": 594.95,
+        "true_ttfa_p99_ms": 750.56,
+        "rtfx_median": 4.41,
+        "rtfx_pooled": 4.41,
+        "total_audio_s": 886.16,
+        "total_gen_s": 200.76,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 1299.5,
+        "artifact_mb": 720.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.59,
+        "cer_pct": 0.754,
+        "wer_ci95_lo": 1.859,
+        "wer_ci95_hi": 3.456,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 49
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.443,
+        "cer_pct": 1.191,
+        "wer_ci95_lo": 2.528,
+        "wer_ci95_hi": 4.524,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 65
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 9.408,
+          "cer_pct": 3.153,
+          "wer_ci95_lo": 2.74,
+          "wer_ci95_hi": 23.126,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 178
+        },
+        "raw": {
+          "wer_pct": 10.275,
+          "cer_pct": 3.593,
+          "wer_ci95_lo": 3.517,
+          "wer_ci95_hi": 24.159,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 194
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.805,
+          "cer_pct": 1.577,
+          "wer_ci95_lo": 2.569,
+          "wer_ci95_hi": 5.276,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 72
+        },
+        "raw": {
+          "wer_pct": 4.078,
+          "cer_pct": 1.65,
+          "wer_ci95_lo": 2.751,
+          "wer_ci95_hi": 5.568,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 77
+        }
+      },
+      "worst5": [
+        {
+          "uid": "5895-34629-0000",
+          "ref": "It was established at southwark.",
+          "hyp_turbo": "It was established at South Wark.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2078-142845-0009",
+          "ref": "Illustration italian millet.",
+          "hyp_turbo": "Illustration Italian Melee",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "All idealisation makes life poorer.",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta Rambles and Mordok Memories.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/supertonic_3__dev_clean100_cased.jsonl",
+      "source_sha256": "beae57ef66420e30ec63f9379c917e128df03fe2230a05507aa7f5e09b4ba440",
+      "meta": {
+        "record_type": "meta",
+        "engine": "supertonic_3",
+        "suite": "dev_clean100_cased",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 44100,
+        "artifact_mb": 384.83,
+        "license": "OpenRAIL-M",
+        "runtime": "supertonic ONNX (non-AR, 1T)",
+        "model_load_ms": 284.88,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:12:04Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "supertonic_3",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 1992.45,
+        "ttfb_p95_ms": 3518.61,
+        "lead_silence_p50_ms": 548.75,
+        "true_ttfa_p50_ms": 2583.78,
+        "true_ttfa_p95_ms": 3985.64,
+        "true_ttfa_p99_ms": 4149.87,
+        "rtfx_median": 3.19,
+        "rtfx_pooled": 3.19,
+        "total_audio_s": 672.77,
+        "total_gen_s": 210.69,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 784.5,
+        "artifact_mb": 384.83
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 1.638,
+        "cer_pct": 0.47,
+        "wer_ci95_lo": 1.033,
+        "wer_ci95_hi": 2.323,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 31
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.383,
+        "cer_pct": 0.869,
+        "wer_ci95_lo": 1.592,
+        "wer_ci95_hi": 3.262,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 45
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 2.378,
+          "cer_pct": 0.695,
+          "wer_ci95_lo": 1.648,
+          "wer_ci95_hi": 3.107,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 45
+        },
+        "raw": {
+          "wer_pct": 3.178,
+          "cer_pct": 1.133,
+          "wer_ci95_lo": 2.285,
+          "wer_ci95_hi": 4.079,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 60
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 1.744,
+          "cer_pct": 0.597,
+          "wer_ci95_lo": 1.085,
+          "wer_ci95_hi": 2.567,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 33
+        },
+        "raw": {
+          "wer_pct": 1.96,
+          "cer_pct": 0.644,
+          "wer_ci95_lo": 1.264,
+          "wer_ci95_hi": 2.815,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 37
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "To make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta rambles and MADOK memories.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "Then why indulge in prophetic phantasies.",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "3576-138058-0003",
+          "ref": "Who is touching me and untrussing me.",
+          "hyp_turbo": "Who is touching me and untrusting me?",
+          "wer_pct": 14.29
+        },
+        {
+          "uid": "84-121123-0004",
+          "ref": "D'avrigny rushed towards the old man and made him inhale a powerful restorative.",
+          "hyp_turbo": "Davrini rushed towards the old man and made him inhale a powerful restorative.",
+          "wer_pct": 14.29
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/xsr_dual_stream__dev_clean100_cased.jsonl",
+      "source_sha256": "8e44f8d089f5966a66f633a0ed362cf8e11c504a1abecd229828a01ff9b57ec8",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_dual_stream",
+        "suite": "dev_clean100_cased",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (dual_stream)",
+        "model_load_ms": 0.26,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:06:34Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_dual_stream",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 3.42,
+        "ttfb_p95_ms": 5.45,
+        "lead_silence_p50_ms": 315.0,
+        "true_ttfa_p50_ms": 318.25,
+        "true_ttfa_p95_ms": 377.98,
+        "true_ttfa_p99_ms": 382.84,
+        "rtfx_median": 77.0,
+        "rtfx_pooled": 76.43,
+        "total_audio_s": 643.65,
+        "total_gen_s": 8.42,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 79.3,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.854,
+        "cer_pct": 0.813,
+        "wer_ci95_lo": 1.968,
+        "wer_ci95_hi": 3.903,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 54
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.496,
+        "cer_pct": 1.201,
+        "wer_ci95_lo": 2.434,
+        "wer_ci95_hi": 4.654,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 66
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.594,
+          "cer_pct": 1.185,
+          "wer_ci95_lo": 2.418,
+          "wer_ci95_hi": 4.815,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 68
+        },
+        "raw": {
+          "wer_pct": 4.184,
+          "cer_pct": 1.582,
+          "wer_ci95_lo": 2.906,
+          "wer_ci95_hi": 5.612,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 79
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.224,
+          "cer_pct": 1.214,
+          "wer_ci95_lo": 2.015,
+          "wer_ci95_hi": 4.554,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 61
+        },
+        "raw": {
+          "wer_pct": 3.337,
+          "cer_pct": 1.26,
+          "wer_ci95_lo": 2.121,
+          "wer_ci95_hi": 4.627,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 63
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "Hurstwood walked the floor mentally arranging the chief points of his situation.",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "Forgotten too the name of gillian the lovely captive.",
+          "hyp_turbo": "forgotten to the name of Jillian the lovely captive.",
+          "wer_pct": 22.22
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "All idealisation makes life poorer.",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta rambles and modic memories.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/xsr_offline__dev_clean100_cased.jsonl",
+      "source_sha256": "8134893f479acc503cf83308b5306040010a083ce5f8016c1fe79f2bb59a5624",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_offline",
+        "suite": "dev_clean100_cased",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (offline)",
+        "model_load_ms": 0.26,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:07:27Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_offline",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 87.79,
+        "ttfb_p95_ms": 145.78,
+        "lead_silence_p50_ms": 315.0,
+        "true_ttfa_p50_ms": 402.45,
+        "true_ttfa_p95_ms": 474.21,
+        "true_ttfa_p99_ms": 501.08,
+        "rtfx_median": 73.88,
+        "rtfx_pooled": 73.03,
+        "total_audio_s": 643.65,
+        "total_gen_s": 8.81,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 86.0,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.907,
+        "cer_pct": 0.803,
+        "wer_ci95_lo": 2.023,
+        "wer_ci95_hi": 3.896,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 55
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.549,
+        "cer_pct": 1.191,
+        "wer_ci95_lo": 2.526,
+        "wer_ci95_hi": 4.697,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 67
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.647,
+          "cer_pct": 1.185,
+          "wer_ci95_lo": 2.499,
+          "wer_ci95_hi": 4.874,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 69
+        },
+        "raw": {
+          "wer_pct": 4.29,
+          "cer_pct": 1.591,
+          "wer_ci95_lo": 2.988,
+          "wer_ci95_hi": 5.632,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 81
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.118,
+          "cer_pct": 1.136,
+          "wer_ci95_lo": 1.943,
+          "wer_ci95_hi": 4.453,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 59
+        },
+        "raw": {
+          "wer_pct": 3.284,
+          "cer_pct": 1.181,
+          "wer_ci95_lo": 2.077,
+          "wer_ci95_hi": 4.66,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 62
+        }
+      },
+      "worst5": [
+        {
+          "uid": "5895-34629-0000",
+          "ref": "It was established at southwark.",
+          "hyp_turbo": "It was established at South Wark.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "Hurstwood walked the floor mentally arranging the chief points of his situation.",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "Forgotten too the name of gillian the lovely captive.",
+          "hyp_turbo": "forgotten to the name of Jillian the lovely captive.",
+          "wer_pct": 22.22
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "All idealisation makes life poorer.",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/xsr_stream__dev_clean100_cased.jsonl",
+      "source_sha256": "bc46886a770c1ba985c9129cdceaff3d48b59c3196c68d3e76d76778c88db8c2",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_stream",
+        "suite": "dev_clean100_cased",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (stream)",
+        "model_load_ms": 0.24,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T20:07:01Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_stream",
+        "suite": "dev_clean100_cased",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 7.57,
+        "ttfb_p95_ms": 11.03,
+        "lead_silence_p50_ms": 315.0,
+        "true_ttfa_p50_ms": 322.39,
+        "true_ttfa_p95_ms": 381.55,
+        "true_ttfa_p99_ms": 386.96,
+        "rtfx_median": 77.37,
+        "rtfx_pooled": 77.02,
+        "total_audio_s": 643.65,
+        "total_gen_s": 8.36,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 77.8,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.854,
+        "cer_pct": 0.813,
+        "wer_ci95_lo": 1.968,
+        "wer_ci95_hi": 3.903,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 54
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.496,
+        "cer_pct": 1.201,
+        "wer_ci95_lo": 2.434,
+        "wer_ci95_hi": 4.654,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 66
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.594,
+          "cer_pct": 1.185,
+          "wer_ci95_lo": 2.418,
+          "wer_ci95_hi": 4.815,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 68
+        },
+        "raw": {
+          "wer_pct": 4.184,
+          "cer_pct": 1.582,
+          "wer_ci95_lo": 2.906,
+          "wer_ci95_hi": 5.612,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 79
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.224,
+          "cer_pct": 1.214,
+          "wer_ci95_lo": 2.015,
+          "wer_ci95_hi": 4.554,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 61
+        },
+        "raw": {
+          "wer_pct": 3.337,
+          "cer_pct": 1.26,
+          "wer_ci95_lo": 2.121,
+          "wer_ci95_hi": 4.627,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 63
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "Hurstwood walked the floor mentally arranging the chief points of his situation.",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "Forgotten too the name of gillian the lovely captive.",
+          "hyp_turbo": "forgotten to the name of Jillian the lovely captive.",
+          "wer_pct": 22.22
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "All idealisation makes life poorer.",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta rambles and modic memories.",
+          "wer_pct": 20.0
+        }
+      ]
+    }
+  ]
+}

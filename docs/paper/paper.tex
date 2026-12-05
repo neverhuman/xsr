@@ -1,0 +1,77 @@
+% XSR v1.0.0 Technical Report — NEVERHUMAN DOPE v3 house style.
+% Main file: docs/paper/paper.tex -> docs/xsr-whitepaper.pdf (committed).
+% Every empirical result comes from docs/paper/data/metrics.tex (generated deterministically
+% from SHA-256-pinned receipts by scripts/build_paper_data.py).
+\documentclass[10pt,letterpaper,twocolumn]{article}
+\pdfminorversion=7
+\input{house.tex}
+\renewcommand{\arraystretch}{1.07}
+
+% ---------------------------------------------------------------- placeholders & metrics
+\definecolor{phred}{RGB}{200,0,0}
+\newcommand{\PH}[1]{\textcolor{phred}{\textbf{??}}}
+\IfFileExists{data/metrics.tex}{\input{data/metrics.tex}}{}
+\IfFileExists{sections/fallbacks.tex}{\input{sections/fallbacks.tex}}{}
+
+\hypersetup{
+  pdftitle={\PaperTitle},
+  pdfauthor={Jepson Taylor, Ricky Ray Butler, Jordan Morrow, Alton Alexander, Jordan Hildebrandt, and Besterlyne Jirongo},
+  pdfsubject={Bit-Exact Pure-Rust INT8 Dual-Streaming Text-to-Speech on One CPU Core},
+  pdfkeywords={text-to-speech, streaming TTS, TTFA, WER, INT8, bit-exact inference, Rust, Conformer, Vocos, CPU}
+}
+
+% Notation helpers
+\newcommand{\xsr}{XSR\xspace}
+\newcommand{\jsr}{Isosyll\xspace}
+\newcommand{\x}{$\times$\xspace}
+\newcommand{\pp}{\,pp\xspace}
+\makeatletter\newcommand{\rawinput}[1]{\@@input #1 }\makeatother
+
+\crefname{section}{Sec.}{Secs.}
+\Crefname{section}{Section}{Sections}
+\crefname{table}{Table}{Tables}
+\crefname{figure}{Figure}{Figures}
+
+\begin{document}
+
+\onecolumn
+\thispagestyle{front}
+\vspace*{-0.42in}
+\begin{center}
+{\bfseries\fontsize{18.2}{21.8}\selectfont\color{ink}\PaperTitle\par}
+\vspace{4pt}
+{\fontsize{12.0}{14.6}\selectfont\color{ink}\PaperDescriptor\par}
+\vspace{10pt}
+{\fontsize{10.4}{13.6}\selectfont\color{ink}Jepson Taylor\textsuperscript{$\ast$}\hspace{2em}Ricky Ray Butler\textsuperscript{$\ast$}\par
+Jordan Morrow\hspace{1.6em}Alton Alexander\hspace{1.6em}Jordan Hildebrandt\hspace{1.6em}Besterlyne Jirongo\par}
+\vspace{3.5pt}
+{\fontsize{9.6}{11.8}\selectfont\color{ink}NEVERHUMAN Research\par}
+\vspace{2.5pt}
+{\fontsize{8.4}{10.6}\selectfont\color{sub}\textsuperscript{$\ast$}Primary authors.\quad Code \& release artifact: \url{https://github.com/neverhuman/xsr}\par}
+\end{center}
+\vspace{6pt}
+\begin{center}
+\begin{minipage}{0.90\textwidth}
+{\centering\bfseries\fontsize{10}{12}\selectfont Abstract\par}\vspace{3.5pt}
+\fontsize{9.4}{11.9}\selectfont\noindent
+\input{sections/abstract.tex}
+\end{minipage}
+\end{center}
+\vspace{4pt}
+\input{sections/fig1.tex}
+
+\twocolumn
+\input{sections/intro.tex}
+\input{sections/related.tex}
+\input{sections/model.tex}
+\input{sections/engine.tex}
+\input{sections/training.tex}
+\input{sections/protocol.tex}
+\input{sections/results.tex}
+\input{sections/limitations.tex}
+\input{sections/conclusion.tex}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

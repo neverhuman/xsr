@@ -1,0 +1,7 @@
+% Page-1 Hero Figure: Single-Core Apple Silicon Pareto Frontier (Compute TTFB / True TTFA vs Neutral WER)
+\begin{figure}[H]
+\centering
+\input{figures/pareto_ttfa_wer.tex}%
+\caption{\ct{Single-core CPU latency--accuracy Pareto frontier (\texttt{dev\_clean100\_cased}, 100 unseen LibriSpeech utterances, 40 speakers).} \textbf{Left:} Raw compute time-to-first-byte (TTFB, log scale) vs.\ neutral \texttt{openai/whisper-large-v3-turbo} normalized WER (\%) on one Apple~M4~Max core. \textbf{Right:} Single-core inverse real-time factor (RTFx, higher is faster) vs.\ peak process RSS (MB, lower is leaner). Orange diamonds mark our single released \xsr{}~v1.0.0 INT8 artifact (dual-stream, streaming, and offline modes on identical weights); filled circles mark streaming comparators; hollow circles mark non-streaming/sentence-chunked comparators. No third-party reported numbers appear in this figure.}
+\label{fig:pareto}
+\end{figure}

@@ -156,54 +156,103 @@ class VocoderParquetStream:
         parquet_root: str,
         splits: list[str],
         crop_frames: int = 128,  # 1.28 s -> 20,720 samples (WIN + 127*HOP)
+        past_ctx_frames: int = 0,
         batch_size: int = 16,
         seed: int = 2026,
         rank: int = 0,
         world_size: int = 1,
         max_shards: int = 0,
+        prefetch_workers: int = 4,
+        sample_rate: int = 16000,
+        n_fft: int = 512,
+        win_length: int = 400,
+        hop_length: int = 160,
+        n_mels: int = 80,
+        periodic_hann: bool = False,
     ):
         self.shards: list[str] = []
         for s in splits:
-            self.shards.extend(sorted(glob.glob(os.path.join(parquet_root, s, "*.parquet"))))
+            found = sorted(glob.glob(os.path.join(parquet_root, s, "*.parquet")))
+            if not found:
+                found = sorted(glob.glob(os.path.join(parquet_root, f"{s}-*.parquet")))
+            self.shards.extend(found)
         if not self.shards:
             raise FileNotFoundError(f"no shards under {parquet_root} for {splits}")
         if max_shards > 0:
             self.shards = self.shards[:max_shards]
+        self.sample_rate = int(sample_rate)
+        self.n_fft = int(n_fft)
+        self.win_length = int(win_length)
+        self.hop_length = int(hop_length)
+        self.n_mels = int(n_mels)
+        self.periodic_hann = bool(periodic_hann)
         self.crop_frames = crop_frames
-        self.crop_samples = samples_for_frames(crop_frames)
+        self.past_ctx_frames = max(0, int(past_ctx_frames))
+        self.total_frames = crop_frames + self.past_ctx_frames
+        self.crop_samples = self.win_length + (self.total_frames - 1) * self.hop_length
         self.batch_size = batch_size
         self.seed = seed
         self.rank = rank
         self.world_size = world_size
-        self.logmel = LogMel()
+        self.prefetch_workers = max(1, int(prefetch_workers))
+        self.logmel = self._make_logmel()
+
+    def _make_logmel(self):
+        if self.sample_rate == 16000 and self.n_mels == 80 and self.win_length == 400 and self.hop_length == 160:
+            return LogMel()
+        from xsr.features import LogMelConfigurable
+
+        fmax = 7600.0 if self.sample_rate == 16000 else float(self.sample_rate // 2)
+        fmin = 20.0 if self.sample_rate == 16000 else 0.0
+        return LogMelConfigurable(
+            sample_rate=self.sample_rate,
+            n_fft=self.n_fft,
+            win_length=self.win_length,
+            hop_length=self.hop_length,
+            n_mels=self.n_mels,
+            fmin=fmin,
+            fmax=fmax,
+            periodic_hann=self.periodic_hann,
+        )
 
     def __iter__(self):
-        return _threaded_prefetch(self._iter_raw(), maxsize=8)
+        if self.prefetch_workers <= 1:
+            return _threaded_prefetch(self._iter_raw(worker_id=0, n_workers=1), maxsize=12)
+        return _multiworker_prefetch(
+            [self._iter_raw(worker_id=w, n_workers=self.prefetch_workers) for w in range(self.prefetch_workers)],
+            maxsize=16,
+        )
 
-    def _iter_raw(self):
+    def _iter_raw(self, worker_id: int = 0, n_workers: int = 1):
         epoch = 0
+        local_logmel = self._make_logmel()
         while True:
-            rng = np.random.default_rng(self.seed + epoch * 1009 + self.rank * 9173)
+            rng = np.random.default_rng(self.seed + epoch * 1009 + self.rank * 9173 + worker_id * 3571)
             order = rng.permutation(len(self.shards))
-            # Partition shards across DDP ranks.
-            my_shards = [self.shards[i] for k, i in enumerate(order) if k % self.world_size == self.rank]
+            # Partition shards across both distributed ranks AND local prefetch workers.
+            global_workers = self.world_size * n_workers
+            global_id = self.rank * n_workers + worker_id
+            my_shards = [self.shards[i] for k, i in enumerate(order) if k % global_workers == global_id]
+            if not my_shards:
+                my_shards = [self.shards[int(i)] for i in order]
             buf_wavs: list[torch.Tensor] = []
             buf_mels: list[torch.Tensor] = []
             for sp in my_shards:
-                tbl = pq.read_table(sp, columns=["audio"])
-                auds = tbl.column("audio").to_pylist()
+                pf = pq.ParquetFile(sp)
+                aud_col = "audio_flac" if "audio_flac" in pf.schema_arrow.names else "audio"
+                tbl = pf.read(columns=[aud_col])
+                auds = tbl.column(aud_col).to_pylist()
                 row_ord = rng.permutation(len(auds))
                 for idx in row_ord:
                     raw = auds[idx]["bytes"] if isinstance(auds[idx], dict) else auds[idx]
                     pcm, sr = sf.read(io.BytesIO(raw), dtype="int16")
-                    if sr != 16000 or pcm.ndim != 1 or len(pcm) < self.crop_samples:
+                    if sr != self.sample_rate or pcm.ndim != 1 or len(pcm) < self.crop_samples:
                         continue
                     max_off = len(pcm) - self.crop_samples
-                    # Align crop to random sample offset.
                     off = int(rng.integers(0, max_off + 1)) if max_off > 0 else 0
                     seg = pcm_to_float(pcm[off : off + self.crop_samples])
-                    mel = self.logmel(seg)
-                    if mel.shape[0] != self.crop_frames:
+                    mel = local_logmel(seg)
+                    if mel.shape[0] != self.total_frames:
                         continue
                     buf_wavs.append(seg)
                     buf_mels.append(mel)
@@ -212,6 +261,48 @@ class VocoderParquetStream:
                         buf_wavs.clear()
                         buf_mels.clear()
             epoch += 1
+
+
+def _multiworker_prefetch(iterables: list, maxsize: int = 16):
+    """Overlap multi-threaded FLAC/Parquet decoding with GPU compute for >95% GPU saturation."""
+    q: queue.Queue = queue.Queue(maxsize=maxsize)
+    stop_ev = threading.Event()
+    errors: list[BaseException] = []
+
+    def _worker(it) -> None:
+        try:
+            for item in it:
+                while not stop_ev.is_set():
+                    try:
+                        q.put(item, timeout=0.5)
+                        break
+                    except queue.Full:
+                        continue
+                if stop_ev.is_set():
+                    break
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+            stop_ev.set()
+
+    threads = [
+        threading.Thread(target=_worker, args=(it,), name=f"xsr-prefetch-{i}", daemon=True)
+        for i, it in enumerate(iterables)
+    ]
+    for t in threads:
+        t.start()
+    try:
+        while not stop_ev.is_set():
+            try:
+                yield q.get(timeout=0.5)
+            except queue.Empty:
+                if errors:
+                    raise errors[0]
+                if not any(t.is_alive() for t in threads):
+                    break
+        if errors:
+            raise errors[0]
+    finally:
+        stop_ev.set()
 
 
 def _threaded_prefetch(it, maxsize: int = 8):

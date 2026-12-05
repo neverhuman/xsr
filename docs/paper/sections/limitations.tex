@@ -1,0 +1,13 @@
+\section{Limitations, Failure Modes, and Future Work}
+\label{sec:limitations}
+
+An honest engineering report must highlight where a system trails alternatives, not only where it wins:
+
+\runin{1. Leading Silence Resolved in v1.1.0; Remaining Acoustic Floor}
+In \xsr{}~v1.0.0, LibriSpeech MFA \texttt{<SIL>} alignments added 315\,ms of leading silence. \xsr{}~v1.1.0's runtime \texttt{--max-lead-sil-ms 30} clamp collapsed leading silence to \XsrMFourDualLeadSil{}\,\text{ms} and True Audible TTFA from \VOneZeroTrueTtfa{}\,\text{ms} to \textbf{\XsrMFourDualTrueTtfa{}\,\text{ms}} (faster than every full-coverage peer measured), leaving only the natural 50--80\,ms consonant ramp-in.
+
+\runin{2. Hard-Text Normalization vs.\ Larger Models}
+On neutral \texttt{whisper-large-v3-turbo} scoring, \xsr{}~v1.1.0 achieves \textbf{\XsrMFourDualCleanWer{}\%} clean WER on \texttt{dev\_clean100\_cased} (tying Gradium Phonon-31M) and \XsrMFourStreamAdvWer{}\% on \texttt{adversarial\_panel}---with 100\% stability across all 145 prompts where KittenTTS~Nano crashes on long paragraphs and Qwen3-0.6B MLX loops (\QwenMlxAdvWer{}\%). Qualitative inspection of remaining hard-text errors points to LibriSpeech-only training and static 76.9k-word lexicon coverage of rare proper nouns and abbreviations, which our upcoming \texttt{v2.0} conversational corpus and WFST normalizer address.
+
+\runin{3. Path to 24\,kHz Studio Bandwidth (\texttt{v2.0})}
+\xsr{}~v1.1.0 synthesizes 16\,kHz mono PCM (matching \jsr{} ASR's bandwidth) across 2,338 fixed LibriSpeech speaker IDs. Our Rust \texttt{PortableIstft} and Python \texttt{VOCOS\_M\_LA2\_24K} (\texttt{hop=256} / 93.75\,fps, 1024w periodic-Hann exact COLA, Soft-Cubic head) plus 222\,h of curated 24\,kHz LibriTTS-R studio data are already prepared for \texttt{v2.0} (net-faster frame rate at 24\,kHz bandwidth).

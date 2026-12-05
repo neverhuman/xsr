@@ -1,0 +1,4645 @@
+{
+  "scored_utc": "2026-12-04T20:15:21Z",
+  "elapsed_s": 1199.9,
+  "primary_judge": "openai/whisper-large-v3-turbo",
+  "results": [
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/kitten_nano__dev_clean100.jsonl",
+      "source_sha256": "6ad41823ba9a121af4970a0ead6f9eb4bc01c15afebc6082120c609ca7ad0ee2",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kitten_nano",
+        "suite": "dev_clean100",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 24.0,
+        "license": "Apache-2.0",
+        "runtime": "kittentts ONNX (15M nano-0.1, 1T)",
+        "model_load_ms": 3600.61,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:34:49Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kitten_nano",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 458.45,
+        "ttfb_p95_ms": 721.2,
+        "lead_silence_p50_ms": 122.5,
+        "true_ttfa_p50_ms": 568.65,
+        "true_ttfa_p95_ms": 850.52,
+        "true_ttfa_p99_ms": 898.41,
+        "rtfx_median": 20.48,
+        "rtfx_pooled": 20.42,
+        "total_audio_s": 907.38,
+        "total_gen_s": 44.44,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 937.6,
+        "artifact_mb": 24.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 3.383,
+        "cer_pct": 1.077,
+        "wer_ci95_lo": 2.483,
+        "wer_ci95_hi": 4.344,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 64
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 4.078,
+        "cer_pct": 1.465,
+        "wer_ci95_lo": 3.096,
+        "wer_ci95_hi": 5.154,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 77
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 5.021,
+          "cer_pct": 1.587,
+          "wer_ci95_lo": 3.695,
+          "wer_ci95_hi": 6.29,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 95
+        },
+        "raw": {
+          "wer_pct": 5.826,
+          "cer_pct": 1.953,
+          "wer_ci95_lo": 4.511,
+          "wer_ci95_hi": 7.095,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 110
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 5.867,
+          "cer_pct": 2.282,
+          "wer_ci95_lo": 4.517,
+          "wer_ci95_hi": 7.308,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 111
+        },
+        "raw": {
+          "wer_pct": 6.038,
+          "cer_pct": 2.324,
+          "wer_ci95_lo": 4.732,
+          "wer_ci95_hi": 7.467,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 114
+        }
+      },
+      "worst5": [
+        {
+          "uid": "3000-15664-0000",
+          "ref": "SHASTA RAMBLES AND MODOC MEMORIES",
+          "hyp_turbo": "Shaster Rambles and Mawdok Memories",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0009",
+          "ref": "ILLUSTRATION ITALIAN MILLET",
+          "hyp_turbo": "illustration Italian mille",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "174-50561-0005",
+          "ref": "LADY LADY MY ROSE WHITE LADY BUT WILL YOU NOT HEAR A ROUNDEL LADY",
+          "hyp_turbo": "Lady lady my rose white lady, but will you not tear around old lady?",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "3170-137482-0004",
+          "ref": "OUR SCANDALOUS PROCEEDINGS OFTEN EXPOSED US TO THE GREATEST DANGER",
+          "hyp_turbo": "Our scandalous proceedings often exposed U.S. to the greatest danger.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "5536-43358-0000",
+          "ref": "THE SAVAGE PHILOSOPHER THE DUAL MIND",
+          "hyp_turbo": "this savage philosopher, the dual mind.",
+          "wer_pct": 16.67
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/kokoro_82m__dev_clean100.jsonl",
+      "source_sha256": "3dc23c4f12af01424424b4ffbce4815a99096208df1f7127b02a4287276d0ddc",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kokoro_82m",
+        "suite": "dev_clean100",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 114.99,
+        "license": "Apache-2.0",
+        "runtime": "kokoro-onnx (82M INT8 ONNX, 1T)",
+        "model_load_ms": 513.73,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:36:13Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kokoro_82m",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 1294.99,
+        "ttfb_p95_ms": 2220.49,
+        "lead_silence_p50_ms": 40.0,
+        "true_ttfa_p50_ms": 1327.49,
+        "true_ttfa_p95_ms": 2259.28,
+        "true_ttfa_p99_ms": 2301.95,
+        "rtfx_median": 4.7,
+        "rtfx_pooled": 4.7,
+        "total_audio_s": 604.01,
+        "total_gen_s": 128.65,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 953.7,
+        "artifact_mb": 114.99
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.854,
+        "cer_pct": 0.774,
+        "wer_ci95_lo": 1.912,
+        "wer_ci95_hi": 3.879,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 54
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.549,
+        "cer_pct": 1.142,
+        "wer_ci95_lo": 2.555,
+        "wer_ci95_hi": 4.592,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 67
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.171,
+          "cer_pct": 0.774,
+          "wer_ci95_lo": 2.232,
+          "wer_ci95_hi": 4.163,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 60
+        },
+        "raw": {
+          "wer_pct": 3.972,
+          "cer_pct": 1.211,
+          "wer_ci95_lo": 2.965,
+          "wer_ci95_hi": 5.12,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 75
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.541,
+          "cer_pct": 1.097,
+          "wer_ci95_lo": 2.461,
+          "wer_ci95_hi": 4.818,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 67
+        },
+        "raw": {
+          "wer_pct": 3.708,
+          "cer_pct": 1.162,
+          "wer_ci95_lo": 2.675,
+          "wer_ci95_hi": 4.977,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 70
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2078-142845-0009",
+          "ref": "ILLUSTRATION ITALIAN MILLET",
+          "hyp_turbo": "Italian millet.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "3170-137482-0004",
+          "ref": "OUR SCANDALOUS PROCEEDINGS OFTEN EXPOSED US TO THE GREATEST DANGER",
+          "hyp_turbo": "Our scandalous proceedings often exposed U.S. to the greatest danger.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "THEN WHY INDULGE IN PROPHETIC PHANTASIES",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "8842-304647-0000",
+          "ref": "HE LIVES THY LOSS HE DIES FROM EVERY LIMB MANGLED BY THEE LIGHTNINGS OF GODHEAD SHINE FROM WHICH THY DARKNESS HATH NOT WHERE TO HIDE",
+          "hyp_turbo": "He lives thy lossy dyes from every limb mangled by the lightnings of Godhead shine, from which thy darkness hath not where to hide.",
+          "wer_pct": 16.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/nano_edge_v23__dev_clean100.jsonl",
+      "source_sha256": "01c8cd397371ae35417d92924f41bb191cb96346ef03e68994806f382f0c7fc0",
+      "meta": {
+        "record_type": "meta",
+        "engine": "nano_edge_v23",
+        "suite": "dev_clean100",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 63.45,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime (3.27M Kokoro distill, 1T)",
+        "model_load_ms": 417.65,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:10Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "nano_edge_v23",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 31.27,
+        "ttfb_p95_ms": 54.3,
+        "lead_silence_p50_ms": 325.0,
+        "true_ttfa_p50_ms": 354.9,
+        "true_ttfa_p95_ms": 396.46,
+        "true_ttfa_p99_ms": 413.75,
+        "rtfx_median": 230.47,
+        "rtfx_pooled": 226.03,
+        "total_audio_s": 728.52,
+        "total_gen_s": 3.22,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 771.4,
+        "artifact_mb": 63.45
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 10.201,
+        "cer_pct": 1.802,
+        "wer_ci95_lo": 6.848,
+        "wer_ci95_hi": 14.262,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 193
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 11.017,
+        "cer_pct": 2.021,
+        "wer_ci95_lo": 7.587,
+        "wer_ci95_hi": 15.157,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 208
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 7.241,
+          "cer_pct": 1.351,
+          "wer_ci95_lo": 5.048,
+          "wer_ci95_hi": 9.842,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 137
+        },
+        "raw": {
+          "wer_pct": 7.945,
+          "cer_pct": 1.67,
+          "wer_ci95_lo": 5.723,
+          "wer_ci95_hi": 10.619,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 150
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 12.632,
+          "cer_pct": 4.76,
+          "wer_ci95_lo": 9.668,
+          "wer_ci95_hi": 16.458,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 239
+        },
+        "raw": {
+          "wer_pct": 12.818,
+          "cer_pct": 4.833,
+          "wer_ci95_lo": 9.821,
+          "wer_ci95_hi": 16.729,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 242
+        }
+      },
+      "worst5": [
+        {
+          "uid": "422-122949-0004",
+          "ref": "HE HONOURS WHATEVER HE RECOGNIZES IN HIMSELF SUCH MORALITY EQUALS SELF GLORIFICATION",
+          "hyp_turbo": "He, H-O-N-O-U-R-S, whatever, he recognizes in himself, such morality, E-Q-U-A-L-S, self-glorification.",
+          "wer_pct": 108.33
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "ALL IDEALISATION MAKES LIFE POORER",
+          "hyp_turbo": "All idealization makes life P-O-O-R-E-R.",
+          "wer_pct": 100.0
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "FORGOTTEN TOO THE NAME OF GILLIAN THE LOVELY CAPTIVE",
+          "hyp_turbo": "forgotten too the name of g-i-l-l-i-a-n the lovely captive",
+          "wer_pct": 77.78
+        },
+        {
+          "uid": "1462-170138-0000",
+          "ref": "HE HAD WRITTEN A NUMBER OF BOOKS HIMSELF AMONG THEM A HISTORY OF DANCING A HISTORY OF COSTUME A KEY TO SHAKESPEARE'S SONNETS A STUDY OF THE POETRY OF ERNEST DOWSON ET CETERA",
+          "hyp_turbo": "He had written a number of books himself, among them, A History of Dancing, A History of Costume, a key to Shakespeare's S.O.N.N.E.T.S.A. Study of the Poetry of E.R.N.E.S.D.D.O.W.S.O.N.E.T.C.T.R.A.",
+          "wer_pct": 75.76
+        },
+        {
+          "uid": "8297-275156-0001",
+          "ref": "YOU HAVE BEEN TO THE HOTEL HE BURST OUT YOU HAVE SEEN CATHERINE",
+          "hyp_turbo": "You have been to the hotel, he burst out you have seen C-A-T-H-E-R-I-N-E.",
+          "wer_pct": 69.23
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/phonon_31m__dev_clean100.jsonl",
+      "source_sha256": "1b304c2edcfa58ed24a5195bd591cd8a54bcf79957f7ee28e2dd20adc61d55ee",
+      "meta": {
+        "record_type": "meta",
+        "engine": "phonon_31m",
+        "suite": "dev_clean100",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 64.5,
+        "license": "Apache-2.0",
+        "runtime": "ptts (Mimi 80ms stream, q8 GGUF)",
+        "model_load_ms": 326.93,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:32:36Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "phonon_31m",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 12.27,
+        "ttfb_p95_ms": 20.24,
+        "lead_silence_p50_ms": 125.0,
+        "true_ttfa_p50_ms": 140.73,
+        "true_ttfa_p95_ms": 224.88,
+        "true_ttfa_p99_ms": 237.7,
+        "rtfx_median": 34.13,
+        "rtfx_pooled": 34.42,
+        "total_audio_s": 575.92,
+        "total_gen_s": 16.73,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 1167.1,
+        "artifact_mb": 64.5
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 26.48,
+        "cer_pct": 13.995,
+        "wer_ci95_lo": 23.178,
+        "wer_ci95_hi": 29.835,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 501
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 27.013,
+        "cer_pct": 14.392,
+        "wer_ci95_lo": 23.692,
+        "wer_ci95_hi": 30.325,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 510
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 28.594,
+          "cer_pct": 15.885,
+          "wer_ci95_lo": 25.132,
+          "wer_ci95_hi": 32.046,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 541
+        },
+        "raw": {
+          "wer_pct": 29.237,
+          "cer_pct": 16.276,
+          "wer_ci95_lo": 25.81,
+          "wer_ci95_hi": 32.743,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 552
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 27.167,
+          "cer_pct": 14.935,
+          "wer_ci95_lo": 24.383,
+          "wer_ci95_hi": 29.905,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 514
+        },
+        "raw": {
+          "wer_pct": 27.225,
+          "cer_pct": 14.958,
+          "wer_ci95_lo": 24.461,
+          "wer_ci95_hi": 29.948,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 514
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2803-161169-0002",
+          "ref": "WHY DID HE GIVE THAT SO ODD A SHAPE OR SO STRANGE A COVERING",
+          "hyp_turbo": "W-A-G-G of that so odd shape also strangic of airing.",
+          "wer_pct": 78.57
+        },
+        {
+          "uid": "5536-43358-0000",
+          "ref": "THE SAVAGE PHILOSOPHER THE DUAL MIND",
+          "hyp_turbo": "It's the savage phyllis of the dual mind.",
+          "wer_pct": 66.67
+        },
+        {
+          "uid": "3000-15664-0002",
+          "ref": "PERHAPS THE PROFESSION OF DOING GOOD MAY BE FULL BUT EVERY BODY SHOULD BE KIND AT LEAST TO HIMSELF",
+          "hyp_turbo": "Perhaps the profession of doing good me fool, but everybody shall be kind at least to it. Tent at least to it.",
+          "wer_pct": 63.16
+        },
+        {
+          "uid": "7976-110124-0000",
+          "ref": "LONG AGO THERE LIVED A MERCHANT WHO HAD THREE DAUGHTERS",
+          "hyp_turbo": "Long ago the live the merchant will have three darkers.",
+          "wer_pct": 60.0
+        },
+        {
+          "uid": "8297-275156-0000",
+          "ref": "WHAT ARE YOU DOING HERE HE ASKED",
+          "hyp_turbo": "What AoG doing here, Stead?",
+          "wer_pct": 57.14
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/piper_vits__dev_clean100.jsonl",
+      "source_sha256": "e7876a608f25671d49c22a58e759b2af551ecff793c39efa1948fd9be9a59b19",
+      "meta": {
+        "record_type": "meta",
+        "engine": "piper_vits",
+        "suite": "dev_clean100",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 22050,
+        "artifact_mb": 60.28,
+        "license": "MIT/GPL",
+        "runtime": "piper-tts ONNX (VITS lessac-medium, 1T)",
+        "model_load_ms": 159.67,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:50Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "piper_vits",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 296.77,
+        "ttfb_p95_ms": 517.6,
+        "lead_silence_p50_ms": 59.86,
+        "true_ttfa_p50_ms": 367.58,
+        "true_ttfa_p95_ms": 609.29,
+        "true_ttfa_p99_ms": 754.38,
+        "rtfx_median": 18.29,
+        "rtfx_pooled": 18.91,
+        "total_audio_s": 554.84,
+        "total_gen_s": 29.34,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 608.2,
+        "artifact_mb": 60.28
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 3.436,
+        "cer_pct": 0.93,
+        "wer_ci95_lo": 2.451,
+        "wer_ci95_hi": 4.655,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 65
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 4.237,
+        "cer_pct": 1.367,
+        "wer_ci95_lo": 3.142,
+        "wer_ci95_hi": 5.519,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 80
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 4.545,
+          "cer_pct": 1.518,
+          "wer_ci95_lo": 3.484,
+          "wer_ci95_hi": 5.596,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 86
+        },
+        "raw": {
+          "wer_pct": 5.138,
+          "cer_pct": 1.914,
+          "wer_ci95_lo": 3.907,
+          "wer_ci95_hi": 6.358,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 97
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 4.863,
+          "cer_pct": 1.939,
+          "wer_ci95_lo": 3.755,
+          "wer_ci95_hi": 6.159,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 92
+        },
+        "raw": {
+          "wer_pct": 5.032,
+          "cer_pct": 1.982,
+          "wer_ci95_lo": 3.897,
+          "wer_ci95_hi": 6.297,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 95
+        }
+      },
+      "worst5": [
+        {
+          "uid": "3000-15664-0000",
+          "ref": "SHASTA RAMBLES AND MODOC MEMORIES",
+          "hyp_turbo": "Chester Rambles and Mudok Memories.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "HURSTWOOD WALKED THE FLOOR MENTALLY ARRANGING THE CHIEF POINTS OF HIS SITUATION",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "ALL IDEALISATION MAKES LIFE POORER",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "3170-137482-0004",
+          "ref": "OUR SCANDALOUS PROCEEDINGS OFTEN EXPOSED US TO THE GREATEST DANGER",
+          "hyp_turbo": "Our scandalous proceedings often exposed U.S. to the greatest danger.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/pivo_1_4m__dev_clean100.jsonl",
+      "source_sha256": "db7e5fd6ae4f5c234d8a17fc6671a6b4c2719756c0a038339cbbee235e8141da",
+      "meta": {
+        "record_type": "meta",
+        "engine": "pivo_1_4m",
+        "suite": "dev_clean100",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 5.57,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime + NumPy (1.40M, 1T)",
+        "model_load_ms": 71.96,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:21Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "pivo_1_4m",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 66,
+        "n_err": 34,
+        "ttfb_p50_ms": 2.64,
+        "ttfb_p95_ms": 4.39,
+        "lead_silence_p50_ms": 60.0,
+        "true_ttfa_p50_ms": 61.46,
+        "true_ttfa_p95_ms": 86.94,
+        "true_ttfa_p99_ms": 112.67,
+        "rtfx_median": 38.88,
+        "rtfx_pooled": 38.64,
+        "total_audio_s": 733.18,
+        "total_gen_s": 18.97,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 291.6,
+        "artifact_mb": 5.57
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 225.619,
+        "cer_pct": 38.545,
+        "wer_ci95_lo": 199.268,
+        "wer_ci95_hi": 252.489,
+        "n": 66,
+        "total_ref_words": 1253,
+        "total_word_edits": 2827
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 226.396,
+        "cer_pct": 34.828,
+        "wer_ci95_lo": 200.079,
+        "wer_ci95_hi": 253.018,
+        "n": 66,
+        "total_ref_words": 1254,
+        "total_word_edits": 2839
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 168.396,
+          "cer_pct": 29.483,
+          "wer_ci95_lo": 146.24,
+          "wer_ci95_hi": 189.67,
+          "n": 66,
+          "total_ref_words": 1253,
+          "total_word_edits": 2110
+        },
+        "raw": {
+          "wer_pct": 168.581,
+          "cer_pct": 27.138,
+          "wer_ci95_lo": 146.199,
+          "wer_ci95_hi": 189.775,
+          "n": 66,
+          "total_ref_words": 1254,
+          "total_word_edits": 2114
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 207.901,
+          "cer_pct": 42.361,
+          "wer_ci95_lo": 197.852,
+          "wer_ci95_hi": 218.398,
+          "n": 66,
+          "total_ref_words": 1253,
+          "total_word_edits": 2605
+        },
+        "raw": {
+          "wer_pct": 208.134,
+          "cer_pct": 39.014,
+          "wer_ci95_lo": 197.994,
+          "wer_ci95_hi": 218.462,
+          "n": 66,
+          "total_ref_words": 1254,
+          "total_word_edits": 2610
+        }
+      },
+      "worst5": [
+        {
+          "uid": "2902-9006-0004",
+          "ref": "THE VERY EMPERORS HAD ARRAYED THEMSELVES ON HER SIDE",
+          "hyp_turbo": "T-H-E-V-E-R-Y Emperors H-A-D-A-R-A-D-A-R-A-D-S-E-L-V-E-R-S-I-D-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S-E-R-S",
+          "wer_pct": 1233.33
+        },
+        {
+          "uid": "1988-147956-0004",
+          "ref": "PRESENTLY AGAINST ONE OF THOSE BANKS I SAW A SORT OF SHED THATCHED WITH THE SAME WINE COLORED GRASS THAT GREW EVERYWHERE",
+          "hyp_turbo": "Presently against O-N-E-O-F-T-H-O-S-E-B-A-N-K-S-I-S-A-W-A-S-O-R-T-O-F-S-H-E-D-Th-H-W-I-T-H-T-H-E-S-A-M-E-W-I-N-E-Colored-G-R-A-S-S-T-H-A-T-G-R-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-E-W-",
+          "wer_pct": 481.82
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_turbo": "T-O-M-A-K-E-G-O-O-D-H-O-M-E-M-A-D-E-B-R-E-A-D",
+          "wer_pct": 366.67
+        },
+        {
+          "uid": "8297-275156-0000",
+          "ref": "WHAT ARE YOU DOING HERE HE ASKED",
+          "hyp_turbo": "W-H-E-T-R-E-Y-O-U-D-O-I-N-G-H-E-R-E-H-E-S-K-E-D-",
+          "wer_pct": 342.86
+        },
+        {
+          "uid": "2902-9006-0002",
+          "ref": "NOT BE IT EVER REMEMBERED THAT THE SLIGHTEST SUSPICION OF IMMORALITY ATTACHES EITHER TO THE HEROINE OF THIS BOOK OR TO THE LEADING PHILOSOPHERS OF HER SCHOOL FOR SEVERAL CENTURIES",
+          "hyp_turbo": "N-O-T-B-E-I-T-E-V-E-R-Remembered-T-H-A-T-T-H-E-Slightest Suspicion-O-F-E-Morality-Attaches-Either-T-O-T-H-E-H-O-N-O-F-T-H-I-S-B-O-O-K-O-R-T-O-T-H-E-L-E-D-I-D-I-F-H-E-R-S-C-H-O-F-H-E-R-S-C-H-O-R-S-E-V-O-R-S-E-V-O-S-E-V-O-S-E-R-S-E-V-O-S-E-R-S-E-V-O-S-E-R-S-E-",
+          "wer_pct": 336.67
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/qwen3_tts_06b_mlx__dev_clean100.jsonl",
+      "source_sha256": "c27409b7b40e070680cb823e20e3ec3b8117bfaf344c82e117a4c3cf32cb4e18",
+      "meta": {
+        "record_type": "meta",
+        "engine": "qwen3_tts_06b_mlx",
+        "suite": "dev_clean100",
+        "streaming": true,
+        "hardware_class": "apple_silicon_gpu_mlx",
+        "native_sr": 24000,
+        "artifact_mb": 720.0,
+        "license": "Apache-2.0",
+        "runtime": "mlx-audio (mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit, Metal GPU)",
+        "model_load_ms": 82631.53,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "device": "Metal GPU"
+        },
+        "timestamp_utc": "2026-12-04T19:49:43Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "qwen3_tts_06b_mlx",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 73.94,
+        "ttfb_p95_ms": 82.57,
+        "lead_silence_p50_ms": 435.0,
+        "true_ttfa_p50_ms": 511.72,
+        "true_ttfa_p95_ms": 612.67,
+        "true_ttfa_p99_ms": 667.62,
+        "rtfx_median": 4.4,
+        "rtfx_pooled": 4.4,
+        "total_audio_s": 1074.24,
+        "total_gen_s": 244.22,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2064.8,
+        "artifact_mb": 720.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 44.556,
+        "cer_pct": 23.24,
+        "wer_ci95_lo": 9.967,
+        "wer_ci95_hi": 91.049,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 843
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 45.021,
+        "cer_pct": 23.609,
+        "wer_ci95_lo": 10.336,
+        "wer_ci95_hi": 91.79,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 850
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 14.693,
+          "cer_pct": 27.235,
+          "wer_ci95_lo": 10.65,
+          "wer_ci95_hi": 20.033,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 278
+        },
+        "raw": {
+          "wer_pct": 15.042,
+          "cer_pct": 27.563,
+          "wer_ci95_lo": 11.252,
+          "wer_ci95_hi": 20.178,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 284
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 16.015,
+          "cer_pct": 8.217,
+          "wer_ci95_lo": 10.538,
+          "wer_ci95_hi": 23.294,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 303
+        },
+        "raw": {
+          "wer_pct": 15.89,
+          "cer_pct": 8.075,
+          "wer_ci95_lo": 10.438,
+          "wer_ci95_hi": 23.187,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 300
+        }
+      },
+      "worst5": [
+        {
+          "uid": "1272-128104-0001",
+          "ref": "NOR IS MISTER QUILTER'S MANNER LESS INTERESTING THAN HIS MATTER",
+          "hyp_turbo": "Ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha",
+          "wer_pct": 2230.0
+        },
+        {
+          "uid": "1988-147956-0002",
+          "ref": "IT'S NO BETTER THAN A BADGER HOLE NO PROPER DUGOUT AT ALL",
+          "hyp_turbo": "Ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha",
+          "wer_pct": 1715.38
+        },
+        {
+          "uid": "6345-93302-0001",
+          "ref": "HER HANDS SHOULD HAVE BEEN FULL OF BLUEBELLS AND SHE SHOULD HAVE HELD THEM UP TO HIS FACE IN MAIDENLY DEFENCE AS HE SPRANG FORWARD TO TAKE HER IN HIS ARMS",
+          "hyp_turbo": "Ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha",
+          "wer_pct": 719.35
+        },
+        {
+          "uid": "6295-244435-0000",
+          "ref": "CHAPTER SEVEN THE HOMECOMING",
+          "hyp_turbo": "Hmph, though I'm combing.",
+          "wer_pct": 125.0
+        },
+        {
+          "uid": "422-122949-0004",
+          "ref": "HE HONOURS WHATEVER HE RECOGNIZES IN HIMSELF SUCH MORALITY EQUALS SELF GLORIFICATION",
+          "hyp_turbo": "Oh. Son. It's a...",
+          "wer_pct": 100.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/supertonic_3__dev_clean100.jsonl",
+      "source_sha256": "4a9ef2165d1feb9684ec0709b685f6381b8d5d556b96d699d5157743e4a9c9f3",
+      "meta": {
+        "record_type": "meta",
+        "engine": "supertonic_3",
+        "suite": "dev_clean100",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 44100,
+        "artifact_mb": 384.83,
+        "license": "OpenRAIL-M",
+        "runtime": "supertonic ONNX (non-AR, 1T)",
+        "model_load_ms": 243.9,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:39:56Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "supertonic_3",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 3223.84,
+        "ttfb_p95_ms": 5115.08,
+        "lead_silence_p50_ms": 591.15,
+        "true_ttfa_p50_ms": 4093.3,
+        "true_ttfa_p95_ms": 6621.46,
+        "true_ttfa_p99_ms": 8677.22,
+        "rtfx_median": 3.32,
+        "rtfx_pooled": 3.33,
+        "total_audio_s": 1092.27,
+        "total_gen_s": 327.64,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 928.2,
+        "artifact_mb": 384.83
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 32.452,
+        "cer_pct": 19.773,
+        "wer_ci95_lo": 27.272,
+        "wer_ci95_hi": 37.109,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 614
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 32.415,
+        "cer_pct": 19.84,
+        "wer_ci95_lo": 27.588,
+        "wer_ci95_hi": 36.79,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 612
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 41.332,
+          "cer_pct": 27.95,
+          "wer_ci95_lo": 32.859,
+          "wer_ci95_hi": 53.349,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 782
+        },
+        "raw": {
+          "wer_pct": 41.578,
+          "cer_pct": 28.022,
+          "wer_ci95_lo": 33.155,
+          "wer_ci95_hi": 53.6,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 785
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 31.448,
+          "cer_pct": 20.253,
+          "wer_ci95_lo": 27.093,
+          "wer_ci95_hi": 35.403,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 595
+        },
+        "raw": {
+          "wer_pct": 31.621,
+          "cer_pct": 20.201,
+          "wer_ci95_lo": 27.225,
+          "wer_ci95_hi": 35.483,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 597
+        }
+      },
+      "worst5": [
+        {
+          "uid": "3576-138058-0003",
+          "ref": "WHO IS TOUCHING ME AND UNTRUSSING ME",
+          "hyp_turbo": "W.I.'s Ta-Shing Mi and Untra-Shing-Ye Mi.",
+          "wer_pct": 142.86
+        },
+        {
+          "uid": "652-130726-0000",
+          "ref": "SAN FRANCISCO'S CARE FREE SPIRIT WAS FULLY EXEMPLIFIED BEFORE THE ASHES OF THE GREAT FIRE OF NINETEEN O SIX WERE COLD",
+          "hyp_turbo": "San Francisco's care. Free this care. Where's bioli? Where's buffy'd be buffy'd? Wherefore's a flur buffy'd's ash? A grease fire fire for six were cold.",
+          "wer_pct": 121.05
+        },
+        {
+          "uid": "3081-166546-0000",
+          "ref": "WHEN WE TOOK OUR SEATS AT THE BREAKFAST TABLE IT WAS WITH THE FEELING OF BEING NO LONGER LOOKED UPON AS CONNECTED IN ANY WAY WITH THIS CASE",
+          "hyp_turbo": "When. When we to press breakfast tables at We're not feeling your lunchroom last day in any way with this with this case.",
+          "wer_pct": 75.0
+        },
+        {
+          "uid": "3081-166546-0001",
+          "ref": "INSTANTLY THEY ABSORBED ALL MY ATTENTION THOUGH I DARED NOT GIVE THEM A DIRECT LOOK AND CONTINUED TO OBSERVE THEM ONLY IN THE GLASS",
+          "hyp_turbo": "Instantly the absorbed aum, the attention dao, ae attention cindout guide gaiv direct look, can't here if tuum only, in, unless. In the glass.",
+          "wer_pct": 70.83
+        },
+        {
+          "uid": "652-130726-0003",
+          "ref": "HERE AS WELL AS IN A NUMBER OF OTHER PLACES ONE CAN WELL APPRECIATE THE COLLOQUIAL DEFINITION OF CABARET",
+          "hyp_turbo": "What is when in a number over a verpler place one well oppressed well disheathed the colloquial, the definition of kibarat.",
+          "wer_pct": 68.42
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_dual_stream__dev_clean100.jsonl",
+      "source_sha256": "3a3ef925ad9bc4b69dc6ea87b0828b9a07d336c6e0a47543406ad509131cfa42",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_dual_stream",
+        "suite": "dev_clean100",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (dual_stream)",
+        "model_load_ms": 0.44,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:30:30Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_dual_stream",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 2.35,
+        "ttfb_p95_ms": 3.42,
+        "lead_silence_p50_ms": 315.0,
+        "true_ttfa_p50_ms": 317.13,
+        "true_ttfa_p95_ms": 377.1,
+        "true_ttfa_p99_ms": 382.36,
+        "rtfx_median": 81.39,
+        "rtfx_pooled": 81.04,
+        "total_audio_s": 598.36,
+        "total_gen_s": 7.38,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 76.9,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.96,
+        "cer_pct": 0.823,
+        "wer_ci95_lo": 2.023,
+        "wer_ci95_hi": 3.982,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 56
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.655,
+        "cer_pct": 1.24,
+        "wer_ci95_lo": 2.589,
+        "wer_ci95_hi": 4.862,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 69
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.488,
+          "cer_pct": 1.156,
+          "wer_ci95_lo": 2.323,
+          "wer_ci95_hi": 4.656,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 66
+        },
+        "raw": {
+          "wer_pct": 4.131,
+          "cer_pct": 1.572,
+          "wer_ci95_lo": 2.885,
+          "wer_ci95_hi": 5.476,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 78
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.383,
+          "cer_pct": 1.332,
+          "wer_ci95_lo": 2.018,
+          "wer_ci95_hi": 4.86,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 64
+        },
+        "raw": {
+          "wer_pct": 3.496,
+          "cer_pct": 1.377,
+          "wer_ci95_lo": 2.171,
+          "wer_ci95_hi": 4.966,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 66
+        }
+      },
+      "worst5": [
+        {
+          "uid": "5895-34629-0000",
+          "ref": "IT WAS ESTABLISHED AT SOUTHWARK",
+          "hyp_turbo": "It was established at South Wark.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "HURSTWOOD WALKED THE FLOOR MENTALLY ARRANGING THE CHIEF POINTS OF HIS SITUATION",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "FORGOTTEN TOO THE NAME OF GILLIAN THE LOVELY CAPTIVE",
+          "hyp_turbo": "forgotten to the name of Jillian the lovely captive.",
+          "wer_pct": 22.22
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "ALL IDEALISATION MAKES LIFE POORER",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_offline__dev_clean100.jsonl",
+      "source_sha256": "419763e842c68003e0c989e8e6e5afd297093d7eaa3b329c485ea886df94e03e",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_offline",
+        "suite": "dev_clean100",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (offline)",
+        "model_load_ms": 0.21,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:31:53Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_offline",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 79.38,
+        "ttfb_p95_ms": 137.23,
+        "lead_silence_p50_ms": 315.0,
+        "true_ttfa_p50_ms": 393.88,
+        "true_ttfa_p95_ms": 465.97,
+        "true_ttfa_p99_ms": 492.37,
+        "rtfx_median": 75.46,
+        "rtfx_pooled": 74.1,
+        "total_audio_s": 598.36,
+        "total_gen_s": 8.07,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 82.8,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.907,
+        "cer_pct": 0.823,
+        "wer_ci95_lo": 2.014,
+        "wer_ci95_hi": 3.921,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 55
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.602,
+        "cer_pct": 1.24,
+        "wer_ci95_lo": 2.551,
+        "wer_ci95_hi": 4.789,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 68
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.436,
+          "cer_pct": 1.126,
+          "wer_ci95_lo": 2.33,
+          "wer_ci95_hi": 4.559,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 65
+        },
+        "raw": {
+          "wer_pct": 4.131,
+          "cer_pct": 1.543,
+          "wer_ci95_lo": 2.891,
+          "wer_ci95_hi": 5.392,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 78
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.118,
+          "cer_pct": 1.156,
+          "wer_ci95_lo": 1.943,
+          "wer_ci95_hi": 4.414,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 59
+        },
+        "raw": {
+          "wer_pct": 3.231,
+          "cer_pct": 1.201,
+          "wer_ci95_lo": 2.074,
+          "wer_ci95_hi": 4.569,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 61
+        }
+      },
+      "worst5": [
+        {
+          "uid": "5895-34629-0000",
+          "ref": "IT WAS ESTABLISHED AT SOUTHWARK",
+          "hyp_turbo": "It was established at South Wark.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "HURSTWOOD WALKED THE FLOOR MENTALLY ARRANGING THE CHIEF POINTS OF HIS SITUATION",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "ALL IDEALISATION MAKES LIFE POORER",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "SHASTA RAMBLES AND MODOC MEMORIES",
+          "hyp_turbo": "Shasta rambles and modic memories.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_stream__dev_clean100.jsonl",
+      "source_sha256": "13c1233386493ffa100b86be062cd3f0ad0694f47123df8032e4c27157a5a70e",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_stream",
+        "suite": "dev_clean100",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (stream)",
+        "model_load_ms": 0.32,
+        "n_prompts": 100,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:31:11Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_stream",
+        "suite": "dev_clean100",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 6.53,
+        "ttfb_p95_ms": 10.32,
+        "lead_silence_p50_ms": 315.0,
+        "true_ttfa_p50_ms": 320.59,
+        "true_ttfa_p95_ms": 380.75,
+        "true_ttfa_p99_ms": 386.02,
+        "rtfx_median": 79.1,
+        "rtfx_pooled": 78.66,
+        "total_audio_s": 598.36,
+        "total_gen_s": 7.61,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 83.6,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.96,
+        "cer_pct": 0.823,
+        "wer_ci95_lo": 2.023,
+        "wer_ci95_hi": 3.982,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 56
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.655,
+        "cer_pct": 1.24,
+        "wer_ci95_lo": 2.589,
+        "wer_ci95_hi": 4.862,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 69
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 3.488,
+          "cer_pct": 1.156,
+          "wer_ci95_lo": 2.323,
+          "wer_ci95_hi": 4.656,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 66
+        },
+        "raw": {
+          "wer_pct": 4.131,
+          "cer_pct": 1.572,
+          "wer_ci95_lo": 2.885,
+          "wer_ci95_hi": 5.476,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 78
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 3.383,
+          "cer_pct": 1.332,
+          "wer_ci95_lo": 2.018,
+          "wer_ci95_hi": 4.86,
+          "n": 100,
+          "total_ref_words": 1892,
+          "total_word_edits": 64
+        },
+        "raw": {
+          "wer_pct": 3.496,
+          "cer_pct": 1.377,
+          "wer_ci95_lo": 2.171,
+          "wer_ci95_hi": 4.966,
+          "n": 100,
+          "total_ref_words": 1888,
+          "total_word_edits": 66
+        }
+      },
+      "worst5": [
+        {
+          "uid": "5895-34629-0000",
+          "ref": "IT WAS ESTABLISHED AT SOUTHWARK",
+          "hyp_turbo": "It was established at South Wark.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "HURSTWOOD WALKED THE FLOOR MENTALLY ARRANGING THE CHIEF POINTS OF HIS SITUATION",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "174-50561-0000",
+          "ref": "FORGOTTEN TOO THE NAME OF GILLIAN THE LOVELY CAPTIVE",
+          "hyp_turbo": "forgotten to the name of Jillian the lovely captive.",
+          "wer_pct": 22.22
+        },
+        {
+          "uid": "777-126732-0000",
+          "ref": "ALL IDEALISATION MAKES LIFE POORER",
+          "hyp_turbo": "All idealization makes life poor.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/kitten_nano__adversarial_panel.jsonl",
+      "source_sha256": "0cf1ea6cf2ce8d53b16cf826415c401c9883b67361c5a19228efb0c714ceece7",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kitten_nano",
+        "suite": "adversarial_panel",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 24.0,
+        "license": "Apache-2.0",
+        "runtime": "kittentts ONNX (15M nano-0.1, 1T)",
+        "model_load_ms": 3380.14,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:35:39Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kitten_nano",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 379.1,
+        "ttfb_p95_ms": 518.37,
+        "lead_silence_p50_ms": 125.0,
+        "true_ttfa_p50_ms": 496.21,
+        "true_ttfa_p95_ms": 651.61,
+        "true_ttfa_p99_ms": 663.89,
+        "rtfx_median": 20.46,
+        "rtfx_pooled": 20.36,
+        "total_audio_s": 192.82,
+        "total_gen_s": 9.47,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 814.9,
+        "artifact_mb": 24.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 12.687,
+        "cer_pct": 2.967,
+        "wer_ci95_lo": 4.742,
+        "wer_ci95_hi": 24.035,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 34
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 14.841,
+        "cer_pct": 7.573,
+        "wer_ci95_lo": 7.51,
+        "wer_ci95_hi": 23.892,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 42
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 13.433,
+          "cer_pct": 4.04,
+          "wer_ci95_lo": 5.283,
+          "wer_ci95_hi": 25.005,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 36
+        },
+        "raw": {
+          "wer_pct": 16.254,
+          "cer_pct": 7.263,
+          "wer_ci95_lo": 8.664,
+          "wer_ci95_hi": 25.471,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 46
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 31.716,
+          "cer_pct": 10.101,
+          "wer_ci95_lo": 20.685,
+          "wer_ci95_hi": 44.446,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 85
+        },
+        "raw": {
+          "wer_pct": 49.47,
+          "cer_pct": 28.554,
+          "wer_ci95_lo": 33.445,
+          "wer_ci95_hi": 66.667,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 140
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0 1 2 3 4 5 6 7 8 9 10",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-009",
+          "ref": "Wait: check the temperature, 72.8 degrees, and confirm the $1,250.00 invoice.",
+          "hyp_turbo": "Wait, check the temperature, 72 to 8 degrees, and confirm the $1,250,00 invoice.",
+          "wer_pct": 36.36
+        },
+        {
+          "uid": "adv-024",
+          "ref": "How much wood would a woodchuck chuck if a woodchuck could chuck wood?",
+          "hyp_turbo": "How much wood would a wood shark chuck if a wood shark could chuck wood?",
+          "wer_pct": 30.77
+        },
+        {
+          "uid": "adv-019",
+          "ref": "We shipped v1.0.0 with 40% lower memory usage and 3.5x faster throughput.",
+          "hyp_turbo": "we shipped v1 0 0 with forty percent lower memory usage and three five x faster throughput",
+          "wer_pct": 28.57
+        },
+        {
+          "uid": "adv-014",
+          "ref": "Emergency: call 911 immediately if voltage exceeds 240 volts or 15.5 amps.",
+          "hyp_turbo": "emergency call 911 immediately if voltage exceeds 240 volts or 15 of 5 amps",
+          "wer_pct": 25.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/kokoro_82m__adversarial_panel.jsonl",
+      "source_sha256": "89d801ce04adee98dbb13b4dea549b6b99762145a416b32f24fcb1bf9c9d0ad3",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kokoro_82m",
+        "suite": "adversarial_panel",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 114.99,
+        "license": "Apache-2.0",
+        "runtime": "kokoro-onnx (82M INT8 ONNX, 1T)",
+        "model_load_ms": 515.23,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:38:26Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kokoro_82m",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 1059.24,
+        "ttfb_p95_ms": 1567.02,
+        "lead_silence_p50_ms": 35.0,
+        "true_ttfa_p50_ms": 1093.15,
+        "true_ttfa_p95_ms": 1595.02,
+        "true_ttfa_p99_ms": 1763.95,
+        "rtfx_median": 4.66,
+        "rtfx_pooled": 4.66,
+        "total_audio_s": 125.21,
+        "total_gen_s": 26.84,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 731.1,
+        "artifact_mb": 114.99
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 7.836,
+        "cer_pct": 1.894,
+        "wer_ci95_lo": 3.703,
+        "wer_ci95_hi": 13.027,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 21
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 10.601,
+        "cer_pct": 5.835,
+        "wer_ci95_lo": 3.818,
+        "wer_ci95_hi": 19.558,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 30
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 12.313,
+          "cer_pct": 2.652,
+          "wer_ci95_lo": 6.882,
+          "wer_ci95_hi": 18.615,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 33
+        },
+        "raw": {
+          "wer_pct": 13.074,
+          "cer_pct": 6.394,
+          "wer_ci95_lo": 6.295,
+          "wer_ci95_hi": 21.712,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 37
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 24.254,
+          "cer_pct": 6.944,
+          "wer_ci95_lo": 14.336,
+          "wer_ci95_hi": 36.617,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 65
+        },
+        "raw": {
+          "wer_pct": 44.17,
+          "cer_pct": 26.505,
+          "wer_ci95_lo": 28.015,
+          "wer_ci95_hi": 61.226,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 125
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "012345678910.",
+          "wer_pct": 100.0
+        },
+        {
+          "uid": "adv-019",
+          "ref": "We shipped v1.0.0 with 40% lower memory usage and 3.5x faster throughput.",
+          "hyp_turbo": "We shipped V1, 0, 0 with 40% lower memory usage and 3, 5x faster throughput.",
+          "wer_pct": 35.71
+        },
+        {
+          "uid": "adv-001",
+          "ref": "Dr. Smith paid $42.50 in 2026 for 99.5% real-time CPU synthesis.",
+          "hyp_turbo": "Dr. Smith paid $1.42, 50 in 2026 for 99, 5% real-time CPU synthesis.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither missed her. Brown nor St. Clair knew whether the cinema closed at 11, 30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-005",
+          "ref": "In 1984, 3.14 billion bytes flowed through our API without a single glitch.",
+          "hyp_turbo": "In 1984, three, 14 billion bytes flowed through our API without a single glitch.",
+          "wer_pct": 16.67
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/nano_edge_v23__adversarial_panel.jsonl",
+      "source_sha256": "a5ae569fb3a23fe72743d565e54956525951dfb54e72a4f9a226d771c44692ed",
+      "meta": {
+        "record_type": "meta",
+        "engine": "nano_edge_v23",
+        "suite": "adversarial_panel",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 63.45,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime (3.27M Kokoro distill, 1T)",
+        "model_load_ms": 337.32,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:15Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "nano_edge_v23",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 23.14,
+        "ttfb_p95_ms": 33.35,
+        "lead_silence_p50_ms": 320.0,
+        "true_ttfa_p50_ms": 340.9,
+        "true_ttfa_p95_ms": 379.39,
+        "true_ttfa_p99_ms": 380.87,
+        "rtfx_median": 229.32,
+        "rtfx_pooled": 228.53,
+        "total_audio_s": 134.0,
+        "total_gen_s": 0.59,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 581.7,
+        "artifact_mb": 63.45
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 4.478,
+        "cer_pct": 1.136,
+        "wer_ci95_lo": 1.261,
+        "wer_ci95_hi": 8.697,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 12
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 11.307,
+        "cer_pct": 5.4,
+        "wer_ci95_lo": 4.561,
+        "wer_ci95_hi": 20.162,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 32
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 4.478,
+          "cer_pct": 1.136,
+          "wer_ci95_lo": 1.886,
+          "wer_ci95_hi": 7.248,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 12
+        },
+        "raw": {
+          "wer_pct": 13.428,
+          "cer_pct": 5.897,
+          "wer_ci95_lo": 6.587,
+          "wer_ci95_hi": 22.554,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 38
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 20.896,
+          "cer_pct": 4.987,
+          "wer_ci95_lo": 12.267,
+          "wer_ci95_hi": 30.953,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 56
+        },
+        "raw": {
+          "wer_pct": 45.583,
+          "cer_pct": 27.312,
+          "wer_ci95_lo": 29.065,
+          "wer_ci95_hi": 62.901,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 129
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "012-345-678-910",
+          "wer_pct": 400.0
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor Sint, Claire knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No row, no rope, no roll pronounce every final consonant distinctly.",
+          "wer_pct": 9.09
+        },
+        {
+          "uid": "adv-025",
+          "ref": "Good morning! Today is December 4th, 2026, and all systems are nominal.",
+          "hyp_turbo": "Good morning, today is December 4, 2026, and all systems are nominal.",
+          "wer_pct": 8.33
+        },
+        {
+          "uid": "adv-006",
+          "ref": "Can you hear XSR streaming at 100 Hz with zero underruns? Yes, crystal clear!",
+          "hyp_turbo": "Can you hear XSR streaming at 100 HZ with zero undrins? Yes, crystal clear.",
+          "wer_pct": 7.14
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/phonon_31m__adversarial_panel.jsonl",
+      "source_sha256": "f30d5b8d65e83f3547e3ec80640e6445bcbbaec39c677a23b90112043816632e",
+      "meta": {
+        "record_type": "meta",
+        "engine": "phonon_31m",
+        "suite": "adversarial_panel",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 64.5,
+        "license": "Apache-2.0",
+        "runtime": "ptts (Mimi 80ms stream, q8 GGUF)",
+        "model_load_ms": 344.51,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:32:55Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "phonon_31m",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 6.63,
+        "ttfb_p95_ms": 8.44,
+        "lead_silence_p50_ms": 135.0,
+        "true_ttfa_p50_ms": 142.19,
+        "true_ttfa_p95_ms": 192.75,
+        "true_ttfa_p99_ms": 210.46,
+        "rtfx_median": 37.29,
+        "rtfx_pooled": 37.63,
+        "total_audio_s": 131.52,
+        "total_gen_s": 3.49,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 899.3,
+        "artifact_mb": 64.5
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 7.09,
+        "cer_pct": 1.263,
+        "wer_ci95_lo": 1.079,
+        "wer_ci95_hi": 18.011,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 19
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 11.661,
+        "cer_pct": 4.966,
+        "wer_ci95_lo": 4.531,
+        "wer_ci95_hi": 21.138,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 33
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 6.343,
+          "cer_pct": 1.073,
+          "wer_ci95_lo": 0.772,
+          "wer_ci95_hi": 16.816,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 17
+        },
+        "raw": {
+          "wer_pct": 9.187,
+          "cer_pct": 4.842,
+          "wer_ci95_lo": 2.573,
+          "wer_ci95_hi": 18.639,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 26
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 23.881,
+          "cer_pct": 6.818,
+          "wer_ci95_lo": 14.175,
+          "wer_ci95_hi": 34.872,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 64
+        },
+        "raw": {
+          "wer_pct": 46.643,
+          "cer_pct": 28.616,
+          "wer_ci95_lo": 29.474,
+          "wer_ci95_hi": 63.727,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 132
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10.",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-007",
+          "ref": "Prof. Miller compared TTS vs ASR latency on ARM64 and AVX2 hardware.",
+          "hyp_turbo": "Professor Miller compared TTS-VIA's ASR latency on ARM6, 4, and AVX2 hardware.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr Brown nor St Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No row, no rope, no roll pronounce every final consonant distinctly.",
+          "wer_pct": 9.09
+        },
+        {
+          "uid": "adv-004",
+          "ref": "The quick brown fox jumps over the lazy dog \u2014 state-of-the-art clarity.",
+          "hyp_turbo": "The quick brown fox jumps over the lazy dog's state-of-the-art clarity.",
+          "wer_pct": 7.14
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/piper_vits__adversarial_panel.jsonl",
+      "source_sha256": "e4ec125fa282338b04b62de99e7196a09bf699849f836f252f05000a18873159",
+      "meta": {
+        "record_type": "meta",
+        "engine": "piper_vits",
+        "suite": "adversarial_panel",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 22050,
+        "artifact_mb": 60.28,
+        "license": "MIT/GPL",
+        "runtime": "piper-tts ONNX (VITS lessac-medium, 1T)",
+        "model_load_ms": 160.31,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:34:21Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "piper_vits",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 184.55,
+        "ttfb_p95_ms": 369.46,
+        "lead_silence_p50_ms": 59.86,
+        "true_ttfa_p50_ms": 249.2,
+        "true_ttfa_p95_ms": 508.51,
+        "true_ttfa_p99_ms": 553.94,
+        "rtfx_median": 19.15,
+        "rtfx_pooled": 19.71,
+        "total_audio_s": 120.76,
+        "total_gen_s": 6.13,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 500.1,
+        "artifact_mb": 60.28
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 8.582,
+        "cer_pct": 2.462,
+        "wer_ci95_lo": 2.413,
+        "wer_ci95_hi": 19.413,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 23
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 12.014,
+        "cer_pct": 5.152,
+        "wer_ci95_lo": 4.918,
+        "wer_ci95_hi": 21.115,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 34
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 9.701,
+          "cer_pct": 2.273,
+          "wer_ci95_lo": 2.675,
+          "wer_ci95_hi": 21.252,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 26
+        },
+        "raw": {
+          "wer_pct": 14.134,
+          "cer_pct": 5.649,
+          "wer_ci95_lo": 6.795,
+          "wer_ci95_hi": 23.266,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 40
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 27.612,
+          "cer_pct": 7.955,
+          "wer_ci95_lo": 16.428,
+          "wer_ci95_hi": 42.237,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 74
+        },
+        "raw": {
+          "wer_pct": 52.297,
+          "cer_pct": 31.968,
+          "wer_ci95_lo": 34.571,
+          "wer_ci95_hi": 71.529,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 148
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10.",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-007",
+          "ref": "Prof. Miller compared TTS vs ASR latency on ARM64 and AVX2 hardware.",
+          "hyp_turbo": "Miller compared TTS VSASR latency on ARM64 and AVX2 hardware.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-022",
+          "ref": "Please verify the SSH, TCP, HTTP, and JSON endpoints before midnight.",
+          "hyp_turbo": "Please verify the SSH, TCP, HTTP, and JSON int points before midnight.",
+          "wer_pct": 18.18
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "neither mr brown norset claire knew whether the cinema closed at 11 30.",
+          "wer_pct": 14.29
+        },
+        {
+          "uid": "adv-013",
+          "ref": "The organisation's centre prioritised colour, honour, and favour over speed.",
+          "hyp_turbo": "The organization center prioritized color, honor, and favor over speed.",
+          "wer_pct": 10.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/pivo_1_4m__adversarial_panel.jsonl",
+      "source_sha256": "e18d77e47ca723912c163aa66d24b631bc250a479437a1013be73c633340c245",
+      "meta": {
+        "record_type": "meta",
+        "engine": "pivo_1_4m",
+        "suite": "adversarial_panel",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 5.57,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime + NumPy (1.40M, 1T)",
+        "model_load_ms": 70.34,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:42Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "pivo_1_4m",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 17,
+        "n_err": 8,
+        "ttfb_p50_ms": 1.32,
+        "ttfb_p95_ms": 2.04,
+        "lead_silence_p50_ms": 55.0,
+        "true_ttfa_p50_ms": 57.03,
+        "true_ttfa_p95_ms": 115.39,
+        "true_ttfa_p99_ms": 128.36,
+        "rtfx_median": 34.96,
+        "rtfx_pooled": 35.67,
+        "total_audio_s": 76.43,
+        "total_gen_s": 2.14,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 250.8,
+        "artifact_mb": 5.57
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 9.249,
+        "cer_pct": 1.787,
+        "wer_ci95_lo": 0.538,
+        "wer_ci95_hi": 27.085,
+        "n": 17,
+        "total_ref_words": 173,
+        "total_word_edits": 16
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 10.106,
+        "cer_pct": 5.888,
+        "wer_ci95_lo": 2.162,
+        "wer_ci95_hi": 23.494,
+        "n": 17,
+        "total_ref_words": 188,
+        "total_word_edits": 19
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 12.139,
+          "cer_pct": 2.979,
+          "wer_ci95_lo": 2.717,
+          "wer_ci95_hi": 30.662,
+          "n": 17,
+          "total_ref_words": 173,
+          "total_word_edits": 21
+        },
+        "raw": {
+          "wer_pct": 12.766,
+          "cer_pct": 7.046,
+          "wer_ci95_lo": 4.018,
+          "wer_ci95_hi": 25.949,
+          "n": 17,
+          "total_ref_words": 188,
+          "total_word_edits": 24
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 29.48,
+          "cer_pct": 7.349,
+          "wer_ci95_lo": 14.795,
+          "wer_ci95_hi": 50.007,
+          "n": 17,
+          "total_ref_words": 173,
+          "total_word_edits": 51
+        },
+        "raw": {
+          "wer_pct": 48.404,
+          "cer_pct": 30.309,
+          "wer_ci95_lo": 25.8,
+          "wer_ci95_hi": 76.654,
+          "n": 17,
+          "total_ref_words": 188,
+          "total_word_edits": 91
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0 1 2 3 4 5 6 7 8 9 10",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor St. Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No row, no rope, no roll, pronounce every final consonant distinctly.",
+          "wer_pct": 9.09
+        },
+        {
+          "uid": "adv-025",
+          "ref": "Good morning! Today is December 4th, 2026, and all systems are nominal.",
+          "hyp_turbo": "Good morning. Today is December 4, 2026 and all systems are nominal.",
+          "wer_pct": 8.33
+        },
+        {
+          "uid": "adv-001",
+          "ref": "Dr. Smith paid $42.50 in 2026 for 99.5% real-time CPU synthesis.",
+          "hyp_turbo": "Dr. Smith paid $42.50 in 2026 for 99.5% real-time CPU synthesis.",
+          "wer_pct": 0.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/supertonic_3__adversarial_panel.jsonl",
+      "source_sha256": "5b995e6dbb85be26cdbaa24e9a9bae57ba64b1c00f744be2434af046d64ac79b",
+      "meta": {
+        "record_type": "meta",
+        "engine": "supertonic_3",
+        "suite": "adversarial_panel",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 44100,
+        "artifact_mb": 384.83,
+        "license": "OpenRAIL-M",
+        "runtime": "supertonic ONNX (non-AR, 1T)",
+        "model_load_ms": 246.64,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:45:29Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "supertonic_3",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 1673.52,
+        "ttfb_p95_ms": 2442.92,
+        "lead_silence_p50_ms": 578.68,
+        "true_ttfa_p50_ms": 2277.85,
+        "true_ttfa_p95_ms": 2963.74,
+        "true_ttfa_p99_ms": 3047.69,
+        "rtfx_median": 3.14,
+        "rtfx_pooled": 3.14,
+        "total_audio_s": 139.18,
+        "total_gen_s": 44.35,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 859.2,
+        "artifact_mb": 384.83
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 5.224,
+        "cer_pct": 1.515,
+        "wer_ci95_lo": 1.831,
+        "wer_ci95_hi": 10.003,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 14
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 11.307,
+        "cer_pct": 5.525,
+        "wer_ci95_lo": 4.561,
+        "wer_ci95_hi": 20.267,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 32
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 4.104,
+          "cer_pct": 1.199,
+          "wer_ci95_lo": 1.438,
+          "wer_ci95_hi": 7.267,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 11
+        },
+        "raw": {
+          "wer_pct": 12.014,
+          "cer_pct": 5.649,
+          "wer_ci95_lo": 5.207,
+          "wer_ci95_hi": 20.665,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 34
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 20.149,
+          "cer_pct": 5.303,
+          "wer_ci95_lo": 12.724,
+          "wer_ci95_hi": 28.732,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 54
+        },
+        "raw": {
+          "wer_pct": 42.403,
+          "cer_pct": 26.443,
+          "wer_ci95_lo": 27.603,
+          "wer_ci95_hi": 57.632,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 120
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "012-345-677-8910",
+          "wer_pct": 400.0
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor St. Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-007",
+          "ref": "Prof. Miller compared TTS vs ASR latency on ARM64 and AVX2 hardware.",
+          "hyp_turbo": "Prof. Miller compared TTS-VIA's ASR latency on RM64 and AVX2 hardware.",
+          "wer_pct": 14.29
+        },
+        {
+          "uid": "adv-009",
+          "ref": "Wait: check the temperature, 72.8 degrees, and confirm the $1,250.00 invoice.",
+          "hyp_turbo": "Wait, check the temperature, 72.8 degrees, and confirm the $1,050 invoice.",
+          "wer_pct": 9.09
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No row, no rope, no roll. Pronounce every final consonant distinctly.",
+          "wer_pct": 9.09
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_dual_stream__adversarial_panel.jsonl",
+      "source_sha256": "f29a2ed12fd35bcfe518ae58609b4f57184af1b0d1bdafb25e54fb2273298ac0",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_dual_stream",
+        "suite": "adversarial_panel",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (dual_stream)",
+        "model_load_ms": 0.21,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:30:55Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_dual_stream",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 2.91,
+        "ttfb_p95_ms": 5.39,
+        "lead_silence_p50_ms": 305.0,
+        "true_ttfa_p50_ms": 310.47,
+        "true_ttfa_p95_ms": 346.02,
+        "true_ttfa_p99_ms": 359.27,
+        "rtfx_median": 80.11,
+        "rtfx_pooled": 79.73,
+        "total_audio_s": 146.16,
+        "total_gen_s": 1.83,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 77.0,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 8.582,
+        "cer_pct": 2.02,
+        "wer_ci95_lo": 2.142,
+        "wer_ci95_hi": 19.672,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 23
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 13.074,
+        "cer_pct": 6.145,
+        "wer_ci95_lo": 5.315,
+        "wer_ci95_hi": 22.184,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 37
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 13.06,
+          "cer_pct": 3.725,
+          "wer_ci95_lo": 5.632,
+          "wer_ci95_hi": 24.101,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 35
+        },
+        "raw": {
+          "wer_pct": 17.314,
+          "cer_pct": 7.511,
+          "wer_ci95_lo": 8.333,
+          "wer_ci95_hi": 27.797,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 49
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 27.612,
+          "cer_pct": 7.639,
+          "wer_ci95_lo": 18.887,
+          "wer_ci95_hi": 36.091,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 74
+        },
+        "raw": {
+          "wer_pct": 51.59,
+          "cer_pct": 30.602,
+          "wer_ci95_lo": 35.405,
+          "wer_ci95_hi": 67.221,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 146
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0 1 2 3 4 5 6 7 8 9 10",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor St. Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-008",
+          "ref": "She couldn't realise why the knight wrote a subtle lamb rhythm on his thumb.",
+          "hyp_turbo": "She couldn't realize why the nitro to subtle lamb rhythm on his thumb.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "adv-022",
+          "ref": "Please verify the SSH, TCP, HTTP, and JSON endpoints before midnight.",
+          "hyp_turbo": "Please verify the SHTCP, HTTP and JSON endpoints before midnight.",
+          "wer_pct": 18.18
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No row, no rope, no roll, pronounce every final consonant distinctly.",
+          "wer_pct": 9.09
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_offline__adversarial_panel.jsonl",
+      "source_sha256": "a08d8012ed96371e0a14e1d4eb2955facfbe710fc81b7429bd46298b484628a5",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_offline",
+        "suite": "adversarial_panel",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (offline)",
+        "model_load_ms": 0.23,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:32:19Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_offline",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 77.24,
+        "ttfb_p95_ms": 113.68,
+        "lead_silence_p50_ms": 310.0,
+        "true_ttfa_p50_ms": 395.56,
+        "true_ttfa_p95_ms": 433.51,
+        "true_ttfa_p99_ms": 434.55,
+        "rtfx_median": 75.78,
+        "rtfx_pooled": 75.33,
+        "total_audio_s": 146.16,
+        "total_gen_s": 1.94,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 90.8,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 10.075,
+        "cer_pct": 2.525,
+        "wer_ci95_lo": 3.161,
+        "wer_ci95_hi": 21.124,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 27
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 14.488,
+        "cer_pct": 6.704,
+        "wer_ci95_lo": 6.859,
+        "wer_ci95_hi": 23.485,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 41
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 13.433,
+          "cer_pct": 3.851,
+          "wer_ci95_lo": 5.984,
+          "wer_ci95_hi": 24.285,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 36
+        },
+        "raw": {
+          "wer_pct": 17.668,
+          "cer_pct": 7.635,
+          "wer_ci95_lo": 8.696,
+          "wer_ci95_hi": 28.16,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 50
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 27.239,
+          "cer_pct": 7.576,
+          "wer_ci95_lo": 18.628,
+          "wer_ci95_hi": 36.431,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 73
+        },
+        "raw": {
+          "wer_pct": 51.237,
+          "cer_pct": 30.726,
+          "wer_ci95_lo": 35.163,
+          "wer_ci95_hi": 67.201,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 145
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0 1 2 3 4 5 6 7 8 9 10",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-006",
+          "ref": "Can you hear XSR streaming at 100 Hz with zero underruns? Yes, crystal clear!",
+          "hyp_turbo": "Can you hear excess our streaming at 100 is with zero underruns? Yes, crystal clear.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor St. Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-008",
+          "ref": "She couldn't realise why the knight wrote a subtle lamb rhythm on his thumb.",
+          "hyp_turbo": "She couldn't realize why the nitro to subtle lamb rhythm on his thumb.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "adv-021",
+          "ref": "A gentle giraffe gingerly judged the giant gemstone in Geneva.",
+          "hyp_turbo": "A gentle giraffe gingerly judged the giant gem's tone in Geneva.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_stream__adversarial_panel.jsonl",
+      "source_sha256": "a0d270c63386932be429d9b469e058749ac36c70ea43de52ff5acfda60e4698d",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_stream",
+        "suite": "adversarial_panel",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (stream)",
+        "model_load_ms": 0.4,
+        "n_prompts": 25,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:31:37Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_stream",
+        "suite": "adversarial_panel",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 5.93,
+        "ttfb_p95_ms": 7.93,
+        "lead_silence_p50_ms": 305.0,
+        "true_ttfa_p50_ms": 313.36,
+        "true_ttfa_p95_ms": 348.52,
+        "true_ttfa_p99_ms": 362.16,
+        "rtfx_median": 79.13,
+        "rtfx_pooled": 79.09,
+        "total_audio_s": 146.16,
+        "total_gen_s": 1.85,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 77.4,
+        "artifact_mb": 52.52
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 8.582,
+        "cer_pct": 2.02,
+        "wer_ci95_lo": 2.142,
+        "wer_ci95_hi": 19.672,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 23
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 13.074,
+        "cer_pct": 6.145,
+        "wer_ci95_lo": 5.315,
+        "wer_ci95_hi": 22.184,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 37
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 13.06,
+          "cer_pct": 3.725,
+          "wer_ci95_lo": 5.632,
+          "wer_ci95_hi": 24.101,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 35
+        },
+        "raw": {
+          "wer_pct": 17.314,
+          "cer_pct": 7.511,
+          "wer_ci95_lo": 8.333,
+          "wer_ci95_hi": 27.797,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 49
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 27.612,
+          "cer_pct": 7.639,
+          "wer_ci95_lo": 18.887,
+          "wer_ci95_hi": 36.091,
+          "n": 25,
+          "total_ref_words": 268,
+          "total_word_edits": 74
+        },
+        "raw": {
+          "wer_pct": 51.59,
+          "cer_pct": 30.602,
+          "wer_ci95_lo": 35.405,
+          "wer_ci95_hi": 67.221,
+          "n": 25,
+          "total_ref_words": 283,
+          "total_word_edits": 146
+        }
+      },
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0 1 2 3 4 5 6 7 8 9 10",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor St. Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-008",
+          "ref": "She couldn't realise why the knight wrote a subtle lamb rhythm on his thumb.",
+          "hyp_turbo": "She couldn't realize why the nitro to subtle lamb rhythm on his thumb.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "adv-022",
+          "ref": "Please verify the SSH, TCP, HTTP, and JSON endpoints before midnight.",
+          "hyp_turbo": "Please verify the SHTCP, HTTP and JSON endpoints before midnight.",
+          "wer_pct": 18.18
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No row, no rope, no roll, pronounce every final consonant distinctly.",
+          "wer_pct": 9.09
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/kitten_nano__latency_sweep_20.jsonl",
+      "source_sha256": "3d6f3c5422221ec9cb9ff54edd1837ac11ed76b5e9499835e496767680cbb723",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kitten_nano",
+        "suite": "latency_sweep_20",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 24.0,
+        "license": "Apache-2.0",
+        "runtime": "kittentts ONNX (15M nano-0.1, 1T)",
+        "model_load_ms": 3276.01,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:35:54Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kitten_nano",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 18,
+        "n_err": 2,
+        "ttfb_p50_ms": 130.98,
+        "ttfb_p95_ms": 1810.34,
+        "lead_silence_p50_ms": 105.0,
+        "true_ttfa_p50_ms": 251.7,
+        "true_ttfa_p95_ms": 1921.84,
+        "true_ttfa_p99_ms": 1945.48,
+        "rtfx_median": 17.26,
+        "rtfx_pooled": 20.29,
+        "total_audio_s": 288.05,
+        "total_gen_s": 14.2,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 1171.8,
+        "artifact_mb": 24.0
+      },
+      "by_category": {
+        "long_form": {
+          "n": 8,
+          "ttfb_p50_ms": 1607.59,
+          "true_ttfa_p50_ms": 1705.09,
+          "true_ttfa_p95_ms": 1939.22,
+          "rtfx_median": 20.68,
+          "whisper_turbo_norm": {
+            "wer_pct": 1.062,
+            "cer_pct": 0.382,
+            "wer_ci95_lo": 0.217,
+            "wer_ci95_hi": 2.227,
+            "n": 8,
+            "total_ref_words": 471,
+            "total_word_edits": 5
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 114.77,
+          "true_ttfa_p50_ms": 219.76,
+          "true_ttfa_p95_ms": 252.16,
+          "rtfx_median": 16.49,
+          "whisper_turbo_norm": {
+            "wer_pct": 10.526,
+            "cer_pct": 6.667,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 26.484,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 4
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 1.768,
+        "cer_pct": 0.696,
+        "wer_ci95_lo": 0.36,
+        "wer_ci95_hi": 4.061,
+        "n": 18,
+        "total_ref_words": 509,
+        "total_word_edits": 9
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.93,
+        "cer_pct": 1.706,
+        "wer_ci95_lo": 0.798,
+        "wer_ci95_hi": 5.595,
+        "n": 18,
+        "total_ref_words": 512,
+        "total_word_edits": 15
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 2.947,
+          "cer_pct": 0.969,
+          "wer_ci95_lo": 1.411,
+          "wer_ci95_hi": 5.234,
+          "n": 18,
+          "total_ref_words": 509,
+          "total_word_edits": 15
+        },
+        "raw": {
+          "wer_pct": 3.711,
+          "cer_pct": 1.646,
+          "wer_ci95_lo": 2.291,
+          "wer_ci95_hi": 5.78,
+          "n": 18,
+          "total_ref_words": 512,
+          "total_word_edits": 19
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 16.503,
+          "cer_pct": 5.811,
+          "wer_ci95_lo": 8.108,
+          "wer_ci95_hi": 30.634,
+          "n": 18,
+          "total_ref_words": 509,
+          "total_word_edits": 84
+        },
+        "raw": {
+          "wer_pct": 16.602,
+          "cer_pct": 5.687,
+          "wer_ci95_lo": 8.476,
+          "wer_ci95_hi": 30.417,
+          "n": 18,
+          "total_ref_words": 512,
+          "total_word_edits": 85
+        }
+      },
+      "worst5": [
+        {
+          "uid": "short_04",
+          "ref": "Hold on a moment.",
+          "hyp_turbo": "Cole's eye and moment",
+          "wer_pct": 75.0
+        },
+        {
+          "uid": "short_07",
+          "ref": "Let me look that up.",
+          "hyp_turbo": "Let me look there up.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "long_02",
+          "ref": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bell buoy marking the shoals. Within twenty minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide.",
+          "hyp_turbo": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bellboy marking the shoals. Within 20 minutes, the sun broke through the low clouds, revealing the red lightcaves and the quiet line of fishing boats returning with the tide.",
+          "wer_pct": 4.35
+        },
+        {
+          "uid": "long_10",
+          "ref": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer.",
+          "hyp_turbo": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white lakex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer.",
+          "wer_pct": 1.69
+        },
+        {
+          "uid": "long_04",
+          "ref": "The library archive opened its reading room at nine o'clock, and researchers immediately spread out maps, field notebooks, and glass photographic plates across the long oak tables. Each folder carried a handwritten catalog label describing the expedition route, the weather conditions, and the names of the surveyors who documented the valley before the railway arrived in the autumn of eighteen ninety two.",
+          "hyp_turbo": "The library archive opened its reading room at 9 o'clock, and researchers immediately spread out maps, field notebooks, and glass photographic plates across the long oak tables. Each folder carried a handwritten and catalog label describing the expedition route, the weather conditions, and the names of the surveyors who documented the valley before the railway arrived in the autumn of 1892.",
+          "wer_pct": 1.67
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/kokoro_82m__latency_sweep_20.jsonl",
+      "source_sha256": "6a0529258b247b385db9eb6beb8071fb8db1ce136cb47589bca54aa98a88ce45",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kokoro_82m",
+        "suite": "latency_sweep_20",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 114.99,
+        "license": "Apache-2.0",
+        "runtime": "kokoro-onnx (82M INT8 ONNX, 1T)",
+        "model_load_ms": 497.3,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:38:58Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kokoro_82m",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 1464.59,
+        "ttfb_p95_ms": 5221.38,
+        "lead_silence_p50_ms": 37.5,
+        "true_ttfa_p50_ms": 1531.39,
+        "true_ttfa_p95_ms": 5251.2,
+        "true_ttfa_p99_ms": 5259.16,
+        "rtfx_median": 4.39,
+        "rtfx_pooled": 4.99,
+        "total_audio_s": 265.93,
+        "total_gen_s": 53.24,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 1358.4,
+        "artifact_mb": 114.99
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 4591.17,
+          "true_ttfa_p50_ms": 4621.17,
+          "true_ttfa_p95_ms": 5256.44,
+          "rtfx_median": 5.08,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.165,
+            "cer_pct": 0.049,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.515,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 1
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 327.8,
+          "true_ttfa_p50_ms": 387.63,
+          "true_ttfa_p95_ms": 437.01,
+          "rtfx_median": 3.56,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 0
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 0.155,
+        "cer_pct": 0.047,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 0.551,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 1
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 1.389,
+        "cer_pct": 1.068,
+        "wer_ci95_lo": 0.31,
+        "wer_ci95_hi": 2.636,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 9
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 0.776,
+          "cer_pct": 0.094,
+          "wer_ci95_lo": 0.0,
+          "wer_ci95_hi": 1.537,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 5
+        },
+        "raw": {
+          "wer_pct": 2.006,
+          "cer_pct": 1.114,
+          "wer_ci95_lo": 0.494,
+          "wer_ci95_hi": 3.482,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 13
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 13.82,
+          "cer_pct": 3.128,
+          "wer_ci95_lo": 7.196,
+          "wer_ci95_hi": 22.665,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 89
+        },
+        "raw": {
+          "wer_pct": 13.889,
+          "cer_pct": 3.134,
+          "wer_ci95_lo": 7.398,
+          "wer_ci95_hi": 22.614,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 90
+        }
+      },
+      "worst5": [
+        {
+          "uid": "long_05",
+          "ref": "When deploying on-device speech synthesis to laptops, phones, and embedded kiosks, predictable memory footprints and zero external runtime dependencies matter just as much as peak benchmark speed. Eliminating Python interpreters, dynamic tensor libraries, and GPU drivers cuts cold-start overhead to milliseconds and guarantees identical waveform output across desktop workstations and portable ARM processors.",
+          "hyp_turbo": "When deploying on-device speech synthesis to laptops, phones, and embedded kiosks, predictable memory footprints and zero external runtime dependencies matter just as much as peak benchmark speed. Eliminating Python interpreters, dynamic tensor libraries, and GPU drivers cuts cold start overhead to milliseconds and guarantees identical waveform output across desktop workstations and pourable ARM processors.",
+          "wer_pct": 1.82
+        },
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it one second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes, go ahead.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_03",
+          "ref": "Sure, I can help.",
+          "hyp_turbo": "Sure I can help.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_04",
+          "ref": "Hold on a moment.",
+          "hyp_turbo": "Hold on a moment.",
+          "wer_pct": 0.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/nano_edge_v23__latency_sweep_20.jsonl",
+      "source_sha256": "8b14b95c4cbb94085e2195095549949213cc5bf98a5c979756a0397f37252cba",
+      "meta": {
+        "record_type": "meta",
+        "engine": "nano_edge_v23",
+        "suite": "latency_sweep_20",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 63.45,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime (3.27M Kokoro distill, 1T)",
+        "model_load_ms": 368.07,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:18Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "nano_edge_v23",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 35.71,
+        "ttfb_p95_ms": 168.31,
+        "lead_silence_p50_ms": 330.0,
+        "true_ttfa_p50_ms": 390.32,
+        "true_ttfa_p95_ms": 505.31,
+        "true_ttfa_p99_ms": 550.68,
+        "rtfx_median": 208.87,
+        "rtfx_pooled": 189.49,
+        "total_audio_s": 281.4,
+        "total_gen_s": 1.49,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 954.8,
+        "artifact_mb": 63.45
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 132.12,
+          "true_ttfa_p50_ms": 462.12,
+          "true_ttfa_p95_ms": 535.16,
+          "rtfx_median": 195.11,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.495,
+            "cer_pct": 0.391,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 1.252,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 3
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 8.15,
+          "true_ttfa_p50_ms": 331.08,
+          "true_ttfa_p95_ms": 374.18,
+          "rtfx_median": 210.7,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 0
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 0.466,
+        "cer_pct": 0.376,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 1.095,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 3
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 1.698,
+        "cer_pct": 1.393,
+        "wer_ci95_lo": 0.345,
+        "wer_ci95_hi": 3.103,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 11
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 0.932,
+          "cer_pct": 0.259,
+          "wer_ci95_lo": 0.0,
+          "wer_ci95_hi": 2.094,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 6
+        },
+        "raw": {
+          "wer_pct": 2.006,
+          "cer_pct": 1.138,
+          "wer_ci95_lo": 0.345,
+          "wer_ci95_hi": 3.893,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 13
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 13.043,
+          "cer_pct": 3.057,
+          "wer_ci95_lo": 7.211,
+          "wer_ci95_hi": 20.029,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 84
+        },
+        "raw": {
+          "wer_pct": 13.272,
+          "cer_pct": 3.111,
+          "wer_ci95_lo": 7.537,
+          "wer_ci95_hi": 20.146,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 86
+        }
+      },
+      "worst5": [
+        {
+          "uid": "long_01",
+          "ref": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "hyp_turbo": "Real-time voice agents fail in production when first audio latency exceeds 200 milliseconds because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation articulation across long paragraphs without drift, repetition, or buffer underins on a single commodity processor core.",
+          "wer_pct": 2.82
+        },
+        {
+          "uid": "long_09",
+          "ref": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate synthesizer. Computing normalized word error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptual clarity rather than overfitting to a single scorer.",
+          "hyp_turbo": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate synthesizer. Computing normalized word error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptual clarity rather than overfitting to a single score.",
+          "wer_pct": 1.79
+        },
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it one second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes, go ahead.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_03",
+          "ref": "Sure, I can help.",
+          "hyp_turbo": "Sure I can help.",
+          "wer_pct": 0.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/phonon_31m__latency_sweep_20.jsonl",
+      "source_sha256": "1d77efc53c3814f9913c080d2e7863900784ba6b020690afd81157f0c2d34543",
+      "meta": {
+        "record_type": "meta",
+        "engine": "phonon_31m",
+        "suite": "latency_sweep_20",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 24000,
+        "artifact_mb": 64.5,
+        "license": "Apache-2.0",
+        "runtime": "ptts (Mimi 80ms stream, q8 GGUF)",
+        "model_load_ms": 297.55,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:01Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "phonon_31m",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 6.93,
+        "ttfb_p95_ms": 11.98,
+        "lead_silence_p50_ms": 140.0,
+        "true_ttfa_p50_ms": 146.8,
+        "true_ttfa_p95_ms": 195.18,
+        "true_ttfa_p99_ms": 206.97,
+        "rtfx_median": 38.03,
+        "rtfx_pooled": 38.23,
+        "total_audio_s": 252.8,
+        "total_gen_s": 6.61,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 997.2,
+        "artifact_mb": 64.5
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 9.87,
+          "true_ttfa_p50_ms": 155.02,
+          "true_ttfa_p95_ms": 188.04,
+          "rtfx_median": 38.54,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.495,
+            "cer_pct": 0.122,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 1.187,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 3
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 4.63,
+          "true_ttfa_p50_ms": 124.63,
+          "true_ttfa_p95_ms": 202.94,
+          "rtfx_median": 37.37,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 0
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 0.466,
+        "cer_pct": 0.118,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 1.156,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 3
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.16,
+        "cer_pct": 1.161,
+        "wer_ci95_lo": 0.857,
+        "wer_ci95_hi": 3.333,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 14
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 0.776,
+          "cer_pct": 0.094,
+          "wer_ci95_lo": 0.0,
+          "wer_ci95_hi": 1.99,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 5
+        },
+        "raw": {
+          "wer_pct": 2.778,
+          "cer_pct": 1.184,
+          "wer_ci95_lo": 1.293,
+          "wer_ci95_hi": 4.175,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 18
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 12.733,
+          "cer_pct": 2.634,
+          "wer_ci95_lo": 6.215,
+          "wer_ci95_hi": 20.338,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 82
+        },
+        "raw": {
+          "wer_pct": 12.809,
+          "cer_pct": 2.647,
+          "wer_ci95_lo": 6.341,
+          "wer_ci95_hi": 20.369,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 83
+        }
+      },
+      "worst5": [
+        {
+          "uid": "long_07",
+          "ref": "Closed-loop acoustic training pairs a differentiable speech synthesizer directly with a frozen streaming recognizer so every pronunciation error produces an immediate gradient back into the duration, pitch, and spectral predictors. Adding light acoustic perturbations before the critic prevents adversarial overfitting while steadily lowering word error rates across unseen speakers and challenging out-of-vocabulary compounds.",
+          "hyp_turbo": "Closed-loop acoustic training pairs a differentiable speech synthesizer directly with a frozen streaming recognizer, so every pronunciation error produces an immediate gradient back into the duration, pitch, and spectral predictors. Adding light acoustic perturbations before the critic prevents adversarial overfitting, while steadily lowering word error rates across unseen speakers and challenging outer vocabulary compounds.",
+          "wer_pct": 3.57
+        },
+        {
+          "uid": "long_02",
+          "ref": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bell buoy marking the shoals. Within twenty minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide.",
+          "hyp_turbo": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbour fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bell buoy marking the shawls. Within 20 minutes, the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide.",
+          "wer_pct": 1.45
+        },
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it, one second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes, go ahead.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_03",
+          "ref": "Sure, I can help.",
+          "hyp_turbo": "Sure, I can help.",
+          "wer_pct": 0.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/piper_vits__latency_sweep_20.jsonl",
+      "source_sha256": "f437dc66c9cb4aaf749d2adcfa1704c1654aa4eae2bbe3abebfb665ab7b0cc4b",
+      "meta": {
+        "record_type": "meta",
+        "engine": "piper_vits",
+        "suite": "latency_sweep_20",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 22050,
+        "artifact_mb": 60.28,
+        "license": "MIT/GPL",
+        "runtime": "piper-tts ONNX (VITS lessac-medium, 1T)",
+        "model_load_ms": 150.93,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:34:29Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "piper_vits",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 213.58,
+        "ttfb_p95_ms": 702.8,
+        "lead_silence_p50_ms": 49.89,
+        "true_ttfa_p50_ms": 269.15,
+        "true_ttfa_p95_ms": 705.3,
+        "true_ttfa_p99_ms": 761.2,
+        "rtfx_median": 19.67,
+        "rtfx_pooled": 18.02,
+        "total_audio_s": 244.83,
+        "total_gen_s": 13.59,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 743.0,
+        "artifact_mb": 60.28
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 602.98,
+          "true_ttfa_p50_ms": 650.93,
+          "true_ttfa_p95_ms": 742.07,
+          "rtfx_median": 17.95,
+          "whisper_turbo_norm": {
+            "wer_pct": 1.155,
+            "cer_pct": 0.269,
+            "wer_ci95_lo": 0.338,
+            "wer_ci95_hi": 2.215,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 7
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 51.11,
+          "true_ttfa_p50_ms": 115.16,
+          "true_ttfa_p95_ms": 143.61,
+          "rtfx_median": 21.69,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 0
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 1.087,
+        "cer_pct": 0.259,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 2.157,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 7
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.006,
+        "cer_pct": 1.045,
+        "wer_ci95_lo": 0.571,
+        "wer_ci95_hi": 3.52,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 13
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 1.708,
+          "cer_pct": 0.611,
+          "wer_ci95_lo": 0.198,
+          "wer_ci95_hi": 3.079,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 11
+        },
+        "raw": {
+          "wer_pct": 2.932,
+          "cer_pct": 1.556,
+          "wer_ci95_lo": 1.201,
+          "wer_ci95_hi": 4.526,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 19
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 15.528,
+          "cer_pct": 4.116,
+          "wer_ci95_lo": 9.453,
+          "wer_ci95_hi": 22.837,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 100
+        },
+        "raw": {
+          "wer_pct": 15.432,
+          "cer_pct": 4.017,
+          "wer_ci95_lo": 9.63,
+          "wer_ci95_hi": 22.581,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 100
+        }
+      },
+      "worst5": [
+        {
+          "uid": "long_01",
+          "ref": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "hyp_turbo": "Real-time voice agents fail in production when first audio latency exceeds 200 milliseconds. Because human listeners interpret any longer pause as a broken connection or a turn-taking error, by inverting a streaming speech recognition encoder into an integer quantist acoustic decoder, we eliminate expensive auto-aggression over high-rate audio tokens, while preserving crisp, articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "wer_pct": 4.23
+        },
+        {
+          "uid": "long_03",
+          "ref": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models.",
+          "hyp_turbo": "A reproducible systems benchmark must separate time-to-first byte from true audible time-to-first audio because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large auto-aggressive speech language models.",
+          "wer_pct": 3.12
+        },
+        {
+          "uid": "long_02",
+          "ref": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bell buoy marking the shoals. Within twenty minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide.",
+          "hyp_turbo": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bellboy marking the shoals. Within twenty minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide.",
+          "wer_pct": 2.9
+        },
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it, one second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes, go ahead.",
+          "wer_pct": 0.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/pivo_1_4m__latency_sweep_20.jsonl",
+      "source_sha256": "9e52c143a3cd1b56fac51d50aa40af4a1ec2e87e2db09f480ca4cbcc619c70d3",
+      "meta": {
+        "record_type": "meta",
+        "engine": "pivo_1_4m",
+        "suite": "latency_sweep_20",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 5.57,
+        "license": "Apache-2.0",
+        "runtime": "ONNX Runtime + NumPy (1.40M, 1T)",
+        "model_load_ms": 66.28,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:33:45Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "pivo_1_4m",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 14,
+        "n_err": 6,
+        "ttfb_p50_ms": 1.01,
+        "ttfb_p95_ms": 2.73,
+        "lead_silence_p50_ms": 65.0,
+        "true_ttfa_p50_ms": 67.26,
+        "true_ttfa_p95_ms": 136.0,
+        "true_ttfa_p99_ms": 136.01,
+        "rtfx_median": 37.9,
+        "rtfx_pooled": 38.38,
+        "total_audio_s": 96.07,
+        "total_gen_s": 2.5,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 254.2,
+        "artifact_mb": 5.57
+      },
+      "by_category": {
+        "long_form": {
+          "n": 4,
+          "ttfb_p50_ms": 2.26,
+          "true_ttfa_p50_ms": 65.09,
+          "true_ttfa_p95_ms": 76.06,
+          "rtfx_median": 38.73,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 4,
+            "total_ref_words": 245,
+            "total_word_edits": 0
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 1.0,
+          "true_ttfa_p50_ms": 68.6,
+          "true_ttfa_p95_ms": 136.01,
+          "rtfx_median": 37.89,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 0
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 0.0,
+        "cer_pct": 0.0,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 0.0,
+        "n": 14,
+        "total_ref_words": 283,
+        "total_word_edits": 0
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.098,
+        "cer_pct": 1.909,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 4.043,
+        "n": 14,
+        "total_ref_words": 286,
+        "total_word_edits": 6
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 1.413,
+          "cer_pct": 0.59,
+          "wer_ci95_lo": 0.0,
+          "wer_ci95_hi": 2.778,
+          "n": 14,
+          "total_ref_words": 283,
+          "total_word_edits": 4
+        },
+        "raw": {
+          "wer_pct": 3.497,
+          "cer_pct": 2.313,
+          "wer_ci95_lo": 1.834,
+          "wer_ci95_hi": 4.386,
+          "n": 14,
+          "total_ref_words": 286,
+          "total_word_edits": 10
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 6.007,
+          "cer_pct": 1.593,
+          "wer_ci95_lo": 3.369,
+          "wer_ci95_hi": 7.435,
+          "n": 14,
+          "total_ref_words": 283,
+          "total_word_edits": 17
+        },
+        "raw": {
+          "wer_pct": 6.643,
+          "cer_pct": 1.677,
+          "wer_ci95_lo": 3.669,
+          "wer_ci95_hi": 8.036,
+          "n": 14,
+          "total_ref_words": 286,
+          "total_word_edits": 19
+        }
+      },
+      "worst5": [
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it. One second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes, go ahead.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_03",
+          "ref": "Sure, I can help.",
+          "hyp_turbo": "Sure, I can help.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_04",
+          "ref": "Hold on a moment.",
+          "hyp_turbo": "Hold on a moment.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_05",
+          "ref": "Thanks for checking.",
+          "hyp_turbo": "Thanks for checking.",
+          "wer_pct": 0.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/supertonic_3__latency_sweep_20.jsonl",
+      "source_sha256": "056408e17507578c97ed0ac14dcc963c712fdd7ab12ce3354663d4629353f40c",
+      "meta": {
+        "record_type": "meta",
+        "engine": "supertonic_3",
+        "suite": "latency_sweep_20",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 44100,
+        "artifact_mb": 384.83,
+        "license": "OpenRAIL-M",
+        "runtime": "supertonic ONNX (non-AR, 1T)",
+        "model_load_ms": 304.21,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:46:19Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "supertonic_3",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 3734.87,
+        "ttfb_p95_ms": 9442.6,
+        "lead_silence_p50_ms": 401.58,
+        "true_ttfa_p50_ms": 4236.23,
+        "true_ttfa_p95_ms": 9921.51,
+        "true_ttfa_p99_ms": 10279.72,
+        "rtfx_median": 2.97,
+        "rtfx_pooled": 3.27,
+        "total_audio_s": 291.81,
+        "total_gen_s": 89.34,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 870.9,
+        "artifact_mb": 384.83
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 8241.44,
+          "true_ttfa_p50_ms": 8630.56,
+          "true_ttfa_p95_ms": 10157.17,
+          "rtfx_median": 3.32,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.33,
+            "cer_pct": 0.049,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.974,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 2
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 628.47,
+          "true_ttfa_p50_ms": 1017.65,
+          "true_ttfa_p95_ms": 1066.94,
+          "rtfx_median": 2.59,
+          "whisper_turbo_norm": {
+            "wer_pct": 5.263,
+            "cer_pct": 5.455,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 17.143,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 2
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 0.621,
+        "cer_pct": 0.259,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 1.734,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 4
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.006,
+        "cer_pct": 1.3,
+        "wer_ci95_lo": 0.658,
+        "wer_ci95_hi": 3.481,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 13
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 0.776,
+          "cer_pct": 0.306,
+          "wer_ci95_lo": 0.0,
+          "wer_ci95_hi": 1.915,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 5
+        },
+        "raw": {
+          "wer_pct": 1.852,
+          "cer_pct": 1.231,
+          "wer_ci95_lo": 0.578,
+          "wer_ci95_hi": 3.306,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 12
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 12.112,
+          "cer_pct": 2.399,
+          "wer_ci95_lo": 6.254,
+          "wer_ci95_hi": 18.711,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 78
+        },
+        "raw": {
+          "wer_pct": 12.346,
+          "cer_pct": 2.508,
+          "wer_ci95_lo": 6.552,
+          "wer_ci95_hi": 18.628,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 80
+        }
+      },
+      "worst5": [
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes.",
+          "wer_pct": 66.67
+        },
+        {
+          "uid": "long_02",
+          "ref": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bell buoy marking the shoals. Within twenty minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide.",
+          "hyp_turbo": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bellboy marking the shoals. Within 20 minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide.",
+          "wer_pct": 2.9
+        },
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it, one second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_03",
+          "ref": "Sure, I can help.",
+          "hyp_turbo": "Sure, I can help.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_04",
+          "ref": "Hold on a moment.",
+          "hyp_turbo": "Hold on a moment.",
+          "wer_pct": 0.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_dual_stream__latency_sweep_20.jsonl",
+      "source_sha256": "9f6b662ccb68c424f74ea864b7a243b5d10281de9547dcf81d910b1342ee8820",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_dual_stream",
+        "suite": "latency_sweep_20",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (dual_stream)",
+        "model_load_ms": 0.24,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:31:03Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_dual_stream",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 2.8,
+        "ttfb_p95_ms": 5.09,
+        "lead_silence_p50_ms": 300.0,
+        "true_ttfa_p50_ms": 302.94,
+        "true_ttfa_p95_ms": 338.45,
+        "true_ttfa_p99_ms": 357.84,
+        "rtfx_median": 77.13,
+        "rtfx_pooled": 77.11,
+        "total_audio_s": 276.2,
+        "total_gen_s": 3.58,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 77.5,
+        "artifact_mb": 52.52
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 2.42,
+          "true_ttfa_p50_ms": 298.13,
+          "true_ttfa_p95_ms": 332.9,
+          "rtfx_median": 76.93,
+          "whisper_turbo_norm": {
+            "wer_pct": 3.96,
+            "cer_pct": 0.685,
+            "wer_ci95_lo": 1.954,
+            "wer_ci95_hi": 6.036,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 24
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 2.83,
+          "true_ttfa_p50_ms": 311.44,
+          "true_ttfa_p95_ms": 348.02,
+          "rtfx_median": 82.32,
+          "whisper_turbo_norm": {
+            "wer_pct": 5.263,
+            "cer_pct": 2.424,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 15.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 2
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 4.037,
+        "cer_pct": 0.753,
+        "wer_ci95_lo": 2.07,
+        "wer_ci95_hi": 6.201,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 26
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 5.247,
+        "cer_pct": 1.672,
+        "wer_ci95_lo": 3.169,
+        "wer_ci95_hi": 7.269,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 34
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 6.988,
+          "cer_pct": 1.646,
+          "wer_ci95_lo": 3.866,
+          "wer_ci95_hi": 9.694,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 45
+        },
+        "raw": {
+          "wer_pct": 8.025,
+          "cer_pct": 2.577,
+          "wer_ci95_lo": 4.643,
+          "wer_ci95_hi": 11.093,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 52
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 18.944,
+          "cer_pct": 5.103,
+          "wer_ci95_lo": 11.497,
+          "wer_ci95_hi": 26.756,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 122
+        },
+        "raw": {
+          "wer_pct": 19.29,
+          "cer_pct": 5.015,
+          "wer_ci95_lo": 12.02,
+          "wer_ci95_hi": 26.707,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 125
+        }
+      },
+      "worst5": [
+        {
+          "uid": "short_07",
+          "ref": "Let me look that up.",
+          "hyp_turbo": "Let me look the top.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "long_03",
+          "ref": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models.",
+          "hyp_turbo": "A reproducible systems benchmark must separate time to first beat from true audible time to first audio because many neural synthesis or submit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single core throughput, peak resident memory and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large auto-regressive speech language models.",
+          "wer_pct": 9.38
+        },
+        {
+          "uid": "long_09",
+          "ref": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate synthesizer. Computing normalized word error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptual clarity rather than overfitting to a single scorer.",
+          "hyp_turbo": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate's synthesizer. Computing normal is edward error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptile clarity rather than overfitting to a single scorer.",
+          "wer_pct": 8.93
+        },
+        {
+          "uid": "long_01",
+          "ref": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "hyp_turbo": "Real-time voice agents fail in production when first audio latency exceeds 200 milliseconds because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer quantized acoustic decoder, we eliminate expensive auto-regression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity process or core.",
+          "wer_pct": 5.63
+        },
+        {
+          "uid": "long_10",
+          "ref": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer.",
+          "hyp_turbo": "Before launching the weather balloon from the coastal station, the Technikian verified the barometric sense or calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer.",
+          "wer_pct": 5.08
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_offline__latency_sweep_20.jsonl",
+      "source_sha256": "5be6fad8c5fb026573de8a547631c8191c18e4558744a90c04bed17e0b96e363",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_offline",
+        "suite": "latency_sweep_20",
+        "streaming": false,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (offline)",
+        "model_load_ms": 0.21,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:32:27Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_offline",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 192.14,
+        "ttfb_p95_ms": 550.19,
+        "lead_silence_p50_ms": 300.0,
+        "true_ttfa_p50_ms": 517.14,
+        "true_ttfa_p95_ms": 844.94,
+        "true_ttfa_p99_ms": 881.8,
+        "rtfx_median": 68.99,
+        "rtfx_pooled": 56.35,
+        "total_audio_s": 276.2,
+        "total_gen_s": 4.9,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 85.7,
+        "artifact_mb": 52.52
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 455.5,
+          "true_ttfa_p50_ms": 768.75,
+          "true_ttfa_p95_ms": 869.19,
+          "rtfx_median": 55.41,
+          "whisper_turbo_norm": {
+            "wer_pct": 4.29,
+            "cer_pct": 0.759,
+            "wer_ci95_lo": 2.197,
+            "wer_ci95_hi": 6.435,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 26
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 26.05,
+          "true_ttfa_p50_ms": 333.64,
+          "true_ttfa_p95_ms": 370.86,
+          "rtfx_median": 81.38,
+          "whisper_turbo_norm": {
+            "wer_pct": 5.263,
+            "cer_pct": 2.424,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 15.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 2
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 4.348,
+        "cer_pct": 0.823,
+        "wer_ci95_lo": 2.293,
+        "wer_ci95_hi": 6.491,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 28
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 5.556,
+        "cer_pct": 1.741,
+        "wer_ci95_lo": 3.455,
+        "wer_ci95_hi": 7.472,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 36
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 6.211,
+          "cer_pct": 1.435,
+          "wer_ci95_lo": 3.231,
+          "wer_ci95_hi": 9.354,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 40
+        },
+        "raw": {
+          "wer_pct": 7.253,
+          "cer_pct": 2.368,
+          "wer_ci95_lo": 3.999,
+          "wer_ci95_hi": 10.77,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 47
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 18.323,
+          "cer_pct": 5.033,
+          "wer_ci95_lo": 10.933,
+          "wer_ci95_hi": 25.927,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 118
+        },
+        "raw": {
+          "wer_pct": 18.673,
+          "cer_pct": 4.992,
+          "wer_ci95_lo": 11.363,
+          "wer_ci95_hi": 26.096,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 121
+        }
+      },
+      "worst5": [
+        {
+          "uid": "short_07",
+          "ref": "Let me look that up.",
+          "hyp_turbo": "Let me look the top.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "long_03",
+          "ref": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models.",
+          "hyp_turbo": "A reproducible systems benchmark must separate time to first beat from true audible time to first audio because many neural synthesis or submit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single core throughput, peak resident memory and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large auto-regressive speech language models.",
+          "wer_pct": 9.38
+        },
+        {
+          "uid": "long_09",
+          "ref": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate synthesizer. Computing normalized word error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptual clarity rather than overfitting to a single scorer.",
+          "hyp_turbo": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate's synthesizer. Computing normal is edward error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptile clarity rather than overfitting to a single scorer.",
+          "wer_pct": 8.93
+        },
+        {
+          "uid": "long_05",
+          "ref": "When deploying on-device speech synthesis to laptops, phones, and embedded kiosks, predictable memory footprints and zero external runtime dependencies matter just as much as peak benchmark speed. Eliminating Python interpreters, dynamic tensor libraries, and GPU drivers cuts cold-start overhead to milliseconds and guarantees identical waveform output across desktop workstations and portable ARM processors.",
+          "hyp_turbo": "When deploying on-device speech synthesis to laptops, phones, and embedded kiosks, predictable memory footprints and zero external runtime dependencies matter just as much as peak benchmark speed. Eliminating Python interpreters, dynamic tensor libraries, and GPU drivers cut scold start overhead to millisecond send guarantees identical waveform output across desktop workstations and portable ARM processors.",
+          "wer_pct": 7.27
+        },
+        {
+          "uid": "long_01",
+          "ref": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "hyp_turbo": "Real-time voice agents fail in production when first audio latency exceeds 200 milliseconds because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer quantized acoustic decoder, we eliminate expensive auto-regression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity process or core.",
+          "wer_pct": 5.63
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_m4max/xsr_stream__latency_sweep_20.jsonl",
+      "source_sha256": "afd24b0cd7bd48ce8890ad8bf8306b828ecda34758a1e94548b667f27ca9af85",
+      "meta": {
+        "record_type": "meta",
+        "engine": "xsr_stream",
+        "suite": "latency_sweep_20",
+        "streaming": true,
+        "hardware_class": "cpu_1core",
+        "native_sr": 16000,
+        "artifact_mb": 52.52,
+        "license": "Apache-2.0",
+        "runtime": "Pure-Rust INT8 (stream)",
+        "model_load_ms": 0.23,
+        "n_prompts": 20,
+        "host": {
+          "os": "Darwin",
+          "arch": "arm64",
+          "cpu_model": "Apple M4 Max",
+          "python": "3.12.12",
+          "threads": 1
+        },
+        "timestamp_utc": "2026-12-04T19:31:45Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "xsr_stream",
+        "suite": "latency_sweep_20",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 11.87,
+        "ttfb_p95_ms": 28.46,
+        "lead_silence_p50_ms": 300.0,
+        "true_ttfa_p50_ms": 316.59,
+        "true_ttfa_p95_ms": 357.22,
+        "true_ttfa_p99_ms": 362.13,
+        "rtfx_median": 77.6,
+        "rtfx_pooled": 76.47,
+        "total_audio_s": 276.2,
+        "total_gen_s": 3.61,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 81.3,
+        "artifact_mb": 52.52
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 23.62,
+          "true_ttfa_p50_ms": 319.9,
+          "true_ttfa_p95_ms": 352.47,
+          "rtfx_median": 76.13,
+          "whisper_turbo_norm": {
+            "wer_pct": 3.96,
+            "cer_pct": 0.685,
+            "wer_ci95_lo": 1.954,
+            "wer_ci95_hi": 6.036,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 24
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 3.34,
+          "true_ttfa_p50_ms": 311.25,
+          "true_ttfa_p95_ms": 347.59,
+          "rtfx_median": 82.75,
+          "whisper_turbo_norm": {
+            "wer_pct": 5.263,
+            "cer_pct": 2.424,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 15.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 2
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 4.037,
+        "cer_pct": 0.753,
+        "wer_ci95_lo": 2.07,
+        "wer_ci95_hi": 6.201,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 26
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 5.247,
+        "cer_pct": 1.672,
+        "wer_ci95_lo": 3.169,
+        "wer_ci95_hi": 7.269,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 34
+      },
+      "whisper_small_en": {
+        "norm": {
+          "wer_pct": 6.988,
+          "cer_pct": 1.646,
+          "wer_ci95_lo": 3.866,
+          "wer_ci95_hi": 9.694,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 45
+        },
+        "raw": {
+          "wer_pct": 8.025,
+          "cer_pct": 2.577,
+          "wer_ci95_lo": 4.643,
+          "wer_ci95_hi": 11.093,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 52
+        }
+      },
+      "isosyll_v5": {
+        "norm": {
+          "wer_pct": 18.944,
+          "cer_pct": 5.103,
+          "wer_ci95_lo": 11.497,
+          "wer_ci95_hi": 26.756,
+          "n": 20,
+          "total_ref_words": 644,
+          "total_word_edits": 122
+        },
+        "raw": {
+          "wer_pct": 19.29,
+          "cer_pct": 5.015,
+          "wer_ci95_lo": 12.02,
+          "wer_ci95_hi": 26.707,
+          "n": 20,
+          "total_ref_words": 648,
+          "total_word_edits": 125
+        }
+      },
+      "worst5": [
+        {
+          "uid": "short_07",
+          "ref": "Let me look that up.",
+          "hyp_turbo": "Let me look the top.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "long_03",
+          "ref": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models.",
+          "hyp_turbo": "A reproducible systems benchmark must separate time to first beat from true audible time to first audio because many neural synthesis or submit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single core throughput, peak resident memory and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large auto-regressive speech language models.",
+          "wer_pct": 9.38
+        },
+        {
+          "uid": "long_09",
+          "ref": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate synthesizer. Computing normalized word error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptual clarity rather than overfitting to a single scorer.",
+          "hyp_turbo": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate's synthesizer. Computing normal is edward error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptile clarity rather than overfitting to a single scorer.",
+          "wer_pct": 8.93
+        },
+        {
+          "uid": "long_01",
+          "ref": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "hyp_turbo": "Real-time voice agents fail in production when first audio latency exceeds 200 milliseconds because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer quantized acoustic decoder, we eliminate expensive auto-regression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity process or core.",
+          "wer_pct": 5.63
+        },
+        {
+          "uid": "long_10",
+          "ref": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer.",
+          "hyp_turbo": "Before launching the weather balloon from the coastal station, the Technikian verified the barometric sense or calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer.",
+          "wer_pct": 5.08
+        }
+      ]
+    }
+  ]
+}

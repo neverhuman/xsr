@@ -1,0 +1,101 @@
+{
+  "n_utts": 20,
+  "natural_gt": {
+    "n": 20,
+    "hop100_h1_db": 6.03,
+    "hop100_max_db": 8.56,
+    "lead_sil_ms": 390.0,
+    "periodicity_db": {
+      "0.5_1k": 5.11,
+      "1_2k": 1.97,
+      "2_4k": -0.56,
+      "4_8k": -4.15
+    },
+    "low_mel_ripple": 2.0011,
+    "high_mel_ripple": 1.4159
+  },
+  "copy_synth_fp32": {
+    "n": 20,
+    "hop100_h1_db": 11.67,
+    "hop100_max_db": 12.55,
+    "lead_sil_ms": 390.0,
+    "periodicity_db": {
+      "0.5_1k": 4.45,
+      "1_2k": -0.25,
+      "2_4k": -3.82,
+      "4_8k": -6.04
+    },
+    "pesq_wb": 3.2,
+    "stoi": 0.9614,
+    "mcd_db": 1.244,
+    "snr_db": -3.15
+  },
+  "copy_synth_int8": {
+    "n": 20,
+    "hop100_h1_db": 11.77,
+    "hop100_max_db": 12.63,
+    "lead_sil_ms": 390.0,
+    "periodicity_db": {
+      "0.5_1k": 4.45,
+      "1_2k": -0.24,
+      "2_4k": -3.82,
+      "4_8k": -6.05
+    },
+    "pesq_wb": 3.204,
+    "stoi": 0.9614,
+    "mcd_db": 1.243,
+    "snr_db": -3.13
+  },
+  "vocos_int8_vs_fp32_snr_db": 28.76,
+  "P00_fp32_fp32": {
+    "n": 20,
+    "hop100_h1_db": 8.93,
+    "hop100_max_db": 17.53,
+    "lead_sil_ms": 307.5,
+    "periodicity_db": {
+      "0.5_1k": 0.7,
+      "1_2k": -3.67,
+      "2_4k": -5.45,
+      "4_8k": -7.08
+    },
+    "low_mel_ripple": 1.0365,
+    "high_mel_ripple": 0.5359
+  },
+  "P10_int8_fp32": {
+    "n": 20,
+    "hop100_h1_db": 8.14,
+    "hop100_max_db": 17.48,
+    "lead_sil_ms": 307.5,
+    "periodicity_db": {
+      "0.5_1k": 0.67,
+      "1_2k": -3.7,
+      "2_4k": -5.48,
+      "4_8k": -7.09
+    }
+  },
+  "P01_fp32_int8": {
+    "n": 20,
+    "hop100_h1_db": 9.04,
+    "hop100_max_db": 17.5,
+    "lead_sil_ms": 307.5,
+    "periodicity_db": {
+      "0.5_1k": 0.69,
+      "1_2k": -3.64,
+      "2_4k": -5.47,
+      "4_8k": -7.08
+    }
+  },
+  "P11_int8_int8": {
+    "n": 20,
+    "hop100_h1_db": 8.11,
+    "hop100_max_db": 17.44,
+    "lead_sil_ms": 307.5,
+    "periodicity_db": {
+      "0.5_1k": 0.66,
+      "1_2k": -3.7,
+      "2_4k": -5.48,
+      "4_8k": -7.1
+    }
+  },
+  "elapsed_s": 47.6
+}

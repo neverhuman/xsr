@@ -1,0 +1,13 @@
+\section{Pure-Rust Bit-Exact INT8 Runtime}
+\label{sec:engine}
+
+\xsr{} compiles into a single self-contained Rust workspace (\texttt{xsr-core}, \texttt{xsr-kernels}, \texttt{xsr-audio}, \texttt{xsr-text}, \texttt{xsr-engine}, \texttt{xsr-cli}) with zero C/C++ FFI, zero Python runtime, and zero external BLAS dependencies. All LayerScale weights are folded offline during \texttt{xsr prepare-int8}, and every file in the \texttt{xsr.bundle/v1} directory is verified against SHA-256 digests in \texttt{MANIFEST.json} prior to execution.
+
+\runin{Zero-Saturation Per-Row INT8 GEMM}
+Every linear projection weight matrix $W \in \mathbb{R}^{O \times I}$ is quantized per output row to symmetric signed integers $W_q \in [-127, 127]$ with scale $s_w(o) = \max_i |W_{o,i}| / 127$. Activations $X \in \mathbb{R}^{T \times I}$ are dynamically quantized per token row to $X_q \in [-127, 127]$. Bounding both operands strictly within $[-127, 127]$ prevents the signed-byte product saturation hazard ($-128 \times -128$) on x86-64 AVX2 \texttt{vpmaddubsw} pipelines. Because both ARM64 NEON (\texttt{vdotq\_s32} / \texttt{sdot}) and x86-64 AVX2 accumulate exact 32-bit integer dot products in identical reduction order before applying a single floating-point dequantization scale, \texttt{xsr-kernels} verifies bit-for-bit equality between active SIMD and scalar reference kernels in unit tests.
+
+\runin{0-ULP Portable Transcendentals \& FFT}
+Standard \texttt{libm} implementations of $\exp$, $\sin$, $\cos$, and FFT twiddles differ by 1--2 ULPs between macOS \texttt{libSystem} and Linux \texttt{glibc}, which compounds across 10 Conformer and 8 ConvNeXt layers into divergent PCM samples. \xsr{} replaces all nonlinearities (SiLU, softmax, RoPE phase tables, Vocos phase reconstruction, and 512-point radix-2 IRFFT) with deterministic pure-Rust polynomial and split-radix routines inside \texttt{xsr-audio::portable\_math}. As verified in \cref{sec:results}, synthesizing identical prompts on Apple Silicon (ARM64 NEON) and AMD Zen~2 (x86-64 AVX2) yields identical SHA-256 WAV hashes across all test prompts.
+
+\runin{Dual-Streaming State Machine \& Audio Output}
+The \texttt{XsrStream} state machine decouples text ingestion (\texttt{push\_text}) from chunked synthesis (\texttt{poll\_chunk\_into}) using persistent KV caches, causal depthwise ring buffers, and a 2-frame Vocos lookahead overlap buffer. The interactive terminal interface (\texttt{xsr tui}) feeds synthesized 16\,kHz PCM into a lock-free ring buffer (\texttt{rtrb}) and resamples cleanly to native CoreAudio 48\,kHz via a 4-point Catmull-Rom cubic interpolator (\texttt{cpal}).

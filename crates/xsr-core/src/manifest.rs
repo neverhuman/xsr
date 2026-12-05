@@ -74,6 +74,58 @@ pub struct VocosArch {
     pub n_bins: usize,
     #[serde(default)]
     pub lookahead: usize,
+    /// Output sample rate in Hz (`0` -> legacy default `16_000`; `24_000` for studio v2.0).
+    #[serde(default)]
+    pub sample_rate: u32,
+    /// STFT hop in samples (`0` -> legacy default `160`; `256` for 24 kHz 93.75 fps).
+    #[serde(default)]
+    pub hop_samples: usize,
+    /// STFT window length in samples (`0` -> legacy default `400`; `480` for 16k COLA; `1024` for 24k COLA).
+    #[serde(default)]
+    pub win_samples: usize,
+    /// FFT size (`0` -> derived from `(n_bins - 1) * 2`, e.g. `512` or `1024`).
+    #[serde(default)]
+    pub fft_size: usize,
+    /// Use exact-COLA periodic Hann window (`false` for legacy v1.0.0; `true` for v1.1/v2.0).
+    #[serde(default)]
+    pub periodic_hann: bool,
+    /// Use zero-trig Soft-Cubic complex STFT head `Z = (a^2 + b^2 + 1e-3)(a + jb)` (v2.0).
+    #[serde(default)]
+    pub soft_cubic_head: bool,
+}
+
+impl VocosArch {
+    pub fn effective_sample_rate(&self) -> u32 {
+        if self.sample_rate == 0 {
+            16_000
+        } else {
+            self.sample_rate
+        }
+    }
+
+    pub fn effective_hop_samples(&self) -> usize {
+        if self.hop_samples == 0 {
+            160
+        } else {
+            self.hop_samples
+        }
+    }
+
+    pub fn effective_win_samples(&self) -> usize {
+        if self.win_samples == 0 {
+            400
+        } else {
+            self.win_samples
+        }
+    }
+
+    pub fn effective_fft_size(&self) -> usize {
+        if self.fft_size == 0 {
+            self.n_bins.saturating_sub(1) * 2
+        } else {
+            self.fft_size
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -1,0 +1,444 @@
+{
+  "scored_utc": "2026-12-04T20:30:53Z",
+  "elapsed_s": 34.1,
+  "primary_judge": "openai/whisper-large-v3-turbo",
+  "results": [
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_gpu/soprano_1_1_gpu__adversarial_panel.jsonl",
+      "source_sha256": "eaca6c8fece7fdb70006b1d9a78c2c636e4c2b37b5b5ff911adf4f20549ea5f5",
+      "meta": {
+        "record_type": "meta",
+        "engine": "soprano_1_1_gpu",
+        "suite": "adversarial_panel",
+        "streaming": true,
+        "hardware_class": "nvidia_gpu_nvidia_geforce_rtx_3090",
+        "native_sr": 32000,
+        "artifact_mb": 320.0,
+        "license": "Apache-2.0",
+        "runtime": "soprano-tts CUDA streaming (80M)",
+        "model_load_ms": 7220.43,
+        "n_prompts": 25,
+        "host": {
+          "os": "Linux",
+          "arch": "x86_64",
+          "gpu_name": "NVIDIA GeForce RTX 3090"
+        },
+        "timestamp_utc": "2026-12-04T20:05:01Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "soprano_1_1_gpu",
+        "suite": "adversarial_panel",
+        "gpu_name": "NVIDIA GeForce RTX 3090",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 110.72,
+        "ttfb_p95_ms": 145.05,
+        "lead_silence_p50_ms": 35.0,
+        "true_ttfa_p50_ms": 149.34,
+        "true_ttfa_p95_ms": 205.32,
+        "true_ttfa_p99_ms": 247.09,
+        "rtfx_median": 2.9,
+        "rtfx_pooled": 2.89,
+        "total_audio_s": 111.87,
+        "total_gen_s": 38.68,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2078.7,
+        "peak_vram_mb": 384.9,
+        "artifact_mb": 320.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 10.448,
+        "cer_pct": 2.841,
+        "wer_ci95_lo": 3.382,
+        "wer_ci95_hi": 21.668,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 28
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 14.134,
+        "cer_pct": 6.331,
+        "wer_ci95_lo": 6.863,
+        "wer_ci95_hi": 23.906,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 40
+      },
+      "whisper_small_en": null,
+      "isosyll_v5": null,
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0 1 2 3 4 5 6 7 8 9 10",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No-ro, no-ro, pronounce every final consonant distinctly.",
+          "wer_pct": 36.36
+        },
+        {
+          "uid": "adv-007",
+          "ref": "Prof. Miller compared TTS vs ASR latency on ARM64 and AVX2 hardware.",
+          "hyp_turbo": "Prof. Miller compared TTS-VIA's Acer latency on ARM64 and AVAX2 hardware.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor St. Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-013",
+          "ref": "The organisation's centre prioritised colour, honour, and favour over speed.",
+          "hyp_turbo": "The organization center prioritized callers honor and favor over speed.",
+          "wer_pct": 20.0
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_gpu/soprano_1_1_gpu__dev_clean100_cased.jsonl",
+      "source_sha256": "5cfc42b65b7585d707dabca80d217d0ad09aa914dd0b10dfb747a5bf85c60ab8",
+      "meta": {
+        "record_type": "meta",
+        "engine": "soprano_1_1_gpu",
+        "suite": "dev_clean100_cased",
+        "streaming": true,
+        "hardware_class": "nvidia_gpu_nvidia_geforce_rtx_3090",
+        "native_sr": 32000,
+        "artifact_mb": 320.0,
+        "license": "Apache-2.0",
+        "runtime": "soprano-tts CUDA streaming (80M)",
+        "model_load_ms": 7952.3,
+        "n_prompts": 100,
+        "host": {
+          "os": "Linux",
+          "arch": "x86_64",
+          "gpu_name": "NVIDIA GeForce RTX 3090"
+        },
+        "timestamp_utc": "2026-12-04T20:09:55Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "soprano_1_1_gpu",
+        "suite": "dev_clean100_cased",
+        "gpu_name": "NVIDIA GeForce RTX 3090",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 109.67,
+        "ttfb_p95_ms": 118.8,
+        "lead_silence_p50_ms": 35.0,
+        "true_ttfa_p50_ms": 146.35,
+        "true_ttfa_p95_ms": 171.66,
+        "true_ttfa_p99_ms": 203.0,
+        "rtfx_median": 2.91,
+        "rtfx_pooled": 2.95,
+        "total_audio_s": 529.34,
+        "total_gen_s": 179.63,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2008.6,
+        "peak_vram_mb": 384.9,
+        "artifact_mb": 320.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.96,
+        "cer_pct": 1.107,
+        "wer_ci95_lo": 2.016,
+        "wer_ci95_hi": 3.983,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 56
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.655,
+        "cer_pct": 1.513,
+        "wer_ci95_lo": 2.611,
+        "wer_ci95_hi": 4.839,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 69
+      },
+      "whisper_small_en": null,
+      "isosyll_v5": null,
+      "worst5": [
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta rambles in Modic Memories.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "Hurstwood walked the floor mentally arranging the chief points of his situation.",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "Then why indulge in prophetic phantasies.",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "1919-142785-0001",
+          "ref": "Long pepper this is the produce of a different plant from that which produces the black it consisting of the half ripe flower heads of what naturalists call piper longum and chaba.",
+          "hyp_turbo": "Long pepper, this is the produce of a different plant from that, which produces the black egg consisting of the half-ripe flower heads of what naturalists call Piperlonga minchaba.",
+          "wer_pct": 15.62
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_gpu/soprano_1_1_gpu__dev_clean100.jsonl",
+      "source_sha256": "f629b663a176571d83e1414442ef4aa98848da45317eb3de7ad03f400d06225a",
+      "meta": {
+        "record_type": "meta",
+        "engine": "soprano_1_1_gpu",
+        "suite": "dev_clean100",
+        "streaming": true,
+        "hardware_class": "nvidia_gpu_nvidia_geforce_rtx_3090",
+        "native_sr": 32000,
+        "artifact_mb": 320.0,
+        "license": "Apache-2.0",
+        "runtime": "soprano-tts CUDA streaming (80M)",
+        "model_load_ms": 22655.22,
+        "n_prompts": 100,
+        "host": {
+          "os": "Linux",
+          "arch": "x86_64",
+          "gpu_name": "NVIDIA GeForce RTX 3090"
+        },
+        "timestamp_utc": "2026-12-04T20:01:36Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "soprano_1_1_gpu",
+        "suite": "dev_clean100",
+        "gpu_name": "NVIDIA GeForce RTX 3090",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 110.22,
+        "ttfb_p95_ms": 126.14,
+        "lead_silence_p50_ms": 35.0,
+        "true_ttfa_p50_ms": 146.0,
+        "true_ttfa_p95_ms": 204.89,
+        "true_ttfa_p99_ms": 265.36,
+        "rtfx_median": 2.91,
+        "rtfx_pooled": 2.98,
+        "total_audio_s": 532.35,
+        "total_gen_s": 178.83,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2098.4,
+        "peak_vram_mb": 384.9,
+        "artifact_mb": 320.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 2.378,
+        "cer_pct": 0.911,
+        "wer_ci95_lo": 1.561,
+        "wer_ci95_hi": 3.328,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 45
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 3.019,
+        "cer_pct": 1.318,
+        "wer_ci95_lo": 2.134,
+        "wer_ci95_hi": 4.108,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 57
+      },
+      "whisper_small_en": null,
+      "isosyll_v5": null,
+      "worst5": [
+        {
+          "uid": "3000-15664-0000",
+          "ref": "SHASTA RAMBLES AND MODOC MEMORIES",
+          "hyp_turbo": "Shasta rambles in Modic Memories.",
+          "wer_pct": 40.0
+        },
+        {
+          "uid": "2078-142845-0002",
+          "ref": "TO MAKE GOOD HOME MADE BREAD",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "HURSTWOOD WALKED THE FLOOR MENTALLY ARRANGING THE CHIEF POINTS OF HIS SITUATION",
+          "hyp_turbo": "Hurst would walk the floor mentally arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "THEN WHY INDULGE IN PROPHETIC PHANTASIES",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        },
+        {
+          "uid": "3576-138058-0003",
+          "ref": "WHO IS TOUCHING ME AND UNTRUSSING ME",
+          "hyp_turbo": "Who is touching me and untrusting me?",
+          "wer_pct": 14.29
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_gpu/soprano_1_1_gpu__latency_sweep_20.jsonl",
+      "source_sha256": "b610bb573dd3df7ed8da0ffdd813baee3fdf65b17b6ac50dcad994a29127a64c",
+      "meta": {
+        "record_type": "meta",
+        "engine": "soprano_1_1_gpu",
+        "suite": "latency_sweep_20",
+        "streaming": true,
+        "hardware_class": "nvidia_gpu_nvidia_geforce_rtx_3090",
+        "native_sr": 32000,
+        "artifact_mb": 320.0,
+        "license": "Apache-2.0",
+        "runtime": "soprano-tts CUDA streaming (80M)",
+        "model_load_ms": 6894.35,
+        "n_prompts": 20,
+        "host": {
+          "os": "Linux",
+          "arch": "x86_64",
+          "gpu_name": "NVIDIA GeForce RTX 3090"
+        },
+        "timestamp_utc": "2026-12-04T20:05:55Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "soprano_1_1_gpu",
+        "suite": "latency_sweep_20",
+        "gpu_name": "NVIDIA GeForce RTX 3090",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 110.18,
+        "ttfb_p95_ms": 123.02,
+        "lead_silence_p50_ms": 35.0,
+        "true_ttfa_p50_ms": 144.83,
+        "true_ttfa_p95_ms": 174.71,
+        "true_ttfa_p99_ms": 179.72,
+        "rtfx_median": 2.81,
+        "rtfx_pooled": 3.01,
+        "total_audio_s": 228.99,
+        "total_gen_s": 76.07,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2069.0,
+        "peak_vram_mb": 384.9,
+        "artifact_mb": 320.0
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 108.86,
+          "true_ttfa_p50_ms": 143.86,
+          "true_ttfa_p95_ms": 165.46,
+          "rtfx_median": 2.95,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.66,
+            "cer_pct": 0.245,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 1.681,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 4
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 110.38,
+          "true_ttfa_p50_ms": 146.76,
+          "true_ttfa_p95_ms": 174.76,
+          "rtfx_median": 2.64,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 0
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 0.621,
+        "cer_pct": 0.235,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 1.584,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 4
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.006,
+        "cer_pct": 1.277,
+        "wer_ci95_lo": 0.594,
+        "wer_ci95_hi": 3.309,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 13
+      },
+      "whisper_small_en": null,
+      "isosyll_v5": null,
+      "worst5": [
+        {
+          "uid": "long_03",
+          "ref": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models.",
+          "hyp_turbo": "A reproducible system's benchmark must separate time to first bite from true audible time to first audio because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large auto-aggressive speech language models.",
+          "wer_pct": 4.69
+        },
+        {
+          "uid": "long_10",
+          "ref": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer.",
+          "hyp_turbo": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high service layer.",
+          "wer_pct": 1.69
+        },
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it. One second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes, go ahead.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_03",
+          "ref": "Sure, I can help.",
+          "hyp_turbo": "Sure, I can help.",
+          "wer_pct": 0.0
+        }
+      ]
+    }
+  ]
+}

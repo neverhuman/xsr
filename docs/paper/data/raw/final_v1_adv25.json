@@ -1,0 +1,114 @@
+{
+  "mode": "bundle",
+  "bundle": "/mnt/xbabe3-external/xsr/bundles/v1.0.0_int8",
+  "speaker": 0,
+  "speakers": [
+    0,
+    1,
+    2
+  ],
+  "n": 25,
+  "primary_schedule": "4,8,16",
+  "wer_isosyll_pct": 53.488,
+  "cer_isosyll_pct": 33.355,
+  "wer_whisper_pct": 17.054,
+  "cer_whisper_pct": 7.748,
+  "wer_whisper_norm_pct": 9.434,
+  "cer_whisper_norm_pct": 2.805,
+  "oracle_gap_pct": 36.434,
+  "oracle_gap_norm_pct": 44.054,
+  "delta_wer_stream_pct": null,
+  "delta_wer_stream_whisper_pct": null,
+  "dead_silence_pct": 0.0,
+  "clipping_utts_pct": 0.0,
+  "alarm_counts": {
+    "speaking_rate_anomaly": 2,
+    "muffled_hf_rolloff": 1
+  },
+  "v1_pass": false,
+  "by_schedule": {
+    "4,8,16": {
+      "n": 25,
+      "wer_isosyll_pct": 53.488,
+      "cer_isosyll_pct": 33.355,
+      "wer_whisper_pct": 17.054,
+      "cer_whisper_pct": 7.748,
+      "wer_whisper_norm_pct": 9.434,
+      "cer_whisper_norm_pct": 2.805,
+      "oracle_gap_pct": 36.434,
+      "oracle_gap_norm_pct": 44.054,
+      "mcd_db": null,
+      "f0_rmse_hz": null,
+      "vde_pct": null,
+      "mean_rms_dbfs": -24.03,
+      "mean_dur_ratio": 1.505,
+      "dead_silence_pct": 0.0,
+      "clipping_utts_pct": 0.0,
+      "alarmed_utts_pct": 8.0,
+      "alarm_counts": {
+        "speaking_rate_anomaly": 2,
+        "muffled_hf_rolloff": 1
+      },
+      "v1_gates": {
+        "zero_dead_silence": true,
+        "zero_clipping": true,
+        "isosyll_wer_le_5": false,
+        "isosyll_cer_le_2_5": false,
+        "whisper_wer_le_5": false,
+        "whisper_cer_le_2_5": false,
+        "no_jsr_gaming": false
+      },
+      "v1_pass": false,
+      "worst5": [
+        {
+          "uid": "adv-001",
+          "ref": "Dr. Smith paid $42.50 in 2026 for 99.5% real-time CPU synthesis.",
+          "hyp_isosyll": "DOCTOR SMITH PAID FORTY TWO DOLLARS AND FIFTY CENTS IN TWENTY TWENTY SIX FOR NINETY NINE POINT FIVE PER CENT REAL TIME SYNTHESIS",
+          "hyp_whisper": "Dr. Smith paid $42.50 in 2026 for 99.5% real-time CPU synthesis.",
+          "wer_isosyll": 188.89,
+          "wer_whisper": 0.0,
+          "alarms": [
+            "speaking_rate_anomaly"
+          ]
+        },
+        {
+          "uid": "adv-009",
+          "ref": "Wait: check the temperature, 72.8 degrees, and confirm the $1,250.00 invoice.",
+          "hyp_isosyll": "WAIT CHECKED THE TEMPERATURE SEVENTY TWO POINT EIGHT DEGREES AND CONFIRM THE ONE THOUSAND TWO HUNDRED FIFTY DOLLARS IN VOICE",
+          "hyp_whisper": "Wait, check the temperature, 72.8 degrees, and confirm the $1,250 invoice.",
+          "wer_isosyll": 144.44,
+          "wer_whisper": 0.0,
+          "alarms": []
+        },
+        {
+          "uid": "adv-019",
+          "ref": "We shipped v1.0.0 with 40% lower memory usage and 3.5x faster throughput.",
+          "hyp_isosyll": "WE SHIPPED THEE ONE POINT ZERO ZERO WITH FORTY PER CENT LOWER MEMORY USAGE AND THREE POINT FIVE EX FASTER THROUGH PUT",
+          "hyp_whisper": "We shipped V1.0, 0 with 40% lower memory usage and 3.5x faster throughput.",
+          "wer_isosyll": 127.27,
+          "wer_whisper": 0.0,
+          "alarms": []
+        },
+        {
+          "uid": "adv-014",
+          "ref": "Emergency: call 911 immediately if voltage exceeds 240 volts or 15.5 amps.",
+          "hyp_isosyll": "EMERGENCY CALL NINE HUNDRED ELEVEN IMMEDIATELY IF VOLTAGE EXCEEDS TWO HUNDRED FORTY VOLTS OR FIFTEEN POINT FIVE MS",
+          "hyp_whisper": "Emergency, call 911 immediately if voltage exceeds 240 volts or 15.5 amps.",
+          "wer_isosyll": 111.11,
+          "wer_whisper": 0.0,
+          "alarms": []
+        },
+        {
+          "uid": "adv-005",
+          "ref": "In 1984, 3.14 billion bytes flowed through our API without a single glitch.",
+          "hyp_isosyll": "IN NINETEEN EIGHTY FOUR THREE POINT ONE FOUR BILLION BETASS FLOWED THROUGH OUR A P I WITHOUT A SINGLE GLANCE",
+          "hyp_whisper": "In 1984, 3.14 billion BTS flowed through our API without a single glitch.",
+          "wer_isosyll": 109.09,
+          "wer_whisper": 9.09,
+          "alarms": []
+        }
+      ]
+    }
+  },
+  "elapsed_s": 45.5
+}
