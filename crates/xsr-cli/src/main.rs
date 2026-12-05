@@ -161,6 +161,12 @@ fn thread_cpu_ms() -> Option<f64> {
     None
 }
 
+fn audible(samples: &[i16]) -> bool {
+    let power = samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
+    // Match the published 10 ms RMS, 5 ms hop, -40 dBFS definition.
+    power >= samples.len() as f64 * (32768.0_f64 * 0.01).powi(2)
+}
+
 fn energy_onset_ms(pcm: &[i16], sr: u32) -> Option<f64> {
     if pcm.is_empty() {
         return None;
@@ -170,13 +176,67 @@ fn energy_onset_ms(pcm: &[i16], sr: u32) -> Option<f64> {
     let n_starts = pcm.len().saturating_sub(frame) + 1;
     for start in (0..n_starts).step_by(hop) {
         let samples = &pcm[start..(start + frame).min(pcm.len())];
-        let power = samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
-        // Match the published 10 ms RMS, 5 ms hop, -40 dBFS definition.
-        if power >= samples.len() as f64 * (32768.0_f64 * 0.01).powi(2) {
+        if audible(samples) {
             return Some(start as f64 * 1000.0 / f64::from(sr));
         }
     }
     None
+}
+
+#[derive(Default)]
+struct StreamingOnset {
+    pending: Vec<i16>,
+    offset: usize,
+    onset: Option<usize>,
+}
+
+impl StreamingOnset {
+    fn push(&mut self, pcm: &[i16], sr: u32) {
+        if self.onset.is_some() || pcm.is_empty() {
+            return;
+        }
+        let frame = sr as usize / 100;
+        let hop = frame / 2;
+        self.pending.extend_from_slice(pcm);
+        if self.pending.len() < frame {
+            return;
+        }
+        if let Some(index) = self.pending.windows(frame).step_by(hop).position(audible) {
+            self.onset = Some(self.offset + index * hop);
+            self.pending.clear();
+            return;
+        }
+        let consumed = ((self.pending.len() - frame) / hop + 1) * hop;
+        self.offset += consumed;
+        self.pending.drain(..consumed);
+    }
+
+    fn milliseconds(&self, sr: u32) -> Option<f64> {
+        if let Some(sample) = self.onset {
+            Some(sample as f64 * 1000.0 / f64::from(sr))
+        } else if self.offset == 0 {
+            energy_onset_ms(&self.pending, sr)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn streaming_onset_matches_pcm_scan() {
+    for sr in [16_000, 24_000] {
+        let frame = sr as usize / 100;
+        let mut signal = vec![0; frame * 3];
+        signal.extend(std::iter::repeat_n(1600, frame + 5));
+        for pcm in [&signal[..], &signal[..frame * 2], &signal[frame * 3..frame * 3 + 19], &[]] {
+            let mut tracker = StreamingOnset::default();
+            for chunk in pcm.chunks(47) {
+                tracker.push(chunk, sr);
+            }
+            assert_eq!(tracker.milliseconds(sr), energy_onset_ms(pcm, sr));
+        }
+    }
 }
 
 fn run() -> Result<(), String> {
@@ -404,8 +464,14 @@ fn run() -> Result<(), String> {
             let mut pcm_tmp = Vec::with_capacity(
                 frames * vc.effective_hop_samples() + vc.effective_win_samples(),
             );
+            let mut pcm_bytes = Vec::new();
+            if raw_pcm {
+                pcm_bytes.reserve(pcm_tmp.capacity() * 2);
+            }
             let mut mel_tmp = Vec::with_capacity(frames * vc.n_mels);
             let mut total_audio_ms = 0.0f64;
+            let mut sample_count = 0;
+            let mut onset = StreamingOnset::default();
             let mut total_compute_ms = 0.0f64;
             let mut ttfa_ms: Option<f64> = None;
             let origin = Instant::now();
@@ -427,18 +493,20 @@ fn run() -> Result<(), String> {
                     }
                     let headroom_ms = total_audio_ms - total_compute_ms;
                     total_audio_ms += aud_ms;
+                    sample_count += pcm_tmp.len();
                     if raw_pcm {
-                        let mut bytes = Vec::with_capacity(pcm_tmp.len() * 2);
+                        pcm_bytes.clear();
                         for &s in &pcm_tmp {
-                            bytes.extend_from_slice(&s.to_le_bytes());
+                            pcm_bytes.extend_from_slice(&s.to_le_bytes());
                         }
-                        stdout.write_all(&bytes).map_err(|e| e.to_string())?;
+                        stdout.write_all(&pcm_bytes).map_err(|e| e.to_string())?;
                         stdout.flush().map_err(|e| e.to_string())?;
                     }
-                    if out_wav.is_some() || telemetry {
+                    if out_wav.is_some() {
                         all_pcm.extend_from_slice(&pcm_tmp);
                     }
                     if telemetry {
+                        onset.push(&pcm_tmp, sr);
                         eprintln!(
                             "{{\"chunk_idx\":{ci},\"frames_25\":{n25},\"audio_ms\":{aud_ms:.2},\"compute_ms\":{comp_ms:.2},\"headroom_ms\":{headroom_ms:.2},\"underrun\":{}}}",
                             ci > 0 && headroom_ms < 0.0
@@ -477,14 +545,14 @@ fn run() -> Result<(), String> {
             drain(&mut stream)?;
 
             if telemetry {
-                let lead_ms = energy_onset_ms(&all_pcm, sr);
+                let lead_ms = onset.milliseconds(sr);
                 let energy_ms = lead_ms.zip(ttfa_ms).map(|(lead, compute)| lead + compute);
                 eprintln!(
                     "{}",
                     serde_json::json!({
                         "event": "summary",
                         "sample_rate_hz": sr,
-                        "samples": all_pcm.len(),
+                        "samples": sample_count,
                         "first_commit_ms": stream.first_commit_at().map(|t| (t - origin).as_secs_f64() * 1000.0),
                         "first_pcm_ms": first_pcm_ms,
                         "compute_ttfb_ms": ttfa_ms,
