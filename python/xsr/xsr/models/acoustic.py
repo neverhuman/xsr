@@ -33,6 +33,7 @@ class AcousticConfig:
     d_post: int = 128
     postnet_layers: int = 3
     causal_dur_pred: bool = True
+    punctuation_prosody: bool = False
     text_enc: ConformerConfig = field(
         default_factory=lambda: ConformerConfig(
             d_model=256, n_heads=4, kv_heads=2, ffn_mult=4, ffn_act="silu",
@@ -49,7 +50,10 @@ class AcousticConfig:
     )
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        values = asdict(self)
+        if not self.punctuation_prosody:
+            del values["punctuation_prosody"]
+        return values
 
     @staticmethod
     def from_dict(d: dict) -> AcousticConfig:
@@ -367,7 +371,7 @@ class XsrAcousticModel(nn.Module):
         log_f0: torch.Tensor | None = None,
         vuv: torch.Tensor | None = None,
         log_e: torch.Tensor | None = None,
-        chunk: int | None = None,
+        chunk: int | tuple[int, ...] | None = None,
         text_chunk: int | None = None,
         dur_scale: float = 1.0,
         return_balancer: bool = False,
@@ -442,6 +446,7 @@ class XsrAcousticModel(nn.Module):
             "log_dur_pred": log_dur_pred,
             "f0_pred": f0_pred,
             "vuv_logit": vuv_logit,
+            "vocoder_prosody": pros_in.view(B, t25, 3, 4).transpose(-1, -2).reshape(B, t25 * 4, 3),
             "e_pred": e_pred,
             "len_100": len_100,
             "len_25": len_25,
@@ -453,10 +458,11 @@ class XsrAcousticModel(nn.Module):
         phone_ids: torch.Tensor,
         phone_lens: torch.Tensor,
         speaker_ids: torch.Tensor,
-        chunk: int | None = None,
+        chunk: int | tuple[int, ...] | None = None,
         text_chunk: int | None = None,
         max_t100: int | None = None,
         use_ste: bool = True,
+        max_lead_sil_frames: int = 0,
     ) -> dict[str, torch.Tensor]:
         """Free-running differentiable synthesis path (`Soft-LR` + predicted prosody) for Stage 3
         closed-loop JSR RNN-T TTS-MWER & waveform training.
@@ -472,6 +478,12 @@ class XsrAcousticModel(nn.Module):
         txt_pad = torch.arange(U, device=device)[None] >= phone_lens[:, None]
         log_dur_pred = self.dur_pred(h_txt, txt_pad)
         pred_durs = torch.expm1(log_dur_pred.float().clamp(min=-2.0, max=4.4)).clamp(min=0.5, max=80.0)
+
+        if max_lead_sil_frames:
+            from xsr.g2p import SIL_ID
+
+            opening = (phone_ids == SIL_ID) & (torch.arange(U, device=device)[None] == 0)
+            pred_durs = torch.where(opening, pred_durs.clamp(max=max_lead_sil_frames), pred_durs)
 
         x_25, len_25, len_100 = self.lr.forward_soft(
             h_txt, pred_durs, phone_lens, max_t100=max_t100, use_ste=use_ste
@@ -500,6 +512,7 @@ class XsrAcousticModel(nn.Module):
             "mel_raw": mel_raw,
             "log_dur_pred": log_dur_pred,
             "pred_durs": pred_durs,
+            "vocoder_prosody": pros_in.view(B, t25, 3, 4).transpose(-1, -2).reshape(B, t25 * 4, 3),
             "len_100": len_100,
             "len_25": len_25,
             "balancer": bal,
@@ -508,10 +521,12 @@ class XsrAcousticModel(nn.Module):
     def losses(
         self,
         batch,
-        chunk: int | None = None,
+        chunk: int | tuple[int, ...] | None = None,
         text_chunk: int | None = None,
         balancer_weight: float = 0.05,
         use_pred_prosody: bool = False,
+        voiced_f0_only: bool = False,
+        naturalness_weight: float = 0.0,
     ) -> dict[str, torch.Tensor]:
         out = self.forward(
             phone_ids=batch.phone_ids,
@@ -561,7 +576,8 @@ class XsrAcousticModel(nn.Module):
             l_dur = l_dur_log + 0.25 * l_dur_lin
 
             denom_f = mel_mask.sum().clamp(min=1.0)
-            l_f0 = (((out["f0_pred"][:, :T].float() - batch.log_f0.float()) ** 2) * mel_mask).sum() / denom_f
+            f0_mask = mel_mask * batch.vuv.float() if voiced_f0_only else mel_mask
+            l_f0 = (((out["f0_pred"][:, :T].float() - batch.log_f0.float()) ** 2) * f0_mask).sum() / f0_mask.sum().clamp(min=1.0)
             l_vuv = (
                 F.binary_cross_entropy_with_logits(
                     out["vuv_logit"][:, :T].float(), batch.vuv.float(), reduction="none"
@@ -580,6 +596,13 @@ class XsrAcousticModel(nn.Module):
                 + 0.5 * l_e
                 + balancer_weight * bal
             )
+            if naturalness_weight:
+                from xsr.naturalness_losses import prosody_naturalness_loss
+
+                total = total + naturalness_weight * prosody_naturalness_loss(
+                    out["f0_pred"][:, :T].float(), out["e_pred"][:, :T].float(),
+                    out["vuv_logit"][:, :T].float(), batch, mel_mask.bool(),
+                )
         return {
             "loss": total,
             "l1_pre": l1_pre.detach(),

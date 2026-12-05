@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use xsr_audio::{write_wav_pcm16, SAMPLE_RATE};
+use xsr_audio::write_wav_pcm16;
 use xsr_core::manifest::verify_manifest;
 use xsr_engine::{
     prepare_int8_bundle, speed_to_dur_scale, ChunkSchedule, Isa, Precision, XsrEngine, MAX_SPEED,
@@ -30,6 +30,47 @@ fn parse_prec(s: &str) -> Result<Precision, String> {
         "int8" => Ok(Precision::Int8),
         "fp32" => Ok(Precision::F32),
         other => Err(format!("unknown --prec {other}")),
+    }
+}
+
+fn resolve_speaker(
+    engine: &XsrEngine,
+    voice: Option<String>,
+    speaker: Option<String>,
+) -> Result<usize, String> {
+    match &engine.model.arch.voice_catalog {
+        Some(catalog) => {
+            if speaker.is_some() {
+                return Err("use --voice <id> with a v2 bundle".into());
+            }
+            let id = voice.as_deref().unwrap_or(&catalog.default);
+            catalog
+                .voices
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| v.speaker)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown voice '{id}'. Available voices: {}",
+                        catalog
+                            .voices
+                            .iter()
+                            .map(|v| v.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
+        }
+        None => {
+            if voice.is_some() {
+                return Err("use --speaker <index> with a v1 bundle".into());
+            }
+            speaker
+                .as_deref()
+                .unwrap_or("0")
+                .parse()
+                .map_err(|e| format!("--speaker: {e}"))
+        }
     }
 }
 
@@ -92,16 +133,50 @@ fn usage() {
     eprintln!(
         "xsr — ultra-fast pure-Rust INT8 dual-streaming TTS (exact reverse of JSR/Isosyll)\n\n\
          Commands:\n  \
-           xsr tui    --model DIR [--speaker 0] [--speed 1.0] [--chunk-schedule 4,8,16] [--theme obsidian|ember|phosphor|paper|high-contrast] [--no-audio]\n  \
-           xsr speak  --model DIR --text TEXT [-o out.wav] [--speaker 0] [--speed 1.0] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
-           xsr stream --model DIR (--text TEXT | --stdin) [--speed 1.0] [--chunk-schedule 4,8,16] [--raw-pcm] [-o out.wav] [--telemetry-stderr]\n  \
+           xsr tui    --model DIR [--speaker N | --voice ID] [--speed 1.0] [--chunk-schedule 4,8,16] [--theme obsidian|ember|phosphor|paper|high-contrast] [--no-audio]\n  \
+           xsr speak  --model DIR --text TEXT [-o out.wav] [--speaker N | --voice ID] [--speed 1.0] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
+           xsr stream --model DIR (--text TEXT | --stdin | --stdin-deltas) [--speed 1.0] [--chunk-schedule 4,8,16] [--raw-pcm] [-o out.wav] [--telemetry-stderr]\n  \
            xsr prepare-int8 --in FP32_DIR --out INT8_DIR\n  \
-           xsr bench  --model DIR [--speed 1.0] [--chunk 4 | --chunk-schedule 4,8,16] [--dual-stream] [--iters 15] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
+           xsr bench  --model DIR [--speed 1.0] [--chunk 4 | --chunk-schedule 4,8,16] [--dual-stream] [--token-delay-ms N] [--iters 15] [--json] [--profile] [--playback-rate HZ] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
            xsr verify --model DIR\n\n\
          Speed tuning:\n  \
            --speed F  speaking speed multiplier [{MIN_SPEED:.2}..{MAX_SPEED:.2}] (e.g. 1.25 = 25% faster; default 1.0 or $XSR_SPEED)\n  \
            --dur-scale F  legacy inverse duration scale (dur_scale = 1.0 / speed)"
     );
+}
+
+#[cfg(unix)]
+fn thread_cpu_ms() -> Option<f64> {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // CLOCK_THREAD_CPUTIME_ID measures this synthesis thread, excluding descheduling.
+    (unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0)
+        .then(|| t.tv_sec as f64 * 1000.0 + t.tv_nsec as f64 / 1_000_000.0)
+}
+
+#[cfg(not(unix))]
+fn thread_cpu_ms() -> Option<f64> {
+    None
+}
+
+fn energy_onset_ms(pcm: &[i16], sr: u32) -> Option<f64> {
+    if pcm.is_empty() {
+        return None;
+    }
+    let frame = sr as usize / 100;
+    let hop = frame / 2;
+    let n_starts = pcm.len().saturating_sub(frame) + 1;
+    for start in (0..n_starts).step_by(hop) {
+        let samples = &pcm[start..(start + frame).min(pcm.len())];
+        let power = samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
+        // Match the published 10 ms RMS, 5 ms hop, -40 dBFS definition.
+        if power >= samples.len() as f64 * (32768.0_f64 * 0.01).powi(2) {
+            return Some(start as f64 * 1000.0 / f64::from(sr));
+        }
+    }
+    None
 }
 
 fn run() -> Result<(), String> {
@@ -129,6 +204,20 @@ fn run() -> Result<(), String> {
         }
     };
 
+    let select_speaker = |engine: &XsrEngine| {
+        let (voice, speaker) = (get_opt("--voice"), get_opt("--speaker"));
+        if has_flag("--voice") && has_flag("--speaker") {
+            return Err("choose one of --voice and --speaker".into());
+        }
+        if has_flag("--voice") && voice.as_ref().is_none_or(|s| s.starts_with("--")) {
+            return Err("--voice requires an ID".into());
+        }
+        if has_flag("--speaker") && speaker.as_ref().is_none_or(|s| s.starts_with("--")) {
+            return Err("--speaker requires an index".into());
+        }
+        resolve_speaker(engine, voice, speaker)
+    };
+
     match cmd {
         "tui" => {
             if has_flag("-h") || has_flag("--help") {
@@ -137,9 +226,10 @@ fn run() -> Result<(), String> {
                      USAGE:\n  \
                        xsr tui --model DIR [OPTIONS]\n\n\
                      OPTIONS:\n  \
-                       --model DIR              INT8 or FP32 xsr.bundle/v1 directory\n  \
-                       --speaker N              initial speaker index (default 0)\n  \
-                       --chunk-schedule S       25 Hz ramp schedule (default 4,8,16)\n  \
+                       --model DIR              INT8 or FP32 xsr.bundle/v1 or v2 directory\n  \
+                       --speaker N              initial speaker index for v1 (default 0)\n  \
+                       --voice ID               catalog voice ID for v2 (default from bundle)\n  \
+                       --chunk-schedule S       acoustic chunk schedule (default 4,8,16)\n  \
                        --speed F                speaking speed multiplier [{MIN_SPEED:.2}..{MAX_SPEED:.2}] (e.g. 1.25 = faster; default 1.0 or $XSR_SPEED)\n  \
                        --dur-scale F            legacy inverse duration multiplier (1.0 / speed)\n  \
                        --max-lead-sil-ms N      cap opening silence in ms (default 30 for snappy onset; 0 = uncapped)\n  \
@@ -154,10 +244,6 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             let dir = PathBuf::from(get_opt("--model").ok_or("--model required")?);
-            let speaker: usize = get_opt("--speaker")
-                .unwrap_or_else(|| "0".into())
-                .parse()
-                .map_err(|e| format!("--speaker: {e}"))?;
             let schedule = parse_schedule(ChunkSchedule::adaptive_default())?;
             let (speed, _dur_scale) = parse_speed_to_dur_scale(&get_opt)?;
             let max_lead_sil_ms = parse_max_lead_sil_ms(&get_opt, 30)?;
@@ -192,6 +278,7 @@ fn run() -> Result<(), String> {
 
             let engine =
                 Arc::new(XsrEngine::load(&dir, isa, prec, true).map_err(|e| e.to_string())?);
+            let speaker = select_speaker(&engine)?;
             tui::run_tui(
                 engine,
                 tui::TuiConfig {
@@ -237,10 +324,6 @@ fn run() -> Result<(), String> {
                     .or_else(|| get_opt("--out"))
                     .unwrap_or_else(|| "out.wav".into()),
             );
-            let speaker: usize = get_opt("--speaker")
-                .unwrap_or_else(|| "0".into())
-                .parse()
-                .map_err(|e| format!("--speaker: {e}"))?;
             let schedule = parse_schedule(ChunkSchedule::adaptive_default())?;
             let (speed, dur_scale) = parse_speed_to_dur_scale(&get_opt)?;
             let max_lead_sil_ms = parse_max_lead_sil_ms(&get_opt, 0)?;
@@ -248,6 +331,7 @@ fn run() -> Result<(), String> {
             let prec = parse_prec(&get_opt("--prec").unwrap_or_else(|| "int8".into()))?;
 
             let engine = XsrEngine::load(&dir, isa, prec, true).map_err(|e| e.to_string())?;
+            let speaker = select_speaker(&engine)?;
             let sr = engine.sample_rate();
             let res = engine
                 .synthesize_scheduled_with_lead_sil(
@@ -279,19 +363,18 @@ fn run() -> Result<(), String> {
         "stream" => {
             let dir = PathBuf::from(get_opt("--model").ok_or("--model required")?);
             let use_stdin = has_flag("--stdin");
+            let use_deltas = has_flag("--stdin-deltas");
             let text_opt = get_opt("--text");
-            if !use_stdin && text_opt.is_none() {
-                return Err("pass either --text TEXT or --stdin".into());
+            if usize::from(use_stdin) + usize::from(use_deltas) + usize::from(text_opt.is_some())
+                != 1
+            {
+                return Err("pass one of --text TEXT, --stdin or --stdin-deltas".into());
             }
             let raw_pcm = has_flag("--raw-pcm");
             let telemetry = has_flag("--telemetry-stderr");
             let out_wav = get_opt("-o")
                 .or_else(|| get_opt("--out"))
                 .map(PathBuf::from);
-            let speaker: usize = get_opt("--speaker")
-                .unwrap_or_else(|| "0".into())
-                .parse()
-                .map_err(|e| format!("--speaker: {e}"))?;
             let schedule = parse_schedule(ChunkSchedule::adaptive_default())?;
             let (_speed, dur_scale) = parse_speed_to_dur_scale(&get_opt)?;
             let max_lead_sil_ms = parse_max_lead_sil_ms(&get_opt, 0)?;
@@ -299,21 +382,34 @@ fn run() -> Result<(), String> {
             let prec = parse_prec(&get_opt("--prec").unwrap_or_else(|| "int8".into()))?;
 
             let engine = XsrEngine::load(&dir, isa, prec, true).map_err(|e| e.to_string())?;
+            let speaker = select_speaker(&engine)?;
             let sr = engine.sample_rate();
             let mut stream = engine
-                .create_stream(speaker, schedule, dur_scale)
+                .create_stream(speaker, schedule.clone(), dur_scale)
                 .map_err(|e| e.to_string())?;
             if max_lead_sil_ms > 0 {
                 stream.set_max_lead_sil_ms(max_lead_sil_ms);
             }
+            if has_flag("--trace-durations") {
+                if !telemetry {
+                    return Err("--trace-durations requires --telemetry-stderr".into());
+                }
+                stream.enable_duration_trace();
+            }
 
             let mut stdout = io::stdout().lock();
             let mut all_pcm = Vec::new();
-            let mut pcm_tmp = Vec::with_capacity(16 * 4 * 160 + 256);
-            let mut mel_tmp = Vec::with_capacity(16 * 4 * 80);
+            let vc = &engine.model.arch.vocos;
+            let frames = schedule.max_step() * 4;
+            let mut pcm_tmp = Vec::with_capacity(
+                frames * vc.effective_hop_samples() + vc.effective_win_samples(),
+            );
+            let mut mel_tmp = Vec::with_capacity(frames * vc.n_mels);
             let mut total_audio_ms = 0.0f64;
             let mut total_compute_ms = 0.0f64;
             let mut ttfa_ms: Option<f64> = None;
+            let origin = Instant::now();
+            let mut first_pcm_ms = None;
             let mut prev_text_ms = 0.0f64;
 
             let mut drain = |st: &mut xsr_engine::XsrStream| -> Result<(), String> {
@@ -325,8 +421,9 @@ fn run() -> Result<(), String> {
                     let comp_ms = delta_txt + ac + voc + is;
                     let aud_ms = pcm_tmp.len() as f64 / (f64::from(sr) / 1000.0);
                     total_compute_ms += comp_ms;
-                    if ttfa_ms.is_none() {
+                    if ttfa_ms.is_none() && !pcm_tmp.is_empty() {
                         ttfa_ms = Some(total_compute_ms);
+                        first_pcm_ms = Some(origin.elapsed().as_secs_f64() * 1000.0);
                     }
                     let headroom_ms = total_audio_ms - total_compute_ms;
                     total_audio_ms += aud_ms;
@@ -338,7 +435,7 @@ fn run() -> Result<(), String> {
                         stdout.write_all(&bytes).map_err(|e| e.to_string())?;
                         stdout.flush().map_err(|e| e.to_string())?;
                     }
-                    if out_wav.is_some() {
+                    if out_wav.is_some() || telemetry {
                         all_pcm.extend_from_slice(&pcm_tmp);
                     }
                     if telemetry {
@@ -351,11 +448,22 @@ fn run() -> Result<(), String> {
                 Ok(())
             };
 
-            if use_stdin {
+            if use_stdin || use_deltas {
+                if use_deltas && telemetry {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({"event": "ready", "sample_rate_hz": sr})
+                    );
+                }
                 let stdin = io::stdin();
                 for line in stdin.lock().lines() {
                     let mut l = line.map_err(|e| e.to_string())?;
-                    l.push(' ');
+                    if use_deltas {
+                        l = serde_json::from_str(&l)
+                            .map_err(|e| format!("invalid JSON text delta: {e}"))?;
+                    } else {
+                        l.push(' ');
+                    }
                     stream.push_text(&l).map_err(|e| e.to_string())?;
                     drain(&mut stream)?;
                 }
@@ -368,6 +476,25 @@ fn run() -> Result<(), String> {
             stream.finish_text().map_err(|e| e.to_string())?;
             drain(&mut stream)?;
 
+            if telemetry {
+                let lead_ms = energy_onset_ms(&all_pcm, sr);
+                let energy_ms = lead_ms.zip(ttfa_ms).map(|(lead, compute)| lead + compute);
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "summary",
+                        "sample_rate_hz": sr,
+                        "samples": all_pcm.len(),
+                        "first_commit_ms": stream.first_commit_at().map(|t| (t - origin).as_secs_f64() * 1000.0),
+                        "first_pcm_ms": first_pcm_ms,
+                        "compute_ttfb_ms": ttfa_ms,
+                        "leading_silence_ms": lead_ms,
+                        "energy_onset_ms": energy_ms,
+                    "phone_durations_frames": stream.duration_trace(),
+                    })
+                );
+            }
+
             if let Some(p) = out_wav {
                 write_wav_pcm16(&p, sr, &all_pcm).map_err(|e| e.to_string())?;
             }
@@ -378,8 +505,9 @@ fn run() -> Result<(), String> {
                     0.0
                 };
                 println!(
-                    "Streamed {:.2}s @ 16 kHz | {:.1}x RT | TTFA={:.2}ms | compute={:.2}ms",
+                    "Streamed {:.2}s @ {} kHz | {:.1}x RT | TTFA={:.2}ms | compute={:.2}ms",
                     total_audio_ms / 1000.0,
+                    sr / 1000,
                     rtf,
                     ttfa_ms.unwrap_or(0.0),
                     total_compute_ms,
@@ -392,13 +520,17 @@ fn run() -> Result<(), String> {
             let text = get_opt("--text").unwrap_or_else(|| {
                 "The quick brown fox jumps over the lazy dog, while our pure Rust engine synthesizes speech at blazing speed.".into()
             });
-            let speaker: usize = get_opt("--speaker")
-                .unwrap_or_else(|| "0".into())
-                .parse()
-                .map_err(|e| format!("--speaker: {e}"))?;
             let schedule = parse_schedule(ChunkSchedule::adaptive_default())?;
             let (speed, dur_scale) = parse_speed_to_dur_scale(&get_opt)?;
             let dual_stream = has_flag("--dual-stream");
+            let token_delay_ms: u64 = get_opt("--token-delay-ms")
+                .as_deref()
+                .unwrap_or("0")
+                .parse()
+                .map_err(|e| format!("--token-delay-ms: {e}"))?;
+            if token_delay_ms > 0 && !dual_stream {
+                return Err("--token-delay-ms requires --dual-stream".into());
+            }
             let iters: usize = get_opt("--iters")
                 .unwrap_or_else(|| "15".into())
                 .parse()
@@ -407,6 +539,11 @@ fn run() -> Result<(), String> {
             let prec = parse_prec(&get_opt("--prec").unwrap_or_else(|| "int8".into()))?;
 
             let engine = XsrEngine::load(&dir, isa, prec, true).map_err(|e| e.to_string())?;
+            let speaker = select_speaker(&engine)?;
+            let sr = engine.sample_rate();
+            if iters == 0 {
+                return Err("--iters must be positive".into());
+            }
             // Warmup
             let _ = engine
                 .synthesize_scheduled(&text, speaker, schedule.clone(), dur_scale)
@@ -415,73 +552,164 @@ fn run() -> Result<(), String> {
             let mut speeds = Vec::with_capacity(iters);
             let mut ttfas = Vec::with_capacity(iters);
             let (mut s_text, mut s_ac, mut s_voc, mut s_is, mut s_aud) = (0.0, 0.0, 0.0, 0.0, 0.0);
-            let mut pcm_tmp = Vec::with_capacity(16 * 4 * 160 + 256);
-            let mut mel_tmp = Vec::with_capacity(16 * 4 * 80);
+            let vc = &engine.model.arch.vocos;
+            let frames = schedule.max_step() * 4;
+            let mut pcm_tmp = Vec::with_capacity(
+                frames * vc.effective_hop_samples() + vc.effective_win_samples(),
+            );
+            let mut mel_tmp = Vec::with_capacity(frames * vc.n_mels);
 
-            for _ in 0..iters {
-                if dual_stream {
-                    let t_wall = Instant::now();
-                    let mut st = engine
-                        .create_stream(speaker, schedule.clone(), dur_scale)
-                        .map_err(|e| e.to_string())?;
-                    let (mut ac_ms, mut voc_ms, mut is_ms) = (0.0, 0.0, 0.0);
-                    let mut total_samples = 0usize;
-                    let mut ttfa = None;
-                    for word in text.split_inclusive(char::is_whitespace) {
-                        st.push_text(word).map_err(|e| e.to_string())?;
-                        while let Some((_ci, _n25, a, v, i)) =
-                            st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
-                        {
-                            if ttfa.is_none() {
-                                ttfa = Some(t_wall.elapsed().as_secs_f64() * 1000.0);
-                            }
-                            total_samples += pcm_tmp.len();
-                            ac_ms += a;
-                            voc_ms += v;
-                            is_ms += i;
-                        }
-                    }
-                    st.finish_text().map_err(|e| e.to_string())?;
-                    while let Some((_ci, _n25, a, v, i)) =
-                        st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
+            let mut pcm = Vec::new();
+            let mut cpu_times = Vec::with_capacity(iters);
+            let mut onsets = Vec::with_capacity(iters);
+            let mut total_ms = 0.0;
+            let lead_cap = parse_max_lead_sil_ms(&get_opt, 0)?;
+            let playback_rate = get_opt("--playback-rate")
+                .map(|s| s.parse::<u32>())
+                .transpose()
+                .map_err(|e| format!("--playback-rate: {e}"))?;
+            if playback_rate.is_some_and(|r| !(8_000..=192_000).contains(&r)) {
+                return Err("--playback-rate must be within 8000..192000 Hz".into());
+            }
+            let mut resampler =
+                playback_rate.map(|rate| xsr_audio::PolyphaseSincResampler::new(sr, rate));
+            let mut resampling_input = Vec::new();
+            let mut resampling_output = Vec::new();
+            let profile = has_flag("--profile");
+            for iteration in 0..iters {
+                pcm.clear();
+                let t_wall = Instant::now();
+                let t_cpu = thread_cpu_ms();
+                let mut st = engine
+                    .create_stream(speaker, schedule.clone(), dur_scale)
+                    .map_err(|e| e.to_string())?;
+                st.set_max_lead_sil_ms(lead_cap);
+                if profile {
+                    st.enable_profiling();
+                }
+                if let Some(resampler) = &mut resampler {
+                    resampler.reset();
+                }
+                let mut resampling_ms = 0.0;
+                let mut first_pcm = None;
+                let mut first_compute = None;
+                let mut first_stages = None;
+                let (mut ac_ms, mut voc_ms, mut is_ms) = (0.0, 0.0, 0.0);
+                let mut drain = |st: &mut xsr_engine::XsrStream| {
+                    while let Some((_, _, a, v, i)) = st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
                     {
-                        if ttfa.is_none() {
-                            ttfa = Some(t_wall.elapsed().as_secs_f64() * 1000.0);
-                        }
-                        total_samples += pcm_tmp.len();
                         ac_ms += a;
                         voc_ms += v;
                         is_ms += i;
+                        if !pcm_tmp.is_empty() {
+                            if first_pcm.is_none() {
+                                first_pcm = Some(t_wall.elapsed().as_secs_f64() * 1000.0);
+                                first_compute = Some(st.text_ms + ac_ms + voc_ms + is_ms);
+                                if profile {
+                                    let voc = st.vocoder_profile();
+                                    first_stages = Some(serde_json::json!({
+                                        "text_ms": st.text_ms, "acoustic_ms": ac_ms,
+                                        "vocoder_ms": voc_ms, "istft_ms": is_ms,
+                                        "vocoder_input_pack_ms": voc.map(|p| p.input_pack_ms),
+                                        "vocoder_spectral_head_ms": voc.map(|p| p.spectral_head_ms),
+                                    }));
+                                }
+                            }
+                            if let Some(resampler) = &mut resampler {
+                                let started = Instant::now();
+                                resampler.resample_i16(
+                                    &pcm_tmp,
+                                    &mut resampling_input,
+                                    &mut resampling_output,
+                                );
+                                resampling_ms += started.elapsed().as_secs_f64() * 1000.0;
+                            }
+                            pcm.extend_from_slice(&pcm_tmp);
+                        }
                     }
-                    let tot_ms = st.text_ms + ac_ms + voc_ms + is_ms;
-                    let aud_s = total_samples as f64 / f64::from(SAMPLE_RATE);
-                    speeds.push(aud_s / (tot_ms / 1000.0));
-                    ttfas.push(ttfa.unwrap_or(tot_ms));
-                    s_text += st.text_ms;
-                    s_ac += ac_ms;
-                    s_voc += voc_ms;
-                    s_is += is_ms;
-                    s_aud += aud_s;
+                };
+                if dual_stream {
+                    let mut next_arrival = Instant::now();
+                    let interval = std::time::Duration::from_millis(token_delay_ms);
+                    for (i, word) in text.split_inclusive(char::is_whitespace).enumerate() {
+                        if i > 0 && token_delay_ms > 0 {
+                            next_arrival = next_arrival.checked_add(interval).ok_or("token delay overflow")?;
+                            std::thread::sleep(next_arrival.saturating_duration_since(Instant::now()));
+                        }
+                        st.push_text(word).map_err(|e| e.to_string())?;
+                        drain(&mut st);
+                    }
                 } else {
-                    let res = engine
-                        .synthesize_scheduled(&text, speaker, schedule.clone(), dur_scale)
-                        .map_err(|e| e.to_string())?;
-                    speeds.push(res.timings.rtf_speed);
-                    ttfas.push(res.timings.ttfa_ms);
-                    s_text += res.timings.text_ms;
-                    s_ac += res.timings.acoustic_ms;
-                    s_voc += res.timings.vocos_ms;
-                    s_is += res.timings.istft_ms;
-                    s_aud += res.timings.audio_s;
+                    st.push_text(&text).map_err(|e| e.to_string())?;
                 }
+                st.finish_text().map_err(|e| e.to_string())?;
+                drain(&mut st);
+                let cpu = t_cpu.zip(thread_cpu_ms()).map(|(a, b)| b - a);
+                if let Some(ms) = cpu {
+                    cpu_times.push(ms);
+                }
+
+                let compute = st.text_ms + ac_ms + voc_ms + is_ms;
+                let aud_s = pcm.len() as f64 / f64::from(sr);
+                let speed = if compute > 0.0 {
+                    aud_s * 1000.0 / compute
+                } else {
+                    0.0
+                };
+                speeds.push(speed);
+                if let Some(ms) = first_compute {
+                    ttfas.push(ms);
+                }
+                let lead_ms = energy_onset_ms(&pcm, sr);
+                let onset = lead_ms.zip(first_compute).map(|(a, b)| a + b);
+                if let Some(ms) = onset {
+                    onsets.push(ms);
+                }
+                total_ms += compute;
+                s_text += st.text_ms;
+                s_ac += ac_ms;
+                s_voc += voc_ms;
+                s_is += is_ms;
+                s_aud += aud_s;
+                if has_flag("--json") {
+                    let voc_profile = st.vocoder_profile();
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "iteration": iteration, "sample_rate_hz": sr,
+                            "acoustic_frame_rate_hz": f64::from(sr) / (4 * vc.effective_hop_samples()) as f64,
+                            "samples": pcm.len(), "rtfx": speed, "compute_ms": compute,
+                            "first_commit_ms": st.first_commit_at().map(|t| (t - t_wall).as_secs_f64() * 1000.0),
+                            "first_pcm_ms": first_pcm,
+                            "compute_ttfb_ms": first_compute, "energy_onset_ms": onset,
+                            "wall_energy_onset_ms": lead_ms.zip(first_pcm).map(|(a, b)| a + b),
+                            "first_pcm_stages": first_stages,
+                            "cpu_ms": cpu, "text_ms": st.text_ms, "acoustic_ms": ac_ms,
+                            "vocoder_ms": voc_ms, "istft_ms": is_ms,
+                            "vocoder_input_pack_ms": voc_profile.map(|p| p.input_pack_ms),
+                            "vocoder_spectral_head_ms": voc_profile.map(|p| p.spectral_head_ms),
+                            "vocoder_trunk_ms": voc_profile.map(|p| (voc_ms - p.input_pack_ms - p.spectral_head_ms).max(0.0)),
+                            "playback_rate_hz": playback_rate,
+                            "resampling_ms": playback_rate.map(|_| resampling_ms),
+                        })
+                    );
+                }
+            }
+            if has_flag("--json") {
+                return Ok(());
             }
             speeds.sort_by(|a, b| a.total_cmp(b));
             ttfas.sort_by(|a, b| a.total_cmp(b));
             let med_speed = speeds[speeds.len() / 2];
-            let med_ttfa = ttfas[ttfas.len() / 2];
+            let med_ttfa = ttfas.get(ttfas.len() / 2).copied().unwrap_or(0.0);
+            cpu_times.sort_by(f64::total_cmp);
+            onsets.sort_by(f64::total_cmp);
+            let med_cpu = cpu_times.get(cpu_times.len() / 2).copied();
+            let med_onset = onsets.get(onsets.len() / 2).copied();
+            let pooled_rtfx = s_aud * 1000.0 / total_ms.max(f64::EPSILON);
             let n = iters as f64;
             println!(
-                "XSR BENCH | isa={} prec={:?} sched={:?} dual={} speed={:.2}x | audio={:.2}s | median={:.1}x RT | TTFA={:.2}ms | mean_ms: text={:.2} ac={:.2} voc={:.2} istft={:.2}",
+                "XSR BENCH | isa={} prec={:?} sched={:?} dual={} speed={:.2}x | audio={:.2}s | median={:.1}x RT | TTFA={:.2}ms | pooled={pooled_rtfx:.1}x RT | CPU p50={med_cpu:?} ms | energy onset p50={med_onset:?} ms | mean_ms: text={:.2} ac={:.2} voc={:.2} istft={:.2}",
                 isa.name(),
                 prec,
                 schedule.steps,

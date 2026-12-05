@@ -74,7 +74,7 @@ if [[ -z "${model}" ]]; then
 fi
 
 [[ -n "${model}" && "${model}" == /* && -f "${model}/MANIFEST.json" ]] || {
-  echo "No verified xsr.bundle/v1 found. Export one or pass --model /abs/path/to/bundle" >&2
+  echo "No verified XSR bundle found. Export one or pass --model /abs/path/to/bundle" >&2
   exit 1
 }
 

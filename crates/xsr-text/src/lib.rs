@@ -13,6 +13,17 @@ pub const SP_LONG_ID: usize = 3;
 pub const BOS_ID: usize = 4;
 pub const EOS_ID: usize = 5;
 pub const VOCAB_SIZE: usize = 76;
+pub const QUESTION_ID: usize = VOCAB_SIZE;
+pub const EXCLAMATION_ID: usize = VOCAB_SIZE + 1;
+pub const PROSODY_VOCAB_SIZE: usize = VOCAB_SIZE + 2;
+
+pub fn phone_symbol(id: usize) -> Option<&'static str> {
+    match id {
+        QUESTION_ID => Some("<question>"),
+        EXCLAMATION_ID => Some("<exclamation>"),
+        _ => SYMBOLS.get(id).copied(),
+    }
+}
 
 pub const SYMBOLS: [&str; VOCAB_SIZE] = [
     "<pad>",
@@ -273,6 +284,10 @@ fn parse_int_with_commas(chars: &[char], mut i: usize) -> (u64, usize, bool) {
 }
 
 pub fn normalize_text_tokens(text: &str) -> Vec<String> {
+    normalize(text, false)
+}
+
+fn normalize(text: &str, punctuation_prosody: bool) -> Vec<String> {
     let mut out = Vec::new();
     let chars: Vec<char> = text
         .chars()
@@ -409,7 +424,7 @@ pub fn normalize_text_tokens(text: &str) -> Vec<String> {
             }
             i += 1;
         } else if matches!(c, '.' | '!' | '?') {
-            out.push(".".to_string());
+            out.push(if punctuation_prosody { c } else { '.' }.to_string());
             i += 1;
         } else if matches!(c, ',' | ';' | ':' | '\u{2014}' | '\u{2013}') {
             out.push(",".to_string());
@@ -648,6 +663,7 @@ pub fn fallback_g2p_word(word: &str) -> Vec<usize> {
 
 #[derive(Debug, Clone, Default)]
 pub struct LexiconG2P {
+    punctuation_prosody: bool,
     lex: HashMap<String, Vec<usize>>,
 }
 
@@ -715,7 +731,15 @@ impl LexiconG2P {
                 }
             }
         }
-        Ok(Self { lex })
+        Ok(Self {
+            lex,
+            punctuation_prosody: false,
+        })
+    }
+
+    pub fn with_punctuation_prosody(mut self, enabled: bool) -> Self {
+        self.punctuation_prosody = enabled;
+        self
     }
 
     pub fn lookup_with_morphology(&self, tok: &str) -> Option<Vec<usize>> {
@@ -823,31 +847,14 @@ impl LexiconG2P {
     }
 
     pub fn encode(&self, text: &str, add_edge_sil: bool) -> Vec<usize> {
-        let toks = normalize_text_tokens(text);
         let mut out = Vec::new();
+        let mut last = None;
         if add_edge_sil {
             out.push(SIL_ID);
+            last = Some(SIL_ID);
         }
-        for tok in toks {
-            if tok == "," {
-                if !matches!(
-                    out.last(),
-                    None | Some(&SIL_ID) | Some(&SP_SHORT_ID) | Some(&SP_LONG_ID)
-                ) {
-                    out.push(SP_SHORT_ID);
-                }
-            } else if tok == "." {
-                if !matches!(
-                    out.last(),
-                    None | Some(&SIL_ID) | Some(&SP_SHORT_ID) | Some(&SP_LONG_ID)
-                ) {
-                    out.push(SP_LONG_ID);
-                }
-            } else if let Some(ids) = self.lookup_with_morphology(&tok) {
-                out.extend_from_slice(&ids);
-            } else {
-                out.extend(fallback_g2p_word(&tok));
-            }
+        for tok in normalize(text, self.punctuation_prosody) {
+            self.encode_token(&tok, &mut out, &mut last);
         }
         if add_edge_sil && out.last() != Some(&SIL_ID) {
             out.push(SIL_ID);
@@ -856,21 +863,20 @@ impl LexiconG2P {
     }
 
     pub fn encode_token(&self, tok: &str, out: &mut Vec<usize>, last: &mut Option<usize>) {
-        if tok == "," {
+        let pause = match tok {
+            "," => Some(SP_SHORT_ID),
+            "." => Some(SP_LONG_ID),
+            "?" => Some(QUESTION_ID),
+            "!" => Some(EXCLAMATION_ID),
+            _ => None,
+        };
+        if let Some(id) = pause {
             if !matches!(
                 *last,
-                None | Some(SIL_ID) | Some(SP_SHORT_ID) | Some(SP_LONG_ID)
+                None | Some(SIL_ID | SP_SHORT_ID | SP_LONG_ID | QUESTION_ID | EXCLAMATION_ID)
             ) {
-                out.push(SP_SHORT_ID);
-                *last = Some(SP_SHORT_ID);
-            }
-        } else if tok == "." {
-            if !matches!(
-                *last,
-                None | Some(SIL_ID) | Some(SP_SHORT_ID) | Some(SP_LONG_ID)
-            ) {
-                out.push(SP_LONG_ID);
-                *last = Some(SP_LONG_ID);
+                out.push(id);
+                *last = Some(id);
             }
         } else if let Some(ids) = self.lookup_with_morphology(tok) {
             out.extend_from_slice(&ids);
@@ -928,7 +934,7 @@ impl IncrementalTextBuffer {
             self.emitted_open_sil = true;
             self.last_emitted = Some(SIL_ID);
         }
-        for tok in normalize_text_tokens(&committed) {
+        for tok in normalize(&committed, g2p.punctuation_prosody) {
             g2p.encode_token(&tok, &mut out, &mut self.last_emitted);
         }
         out
@@ -948,7 +954,7 @@ impl IncrementalTextBuffer {
         }
         if !self.pending.is_empty() {
             let rem = std::mem::take(&mut self.pending);
-            for tok in normalize_text_tokens(&rem) {
+            for tok in normalize(&rem, g2p.punctuation_prosody) {
                 g2p.encode_token(&tok, &mut out, &mut self.last_emitted);
             }
         }

@@ -41,6 +41,10 @@ cargo build --release -p xsr-cli          # or pass --with-bin below to download
 ./ops/personal/launch-speak.sh            # launches colorful pure-Rust TUI with real-time CoreAudio playback
 ```
 
+### Native-rate streaming
+
+`xsr stream --raw-pcm` writes mono signed 16-bit little-endian samples at the bundle's native rate. The published v1.1 bundle uses 16 kHz. Native v2 development bundles use 24 kHz and select voices with `--voice ID`. WAV headers and the TUI read the rate from the loaded bundle. [V2 development and verification](docs/v2-development.md)
+
 ### Speaking Speed Control (`--speed` / `XSR_SPEED`) & WAV Export
 Tune speaking speed intuitively (`0.50`–`2.00`, where `1.25` = 25% faster; default `1.00` is 0-ULP bit-identical to `v1.0.0`) and export WAVs for human or AI listening:
 

@@ -3,7 +3,7 @@ differentiable 512-pt iSTFT with exact 400w/160h Hann OLA, and 100 Hz F0/energy 
 
 Every constant matches `/home/ubuntu/jsr/python/ultra/train/features.py` bit-for-bit:
   SAMPLE_RATE = 16000, WIN = 400 (25 ms), HOP = 160 (10 ms = 100 Hz),
-  N_FFT = 512 (257 bins), N_MELS = 80, F_MIN = 20.0, F_MAX = 7600.0, LOG_FLOOR = 1e-6.
+  N_FFT = 512 (257 bins), N_MELS = LEGACY.n_mels, F_MIN = 20.0, F_MAX = 7600.0, LOG_FLOOR = 1e-6.
 """
 from __future__ import annotations
 
@@ -14,12 +14,14 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-SAMPLE_RATE = 16000
-WIN = 400
-HOP = 160
-N_FFT = 512
+from xsr.audio_profile import AudioProfile, LEGACY
+
+SAMPLE_RATE = LEGACY.sample_rate
+WIN = LEGACY.analysis_window
+HOP = LEGACY.hop_samples
+N_FFT = LEGACY.fft_size
 N_BINS = N_FFT // 2 + 1  # 257
-N_MELS = 80
+N_MELS = LEGACY.n_mels
 F_MIN = 20.0
 F_MAX = 7600.0
 LOG_FLOOR = 1e-6
@@ -57,12 +59,12 @@ def mel_filterbank(
 
 def num_mel_frames(n_samples: int) -> int:
     """Causal JSR frame count: frame i covers [160*i, 160*i + 400)."""
-    return 0 if n_samples < WIN else 1 + (n_samples - WIN) // HOP
+    return LEGACY.num_frames(n_samples)
 
 
 def samples_for_frames(n_frames: int) -> int:
     """Exact PCM sample count covered by `n_frames` causal 400w/160h frames."""
-    return 0 if n_frames <= 0 else WIN + (n_frames - 1) * HOP
+    return LEGACY.samples_for_frames(n_frames)
 
 
 class LogMel(nn.Module):
@@ -158,6 +160,17 @@ class LogMelConfigurable(nn.Module):
             return self._compute(wav)
         with torch.no_grad():
             return self._compute(wav)
+
+
+def make_logmel(profile: AudioProfile, differentiable: bool = False) -> nn.Module:
+    if profile == LEGACY:
+        return LogMel(differentiable=differentiable)
+    return LogMelConfigurable(
+        sample_rate=profile.sample_rate, n_fft=profile.fft_size,
+        win_length=profile.analysis_window, hop_length=profile.hop_samples,
+        n_mels=profile.n_mels, fmin=0.0, fmax=profile.sample_rate / 2,
+        periodic_hann=profile.periodic_hann, differentiable=differentiable,
+    )
 
 
 def pcm_to_float(pcm: np.ndarray) -> torch.Tensor:
@@ -270,7 +283,7 @@ def istft_jsr(re: torch.Tensor, im: torch.Tensor, ola_eps: float = 1e-4) -> torc
 
 
 def extract_f0_energy(
-    pcm_i16: np.ndarray, refine_f0: bool = False
+    pcm_i16: np.ndarray, refine_f0: bool = False, *, profile: AudioProfile = LEGACY
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """Extract 100 Hz continuous normalized log-F0, V/UV mask, normalized log-energy, and est SNR.
 
@@ -283,7 +296,7 @@ def extract_f0_energy(
     """
     import pyworld as pw
 
-    n_frames = num_mel_frames(len(pcm_i16))
+    n_frames = profile.num_frames(len(pcm_i16))
     if n_frames == 0:
         z = np.zeros(0, dtype=np.float32)
         return z, z, z, 0.0
@@ -293,7 +306,7 @@ def extract_f0_energy(
     # Vectorized stride view:
     stride = y.strides[0]
     frames = np.lib.stride_tricks.as_strided(
-        y, shape=(n_frames, WIN), strides=(HOP * stride, stride)
+        y, shape=(n_frames, profile.analysis_window), strides=(profile.hop_samples * stride, stride)
     )
     rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-10)
     log_e = np.log(rms + 1e-5).astype(np.float32)
@@ -305,10 +318,11 @@ def extract_f0_energy(
 
     # Fast DIO F0 at 10.0 ms hop (100 Hz); optional StoneMask refinement.
     f0, t = pw.dio(
-        y, SAMPLE_RATE, f0_floor=F0_MIN_HZ, f0_ceil=F0_MAX_HZ, frame_period=10.0
+        y, profile.sample_rate, f0_floor=F0_MIN_HZ, f0_ceil=F0_MAX_HZ,
+        frame_period=1000.0 / profile.frame_rate
     )
     if refine_f0:
-        f0 = pw.stonemask(y, f0, t, SAMPLE_RATE)
+        f0 = pw.stonemask(y, f0, t, profile.sample_rate)
     # Align length to n_frames (dio outputs ceil(N / 160) + 1 frames).
     if len(f0) >= n_frames:
         f0 = f0[:n_frames]

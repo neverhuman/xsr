@@ -16,6 +16,7 @@ pub struct StreamWorkspace {
     pub dur_b1: Vec<f32>,
     pub dur_b2: Vec<f32>,
     pub log_dur: Vec<f32>,
+    pub phone_durations: Vec<usize>,
     pub exp100: Vec<f32>,
     pub x25_new: Vec<f32>,
 

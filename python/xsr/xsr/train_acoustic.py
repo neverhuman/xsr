@@ -11,6 +11,7 @@ import dataclasses
 import json
 import math
 import os
+from pathlib import Path
 import time
 
 import numpy as np
@@ -20,7 +21,8 @@ import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 from xsr.data import AcousticParquetStream
-from xsr.features import SAMPLE_RATE
+from xsr.audio_profile import AUDIO_PROFILES, LEGACY
+from xsr.g2p import PROSODY_VOCAB_SIZE
 from xsr.models.acoustic import ACOUSTIC_PRESETS, XsrAcousticModel
 from xsr.models.vocos import VocosConfig, XsrVocos
 
@@ -73,6 +75,10 @@ def _ema_update(ema: torch.nn.Module, src: torch.nn.Module, decay: float) -> Non
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--preset", default="XSR_S_MR", choices=list(ACOUSTIC_PRESETS))
+    ap.add_argument("--audio-profile", choices=AUDIO_PROFILES, default="v1")
+    ap.add_argument("--punctuation-prosody", action="store_true")
+    ap.add_argument("--voiced-f0-only", action="store_true")
+    ap.add_argument("--uid-list", default="", help="One selected training utterance ID per line")
     ap.add_argument("--splits", nargs="+", default=["train.clean.100", "train.clean.360"])
     ap.add_argument("--parquet-root", default=os.path.join(JSR_DATA, "corpora/librispeech/hf_parquet/all"))
     ap.add_argument("--mfa", default=os.path.join(JSR_DATA, "h48-latency/data/mfa_train960_v1/mfa_phones_train960_v1.npz"))
@@ -133,7 +139,14 @@ def main() -> None:
     only_spk = int(spk_meta["speakers"][0]["speaker_id"]) if a.d0_speaker else None
 
     base_cfg = ACOUSTIC_PRESETS[a.preset]
-    cfg = dataclasses.replace(base_cfg, num_speakers=num_spk)
+    profile = AUDIO_PROFILES[a.audio_profile]
+    if profile != LEGACY and a.jsr_critic_ckpt:
+        ap.error("the aligned JSR mel critic requires v1 features")
+    cfg = dataclasses.replace(
+        base_cfg, num_speakers=num_spk, n_mels=profile.n_mels,
+        vocab_size=PROSODY_VOCAB_SIZE if a.punctuation_prosody else base_cfg.vocab_size,
+        punctuation_prosody=a.punctuation_prosody,
+    )
     if a.d0_speaker:
         cfg = dataclasses.replace(
             cfg,
@@ -169,6 +182,8 @@ def main() -> None:
         for k, v in src_sd.items():
             if k in cur_sd and cur_sd[k].shape == v.shape:
                 loaded_sd[k] = v
+            elif k == "phone_emb.weight" and a.punctuation_prosody and v.shape[0] == PROSODY_VOCAB_SIZE - 2:
+                loaded_sd[k] = torch.cat((v, v[3:4], v[3:4]), dim=0)
             elif k == "spk_emb.weight" and k in cur_sd and v.shape[1] == cur_sd[k].shape[1] and v.shape[0] <= cur_sd[k].shape[0]:
                 # Preserve original speaker embeddings verbatim & init appended 960h speakers with matched std!
                 w_new = cur_sd[k].clone()
@@ -227,6 +242,9 @@ def main() -> None:
         ema.load_state_dict(model.state_dict())
 
     stream = AcousticParquetStream(
+        profile=profile,
+        punctuation_prosody=cfg.punctuation_prosody,
+        allowed_uids=set(Path(a.uid_list).read_text(encoding="utf-8").splitlines()) if a.uid_list else None,
         parquet_root=a.parquet_root,
         splits=a.splits,
         mfa_path=a.mfa,
@@ -307,13 +325,15 @@ def main() -> None:
                     stream_text_chunk=stc,
                     mcr_weight=a.mcr_weight,
                     use_pred_prosody=use_pred_prosody,
+                    voiced_f0_only=a.voiced_f0_only,
                 )
             elif world == 1:
                 res = model.losses(
-                    batch, chunk=chunk, text_chunk=t_chunk, use_pred_prosody=use_pred_prosody
+                    batch, chunk=chunk, text_chunk=t_chunk, use_pred_prosody=use_pred_prosody,
+                    voiced_f0_only=a.voiced_f0_only,
                 )
             else:
-                res = _ddp_losses(model_m, batch, chunk, t_chunk)
+                res = _ddp_losses(model_m, batch, chunk, t_chunk, voiced_f0_only=a.voiced_f0_only)
             loss = res["loss"]
             l_jsr_ctc_val, l_jsr_feat_val = 0.0, 0.0
             if jsr_critic is not None and step >= a.jsr_start and "mel_raw" in res:
@@ -413,11 +433,11 @@ def main() -> None:
                         chunk=4,
                     )
                     n100 = int(out_inf["len_100"][0].item())
-                    wav_syn = vocoder(out_inf["mel_raw"][:, :n100]).float().cpu().numpy()[0]
+                    wav_syn = vocoder(out_inf["mel_raw"][:, :n100], prosody=out_inf["vocoder_prosody"][:, :n100]).float().cpu().numpy()[0]
                     sf.write(
                         os.path.join(a.out, "samples", f"step_{step + 1:07d}_c4.wav"),
                         np.clip(wav_syn, -1, 1),
-                        SAMPLE_RATE,
+                        profile.sample_rate,
                     )
 
         if wall_done:
@@ -429,7 +449,7 @@ def main() -> None:
         dist.destroy_process_group()
 
 
-def _ddp_losses(model_ddp: DDP, batch, chunk: int, text_chunk: int = 8):
+def _ddp_losses(model_ddp: DDP, batch, chunk: int, text_chunk: int = 8, *, voiced_f0_only=False):
     # Route through DDP.forward so gradient buckets synchronize properly.
     out = model_ddp(
         phone_ids=batch.phone_ids,
@@ -456,7 +476,8 @@ def _ddp_losses(model_ddp: DDP, batch, chunk: int, text_chunk: int = 8):
         txt_mask = (torch.arange(U, device=target_norm.device)[None] < batch.phone_lens[:, None]).float()
         l_dur = (((out["log_dur_pred"].float() - torch.log1p(batch.durs_100.float())) ** 2) * txt_mask).sum() / txt_mask.sum().clamp(min=1.0)
         denom_f = mel_mask.sum().clamp(min=1.0)
-        l_f0 = (((out["f0_pred"][:, :T].float() - batch.log_f0.float()) ** 2) * mel_mask).sum() / denom_f
+        f0_mask = mel_mask * batch.vuv.float() if voiced_f0_only else mel_mask
+        l_f0 = (((out["f0_pred"][:, :T].float() - batch.log_f0.float()) ** 2) * f0_mask).sum() / f0_mask.sum().clamp(min=1.0)
         l_vuv = (torch.nn.functional.binary_cross_entropy_with_logits(out["vuv_logit"][:, :T].float(), batch.vuv.float(), reduction="none") * mel_mask).sum() / denom_f
         l_e = (((out["e_pred"][:, :T].float() - batch.log_e.float()) ** 2) * mel_mask).sum() / denom_f
         bal = out["balancer"].float()

@@ -1,8 +1,8 @@
-//! Low-latency streaming 16 kHz PCM16 audio playback & real-time waveform/VU telemetry.
+//! Low-latency streaming native-rate PCM16 audio playback & real-time waveform/VU telemetry.
 //!
 //! - On macOS (`aarch64-apple-darwin` / `x86_64-apple-darwin`): native CoreAudio output via `cpal`
-//!   fed from a lock-free `rtrb` ring buffer (auto-resampling 16 kHz -> native hardware rate).
-//! - On Linux: streams raw 16 kHz S16LE PCM to `pw-cat`, `paplay`, or `aplay` if available, with
+//!   fed from a lock-free `rtrb` ring buffer (resampling to the native hardware rate).
+//! - On Linux: streams raw native-rate S16LE PCM to `pw-cat`, `paplay`, or `aplay` if available, with
 //!   automatic paced software visualization fallback in headless/SSH sessions (`--no-audio`).
 
 use std::collections::VecDeque;
@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use xsr_audio::SAMPLE_RATE;
 #[cfg(target_os = "macos")]
 use xsr_audio::{OutputConditioner, PolyphaseSincResampler};
 
@@ -27,6 +26,7 @@ pub struct AudioTelemetry {
 }
 
 struct SharedAudioState {
+    sample_rate: u32,
     rms_bits: AtomicU32,
     peak_bits: AtomicU32,
     playing: AtomicBool,
@@ -37,12 +37,13 @@ struct SharedAudioState {
 }
 
 impl SharedAudioState {
-    fn new() -> Self {
+    fn new(sample_rate: u32) -> Self {
         let mut wf = VecDeque::with_capacity(WAVEFORM_BINS);
         for _ in 0..WAVEFORM_BINS {
             wf.push_back(0.0);
         }
         Self {
+            sample_rate,
             rms_bits: AtomicU32::new((-80.0f32).to_bits()),
             peak_bits: AtomicU32::new((-80.0f32).to_bits()),
             playing: AtomicBool::new(false),
@@ -89,8 +90,8 @@ impl SharedAudioState {
         }
 
         if let Ok(mut wf) = self.waveform.lock() {
-            // Append downsampled peak envelopes (one bin per ~20 ms = 320 samples).
-            for chunk in pcm.chunks(320) {
+            // Append downsampled peak envelopes (one bin per ~20 ms).
+            for chunk in pcm.chunks(self.sample_rate as usize / 50) {
                 let mut mx = 0.0f32;
                 for &s in chunk {
                     mx = mx.max((f32::from(s) / 32768.0).abs());
@@ -215,8 +216,8 @@ impl CubicResampler {
 }
 
 impl AudioSink {
-    pub fn open(no_audio: bool) -> Self {
-        let state = Arc::new(SharedAudioState::new());
+    pub fn open(no_audio: bool, sample_rate: u32) -> Self {
+        let state = Arc::new(SharedAudioState::new(sample_rate));
         let (tx, rx) = std::sync::mpsc::channel::<AudioCmd>();
 
         if no_audio {
@@ -251,7 +252,7 @@ impl AudioSink {
 
         #[cfg(not(target_os = "macos"))]
         {
-            let backend = detect_linux_player();
+            let backend = detect_linux_player(sample_rate);
             let bname = backend
                 .as_ref()
                 .map(|(n, _)| format!("Linux ({n})"))
@@ -311,7 +312,7 @@ impl AudioSink {
             peak_dbfs: f32::from_bits(self.state.peak_bits.load(Ordering::Relaxed)),
             playing: self.state.playing.load(Ordering::Relaxed),
             played_s: self.state.samples_played.load(Ordering::Relaxed) as f64
-                / f64::from(SAMPLE_RATE),
+                / f64::from(self.state.sample_rate),
             backend: self.backend_name.clone(),
             waveform: wf,
         }
@@ -333,12 +334,14 @@ fn paced_silent_loop(rx: std::sync::mpsc::Receiver<AudioCmd>, state: Arc<SharedA
                     continue;
                 }
                 state.playing.store(true, Ordering::Relaxed);
-                for chunk in pcm.chunks(320) {
+                for chunk in pcm.chunks(state.sample_rate as usize / 50) {
                     if state.is_stale(gen) {
                         break;
                     }
                     state.record_block(chunk, true);
-                    std::thread::sleep(Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_secs_f64(
+                        chunk.len() as f64 / f64::from(state.sample_rate),
+                    ));
                 }
                 state.playing.store(false, Ordering::Relaxed);
             }
@@ -347,8 +350,10 @@ fn paced_silent_loop(rx: std::sync::mpsc::Receiver<AudioCmd>, state: Arc<SharedA
 }
 
 #[cfg(not(target_os = "macos"))]
-fn detect_linux_player() -> Option<(&'static str, Vec<&'static str>)> {
+fn detect_linux_player(sample_rate: u32) -> Option<(&'static str, Vec<String>)> {
     use std::process::{Command, Stdio};
+    let rate = sample_rate.to_string();
+    let rate_flag = format!("--rate={sample_rate}");
     let candidates: [(&str, &[&str]); 3] = [
         (
             "pw-cat",
@@ -356,7 +361,7 @@ fn detect_linux_player() -> Option<(&'static str, Vec<&'static str>)> {
                 "--playback",
                 "--raw",
                 "--rate",
-                "16000",
+                &rate,
                 "--channels",
                 "1",
                 "--format",
@@ -366,11 +371,11 @@ fn detect_linux_player() -> Option<(&'static str, Vec<&'static str>)> {
         ),
         (
             "paplay",
-            &["--raw", "--rate=16000", "--channels=1", "--format=s16le"],
+            &["--raw", &rate_flag, "--channels=1", "--format=s16le"],
         ),
         (
             "aplay",
-            &["-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"],
+            &["-q", "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", "1"],
         ),
     ];
     for (bin, args) in candidates {
@@ -381,7 +386,7 @@ fn detect_linux_player() -> Option<(&'static str, Vec<&'static str>)> {
             .status()
             .is_ok_and(|s| s.success())
         {
-            return Some((bin, args.to_vec()));
+            return Some((bin, args.iter().map(|s| (*s).to_owned()).collect()));
         }
     }
     None
@@ -391,7 +396,7 @@ fn detect_linux_player() -> Option<(&'static str, Vec<&'static str>)> {
 fn linux_pipe_loop(
     rx: std::sync::mpsc::Receiver<AudioCmd>,
     state: Arc<SharedAudioState>,
-    backend: Option<(&'static str, Vec<&'static str>)>,
+    backend: Option<(&'static str, Vec<String>)>,
 ) {
     use std::io::Write;
     use std::process::{Child, Command, Stdio};
@@ -450,12 +455,14 @@ fn linux_pipe_loop(
                     state.record_block(&pcm, true);
                 } else {
                     kill_child(&mut child);
-                    for chunk in pcm.chunks(320) {
+                    for chunk in pcm.chunks(state.sample_rate as usize / 50) {
                         if state.is_stale(gen) {
                             break;
                         }
                         state.record_block(chunk, true);
-                        std::thread::sleep(Duration::from_millis(20));
+                        std::thread::sleep(Duration::from_secs_f64(
+                            chunk.len() as f64 / f64::from(state.sample_rate),
+                        ));
                     }
                 }
                 state.playing.store(false, Ordering::Relaxed);
@@ -488,6 +495,7 @@ fn spawn_macos_cpal(
     let (mut prod, mut cons) = rtrb::RingBuffer::<(u64, f32)>::new(ring_cap);
 
     let st_cb = Arc::clone(&state);
+    let sample_rate = state.sample_rate;
     let mut last_out_sample = 0.0f32;
     // Sample-rate-invariant 5 ms exponential decay factor on stop/underrun (no click, no rate bias).
     let decay_per_sample = (-4.6f32 / (0.005 * out_rate.max(8000) as f32)).exp();
@@ -534,10 +542,11 @@ fn spawn_macos_cpal(
             st_cb
                 .peak_bits
                 .store((prev - 0.5).max(peak_db).to_bits(), Ordering::Relaxed);
-            let approx_16k = (frames as u64 * u64::from(SAMPLE_RATE)) / u64::from(out_rate.max(1));
+            let native_samples =
+                (frames as u64 * u64::from(sample_rate)) / u64::from(out_rate.max(1));
             st_cb
                 .samples_played
-                .fetch_add(approx_16k, Ordering::Relaxed);
+                .fetch_add(native_samples, Ordering::Relaxed);
         }
     };
 
@@ -583,9 +592,9 @@ fn spawn_macos_cpal(
     let st_feed = Arc::clone(&state);
     std::thread::spawn(move || {
         let _keep_alive = stream;
-        let mut resampler = PolyphaseSincResampler::new(SAMPLE_RATE, out_rate);
+        let mut resampler = PolyphaseSincResampler::new(sample_rate, out_rate);
         let mut conditioner = OutputConditioner::new(out_rate);
-        let mut scratch_f32 = Vec::with_capacity(16 * 4 * 160 + 256);
+        let mut scratch_f32 = Vec::with_capacity(sample_rate as usize);
         let mut resampled = Vec::with_capacity(out_rate as usize / 2);
         let mut active_gen = 0u64;
         while let Ok(cmd) = rx.recv() {

@@ -18,13 +18,15 @@ import numpy as np
 import pyarrow.parquet as pq
 import soundfile as sf
 
-SR = 24_000
-N_FFT = 1024
-WIN = 1024
-HOP = 256
-N_MELS = 100
+from xsr.audio_profile import NATIVE_V2
+
+SR = NATIVE_V2.sample_rate
+N_FFT = NATIVE_V2.fft_size
+WIN = NATIVE_V2.analysis_window
+HOP = NATIVE_V2.hop_samples
+N_MELS = NATIVE_V2.n_mels
 FMIN = 0.0
-FMAX = 12_000.0
+FMAX = SR / 2
 LOG_FLOOR = 1e-6
 
 
@@ -82,6 +84,8 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=min(64, os.cpu_count() or 8))
     a = ap.parse_args()
 
+    if any(not split.startswith("train.") for split in a.splits):
+        ap.error("compute CMVN from training splits")
     shards = []
     for sp in a.splits:
         shards.extend(sorted(glob.glob(os.path.join(a.parquet_root, f"{sp}-*.parquet"))))

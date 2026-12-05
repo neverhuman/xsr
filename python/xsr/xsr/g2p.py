@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from xsr.features import num_mel_frames
+from xsr.audio_profile import AudioProfile, LEGACY
 
 PAD_ID = 0
 SIL_ID = 1
@@ -44,7 +44,11 @@ MFA_PHONES = (
 SYMBOLS = SPECIAL_SYMBOLS + MFA_PHONES
 VOCAB_SIZE = len(SYMBOLS)  # 76
 SYM_TO_ID = {s: i for i, s in enumerate(SYMBOLS)}
-ID_TO_SYM = list(SYMBOLS)
+QUESTION_ID = VOCAB_SIZE
+EXCLAMATION_ID = VOCAB_SIZE + 1
+PROSODY_VOCAB_SIZE = VOCAB_SIZE + 2
+PAUSE_TOKENS = {",": SP_SHORT_ID, ".": SP_LONG_ID, "?": QUESTION_ID, "!": EXCLAMATION_ID}
+ID_TO_SYM = [*SYMBOLS, "<question>", "<exclamation>"]
 
 # Inter-phone gap thresholds (100 Hz frames = 10 ms units).
 SHORT_PAUSE_MIN_FRAMES = 3   # 30 ms
@@ -74,7 +78,8 @@ class MfaPhoneStore:
         return len(self.index)
 
     def aligned_tokens_and_durations(
-        self, uid: str, n_mel_frames: int
+        self, uid: str, n_mel_frames: int, *, profile: AudioProfile = LEGACY,
+        punctuation_text: str | None = None,
     ) -> tuple[np.ndarray, np.ndarray] | None:
         """Convert MFA phone timestamps for `uid` into exact (token_ids, dur_100) whose
         durations sum strictly to `n_mel_frames` (100 Hz, 10 ms units).
@@ -97,19 +102,41 @@ class MfaPhoneStore:
         tokens: list[int] = []
         durs: list[int] = []
         cursor = 0
+        short_gap = profile.frame_at_ms(30)
+        long_gap = profile.frame_at_ms(180)
+        word_ids = self.phone_word[lo:hi].tolist()
+        cues = {}
+        if punctuation_text:
+            word = -1
+            for token in normalize_text_tokens(punctuation_text, punctuation_prosody=True):
+                if token in PAUSE_TOKENS:
+                    if word >= 0:
+                        cues.setdefault(word, PAUSE_TOKENS[token])
+                else:
+                    word += 1
+            # MFA word indices refer to its input transcript. Skip ambiguous cue mapping.
+            if set(w for w in word_ids if w >= 0) != set(range(word + 1)):
+                cues.clear()
 
-        for p, sm, em in zip(pids.tolist(), s_ms.tolist(), e_ms.tolist(), strict=True):
-            sf = max(cursor, min(n_mel_frames, (sm + 5) // 10))
-            ef = max(sf, min(n_mel_frames, (em + 5) // 10))
+        previous_word = -1
+        for p, sm, em, word in zip(pids.tolist(), s_ms.tolist(), e_ms.tolist(), word_ids, strict=True):
+            sf = max(cursor, min(n_mel_frames, profile.frame_at_ms(sm)))
+            ef = max(sf, min(n_mel_frames, profile.frame_at_ms(em)))
+            cue = cues.get(previous_word) if previous_word != word else None
+            previous_word = word
+            if cue is not None:
+                tokens.append(cue)
+                durs.append(sf - cursor)
+                cursor = sf
             gap = sf - cursor
             if gap > 0:
                 if not tokens:
                     tokens.append(SIL_ID)
                     durs.append(gap)
-                elif gap >= LONG_PAUSE_MIN_FRAMES:
+                elif gap >= long_gap:
                     tokens.append(SP_LONG_ID)
                     durs.append(gap)
-                elif gap >= SHORT_PAUSE_MIN_FRAMES:
+                elif gap >= short_gap:
                     tokens.append(SP_SHORT_ID)
                     durs.append(gap)
                 else:
@@ -129,6 +156,12 @@ class MfaPhoneStore:
             cursor += dur
 
         rem = n_mel_frames - cursor
+        cue = cues.get(previous_word)
+        if cue is not None:
+            tokens.append(cue)
+            cue_frames = min(short_gap, rem)
+            durs.append(cue_frames)
+            rem -= cue_frames
         if rem > 0:
             tokens.append(SIL_ID)
             durs.append(rem)
@@ -260,7 +293,7 @@ def _parse_int_with_commas(chars: str, i: int) -> tuple[int, int, bool]:
     return int("".join(digits)), i, has_comma
 
 
-def normalize_text_tokens(text: str) -> list[str]:
+def normalize_text_tokens(text: str, punctuation_prosody: bool = False) -> list[str]:
     """Normalize English text into uppercase words and canonical pause markers (',' / '.').
     100% mirrored in `crates/xsr-text/src/lib.rs`.
     """
@@ -353,7 +386,7 @@ def normalize_text_tokens(text: str) -> list[str]:
             continue
 
         if c in (".", "!", "?"):
-            out.append(".")
+            out.append(c if punctuation_prosody else ".")
             i += 1
         elif c in (",", ";", ":", "\u2014", "\u2013"):
             out.append(",")
@@ -595,16 +628,13 @@ class LexiconG2P:
                 fh.write(f"{word}\t{pstr}\n")
         os.replace(tmp, path)
 
-    def encode(self, text: str, add_edge_sil: bool = True) -> list[int]:
-        toks = normalize_text_tokens(text)
+    def encode(self, text: str, add_edge_sil: bool = True, *, punctuation_prosody: bool = False) -> list[int]:
+        toks = normalize_text_tokens(text, punctuation_prosody=punctuation_prosody)
         out: list[int] = [SIL_ID] if add_edge_sil else []
         for tok in toks:
-            if tok == ",":
-                if out and out[-1] not in (SIL_ID, SP_SHORT_ID, SP_LONG_ID):
-                    out.append(SP_SHORT_ID)
-            elif tok == ".":
-                if out and out[-1] not in (SIL_ID, SP_SHORT_ID, SP_LONG_ID):
-                    out.append(SP_LONG_ID)
+            if tok in PAUSE_TOKENS:
+                if out and out[-1] not in (SIL_ID, *PAUSE_TOKENS.values()):
+                    out.append(PAUSE_TOKENS[tok])
             else:
                 ids = _lookup_with_morphology(self.lexicon, tok)
                 if ids is None:

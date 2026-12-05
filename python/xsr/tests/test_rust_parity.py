@@ -14,7 +14,7 @@ from xsr.g2p import LexiconG2P
 from xsr.models.acoustic import ACOUSTIC_PRESETS, XsrAcousticModel
 from xsr.models.vocos import VOCOS_PRESETS, XsrVocos
 
-XSR_BIN = "/mnt/xbabe3-external/xsr/cargo-target/release/xsr"
+XSR_BIN = os.environ.get("XSR_TEST_BIN", "/mnt/xbabe3-external/xsr/cargo-target/release/xsr")
 
 
 def test_pytorch_vs_rust_fp32_and_int8_bit_exact():

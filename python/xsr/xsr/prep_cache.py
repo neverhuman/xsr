@@ -20,6 +20,7 @@ import io
 import json
 import multiprocessing
 import os
+from pathlib import Path
 import time
 from concurrent.futures import ProcessPoolExecutor
 
@@ -27,7 +28,9 @@ import numpy as np
 import pyarrow.parquet as pq
 import soundfile as sf
 
-from xsr.features import N_MELS, LogMel, extract_f0_energy, num_mel_frames, pcm_to_float
+from xsr.audio_profile import AUDIO_PROFILES, AudioProfile, LEGACY
+from xsr.data import acoustic_rows, parquet_shards
+from xsr.features import extract_f0_energy, make_logmel, pcm_to_float
 from xsr.g2p import MFA_PHONES, PHONE_OFFSET, MfaPhoneStore
 
 JSR_DATA = os.environ.get("JSR_DATA", "/mnt/xbabe3-external/jsr")
@@ -40,32 +43,27 @@ def _process_shard(args):
     import torch
 
     torch.set_num_threads(1)
-    shard_path, max_seconds = args
-    logmel = LogMel()
-    tbl = pq.read_table(shard_path, columns=["id", "text", "speaker_id", "audio"])
-    uids = tbl.column("id").to_pylist()
-    texts = tbl.column("text").to_pylist()
-    spks = tbl.column("speaker_id").to_pylist()
-    auds = tbl.column("audio").to_pylist()
-
-    mel_sum = np.zeros(N_MELS, dtype=np.float64)
-    mel_sq = np.zeros(N_MELS, dtype=np.float64)
+    shard_path, max_seconds, profile, allowed_uids = args
+    logmel = make_logmel(profile)
+    mel_sum = np.zeros(profile.n_mels, dtype=np.float64)
+    mel_sq = np.zeros(profile.n_mels, dtype=np.float64)
     mel_count = 0
 
     rows = []
-    for uid, text, spk, aud in zip(uids, texts, spks, auds, strict=True):
-        raw = aud["bytes"] if isinstance(aud, dict) else aud
-        pcm, sr = sf.read(io.BytesIO(raw), dtype="int16")
-        if sr != 16000 or pcm.ndim != 1:
+    for uid, text, spk, raw in acoustic_rows(shard_path):
+        if allowed_uids is not None and uid not in allowed_uids:
             continue
-        dur_s = len(pcm) / 16000.0
+        pcm, sr = sf.read(io.BytesIO(raw), dtype="int16")
+        if sr != profile.sample_rate or pcm.ndim != 1:
+            continue
+        dur_s = len(pcm) / sr
         if dur_s < 0.4 or dur_s > max_seconds:
             continue
         mel = logmel(pcm_to_float(pcm)).numpy()
         mel_sum += mel.sum(axis=0, dtype=np.float64)
         mel_sq += (mel.astype(np.float64) ** 2).sum(axis=0)
         mel_count += mel.shape[0]
-        lf0, vuv, le, snr_db = extract_f0_energy(pcm)
+        lf0, vuv, le, snr_db = extract_f0_energy(pcm, profile=profile)
         rows.append((
             uid,
             int(spk),
@@ -90,12 +88,16 @@ def build_cache(
     shard_mod: int = 1,
     shard_rem: int = 0,
     preserve_speakers: str = "",
+    profile: AudioProfile = LEGACY,
+    allowed_uids: set[str] | None = None,
 ) -> None:
+    if profile != LEGACY and any(not split.startswith("train.") for split in splits):
+        raise ValueError("native CMVN must use training splits")
     t0 = time.time()
     os.makedirs(out_dir, exist_ok=True)
     shards: list[str] = []
     for s in splits:
-        found = sorted(glob.glob(os.path.join(parquet_root, s, "*.parquet")))
+        found = parquet_shards(parquet_root, s)
         if not found:
             raise FileNotFoundError(f"no parquet shards found under {parquet_root}/{s}")
         shards.extend(found)
@@ -111,8 +113,8 @@ def build_cache(
         flush=True,
     )
 
-    mel_sum = np.zeros(N_MELS, dtype=np.float64)
-    mel_sq = np.zeros(N_MELS, dtype=np.float64)
+    mel_sum = np.zeros(profile.n_mels, dtype=np.float64)
+    mel_sq = np.zeros(profile.n_mels, dtype=np.float64)
     mel_count = 0
 
     spk_snrs: dict[int, list[float]] = collections.defaultdict(list)
@@ -131,8 +133,9 @@ def build_cache(
     # so worker processes never copy the 506 MB MFA alignment dictionary (prevents OOM on 64+ cores!).
     mp_ctx = multiprocessing.get_context("spawn")
     n_done = 0
+    n_aligned = 0
     with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as ex:
-        futs = [ex.submit(_process_shard, (s, max_seconds)) for s in shards]
+        futs = [ex.submit(_process_shard, (s, max_seconds, profile, allowed_uids)) for s in shards]
         mfa = MfaPhoneStore(mfa_path)
         for fut in as_completed(futs):
             shard_path, ms, msq, mc, rows = fut.result()
@@ -150,6 +153,7 @@ def build_cache(
 
                 # Accumulate canonical word -> MFA phone pronunciation counts.
                 if uid in mfa:
+                    n_aligned += 1
                     words = text.upper().split()
                     for w_idx, phs in mfa.word_phones(uid):
                         if 0 <= w_idx < len(words):
@@ -161,14 +165,21 @@ def build_cache(
             if n_done % 2 == 0 or n_done == len(shards):
                 print(
                     f"[prep_cache] {n_done}/{len(shards)} shards | {len(all_uids)} utts | "
-                    f"{mel_count / 360000:.1f} h | {time.time() - t0:.1f}s",
+                    f"{mel_count / (profile.frame_rate * 3600):.1f} h | {time.time() - t0:.1f}s",
                     flush=True,
                 )
+
+    if not all_uids:
+        raise ValueError("no utterances match the requested audio geometry and UID selection")
+    if profile != LEGACY and not n_aligned:
+        raise ValueError("native audio has no matching alignments in the selected MFA cache")
 
     # 4. Packed F0 + VUV + Energy cache.
     np.savez(
         os.path.join(out_dir, "f0_energy.npz"),
-        uids=np.asarray(all_uids, dtype="S24"),
+        uids=np.asarray(all_uids, dtype="S"),
+        sample_rate=profile.sample_rate,
+        hop_samples=profile.hop_samples,
         offsets=np.asarray(offsets, dtype=np.int64),
         log_f0=np.concatenate(lf0_chunks) if lf0_chunks else np.zeros(0, dtype=np.float16),
         vuv=np.concatenate(vuv_chunks) if vuv_chunks else np.zeros(0, dtype=np.uint8),
@@ -193,10 +204,10 @@ def build_cache(
         with open(os.path.join(out_dir, "partial_word_prons.json"), "w", encoding="utf-8") as fh:
             json.dump(word_prons_ser, fh)
         with open(os.path.join(out_dir, "partial_meta.json"), "w", encoding="utf-8") as fh:
-            json.dump({"splits": splits, "shard_mod": shard_mod, "shard_rem": shard_rem}, fh)
+            json.dump({"splits": splits, "shard_mod": shard_mod, "shard_rem": shard_rem, "sample_rate": profile.sample_rate}, fh)
         print(
             f"[prep_cache] PARTIAL ({shard_rem}/{shard_mod}) DONE in {time.time() - t0:.1f}s -> {out_dir} "
-            f"(utts={len(all_uids)}, hours={mel_count / 360000:.2f}h)",
+            f"(utts={len(all_uids)}, hours={mel_count / (profile.frame_rate * 3600):.2f}h)",
             flush=True,
         )
         return
@@ -294,12 +305,15 @@ ADVERSARIAL_PROMPTS: list[dict[str, str]] = [
 def _write_dev_panel(parquet_root: str, out_dir: str) -> None:
     """Build a STRATIFIED multi-speaker 200-utt dev_panel across ALL validation.clean speakers,
     plus a 25-prompt adversarial_panel.json covering numbers, currency, OOVs, and punctuation."""
-    dev_shards = sorted(glob.glob(os.path.join(parquet_root, "validation.clean", "*.parquet")))
+    split = "dev.clean" if not parquet_shards(parquet_root, "validation.clean") else "validation.clean"
+    dev_shards = parquet_shards(parquet_root, split)
     by_spk: dict[int, list[dict]] = collections.defaultdict(list)
     for ds in dev_shards:
-        dt = pq.read_table(ds, columns=["id", "text", "speaker_id"])
+        pf = pq.ParquetFile(ds)
+        id_col = "utt_id" if "utt_id" in pf.schema_arrow.names else "id"
+        dt = pf.read(columns=[id_col, "text", "speaker_id"])
         for u, t, s in zip(
-            dt.column("id").to_pylist(),
+            dt.column(id_col).to_pylist(),
             dt.column("text").to_pylist(),
             dt.column("speaker_id").to_pylist(),
             strict=True,
@@ -334,8 +348,8 @@ def merge_caches(partial_dirs: list[str], out_dir: str, parquet_root: str = DEFA
     """Losslessly merge multi-host partial caches into a single canonical XSR cache directory."""
     t0 = time.time()
     os.makedirs(out_dir, exist_ok=True)
-    mel_sum = np.zeros(N_MELS, dtype=np.float64)
-    mel_sq = np.zeros(N_MELS, dtype=np.float64)
+    mel_sum = np.zeros(LEGACY.n_mels, dtype=np.float64)
+    mel_sq = np.zeros(LEGACY.n_mels, dtype=np.float64)
     mel_count = 0
     spk_snrs: dict[int, list[float]] = collections.defaultdict(list)
     word_prons: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
@@ -427,6 +441,8 @@ def merge_caches(partial_dirs: list[str], out_dir: str, parquet_root: str = DEFA
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--splits", nargs="+", default=["train.clean.100", "train.clean.360"])
+    ap.add_argument("--audio-profile", choices=AUDIO_PROFILES, default="v1")
+    ap.add_argument("--uid-list", help="One selected training utterance ID per line")
     ap.add_argument("--out", default=os.path.join(XSR_DATA, "cache/libri460_v1"))
     ap.add_argument("--parquet-root", default=DEFAULT_PARQUET)
     ap.add_argument("--mfa", default=DEFAULT_MFA)
@@ -442,6 +458,8 @@ def main() -> None:
         help="Optional prior speakers.json whose speaker_id -> idx mapping is preserved verbatim",
     )
     a = ap.parse_args()
+    if a.audio_profile == "v2" and (a.merge or a.shard_mod != 1):
+        ap.error("native profile cache preparation uses one shared worker pool")
     if a.merge:
         merge_caches(a.merge, out_dir=a.out, parquet_root=a.parquet_root)
         return
@@ -456,6 +474,8 @@ def main() -> None:
         shard_mod=a.shard_mod,
         shard_rem=a.shard_rem,
         preserve_speakers=a.preserve_speakers,
+        profile=AUDIO_PROFILES[a.audio_profile],
+        allowed_uids=set(Path(a.uid_list).read_text(encoding="utf-8").splitlines()) if a.uid_list else None,
     )
 
 

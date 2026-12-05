@@ -24,9 +24,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Sparkline, Wrap};
 use ratatui::{Frame, Terminal};
 
-use xsr_audio::{write_wav_pcm16, SAMPLE_RATE};
+use xsr_audio::write_wav_pcm16;
+use xsr_core::manifest::VoiceCatalog;
 use xsr_engine::{ChunkSchedule, XsrEngine, MAX_SPEED, MIN_SPEED};
-use xsr_text::SYMBOLS;
+use xsr_text::phone_symbol;
 
 use self::audio_out::{AudioSink, AudioTelemetry};
 use self::theme::{Palette, ThemeKind};
@@ -137,6 +138,8 @@ struct AppState {
     isa_label: String,
     prec_label: String,
     num_speakers: usize,
+    sample_rate: u32,
+    voice_catalog: Option<VoiceCatalog>,
     speaker: usize,
     sched_idx: usize,
     speed: f32,
@@ -195,6 +198,8 @@ impl AppState {
             isa_label: engine.isa.name().to_ascii_uppercase(),
             prec_label: format!("{:?}", engine.precision).to_ascii_uppercase(),
             num_speakers,
+            sample_rate: engine.sample_rate(),
+            voice_catalog: engine.model.arch.voice_catalog.clone(),
             speaker: cfg.speaker % num_speakers,
             sched_idx,
             speed: cfg.speed.clamp(MIN_SPEED, MAX_SPEED),
@@ -229,6 +234,29 @@ impl AppState {
         }
     }
 
+    fn voice_label(&self, speaker: usize) -> String {
+        self.voice_catalog
+            .as_ref()
+            .and_then(|c| c.voices.iter().find(|v| v.speaker == speaker))
+            .map_or_else(|| format!("Speaker #{speaker}"), |v| v.name.clone())
+    }
+
+    fn cycle_voice(&mut self, step: isize) {
+        if let Some(catalog) = &self.voice_catalog {
+            let index = catalog
+                .voices
+                .iter()
+                .position(|v| v.speaker == self.speaker)
+                .unwrap_or(0);
+            let next = (index as isize + step).rem_euclid(catalog.voices.len() as isize) as usize;
+            self.speaker = catalog.voices[next].speaker;
+        } else {
+            self.speaker =
+                (self.speaker as isize + step).rem_euclid(self.num_speakers as isize) as usize;
+        }
+        self.status_note = format!("Selected {}", self.voice_label(self.speaker));
+    }
+
     fn current_schedule(&self) -> ChunkSchedule {
         ChunkSchedule::parse(SCHEDULES[self.sched_idx].1)
             .unwrap_or_else(|_| ChunkSchedule::adaptive_default())
@@ -255,11 +283,11 @@ impl AppState {
         let ids = engine.g2p.encode(&self.input, false);
         let mut s = String::new();
         for &id in ids.iter().take(48) {
-            if id < SYMBOLS.len() && id >= 6 {
+            if let Some(symbol) = phone_symbol(id).filter(|_| id >= 6) {
                 if !s.is_empty() {
                     s.push(' ');
                 }
-                s.push_str(SYMBOLS[id]);
+                s.push_str(symbol);
             }
         }
         if ids.len() > 48 {
@@ -303,8 +331,11 @@ fn spawn_synth_worker(
     tx: mpsc::Sender<SynthMsg>,
 ) {
     std::thread::spawn(move || {
-        let mut pcm_tmp = Vec::with_capacity(16 * 4 * 160 + 256);
-        let mut mel_tmp = Vec::with_capacity(16 * 4 * 80);
+        let sr = engine.sample_rate();
+        let vc = &engine.model.arch.vocos;
+        let mut pcm_tmp =
+            Vec::with_capacity(16 * 4 * vc.effective_hop_samples() + vc.effective_win_samples());
+        let mut mel_tmp = Vec::with_capacity(16 * 4 * vc.n_mels);
         let mut live_stream: Option<LiveStreamState> = None;
 
         while let Ok(cmd) = rx.recv() {
@@ -331,7 +362,7 @@ fn spawn_synth_worker(
                             let d_txt = st.text_ms - prev_txt;
                             prev_txt = st.text_ms;
                             let comp_ms = d_txt + ac + voc + is;
-                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(SAMPLE_RATE) / 1000.0);
+                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(sr) / 1000.0);
                             tot_c += comp_ms;
                             let headroom_ms = tot_a - tot_c;
                             tot_a += aud_ms;
@@ -416,7 +447,7 @@ fn spawn_synth_worker(
                             let d_txt = ls.st.text_ms - ptxt;
                             ptxt = ls.st.text_ms;
                             let comp_ms = d_txt + ac + voc + is;
-                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(SAMPLE_RATE) / 1000.0);
+                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(sr) / 1000.0);
                             ls.tot_c += comp_ms;
                             let headroom_ms = ls.tot_a - ls.tot_c;
                             ls.tot_a += aud_ms;
@@ -487,7 +518,7 @@ fn spawn_synth_worker(
                             let d_txt = st.text_ms - prev_txt;
                             prev_txt = st.text_ms;
                             let comp_ms = d_txt + ac + voc + is;
-                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(SAMPLE_RATE) / 1000.0);
+                            let aud_ms = pcm_tmp.len() as f64 / (f64::from(sr) / 1000.0);
                             total_compute_ms += comp_ms;
                             if ttfa_ms.is_none() {
                                 ttfa_ms = Some(t_wall.elapsed().as_secs_f64() * 1000.0);
@@ -561,7 +592,7 @@ pub fn run_tui(engine: Arc<XsrEngine>, cfg: TuiConfig) -> Result<(), String> {
         return run_smoke_render(&engine, &cfg);
     }
 
-    let audio = AudioSink::open(cfg.no_audio);
+    let audio = AudioSink::open(cfg.no_audio, engine.sample_rate());
     let mut app = AppState::new(&engine, &cfg);
     let (cmd_tx, cmd_rx) = mpsc::channel::<SynthCmd>();
     let (msg_tx, msg_rx) = mpsc::channel::<SynthMsg>();
@@ -645,8 +676,11 @@ fn run_event_loop<B: Backend>(
                     app.chunks.clear();
                     app.underruns = 0;
                     audio.reset_played_counter();
-                    app.status_note =
-                        format!("Streaming speaker #{speaker}: \"{}\"", truncate(&text, 44));
+                    app.status_note = format!(
+                        "Streaming {}: \"{}\"",
+                        app.voice_label(speaker),
+                        truncate(&text, 44)
+                    );
                 }
                 SynthMsg::Chunk {
                     row,
@@ -669,7 +703,7 @@ fn run_event_loop<B: Backend>(
                             app.last_pcm.clear();
                         }
                         app.last_pcm.extend_from_slice(&pcm);
-                        app.last_audio_s = app.last_pcm.len() as f64 / f64::from(SAMPLE_RATE);
+                        app.last_audio_s = app.last_pcm.len() as f64 / f64::from(app.sample_rate);
                     }
                     if app.chunks.len() >= 10 {
                         app.chunks.pop_front();
@@ -819,10 +853,10 @@ fn export_last_wav(app: &mut AppState) -> Result<PathBuf, String> {
     );
     let out_path = app.out_dir.join(format!("{stem}.wav"));
     let latest_wav = app.out_dir.join("xsr_latest.wav");
-    write_wav_pcm16(&out_path, SAMPLE_RATE, &app.last_pcm).map_err(|e| e.to_string())?;
-    write_wav_pcm16(&latest_wav, SAMPLE_RATE, &app.last_pcm).map_err(|e| e.to_string())?;
+    write_wav_pcm16(&out_path, app.sample_rate, &app.last_pcm).map_err(|e| e.to_string())?;
+    write_wav_pcm16(&latest_wav, app.sample_rate, &app.last_pcm).map_err(|e| e.to_string())?;
 
-    let audio_s = app.last_pcm.len() as f64 / f64::from(SAMPLE_RATE);
+    let audio_s = app.last_pcm.len() as f64 / f64::from(app.sample_rate);
     let ts_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -835,7 +869,7 @@ fn export_last_wav(app: &mut AppState) -> Result<PathBuf, String> {
         app.last_speaker,
         app.speed,
         json_escape(SCHEDULES[app.sched_idx].0),
-        SAMPLE_RATE,
+        app.sample_rate,
         app.last_pcm.len(),
         audio_s,
         app.last_rtf,
@@ -957,12 +991,10 @@ fn handle_key(
             trigger_speak(app, audio, cmd_tx, demo);
         }
         KeyCode::Tab => {
-            app.speaker = (app.speaker + 1) % app.num_speakers;
-            app.status_note = format!("Speaker -> #{} / {}", app.speaker, app.num_speakers);
+            app.cycle_voice(1);
         }
         KeyCode::BackTab => {
-            app.speaker = (app.speaker + app.num_speakers - 1) % app.num_speakers;
-            app.status_note = format!("Speaker -> #{} / {}", app.speaker, app.num_speakers);
+            app.cycle_voice(-1);
         }
         KeyCode::Enter => {
             let text = app.input.trim().to_string();
@@ -1088,7 +1120,7 @@ fn draw_ui(f: &mut Frame, app: &AppState, audio: &AudioTelemetry) {
         .split(area);
 
     draw_header(f, root[0], app, audio, &p);
-    draw_waveform_panel(f, root[1], audio, &p);
+    draw_waveform_panel(f, root[1], audio, &p, app.sample_rate);
 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -1158,7 +1190,13 @@ fn draw_header(f: &mut Frame, area: Rect, app: &AppState, audio: &AudioTelemetry
     f.render_widget(Paragraph::new(line).block(block), area);
 }
 
-fn draw_waveform_panel(f: &mut Frame, area: Rect, audio: &AudioTelemetry, p: &Palette) {
+fn draw_waveform_panel(
+    f: &mut Frame,
+    area: Rect,
+    audio: &AudioTelemetry,
+    p: &Palette,
+    sample_rate: u32,
+) {
     let blocks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let inner_w = area.width.saturating_sub(4) as usize;
     let wave_w = inner_w
@@ -1215,7 +1253,7 @@ fn draw_waveform_panel(f: &mut Frame, area: Rect, audio: &AudioTelemetry, p: &Pa
         ),
         Span::styled("   │   Played: ", Style::default().fg(p.muted)),
         Span::styled(
-            format!("{:.2}s @ 16 kHz PCM16", audio.played_s),
+            format!("{:.2}s @ {} kHz PCM16", audio.played_s, sample_rate / 1000),
             Style::default().fg(p.fg),
         ),
     ]);
@@ -1322,7 +1360,7 @@ fn draw_left_column(f: &mut Frame, area: Rect, app: &AppState, p: &Palette) {
                     Style::default().fg(p.ttfa_color(rec.ttfa_ms)),
                 ),
                 Span::styled(
-                    format!("#{}] ", rec.speaker),
+                    format!("{}] ", app.voice_label(rec.speaker)),
                     Style::default().fg(p.accent2),
                 ),
                 Span::styled(
@@ -1426,9 +1464,9 @@ fn draw_right_telemetry(f: &mut Frame, area: Rect, app: &AppState, p: &Palette) 
             ),
         ]),
         Line::from(vec![
-            Span::styled(" Speaker  : ", Style::default().fg(p.muted)),
+            Span::styled(" Voice    : ", Style::default().fg(p.muted)),
             Span::styled(
-                format!("#{} / {}", app.speaker, app.num_speakers),
+                app.voice_label(app.speaker),
                 Style::default().fg(p.fg).add_modifier(Modifier::BOLD),
             ),
             Span::styled("   Schedule: ", Style::default().fg(p.muted)),
@@ -1574,6 +1612,8 @@ mod tests {
             isa_label: "NEON".into(),
             prec_label: "INT8".into(),
             num_speakers: 1172,
+            sample_rate: 24_000,
+            voice_catalog: None,
             speaker: 0,
             sched_idx: 0,
             speed: 1.0,
@@ -1648,6 +1688,8 @@ mod tests {
             isa_label: "NEON".into(),
             prec_label: "INT8".into(),
             num_speakers: 2338,
+            sample_rate: 24_000,
+            voice_catalog: None,
             speaker: 0,
             sched_idx: 0,
             speed: 1.25,
@@ -1699,6 +1741,7 @@ mod tests {
         let b2 = std::fs::read(&latest_wav).expect("read latest wav");
         assert_eq!(&b1[..4], b"RIFF");
         assert_eq!(&b1[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(b1[24..28].try_into().unwrap()), 24_000);
         assert_eq!(
             b1, b2,
             "xsr_latest.wav must match numbered wav byte-for-byte"
@@ -1707,6 +1750,7 @@ mod tests {
         let meta = std::fs::read_to_string(&latest_json).expect("read latest json");
         assert!(meta.contains("Testing WAV export for AI listening."));
         assert!(meta.contains("\"speaker\": 7"));
+        assert!(meta.contains("\"sample_rate_hz\": 24000"));
         assert!(meta.contains("\"speed\": 1.25"));
         assert_eq!(app.history[0].saved_wav.as_ref(), Some(&saved));
 

@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 
 import torch
@@ -25,6 +26,7 @@ from xsr.models.acoustic import AcousticConfig, XsrAcousticModel
 from xsr.models.vocos import VocosConfig, XsrVocos
 
 SCHEMA = "xsr.bundle/v1"
+SCHEMA_V2 = "xsr.bundle/v2"
 
 
 def sha256_file(path: str) -> str:
@@ -83,7 +85,27 @@ def export_bundle(
     vocos: XsrVocos,
     out_dir: str,
     lexicon_path: str | None = None,
+    voice_catalog: dict | None = None,
+    provenance: dict | None = None,
 ) -> dict:
+    if acoustic.cfg.n_mels != vocos.cfg.n_mels:
+        raise ValueError("acoustic and vocoder mel dimensions must match")
+    schema = SCHEMA_V2 if voice_catalog is not None else SCHEMA
+    if voice_catalog is not None:
+        from xsr.audio_profile import NATIVE_V2
+
+        cfg = vocos.cfg
+        if (cfg.feature_profile != NATIVE_V2 or cfg.win_samples != NATIVE_V2.synthesis_window
+                or not cfg.periodic_hann or not cfg.prosody_conditioning or not cfg.soft_cubic_head):
+            raise ValueError("a v2 voice catalog requires the native v2 audio profile")
+        voices = voice_catalog["voices"]
+        ids = [v["id"] for v in voices]
+        speakers = [v["speaker"] for v in voices]
+        if (len(set(ids)) != len(ids) or voice_catalog["default"] not in ids
+                or len(set(speakers)) != len(speakers)
+                or any(not 0 <= i < acoustic.cfg.num_speakers for i in speakers)
+                or any(not re.fullmatch(r"[a-z0-9-]+", v["id"]) or not v["name"].strip() for v in voices)):
+            raise ValueError("invalid v2 voice catalog")
     os.makedirs(out_dir, exist_ok=True)
     ac_sd = fold_conformer_layerscale(acoustic.state_dict(), "text_encoder.")
     ac_sd = fold_conformer_layerscale(ac_sd, "decoder.")
@@ -95,22 +117,28 @@ def export_bundle(
     save_file(voc_sd, voc_file)
 
     arch = {
-        "schema": SCHEMA,
+        "schema": schema,
         "folded_layerscale": True,
         "acoustic": acoustic.cfg.to_dict(),
         "vocos": vocos.cfg.to_dict(),
     }
+    if voice_catalog is not None:
+        arch["voice_catalog"] = voice_catalog
     arch_file = os.path.join(out_dir, "arch.json")
     with open(arch_file, "w", encoding="utf-8") as fh:
         json.dump(arch, fh, indent=2, sort_keys=True)
 
     files = ["arch.json", "acoustic.fp32.safetensors", "vocos.fp32.safetensors"]
+    if provenance is not None:
+        with open(os.path.join(out_dir, "provenance.json"), "w", encoding="utf-8") as fh:
+            json.dump(provenance, fh, indent=2, sort_keys=True)
+        files.append("provenance.json")
     if lexicon_path and os.path.exists(lexicon_path):
         shutil.copy2(lexicon_path, os.path.join(out_dir, "lexicon.tsv"))
         files.append("lexicon.tsv")
 
     manifest = {
-        "schema": SCHEMA,
+        "schema": schema,
         "precision": "fp32",
         "files": {
             fn: {
@@ -132,6 +160,8 @@ def main() -> None:
     ap.add_argument("--e2e-ckpt", default="")
     ap.add_argument("--lexicon", default="")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--provenance", help="JSON training provenance")
+    ap.add_argument("--voice-catalog", help="JSON catalog for a native xsr.bundle/v2 export")
     a = ap.parse_args()
 
     if a.e2e_ckpt:
@@ -160,8 +190,17 @@ def main() -> None:
         voc = XsrVocos(VocosConfig(**vck["cfg"])).eval()
         voc.load_state_dict(vck.get("gen_ema", vck.get("gen", vck.get("ema", vck.get("model")))))
 
-    manifest = export_bundle(ac, voc, a.out, lexicon_path=a.lexicon or None)
-    print(f"[export] Wrote {SCHEMA} bundle -> {a.out}")
+    catalog = None
+    if a.voice_catalog:
+        with open(a.voice_catalog, encoding="utf-8") as fh:
+            catalog = json.load(fh)
+    provenance = None
+    if a.provenance:
+        with open(a.provenance, encoding="utf-8") as fh:
+            provenance = json.load(fh)
+    manifest = export_bundle(ac, voc, a.out, lexicon_path=a.lexicon or None,
+                             voice_catalog=catalog, provenance=provenance)
+    print(f"[export] Wrote {manifest['schema']} bundle -> {a.out}")
     for fn, meta in manifest["files"].items():
         print(f"  {fn:30s} {meta['bytes']:10d} B  sha256={meta['sha256'][:16]}...")
 

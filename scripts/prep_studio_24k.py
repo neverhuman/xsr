@@ -24,7 +24,9 @@ import pyarrow.parquet as pq
 import soundfile as sf
 
 HF_DATASET = "mythicinfinity/libritts_r"
-TARGET_SR = 24_000
+from xsr.audio_profile import NATIVE_V2
+
+TARGET_SR = NATIVE_V2.sample_rate
 
 
 def _list_hf_parquets(split: str) -> list[str]:

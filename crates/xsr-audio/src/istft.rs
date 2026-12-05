@@ -388,41 +388,72 @@ mod tests {
                 );
             }
 
-            // Round-trip STFT -> PortableIstft SNR > 100 dB
-            let n = 16_384usize;
-            let wav: Vec<f64> = (0..n)
-                .map(|i| {
-                    let t = i as f64 / 24_000.0;
-                    0.4 * (2.0 * std::f64::consts::PI * 330.0 * t).sin()
-                        + 0.25 * (2.0 * std::f64::consts::PI * 1980.0 * t).sin()
-                })
-                .collect();
-            let n_frames = 1 + (n - win) / hop;
-            let mut rec = Vec::new();
-            for f in 0..n_frames {
-                let mut re = vec![0.0f64; fft];
-                let mut im = vec![0.0f64; fft];
-                for i in 0..win {
-                    re[i] = wav[f * hop + i] * istft.win[i];
+            // Isolate the overlap-add path from the learned spectrum. Run at the
+            // profile's own sample rate so each probe crosses its real hop harmonics.
+            let sr = if fft == 512 { 16_000.0 } else { 24_000.0 };
+            let n = win + 64 * hop;
+            let tone = |f: f64, t: f64| (std::f64::consts::TAU * f * t).sin();
+            for (name, wav) in [
+                (
+                    "impulse",
+                    (0..n)
+                        .map(|i| if i == n / 2 + 1 { 0.8 } else { 0.0 })
+                        .collect::<Vec<_>>(),
+                ),
+                (
+                    "stationary",
+                    (0..n)
+                        .map(|i| {
+                            let t = i as f64 / sr;
+                            0.4 * tone(330.0, t) + 0.25 * tone(1980.0, t)
+                        })
+                        .collect(),
+                ),
+                (
+                    "swept-f0",
+                    (0..n)
+                        .map(|i| {
+                            let t = i as f64 / sr;
+                            let phase_cycles = t * (75.0 + 175.0 * i as f64 / n as f64);
+                            0.4 * tone(1.0, phase_cycles) + 0.25 * tone(5.0, phase_cycles)
+                        })
+                        .collect(),
+                ),
+            ] {
+                istft.reset();
+                let mut rec = Vec::new();
+                for f in 0..=64 {
+                    let mut re = vec![0.0f64; fft];
+                    let mut im = vec![0.0f64; fft];
+                    for i in 0..win {
+                        re[i] = wav[f * hop + i] * istft.win[i];
+                    }
+                    run_portable_fft_slice(
+                        &mut re,
+                        &mut im,
+                        &istft.tw_re,
+                        &istft.tw_im,
+                        &istft.bitrev,
+                    );
+                    let re_f32: Vec<f32> = re[..istft.n_bins].iter().map(|&v| v as f32).collect();
+                    let im_f32: Vec<f32> = im[..istft.n_bins].iter().map(|&v| v as f32).collect();
+                    istft.push_complex_f32(&re_f32, &im_f32, &mut rec);
                 }
-                run_portable_fft_slice(&mut re, &mut im, &istft.tw_re, &istft.tw_im, &istft.bitrev);
-                let re_f32: Vec<f32> = re[..istft.n_bins].iter().map(|&v| v as f32).collect();
-                let im_f32: Vec<f32> = im[..istft.n_bins].iter().map(|&v| v as f32).collect();
-                istft.push_complex_f32(&re_f32, &im_f32, &mut rec);
+                istft.flush_f32(&mut rec);
+                assert_eq!(rec.len(), n);
+                let mut sig_p = 0.0f64;
+                let mut err_p = 0.0f64;
+                for i in win..(rec.len() - win) {
+                    sig_p += wav[i] * wav[i];
+                    let e = wav[i] - f64::from(rec[i]);
+                    err_p += e * e;
+                }
+                let snr_db = 10.0 * (sig_p / err_p.max(1e-16)).log10();
+                assert!(
+                    snr_db > 100.0,
+                    "{name} ({fft},{win},{hop}) SNR: {snr_db:.2} dB"
+                );
             }
-            istft.flush_f32(&mut rec);
-            let mut sig_p = 0.0f64;
-            let mut err_p = 0.0f64;
-            for i in win..(rec.len() - win) {
-                sig_p += wav[i] * wav[i];
-                let e = wav[i] - f64::from(rec[i]);
-                err_p += e * e;
-            }
-            let snr_db = 10.0 * (sig_p / err_p.max(1e-16)).log10();
-            assert!(
-                snr_db > 100.0,
-                "({fft},{win},{hop}) SNR too low: {snr_db:.2} dB"
-            );
         }
     }
 

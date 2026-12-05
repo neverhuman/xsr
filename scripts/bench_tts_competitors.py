@@ -204,12 +204,15 @@ class BaseEngine:
 class XsrCliEngine(BaseEngine):
     """Official unmodified XSR v1.0.0 pure-Rust INT8 binary."""
 
-    def __init__(self, mode: str, xsr_bin: str, model_dir: str, speaker: int = 0):
+    def __init__(self, mode: str, xsr_bin: str, model_dir: str, speaker: int | None = None, voice: str | None = None):
         self.mode = mode  # "dual_stream", "stream", "offline"
         self.xsr_bin = xsr_bin
         self.model_dir = model_dir
-        self.speaker = speaker
-        self.native_sr = 16000
+        arch = json.loads((Path(model_dir) / "arch.json").read_text())
+        self.native_sr = arch["vocos"].get("sample_rate") or 16000
+        self.selection = ["--voice", voice] if voice is not None else []
+        if speaker is not None:
+            self.selection = ["--speaker", str(speaker)]
         self.streaming = mode in ("dual_stream", "stream")
         self.name = f"xsr_{mode}"
         self.artifact_mb = round(dir_size_mb([model_dir]), 2)
@@ -225,8 +228,7 @@ class XsrCliEngine(BaseEngine):
             self.model_dir,
             "--text",
             text,
-            "--speaker",
-            str(self.speaker),
+            *self.selection,
             "-o",
             str(tmp_wav),
         ]
@@ -258,8 +260,7 @@ class XsrCliEngine(BaseEngine):
                 self.model_dir,
                 "--text",
                 text,
-                "--speaker",
-                str(self.speaker),
+                *self.selection,
                 "--chunk-schedule",
                 "4,8,16",
                 "-o",
@@ -281,8 +282,7 @@ class XsrCliEngine(BaseEngine):
                 self.model_dir,
                 "--text",
                 text,
-                "--speaker",
-                str(self.speaker),
+                *self.selection,
                 "-o",
                 str(out_wav_tmp),
             ]
@@ -529,11 +529,11 @@ class KittenNanoEngine(BaseEngine):
 def build_engine(args: argparse.Namespace) -> BaseEngine:
     eng = args.engine
     if eng == "xsr_dual_stream":
-        return XsrCliEngine("dual_stream", args.xsr_bin, args.xsr_model)
+        return XsrCliEngine("dual_stream", args.xsr_bin, args.xsr_model, args.xsr_speaker, args.xsr_voice)
     if eng == "xsr_stream":
-        return XsrCliEngine("stream", args.xsr_bin, args.xsr_model)
+        return XsrCliEngine("stream", args.xsr_bin, args.xsr_model, args.xsr_speaker, args.xsr_voice)
     if eng == "xsr_offline":
-        return XsrCliEngine("offline", args.xsr_bin, args.xsr_model)
+        return XsrCliEngine("offline", args.xsr_bin, args.xsr_model, args.xsr_speaker, args.xsr_voice)
     if eng == "phonon_31m":
         return Phonon31MEngine(quant="q8")
     if eng == "nano_edge_v23":
@@ -581,6 +581,10 @@ def main() -> None:
     ap.add_argument("--out-jsonl", required=True, help="Per-utterance telemetry JSONL path")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--xsr-bin", default=str(Path.home() / ".local/bin/xsr"))
+    voice_selection = ap.add_mutually_exclusive_group()
+    voice_selection.add_argument("--xsr-speaker", type=int)
+    voice_selection.add_argument("--xsr-voice")
+    ap.add_argument("--native-wav", action="store_true", help="Keep each model's native sample rate in exported WAVs")
     ap.add_argument("--xsr-model", default=str(Path.home() / ".local/share/xsr/model"))
     ap.add_argument("--nano-edge-dir", default="/tmp/xsr-bench/models/nano_edge_v23")
     ap.add_argument("--pivo-dir", default="/tmp/xsr-bench/models/pivo_1_4m")
@@ -642,7 +646,10 @@ def main() -> None:
                 if ext_rss is not None:
                     ext_rss_max = max(ext_rss_max or 0.0, ext_rss)
                 sig = analyze_audio(wav, sr)
-                save_wav_16k(wav_path, wav, sr)
+                if args.native_wav:
+                    sf.write(wav_path, wav, sr, subtype="PCM_16")
+                else:
+                    save_wav_16k(wav_path, wav, sr)
                 true_ttfa_ms = round(ttfb_ms + sig["lead_silence_ms"], 2)
                 rtfx = round(sig["audio_dur_s"] / (total_ms / 1000.0), 3) if total_ms > 0 else 0.0
                 rec = {
@@ -658,6 +665,8 @@ def main() -> None:
                     "true_ttfa_ms": true_ttfa_ms,
                     "total_gen_ms": round(total_ms, 2),
                     "audio_dur_s": sig["audio_dur_s"],
+                    "native_sample_rate_hz": sr,
+                    "wav_sample_rate_hz": sr if args.native_wav else 16000,
                     "rtfx": rtfx,
                     "rms_dbfs": sig["rms_dbfs"],
                     "peak_amp": sig["peak_amp"],

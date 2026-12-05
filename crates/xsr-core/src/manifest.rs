@@ -1,4 +1,4 @@
-//! `xsr.bundle/v1` architecture schema & SHA-256 manifest verification.
+//! Architecture schemas and SHA-256 bundle verification.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -11,6 +11,11 @@ use sha2::{Digest, Sha256};
 use crate::XsrError;
 
 pub const BUNDLE_SCHEMA: &str = "xsr.bundle/v1";
+pub const BUNDLE_SCHEMA_V2: &str = "xsr.bundle/v2";
+
+fn supported_schema(schema: &str) -> bool {
+    matches!(schema, BUNDLE_SCHEMA | BUNDLE_SCHEMA_V2)
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ConformerArch {
@@ -59,6 +64,8 @@ pub struct AcousticArch {
     pub postnet_layers: usize,
     #[serde(default)]
     pub causal_dur_pred: bool,
+    #[serde(default)]
+    pub punctuation_prosody: bool,
     pub text_enc: ConformerArch,
     pub decoder: ConformerArch,
 }
@@ -92,9 +99,16 @@ pub struct VocosArch {
     /// Use zero-trig Soft-Cubic complex STFT head `Z = (a^2 + b^2 + 1e-3)(a + jb)` (v2.0).
     #[serde(default)]
     pub soft_cubic_head: bool,
+    /// Append log-F0, voiced probability and log-energy to each normalized mel frame.
+    #[serde(default)]
+    pub prosody_conditioning: bool,
 }
 
 impl VocosArch {
+    pub fn input_channels(&self) -> usize {
+        self.n_mels + if self.prosody_conditioning { 3 } else { 0 }
+    }
+
     pub fn effective_sample_rate(&self) -> u32 {
         if self.sample_rate == 0 {
             16_000
@@ -129,11 +143,95 @@ impl VocosArch {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Voice {
+    pub id: String,
+    pub name: String,
+    pub speaker: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VoiceCatalog {
+    pub default: String,
+    pub voices: Vec<Voice>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ArchConfig {
     pub schema: String,
     pub folded_layerscale: bool,
     pub acoustic: AcousticArch,
     pub vocos: VocosArch,
+    /// The catalog shares the manifest checksum of arch.json.
+    #[serde(default)]
+    pub voice_catalog: Option<VoiceCatalog>,
+}
+
+impl ArchConfig {
+    pub fn validate(&self) -> Result<(), XsrError> {
+        let v = &self.vocos;
+        let fft = v.effective_fft_size();
+        let win = v.effective_win_samples();
+        let hop = v.effective_hop_samples();
+        if self.acoustic.n_mels != v.n_mels
+            || v.n_mels == 0
+            || !matches!(fft, 512 | 1024)
+            || v.n_bins != fft / 2 + 1
+            || !(1..win).contains(&hop)
+            || win > fft
+            || v.lookahead >= v.conv_kernel
+        {
+            return Err(XsrError::Format(
+                "incompatible acoustic/vocoder geometry".into(),
+            ));
+        }
+        if self.schema == BUNDLE_SCHEMA_V2 {
+            if (
+                v.sample_rate,
+                v.hop_samples,
+                v.fft_size,
+                v.win_samples,
+                v.n_mels,
+            ) != (24_000, 256, 1024, 1024, 100)
+                || !v.periodic_hann
+                || !v.prosody_conditioning
+                || !v.soft_cubic_head
+                || !self.folded_layerscale
+            {
+                return Err(XsrError::Format("invalid v2 native audio profile".into()));
+            }
+            let catalog = self
+                .voice_catalog
+                .as_ref()
+                .ok_or_else(|| XsrError::Format("v2 requires a voice catalog".into()))?;
+            let mut ids = std::collections::BTreeSet::new();
+            let mut speakers = std::collections::BTreeSet::new();
+            for voice in &catalog.voices {
+                if voice.id.is_empty()
+                    || !voice
+                        .id
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                    || voice.name.trim().is_empty()
+                    || voice.speaker >= self.acoustic.num_speakers
+                    || !ids.insert(voice.id.as_str())
+                    || !speakers.insert(voice.speaker)
+                {
+                    return Err(XsrError::Format(format!(
+                        "invalid or duplicate voice {}",
+                        voice.id
+                    )));
+                }
+            }
+            if !ids.contains(catalog.default.as_str()) {
+                return Err(XsrError::Format(
+                    "catalog default must name a voice ID".into(),
+                ));
+            }
+        } else if self.voice_catalog.is_some() {
+            return Err(XsrError::Format("voice catalogs require bundle v2".into()));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -176,13 +274,36 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
     let raw = std::fs::read(&mp)?;
     let manifest: BundleManifest = serde_json::from_slice(&raw)
         .map_err(|e| XsrError::Format(format!("MANIFEST.json: {e}")))?;
-    if manifest.schema != BUNDLE_SCHEMA {
+    if !supported_schema(&manifest.schema) {
         return Err(XsrError::Format(format!(
-            "unsupported bundle schema {}, expected {BUNDLE_SCHEMA}",
+            "unsupported bundle schema {}",
             manifest.schema
         )));
     }
+    if manifest.schema == BUNDLE_SCHEMA_V2 {
+        if !matches!(manifest.precision.as_str(), "fp32" | "int8") {
+            return Err(XsrError::Format("invalid v2 bundle precision".into()));
+        }
+        for name in [
+            "arch.json".to_owned(),
+            format!("acoustic.{}.safetensors", manifest.precision),
+            format!("vocos.{}.safetensors", manifest.precision),
+        ] {
+            if !manifest.files.contains_key(&name) {
+                return Err(XsrError::Format(format!("manifest lacks {name}")));
+            }
+        }
+        if dir.join("lexicon.tsv").exists() && !manifest.files.contains_key("lexicon.tsv") {
+            return Err(XsrError::Format("manifest lacks lexicon.tsv".into()));
+        }
+    }
     for (name, entry) in &manifest.files {
+        let name_path = Path::new(name);
+        if name_path.file_name().and_then(|s| s.to_str()) != Some(name) {
+            return Err(XsrError::Format(format!(
+                "invalid manifest filename {name}"
+            )));
+        }
         let p = dir.join(name);
         let (bytes, sha) = sha256_file(&p)?;
         if bytes != entry.bytes || sha != entry.sha256 {
@@ -193,6 +314,12 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
             });
         }
     }
+    let arch = load_arch(dir)?;
+    if arch.schema != manifest.schema {
+        return Err(XsrError::Format(
+            "architecture and manifest schemas differ".into(),
+        ));
+    }
     Ok(manifest)
 }
 
@@ -200,11 +327,12 @@ pub fn load_arch(dir: &Path) -> Result<ArchConfig, XsrError> {
     let raw = std::fs::read(dir.join("arch.json"))?;
     let arch: ArchConfig =
         serde_json::from_slice(&raw).map_err(|e| XsrError::Format(format!("arch.json: {e}")))?;
-    if arch.schema != BUNDLE_SCHEMA {
+    if !supported_schema(&arch.schema) {
         return Err(XsrError::Format(format!(
             "unsupported arch schema {}",
             arch.schema
         )));
     }
+    arch.validate()?;
     Ok(arch)
 }

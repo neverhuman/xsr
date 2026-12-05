@@ -20,7 +20,7 @@ from xsr.mcr_tts import mcr_tts_losses
 from xsr.models.acoustic import ACOUSTIC_PRESETS, XsrAcousticModel
 from xsr.models.vocos import VOCOS_PRESETS, XsrVocos
 
-XSR_BIN = "/mnt/xbabe3-external/xsr/cargo-target/release/xsr"
+XSR_BIN = os.environ.get("XSR_TEST_BIN", "/mnt/xbabe3-external/xsr/cargo-target/release/xsr")
 
 
 def test_causal_text_encoder_and_duration_predictor_zero_future_leak():

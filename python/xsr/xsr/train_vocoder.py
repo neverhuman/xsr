@@ -15,6 +15,7 @@ import copy
 import glob as _glob
 import json
 import math
+from pathlib import Path
 import os
 import shutil
 import time
@@ -90,6 +91,7 @@ def _ema_update(ema: torch.nn.Module, src: torch.nn.Module, decay: float) -> Non
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--preset", default="VOCOS_M_LA2_COLA", choices=list(VOCOS_PRESETS))
+    ap.add_argument("--uid-list", help="One selected training utterance ID per line")
     ap.add_argument("--splits", nargs="+", default=["train.clean.100", "train.clean.360"])
     ap.add_argument("--parquet-root", default=os.path.join(JSR_DATA, "corpora/librispeech/hf_parquet/all"))
     ap.add_argument("--cmvn", default=os.path.join(XSR_DATA, "cache/libri460_v1/global_cmvn.npz"))
@@ -166,7 +168,7 @@ def main() -> None:
         if a.legacy_mrd
         else ComplexMultiBandSTFTDiscriminator().to(device)
     )
-    mel_loss_fn = MultiScaleMelLoss().to(device)
+    mel_loss_fn = MultiScaleMelLoss(cfg.feature_profile).to(device)
     stft_loss_fn = MultiResolutionSTFTLoss().to(device)
     awp_loss_fn = AntiWrappingPhaseLoss().to(device)
 
@@ -245,10 +247,12 @@ def main() -> None:
         prefetch_workers=a.prefetch_workers,
         sample_rate=cfg.sample_rate,
         n_fft=cfg.fft_size,
-        win_length=cfg.win_samples if cfg.sample_rate == 24000 else 400,
+        win_length=cfg.feature_profile.analysis_window,
         hop_length=cfg.hop_samples,
         n_mels=cfg.n_mels,
-        periodic_hann=cfg.periodic_hann if cfg.sample_rate == 24000 else False,
+        periodic_hann=cfg.feature_profile.periodic_hann,
+        prosody_conditioning=cfg.prosody_conditioning,
+        allowed_uids=set(Path(a.uid_list).read_text().splitlines()) if a.uid_list else None,
     )
     it = iter(stream)
 
@@ -272,7 +276,8 @@ def main() -> None:
     audio_frames_since_sync = 0
 
     for step in range(step0, a.steps):
-        wav, mel = next(it)
+        wav, mel, *conditioning = next(it)
+        prosody = conditioning[0].to(device, non_blocking=True) if conditioning else None
         wav = wav.to(device, non_blocking=True)
         mel = mel.to(device, non_blocking=True)
         lr = _cosine_lr(step, a.steps, a.warmup, a.lr)
@@ -285,7 +290,7 @@ def main() -> None:
 
         # 1. Generator forward (ConvNeXt trunk in bf16; head + phase + iSTFT strictly FP32 inside XsrVocos!)
         with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
-            wav_hat_full, bal = gen_m(mel, return_balancer=True)
+            wav_hat_full, bal = gen_m(mel, return_balancer=True, prosody=prosody)
         wav_hat_full = wav_hat_full.float()
 
         # Align lengths and slice strictly valid interior (past causal RF + non-edge steady state)
@@ -402,7 +407,7 @@ def main() -> None:
                     except OSError:
                         pass
             with torch.no_grad():
-                syn = gen_ema(mel[:1]).float().cpu().numpy()[0]
+                syn = gen_ema(mel[:1], prosody=prosody[:1] if prosody is not None else None).float().cpu().numpy()[0]
                 ref = wav[0].float().cpu().numpy()
                 sf.write(os.path.join(a.out, "samples", f"step_{step + 1:07d}_syn.wav"), np.clip(syn, -1, 1), cfg.sample_rate)
                 sf.write(os.path.join(a.out, "samples", f"step_{step + 1:07d}_ref.wav"), np.clip(ref, -1, 1), cfg.sample_rate)

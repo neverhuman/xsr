@@ -18,7 +18,8 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn.utils.parametrizations import weight_norm
 
-from xsr.features import N_BINS, N_MELS, GlobalCMVN, LogMel, istft_configurable, mel_filterbank
+from xsr.audio_profile import LEGACY, NATIVE_V2
+from xsr.features import N_BINS, N_MELS, GlobalCMVN, istft_configurable, make_logmel, mel_filterbank
 from xsr.models.conformer import activation_balancer_loss
 
 
@@ -38,9 +39,30 @@ class VocosConfig:
     fft_size: int = 512
     periodic_hann: bool = False
     soft_cubic_head: bool = False
+    prosody_conditioning: bool = False
+
+    @property
+    def feature_profile(self):
+        if self.sample_rate == NATIVE_V2.sample_rate:
+            expected = (NATIVE_V2.hop_samples, NATIVE_V2.fft_size, NATIVE_V2.n_mels)
+            if (self.hop_samples, self.fft_size, self.n_mels) != expected:
+                raise ValueError("incompatible 24 kHz feature geometry")
+            return NATIVE_V2
+        return LEGACY
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if not self.prosody_conditioning:
+            del out["prosody_conditioning"]
+        return out
+
+
+_NATIVE_V2_VOCOS = dict(
+    sample_rate=NATIVE_V2.sample_rate, hop_samples=NATIVE_V2.hop_samples,
+    win_samples=NATIVE_V2.synthesis_window, fft_size=NATIVE_V2.fft_size,
+    n_bins=NATIVE_V2.fft_size // 2 + 1, n_mels=NATIVE_V2.n_mels,
+    periodic_hann=NATIVE_V2.periodic_hann, soft_cubic_head=True,
+)
 
 
 VOCOS_PRESETS: dict[str, VocosConfig] = {
@@ -61,20 +83,9 @@ VOCOS_PRESETS: dict[str, VocosConfig] = {
         periodic_hann=True,
         soft_cubic_head=False,
     ),
-    "VOCOS_M_LA2_24K": VocosConfig(
-        n_mels=100,
-        d_model=384,
-        ffn_mult=3,
-        n_blocks=8,
-        conv_kernel=7,
-        n_bins=513,
-        lookahead=2,
-        sample_rate=24000,
-        hop_samples=256,
-        win_samples=1024,
-        fft_size=1024,
-        periodic_hann=True,
-        soft_cubic_head=True,
+    "VOCOS_M_LA2_24K": VocosConfig(d_model=384, lookahead=2, **_NATIVE_V2_VOCOS),
+    "VOCOS_V2_24K": VocosConfig(
+        d_model=320, lookahead=1, prosody_conditioning=True, **_NATIVE_V2_VOCOS
     ),
 }
 
@@ -103,7 +114,7 @@ class XsrVocos(nn.Module):
         self.cmvn = GlobalCMVN(cfg.n_mels)
         self.k_in = cfg.conv_kernel
         self.lookahead = max(0, min(int(cfg.lookahead), cfg.conv_kernel - 1))
-        self.in_conv = nn.Conv1d(cfg.n_mels, cfg.d_model, cfg.conv_kernel)
+        self.in_conv = nn.Conv1d(cfg.n_mels + 3 * cfg.prosody_conditioning, cfg.d_model, cfg.conv_kernel)
         self.in_norm = nn.LayerNorm(cfg.d_model)
         self.blocks = nn.ModuleList(
             CausalConvNeXtBlock(cfg.d_model, cfg.ffn_mult, cfg.conv_kernel, cfg.layer_scale_init)
@@ -117,10 +128,15 @@ class XsrVocos(nn.Module):
         self.cmvn.istd.copy_(istd.float())
 
     def forward_spec(
-        self, mel: torch.Tensor, already_normalized: bool = False, return_balancer: bool = False
+        self, mel: torch.Tensor, already_normalized: bool = False, return_balancer: bool = False,
+        *, prosody: torch.Tensor | None = None,
     ):
         """mel: (B, T, 80) -> (re, im) each (B, T, 257), plus optional balancer loss."""
         x = mel if already_normalized else self.cmvn(mel)
+        if self.cfg.prosody_conditioning:
+            if prosody is None or prosody.shape != (*mel.shape[:-1], 3):
+                raise ValueError("conditioned Vocos requires (B, T, 3) F0, voicing and energy")
+            x = torch.cat((x, prosody.to(x.dtype)), dim=-1)
         pad_l = self.k_in - 1 - self.lookahead
         pad_r = self.lookahead
         x = self.in_conv(F.pad(x.transpose(1, 2), (pad_l, pad_r))).transpose(1, 2)
@@ -151,11 +167,12 @@ class XsrVocos(nn.Module):
         return re, im
 
     def forward(
-        self, mel: torch.Tensor, already_normalized: bool = False, return_balancer: bool = False
+        self, mel: torch.Tensor, already_normalized: bool = False, return_balancer: bool = False,
+        *, prosody: torch.Tensor | None = None,
     ):
         """mel: (B, T, n_mels) -> wav (B, win_samples + (T - 1) * hop_samples)."""
         if return_balancer:
-            re, im, bal = self.forward_spec(mel, already_normalized, return_balancer=True)
+            re, im, bal = self.forward_spec(mel, already_normalized, return_balancer=True, prosody=prosody)
             wav = istft_configurable(
                 re,
                 im,
@@ -165,7 +182,7 @@ class XsrVocos(nn.Module):
                 periodic_hann=self.cfg.periodic_hann,
             )
             return wav, bal
-        re, im = self.forward_spec(mel, already_normalized, return_balancer=False)
+        re, im = self.forward_spec(mel, already_normalized, return_balancer=False, prosody=prosody)
         return istft_configurable(
             re,
             im,
@@ -295,14 +312,15 @@ class MultiResolutionDiscriminator(nn.Module):
 class MultiScaleMelLoss(nn.Module):
     """Multi-resolution mel L1 loss anchored to JSR's exact 80-bin LogMel + broader STFT scales."""
 
-    def __init__(self):
+    def __init__(self, profile=LEGACY):
         super().__init__()
-        self.jsr_mel = LogMel(differentiable=True)
+        self.jsr_mel = make_logmel(profile, differentiable=True)
+        fmin, fmax = (20.0, 7600.0) if profile == LEGACY else (0.0, profile.sample_rate / 2)
         self.scales = ((512, 128, 512, 80), (1024, 256, 1024, 80), (2048, 512, 2048, 128))
         for i, (n_fft, _, win, n_mels) in enumerate(self.scales):
             self.register_buffer(f"win_{i}", torch.hann_window(win), persistent=False)
             self.register_buffer(
-                f"fb_{i}", mel_filterbank(n_mels=n_mels, n_fft=n_fft), persistent=False
+                f"fb_{i}", mel_filterbank(n_mels=n_mels, n_fft=n_fft, sr=profile.sample_rate, fmin=fmin, fmax=fmax), persistent=False
             )
 
     def forward(self, y: torch.Tensor, y_hat: torch.Tensor) -> torch.Tensor:

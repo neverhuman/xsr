@@ -55,14 +55,23 @@ def activation_balancer_loss(
     return hi + lo + 0.1 * m
 
 
-def chunk_mask(t: int, chunk: int, left: int, device=None) -> torch.Tensor:
-    """Boolean (t, t) mask: query i attends keys in [c_start - left, c_start + chunk)."""
-    if chunk <= 0:
+def chunk_mask(t: int, chunk: int | tuple[int, ...], left: int, device=None) -> torch.Tensor:
+    """Mask attention to the current chunk and its configured left context."""
+    if isinstance(chunk, int) and chunk <= 0:
         return torch.ones((t, t), dtype=torch.bool, device=device)
-    i = torch.arange(t, device=device)[:, None]
-    j = torch.arange(t, device=device)[None, :]
-    c_start = (i // chunk) * chunk
-    return (j < c_start + chunk) & (j >= c_start - left)
+    pos = torch.arange(t, device=device)
+    if isinstance(chunk, int):
+        starts = (pos // chunk) * chunk
+        ends = starts + chunk
+    else:
+        sizes = torch.tensor(chunk, device=device, dtype=torch.long)
+        bounds = sizes.cumsum(0)
+        idx = torch.searchsorted(bounds, pos, right=True).clamp(max=len(chunk) - 1)
+        widths = sizes[idx]
+        base = bounds[idx] - widths
+        starts = base + ((pos - base) // widths) * widths
+        ends = starts + widths
+    return (pos[None, :] < ends[:, None]) & (pos[None, :] >= starts[:, None] - left)
 
 
 def rope_tables(t: int, dim: int, device, dtype) -> tuple[torch.Tensor, torch.Tensor]:
@@ -238,7 +247,7 @@ class ConformerTrunk(nn.Module):
             raise ValueError(f"unknown family {c.family}")
         self.final_norm = nn.LayerNorm(c.d_model)
 
-    def _ctx(self, lens: torch.Tensor, t: int, chunk: int, left: int, dtype, device):
+    def _ctx(self, lens: torch.Tensor, t: int, chunk: int | tuple[int, ...], left: int, dtype, device):
         pad = torch.arange(t, device=device)[None] >= lens[:, None]
         mask = chunk_mask(t, chunk, left, device)
         mask = (mask[None] & ~pad[:, None, :]) | torch.eye(t, dtype=torch.bool, device=device)[None]
@@ -250,11 +259,13 @@ class ConformerTrunk(nn.Module):
         x: torch.Tensor,
         lens: torch.Tensor,
         spk: torch.Tensor | None = None,
-        chunk: int | None = None,
+        chunk: int | tuple[int, ...] | None = None,
         return_balancer: bool = False,
     ):
         c = self.cfg
         chunk = c.chunk if chunk is None else chunk
+        if isinstance(chunk, tuple) and (not chunk or any(n <= 0 for n in chunk)):
+            raise ValueError("adaptive chunk schedule requires positive steps")
         if self.spk_film is not None and spk is not None:
             gb = self.spk_film(spk).unsqueeze(1).to(x.dtype)
             gamma, beta = gb.chunk(2, dim=-1)
@@ -267,7 +278,7 @@ class ConformerTrunk(nn.Module):
         bal = [activation_balancer_loss(x)] if return_balancer else []
 
         if c.family == "multirate":
-            if chunk > 0 and chunk % 2 != 0:
+            if any(n % 2 for n in (chunk if isinstance(chunk, tuple) else (chunk,))):
                 raise ValueError(f"multirate requires even chunk (got {chunk})")
             skip = x
             xm = x.masked_fill(pad[..., None], 0.0)
@@ -275,7 +286,7 @@ class ConformerTrunk(nn.Module):
                 xm = F.pad(xm, (0, 0, 0, 1))
             m = self.pair(xm.reshape(b, -1, 2 * d))
             m_lens = torch.div(lens + 1, 2, rounding_mode="floor")
-            c2 = chunk // 2 if chunk > 0 else 0
+            c2 = tuple(n // 2 for n in chunk) if isinstance(chunk, tuple) else chunk // 2
             mm, mp, mc, ms = self._ctx(m_lens, m.shape[1], c2, c.left_context // 2, m.dtype, m.device)
             for blk in self.mid_blocks:
                 m = blk(m, mm, mp, mc, ms)

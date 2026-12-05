@@ -92,8 +92,11 @@ def transcribe_whisper(model: WhisperModel, wav_paths: list[str]) -> list[str]:
         if audio.size < 160:
             hyps.append("")
             continue
+        # faster-whisper interprets NumPy inputs as 16 kHz. Passing a path lets
+        # its decoder resample native-rate bundles to the judge's input rate.
+        source = audio if sr == 16_000 else p
         segs, _ = model.transcribe(
-            audio,
+            source,
             language="en",
             beam_size=1,
             best_of=1,
@@ -139,6 +142,8 @@ def main() -> None:
     ap.add_argument("--in-jsonl", nargs="+", required=True, help="Input JSONL file(s) from bench_tts_competitors.py")
     ap.add_argument("--out-json", required=True, help="Output scored summary JSON")
     ap.add_argument("--primary-model", default="large-v3-turbo", help="faster-whisper primary neutral model")
+    ap.add_argument("--primary-revision", help="Pin the neutral judge to this model revision")
+    ap.add_argument("--require-complete", action="store_true", help="Fail on missing or empty synthesis")
     ap.add_argument("--secondary-model", default="small.en", help="faster-whisper secondary model (or 'none')")
     ap.add_argument("--cpu-threads", type=int, default=8)
     ap.add_argument("--device", default="cpu", help="faster-whisper device: cpu | cuda")
@@ -151,7 +156,10 @@ def main() -> None:
     t0 = time.time()
     norm = EnglishTextNormalizer()
     print(f"[scorer] Loading primary neutral ASR judge: faster-whisper {args.primary_model} ({args.device}/{args.compute_type}, {args.cpu_threads}T)...", flush=True)
-    w_primary = WhisperModel(args.primary_model, device=args.device, compute_type=args.compute_type, cpu_threads=args.cpu_threads)
+    w_primary = WhisperModel(
+        args.primary_model, device=args.device, compute_type=args.compute_type,
+        cpu_threads=args.cpu_threads, revision=args.primary_revision,
+    )
 
     w_secondary = None
     if args.secondary_model and args.secondary_model.lower() != "none":
@@ -164,13 +172,17 @@ def main() -> None:
         lines = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
         meta = next((r for r in lines if r.get("record_type") == "meta"), {})
         summary = next((r for r in lines if r.get("record_type") == "summary"), {})
-        utts = [r for r in lines if r.get("record_type") == "utt" and not r.get("error")]
+        all_utts = [r for r in lines if r.get("record_type") == "utt"]
+        utts = [r for r in all_utts if not r.get("error")]
 
         refs = [u["text"] for u in utts]
         wavs = [u["wav_path"] for u in utts]
         if args.remap_prefix and "=" in args.remap_prefix:
             old_p, new_p = args.remap_prefix.split("=", 1)
             wavs = [w.replace(old_p, new_p, 1) if w.startswith(old_p) else w for w in wavs]
+        if args.require_complete and (not utts or len(utts) != len(all_utts)
+                                      or any(not Path(w).is_file() or sf.info(w).frames == 0 for w in wavs)):
+            raise ValueError(f"Incomplete synthesis receipt: {p}")
         cats = [u.get("category", "default") for u in utts]
 
         print(f"[scorer] Transcribing {meta.get('engine')} | {meta.get('suite')} ({len(wavs)} utts)...", flush=True)
@@ -247,6 +259,7 @@ def main() -> None:
         "scored_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "elapsed_s": round(time.time() - t0, 1),
         "primary_judge": f"openai/whisper-{args.primary_model}",
+        "primary_revision": args.primary_revision,
         "results": results,
     }
     out_path.write_text(json.dumps(payload, indent=2) + "\n")

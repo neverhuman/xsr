@@ -5,7 +5,7 @@ use std::path::Path;
 
 use xsr_core::manifest::{
     load_arch, sha256_file, verify_manifest, ArchConfig, BundleManifest, ConformerArch, FileEntry,
-    BUNDLE_SCHEMA,
+    BUNDLE_SCHEMA_V2,
 };
 use xsr_core::safetensors::{write_safetensors, LazyTensors, OwnedTensor};
 use xsr_core::XsrError;
@@ -367,8 +367,18 @@ impl XsrModel {
             None
         };
         let arch = load_arch(dir)?;
-        let use_prepared = manifest.as_ref().is_some_and(|m| m.precision == "int8")
-            || dir.join("acoustic.int8.safetensors").exists();
+        let use_prepared = match manifest.as_ref() {
+            Some(m) if m.schema == BUNDLE_SCHEMA_V2 => m.precision == "int8",
+            _ => {
+                manifest.as_ref().is_some_and(|m| m.precision == "int8")
+                    || dir.join("acoustic.int8.safetensors").exists()
+            }
+        };
+        if arch.schema == BUNDLE_SCHEMA_V2 && use_prepared && prec == Precision::F32 {
+            return Err(XsrError::Format(
+                "v2 INT8 bundle has no FP32 weights".into(),
+            ));
+        }
         let ac_path = if use_prepared && prec == Precision::Int8 {
             dir.join("acoustic.int8.safetensors")
         } else {
@@ -492,7 +502,7 @@ impl XsrModel {
                 &voc_st,
                 "in_conv",
                 vc.d_model,
-                vc.n_mels,
+                vc.input_channels(),
                 vc.conv_kernel,
                 prec,
                 true,
@@ -600,9 +610,14 @@ fn pack_file_to_int8(
     write_safetensors(out_path, &out, &meta)
 }
 
-/// Offline conversion of an FP32 `xsr.bundle/v1` directory to a compact prepared INT8 bundle.
+/// Offline conversion of an FP32 bundle directory to a compact prepared INT8 bundle.
 pub fn prepare_int8_bundle(in_dir: &Path, out_dir: &Path) -> Result<BundleManifest, XsrError> {
-    verify_manifest(in_dir)?;
+    let source = verify_manifest(in_dir)?;
+    if source.precision != "fp32" {
+        return Err(XsrError::Format(
+            "prepare-int8 requires an FP32 bundle".into(),
+        ));
+    }
     let arch = load_arch(in_dir)?;
     std::fs::create_dir_all(out_dir)?;
     std::fs::copy(in_dir.join("arch.json"), out_dir.join("arch.json"))?;
@@ -625,9 +640,12 @@ pub fn prepare_int8_bundle(in_dir: &Path, out_dir: &Path) -> Result<BundleManife
         "acoustic.int8.safetensors".to_string(),
         "vocos.int8.safetensors".to_string(),
     ];
-    if in_dir.join("lexicon.tsv").exists() {
-        std::fs::copy(in_dir.join("lexicon.tsv"), out_dir.join("lexicon.tsv"))?;
-        file_names.push("lexicon.tsv".to_string());
+    for name in ["lexicon.tsv", "provenance.json"] {
+        if source.files.contains_key(name) || (name == "lexicon.tsv" && in_dir.join(name).exists())
+        {
+            std::fs::copy(in_dir.join(name), out_dir.join(name))?;
+            file_names.push(name.to_owned());
+        }
     }
 
     let mut files = BTreeMap::new();
@@ -636,7 +654,7 @@ pub fn prepare_int8_bundle(in_dir: &Path, out_dir: &Path) -> Result<BundleManife
         files.insert(fn_name, FileEntry { bytes, sha256 });
     }
     let manifest = BundleManifest {
-        schema: BUNDLE_SCHEMA.to_string(),
+        schema: arch.schema,
         precision: "int8".to_string(),
         files,
     };

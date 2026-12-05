@@ -19,7 +19,7 @@ from xsr.quality_detectors import compute_f0_vde, compute_mcd_db
 from xsr.streamsync import StreamSyncClient
 from xsr.streamsync_hub import StreamSyncHub
 
-XSR_BIN = "/mnt/xbabe3-external/xsr/cargo-target/release/xsr"
+XSR_BIN = os.environ.get("XSR_TEST_BIN", "/mnt/xbabe3-external/xsr/cargo-target/release/xsr")
 
 
 def test_quality_detectors_f0_and_mcd_calibration():

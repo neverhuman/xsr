@@ -15,7 +15,7 @@ use xsr_core::XsrError;
 use xsr_kernels::{
     add_scaled, depthwise_conv_frame, layer_norm, silu_inplace, Isa, Precision, QuantScratch,
 };
-use xsr_text::{IncrementalTextBuffer, LexiconG2P, EOS_ID, SIL_ID};
+use xsr_text::{IncrementalTextBuffer, LexiconG2P, EOS_ID, PROSODY_VOCAB_SIZE, SIL_ID, VOCAB_SIZE};
 
 /// Minimum allowed intuitive speaking speed multiplier (`0.50` = half speed / 2× slower).
 pub const MIN_SPEED: f32 = 0.50;
@@ -257,6 +257,7 @@ pub struct XsrStream {
 
     // Incremental text & length-regulator state
     text_buf: IncrementalTextBuffer,
+    first_commit_at: Option<Instant>,
     phone_queue: VecDeque<usize>,
     txt_state: TrunkState,
     dur_h1: Vec<f32>,
@@ -282,9 +283,33 @@ pub struct XsrStream {
     istft: PortableIstft,
     ws: StreamWorkspace,
     pub text_ms: f64,
+    vocoder_profile: Option<VocoderProfile>,
+    duration_trace: Option<Vec<(usize, usize)>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VocoderProfile {
+    pub input_pack_ms: f64,
+    pub spectral_head_ms: f64,
 }
 
 impl XsrStream {
+    pub fn enable_profiling(&mut self) {
+        self.vocoder_profile = Some(VocoderProfile::default());
+    }
+
+    pub fn vocoder_profile(&self) -> Option<VocoderProfile> {
+        self.vocoder_profile
+    }
+
+    pub fn enable_duration_trace(&mut self) {
+        self.duration_trace = Some(Vec::new());
+    }
+
+    pub fn duration_trace(&self) -> Option<&[(usize, usize)]> {
+        self.duration_trace.as_deref()
+    }
+
     /// Cap leading `<SIL>` duration in milliseconds (`0` = uncapped exact `v1.0.0` parity).
     /// Setting e.g. `30` collapses real-world audible onset from ~315 ms down to ~40 ms while
     /// preserving a 30 ms acoustic runway for quiet fricatives and plosives.
@@ -308,11 +333,22 @@ impl XsrStream {
         (self.x25_queue.len() / d_dec).saturating_sub(self.x25_head)
     }
 
+    pub fn first_commit_at(&self) -> Option<Instant> {
+        self.first_commit_at
+    }
+
+    fn record_text_commit(&mut self, ids: &[usize]) {
+        if self.first_commit_at.is_none() && ids.iter().any(|&id| id != SIL_ID) {
+            self.first_commit_at = Some(Instant::now());
+        }
+    }
+
     /// Push a streaming UTF-8 text delta (e.g. LLM token). Encodes committed phoneme chunks immediately
     /// when dual-streaming (`text_chunk > 0` and `causal_dur_pred == true`).
     pub fn push_text(&mut self, delta: &str) -> Result<(), XsrError> {
         let t0 = Instant::now();
         let ids = self.text_buf.push(delta, &self.engine.g2p);
+        self.record_text_commit(&ids);
         self.push_phones_inner(&ids, false)?;
         self.text_ms += t0.elapsed().as_secs_f64() * 1000.0;
         Ok(())
@@ -333,6 +369,7 @@ impl XsrStream {
         }
         let t0 = Instant::now();
         let tail = self.text_buf.finish(&self.engine.g2p);
+        self.record_text_commit(&tail);
         self.push_phones_inner(&tail, true)?;
         self.flush_lr_carry();
         self.text_finished = true;
@@ -481,14 +518,16 @@ impl XsrStream {
         let slot_dim = d_txt + 2;
         let carry_slots = self.lr_carry_100.len() / slot_dim;
         let mut new_100 = 0usize;
-        let mut durs = Vec::with_capacity(u);
+        let durs = &mut self.ws.phone_durations;
+        durs.clear();
         let exact_unit = (self.dur_scale - 1.0).abs() < 1e-6;
         for (&pid, &ld) in phones.iter().zip(log_dur.iter()) {
+            let spoken = pid > EOS_ID && (!ac.punctuation_prosody || pid < VOCAB_SIZE);
             let raw_d = (xsr_kernels::scalar::exp_approx(ld) - 1.0).max(0.0);
             let mut d = if exact_unit {
                 // Exact v1.0.0 0-ULP bit-identical path at default speed == 1.0.
                 (raw_d * self.dur_scale).round().max(1.0) as usize
-            } else if pid <= EOS_ID {
+            } else if !spoken {
                 // Reset fractional carry on silence/pause/boundary tokens.
                 self.dur_err_carry = 0.0;
                 (raw_d * self.dur_scale).round().max(1.0) as usize
@@ -499,13 +538,16 @@ impl XsrStream {
                 self.dur_err_carry = (target - q).clamp(-0.5, 0.5);
                 q as usize
             };
-            if pid > EOS_ID {
+            if spoken {
                 self.seen_speech_phone = true;
             } else if !self.seen_speech_phone && pid == SIL_ID && self.max_lead_sil_frames > 0 {
                 d = d.min(self.max_lead_sil_frames);
             }
             durs.push(d);
             new_100 += d;
+        }
+        if let Some(trace) = &mut self.duration_trace {
+            trace.extend(phones.iter().copied().zip(durs.iter().copied()));
         }
         self.len_100_total += new_100;
 
@@ -595,7 +637,7 @@ impl XsrStream {
             // Drain any remaining vocoder lookahead frames + iSTFT tail cleanly!
             let m = &self.engine.model;
             let vc = &m.arch.vocos;
-            let n_mels = m.arch.acoustic.n_mels;
+            let voc_channels = vc.input_channels();
             let d_voc = vc.d_model;
             let spec_stride = 2 * vc.n_bins;
             let isa = self.engine.isa;
@@ -604,13 +646,13 @@ impl XsrStream {
             let t0_voc = Instant::now();
             let emit_100 = self.voc_la_primed;
             if emit_100 > 0 {
-                let voc_in = grow_f32(&mut self.ws.voc_in, emit_100 * n_mels);
+                let voc_in = grow_f32(&mut self.ws.voc_in, emit_100 * voc_channels);
                 voc_in.fill(0.0);
                 let vx_raw = grow_f32(&mut self.ws.vx_raw, emit_100 * d_voc);
                 run_conv1d_causal_stream(
                     isa,
                     &m.vocos.in_conv,
-                    &self.ws.voc_in[..emit_100 * n_mels],
+                    &self.ws.voc_in[..emit_100 * voc_channels],
                     emit_100,
                     &mut self.voc_in_h,
                     &mut self.ws.col,
@@ -637,10 +679,14 @@ impl XsrStream {
                 let v_fin = grow_f32(&mut self.ws.v_fin, emit_100 * d_voc);
                 apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
                 let spec = grow_f32(&mut self.ws.spec, emit_100 * spec_stride);
+                let head_start = self.vocoder_profile.as_ref().map(|_| Instant::now());
                 self.ws
                     .conf
                     .q
                     .run_linear(isa, &m.vocos.head, v_fin, emit_100, spec);
+                if let (Some(profile), Some(start)) = (&mut self.vocoder_profile, head_start) {
+                    profile.spectral_head_ms += start.elapsed().as_secs_f64() * 1000.0;
+                }
                 self.voc_la_primed = 0;
             }
             let voc_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
@@ -864,11 +910,22 @@ impl XsrStream {
         self.x25_head += n25;
         let done_now = self.text_finished && self.ready_frames_25() == 0;
 
-        let voc_in = grow_f32(&mut self.ws.voc_in, (valid_100 + la) * n_mels);
-        for t in 0..valid_100 {
+        let voc_channels = vc.input_channels();
+        let voc_in = grow_f32(&mut self.ws.voc_in, (valid_100 + la) * voc_channels);
+        for (t, row) in voc_in
+            .chunks_exact_mut(voc_channels)
+            .take(valid_100)
+            .enumerate()
+        {
             for b in 0..n_mels {
-                voc_in[t * n_mels + b] =
+                row[b] =
                     (self.ws.mel_raw[t * n_mels + b] - m.vocos.cmvn_mean[b]) * m.vocos.cmvn_istd[b];
+            }
+            if vc.prosody_conditioning {
+                let base = (t / 4) * 12 + t % 4;
+                row[n_mels] = self.ws.pros12[base];
+                row[n_mels + 1] = self.ws.pros12[base + 4];
+                row[n_mels + 2] = self.ws.pros12[base + 8];
             }
         }
         // Shift first `la` frames of the utterance into `voc_in_h` without emitting yet;
@@ -879,32 +936,35 @@ impl XsrStream {
             let km1 = m.vocos.in_conv.k - 1;
             if prime_now >= km1 {
                 self.voc_in_h.copy_from_slice(
-                    &self.ws.voc_in[(prime_now - km1) * n_mels..prime_now * n_mels],
+                    &self.ws.voc_in[(prime_now - km1) * voc_channels..prime_now * voc_channels],
                 );
             } else {
                 self.voc_in_h
-                    .copy_within(prime_now * n_mels..km1 * n_mels, 0);
-                self.voc_in_h[(km1 - prime_now) * n_mels..km1 * n_mels]
-                    .copy_from_slice(&self.ws.voc_in[..prime_now * n_mels]);
+                    .copy_within(prime_now * voc_channels..km1 * voc_channels, 0);
+                self.voc_in_h[(km1 - prime_now) * voc_channels..km1 * voc_channels]
+                    .copy_from_slice(&self.ws.voc_in[..prime_now * voc_channels]);
             }
             self.voc_la_primed += prime_now;
         }
         let mut emit_100 = valid_100 - prime_now;
         if done_now && self.voc_la_primed > 0 {
-            let z_start = valid_100 * n_mels;
-            let z_end = (valid_100 + self.voc_la_primed) * n_mels;
+            let z_start = valid_100 * voc_channels;
+            let z_end = (valid_100 + self.voc_la_primed) * voc_channels;
             self.ws.voc_in[z_start..z_end].fill(0.0);
             emit_100 += self.voc_la_primed;
             self.voc_la_primed = 0;
         }
 
+        if let Some(profile) = &mut self.vocoder_profile {
+            profile.input_pack_ms += t0_voc.elapsed().as_secs_f64() * 1000.0;
+        }
         let spec_stride = 2 * vc.n_bins;
         if emit_100 > 0 {
             let vx_raw = grow_f32(&mut self.ws.vx_raw, emit_100 * d_voc);
             run_conv1d_causal_stream(
                 isa,
                 &m.vocos.in_conv,
-                &self.ws.voc_in[prime_now * n_mels..(prime_now + emit_100) * n_mels],
+                &self.ws.voc_in[prime_now * voc_channels..(prime_now + emit_100) * voc_channels],
                 emit_100,
                 &mut self.voc_in_h,
                 &mut self.ws.col,
@@ -932,10 +992,14 @@ impl XsrStream {
             let v_fin = grow_f32(&mut self.ws.v_fin, emit_100 * d_voc);
             apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
             let spec = grow_f32(&mut self.ws.spec, emit_100 * spec_stride);
+            let head_start = self.vocoder_profile.as_ref().map(|_| Instant::now());
             self.ws
                 .conf
                 .q
                 .run_linear(isa, &m.vocos.head, v_fin, emit_100, spec);
+            if let (Some(profile), Some(start)) = (&mut self.vocoder_profile, head_start) {
+                profile.spectral_head_ms += start.elapsed().as_secs_f64() * 1000.0;
+            }
         }
         let vocos_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
 
@@ -1007,7 +1071,16 @@ impl XsrEngine {
             )));
         }
         let model = Arc::new(XsrModel::load(dir, prec, verify)?);
-        let g2p = Arc::new(LexiconG2P::from_tsv(&dir.join("lexicon.tsv"))?);
+        let ac = &model.arch.acoustic;
+        if ac.punctuation_prosody && ac.vocab_size != PROSODY_VOCAB_SIZE {
+            return Err(XsrError::Format(
+                "incompatible punctuation vocabulary".into(),
+            ));
+        }
+        let g2p = Arc::new(
+            LexiconG2P::from_tsv(&dir.join("lexicon.tsv"))?
+                .with_punctuation_prosody(ac.punctuation_prosody),
+        );
         Ok(Self {
             model,
             g2p,
@@ -1099,6 +1172,7 @@ impl XsrEngine {
             chunk_idx: 0,
             text_chunk,
             text_buf: IncrementalTextBuffer::new(),
+            first_commit_at: None,
             phone_queue: VecDeque::with_capacity(64),
             txt_state,
             dur_h1: vec![0.0; (m.dur_pred.c1.k - 1) * d_txt],
@@ -1128,6 +1202,8 @@ impl XsrEngine {
             ),
             ws,
             text_ms: 0.0,
+            vocoder_profile: None,
+            duration_trace: None,
         })
     }
 
@@ -1156,7 +1232,7 @@ impl XsrEngine {
         let mut ttfa_ms = 0.0;
         let mut first = true;
         while let Some((_ci, _n25, a, v, i)) = st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp) {
-            if first {
+            if first && !pcm_tmp.is_empty() {
                 ttfa_ms = st.text_ms + a + v + i;
                 first = false;
             }

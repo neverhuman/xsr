@@ -10,7 +10,7 @@ set -euo pipefail
 
 REPO="${XSR_REPO:-neverhuman/xsr}"
 TAG="${XSR_RELEASE_TAG:-v1.1.0}"
-MODEL_DIR="${XSR_INSTALL_MODEL_DIR:-${HOME}/.local/share/xsr/model}"
+MODEL_DIR="${XSR_INSTALL_MODEL_DIR:-}"
 BIN_DIR="${XSR_INSTALL_BIN_DIR:-${HOME}/.local/bin}"
 WITH_BIN=0
 
@@ -26,6 +26,12 @@ while (($#)); do
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
+
+case "${TAG}" in
+  v2.*) default_model_dir="${HOME}/.local/share/xsr/model-v2" ;;
+  *) default_model_dir="${HOME}/.local/share/xsr/model" ;;
+esac
+MODEL_DIR="${MODEL_DIR:-${default_model_dir}}"
 
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 BUNDLE_TAR="xsr-s-mr-${TAG}-int8-bundle.tar.gz"
@@ -49,8 +55,24 @@ _download() {
 TMPDIR_DL="$(mktemp -d)"
 trap 'rm -rf "${TMPDIR_DL}"' EXIT
 
+_download SHA256SUMS.txt "${TMPDIR_DL}/SHA256SUMS.txt"
+_verify_download() {
+  local expected
+  expected="$(awk -v name="$1" '$2 == name || $2 == "*" name {print $1}' "${TMPDIR_DL}/SHA256SUMS.txt")"
+  if [[ ! "${expected}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "Missing checksum for $1" >&2
+    return 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "${TMPDIR_DL}" && printf '%s  %s\n' "${expected}" "$1" | sha256sum -c -)
+  else
+    (cd "${TMPDIR_DL}" && printf '%s  %s\n' "${expected}" "$1" | shasum -a 256 -c -)
+  fi
+}
+
 echo "[xsr-install] Downloading ${BUNDLE_TAR} (${REPO} @ ${TAG})..."
 _download "${BUNDLE_TAR}" "${TMPDIR_DL}/${BUNDLE_TAR}"
+_verify_download "${BUNDLE_TAR}"
 
 mkdir -p "${MODEL_DIR}"
 rm -rf "${MODEL_DIR}.next"
@@ -64,9 +86,6 @@ if [ ! -f "${MODEL_DIR}.next/MANIFEST.json" ]; then
     mv "${inner_dir}"/* "${MODEL_DIR}.next/"
   fi
 fi
-rm -rf "${MODEL_DIR}"
-mv "${MODEL_DIR}.next" "${MODEL_DIR}"
-echo "[xsr-install] Installed INT8 bundle -> ${MODEL_DIR}"
 
 if [ "${WITH_BIN}" = "1" ]; then
   OS="$(uname -s)"
@@ -82,6 +101,7 @@ if [ "${WITH_BIN}" = "1" ]; then
   if [ -n "${BIN_TAR}" ]; then
     echo "[xsr-install] Downloading ${BIN_TAR}..."
     _download "${BIN_TAR}" "${TMPDIR_DL}/${BIN_TAR}"
+    _verify_download "${BIN_TAR}"
     mkdir -p "${BIN_DIR}"
     tar -xzf "${TMPDIR_DL}/${BIN_TAR}" -C "${BIN_DIR}"
     chmod +x "${BIN_DIR}/xsr"
@@ -104,8 +124,16 @@ for cand in \
 done
 
 if [ -n "${XSR_BIN}" ]; then
-  "${XSR_BIN}" verify --model "${MODEL_DIR}"
+  "${XSR_BIN}" verify --model "${MODEL_DIR}.next"
 fi
+
+if [ ! -f "${MODEL_DIR}.next/MANIFEST.json" ]; then
+  echo "Archive has no bundle manifest" >&2
+  exit 1
+fi
+rm -rf "${MODEL_DIR}"
+mv "${MODEL_DIR}.next" "${MODEL_DIR}"
+echo "[xsr-install] Installed INT8 bundle -> ${MODEL_DIR}"
 
 echo ""
 echo "[xsr-install] Ready! Launch the colorful pure-Rust TTS TUI with:"

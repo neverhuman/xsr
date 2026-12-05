@@ -17,6 +17,9 @@ dependencies = [
     "pyworld",
 ]
 
+[project.optional-dependencies]
+perceptual = ["transformers", "torchaudio"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["xsr*"]
