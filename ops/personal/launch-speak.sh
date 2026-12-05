@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Launch interactive colorful XSR TTS TUI — exact TTS twin of `~/jsr/ops/personal/launch-mic.sh`.
 # Run directly from Terminal (a capture proxy removes the required TTY).
+#
+# Speed tuning (0.50..2.00; 1.25 = 25% faster):
+#   ./ops/personal/launch-speak.sh --speed 1.25
+#   XSR_SPEED=1.25 ./ops/personal/launch-speak.sh
+# Live TUI keys: Ctrl+] / Alt+Right / F10 (faster), Ctrl+[ / Alt+Left / F9 (slower), Ctrl+0 (reset)
+#
+# WAV audio export (also updates <out-dir>/xsr_latest.wav + xsr_latest.json for AI listening):
+#   ./ops/personal/launch-speak.sh --auto-save --out-dir ./exports
+#   XSR_AUTO_SAVE=1 XSR_OUT_DIR=./exports ./ops/personal/launch-speak.sh
+# Live TUI keys: Ctrl+S / F4 (save WAV now), Ctrl+E (toggle Auto-Export ON/OFF)
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -75,4 +85,13 @@ fi
 
 "${binary}" verify --model "${model}" >/dev/null
 printf 'Executable : %s\nModel      : %s\n' "${binary}" "${model}" >&2
+if [[ -n "${XSR_SPEED:-}" ]]; then
+  printf 'Speed      : %sx (from $XSR_SPEED)\n' "${XSR_SPEED}" >&2
+fi
+if [[ -n "${XSR_OUT_DIR:-}" ]]; then
+  printf 'Export Dir : %s (from $XSR_OUT_DIR)\n' "${XSR_OUT_DIR}" >&2
+fi
+if [[ -n "${XSR_AUTO_SAVE:-}" ]]; then
+  printf 'Auto-Save  : %s (from $XSR_AUTO_SAVE)\n' "${XSR_AUTO_SAVE}" >&2
+fi
 exec "${binary}" tui --model "${model}" ${forward[@]+"${forward[@]}"}

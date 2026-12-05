@@ -1,0 +1,23 @@
+\section{Exact Reverse Architecture}
+\label{sec:model}
+
+\xsr{} inverts every representation boundary of \jsr{}~\cite{taylor2026isosyll} so that both engines share identical time-frequency grids, normalization statistics, Conformer blocks, and integer quantization geometry (\cref{fig:arch}).
+
+\begin{figure*}[t]
+\centering
+\input{figures/arch_reverse.tex}
+\caption{\ct{Exact architectural reversal of \jsr{} ASR into \xsr{} TTS.} Every acoustic boundary matches 1:1: 80-bin HTK log-mel (16\,kHz, 400-win/160-hop, 512-pt FFT), \texttt{GlobalCMVN}, 25$\leftrightarrow$12.5\,Hz multirate RoPE Conformer INT8 trunk, and 0-ULP portable math. Bottom loop illustrates Stage~3A/3B closed-loop \xsr{}$\rightleftarrows$\jsr{} fine-tuning.}
+\label{fig:arch}
+\end{figure*}
+
+\runin{Deterministic Text Front-End (\texttt{xsr-text})}
+Raw UTF-8 text enters a deterministic Rust normalizer that expands currency, decimals, percentages, ordinals, years, times, abbreviations, and acronyms into spoken words, then maps tokens onto a 76-symbol inventory (70 ARPAbet phones plus punctuation and pause markers) via a 76,908-word Montreal Forced Aligner~\cite{mcauliffe2017mfa} lexicon (\texttt{lexicon.tsv}, 2.09\,MB). Out-of-vocabulary words fall back to a rule-based morphological, compound-splitting, and context-sensitive soft-$C$/$G$ grapheme-to-phoneme module with exact Python--Rust parity. For incremental dual-streaming (\texttt{XsrStream::push\_text}), a lookahead text buffer commits completed words as they arrive without requiring sentence-end punctuation.
+
+\runin{Causal Text Encoder \& Variance Adaptor}
+Phoneme embeddings combine with a learned 2,338-speaker embedding ($d_{\text{spk}}=192$) and pass through a 4-block causal dense RoPE Conformer ($d_{\text{model}}=256$, 4 query heads, 2 KV heads via grouped-query attention, SiLU FFN $4\times$, depthwise kernel $k=7$, chunk size 8, left context 128). A strictly causal duration predictor (\texttt{causal\_dur\_pred=true}) predicts frame counts at 100\,Hz. Rather than expanding directly into an expensive 100\,Hz attention stack, \xsr{} applies a \textbf{Sub-Frame 4:1 Pack} that groups every four consecutive 100\,Hz length-regulated frames into a single 25\,Hz representation while injecting predicted fundamental frequency ($F_0$/VUV) and frame energy.
+
+\runin{Multirate 25$\leftrightarrow$12.5\,Hz RoPE Conformer Trunk}
+The core acoustic generator reuses \jsr{}'s exact multirate Conformer topology: 2 lower blocks at 25\,Hz, a $2\times$ strided downsampling into 6 middle blocks at 12.5\,Hz, and upsampling back into 2 final blocks at 25\,Hz ($d_{\text{model}}=384$, 6 query heads, 2 KV heads, SiLU FFN $4\times$, causal depthwise kernel $k=15$, left context 128). Multi-chunk training across chunk sizes $c \in \{0, 4, 8\}$ enables a single set of weights to execute in offline full-utterance mode ($c=0$) or adaptive low-latency streaming mode ($c=[4, 8, 16]$ at 25\,Hz, corresponding to 160\,ms, 320\,ms, and 640\,ms synthesis chunks).
+
+\runin{Causal Inverse UpStem \& \texttt{VOCOS\_M\_LA2} Vocoder}
+The exact inverse of \jsr{}'s \texttt{CausalStem} upsamples 25\,Hz $\to$ 50\,Hz $\to$ 100\,Hz via sub-pixel convolutions ($d_{\text{up}}=256$) and causal depthwise convolutions, refines mel trajectories through a 3-layer causal PostNet ($d_{\text{post}}=128$), and applies inverse \texttt{GlobalCMVN} to emit 80-bin HTK log-mel frames. Finally, \texttt{VOCOS\_M\_LA2} (7.54M parameters; 8 ConvNeXt blocks~\cite{liu2022convnext} at $d_{\text{model}}=384$, FFN $3\times$, kernel $k=7$, and 2 frames = 20\,ms bounded lookahead) maps 100\,Hz log-mel frames directly to 257 complex STFT bins~\cite{siuzdak2024vocos}. A lossless 512-point 0-ULP inverse real FFT and periodic squared-Hann overlap-add ($w^2 \in [0.853, 1.018]$, 400-sample window, 160-sample hop) reconstructs 16\,kHz PCM16 audio with zero neural convolutions at audio sample rate.

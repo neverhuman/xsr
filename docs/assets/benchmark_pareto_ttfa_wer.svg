@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 440" width="1080" height="440">
+<rect width="1080" height="440" rx="12" fill="#0d1117"/>
+<text x="28" y="34" fill="#e6edf3" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="16" font-weight="700">XSR v1.1.0 vs. Dec 2026 Open-Weight TTS Champions (Apple M4 Max, 1 CPU Core + Neutral Whisper-v3-Turbo)</text>
+<text x="28" y="53" fill="#8b949e" font-family="ui-sans-serif,system-ui,-apple-system,sans-serif" font-size="11.5">Same-harness measurement on dev_clean100_cased (100 unseen LibriSpeech utterances, 40 speakers). Measured GPU anchors shown as triangles (separate hardware class).</text>
+<rect x="68" y="82" width="445" height="290" rx="6" fill="#161b22" stroke="#262c36"/>
+<text x="290.5" y="74" text-anchor="middle" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5" font-weight="600">A. Startup Compute TTFB vs. Neutral WER (lower-left is better)</text>
+<line x1="84.2" y1="82" x2="84.2" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="84.2" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">2ms</text>
+<line x1="135.9" y1="82" x2="135.9" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="135.9" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">5ms</text>
+<line x1="175.0" y1="82" x2="175.0" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="175.0" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">10ms</text>
+<line x1="237.0" y1="82" x2="237.0" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="237.0" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">30ms</text>
+<line x1="304.9" y1="82" x2="304.9" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="304.9" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">100ms</text>
+<line x1="366.9" y1="82" x2="366.9" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="366.9" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">300ms</text>
+<line x1="434.8" y1="82" x2="434.8" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="434.8" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">1s</text>
+<line x1="496.8" y1="82" x2="496.8" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="496.8" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">3s</text>
+<line x1="68" y1="349.7" x2="513" y2="349.7" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="60" y="353.2" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">1.0%</text>
+<line x1="68" y1="293.9" x2="513" y2="293.9" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="60" y="297.4" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">1.5%</text>
+<line x1="68" y1="238.2" x2="513" y2="238.2" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="60" y="241.7" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">2.0%</text>
+<line x1="68" y1="182.4" x2="513" y2="182.4" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="60" y="185.9" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">2.5%</text>
+<line x1="68" y1="126.6" x2="513" y2="126.6" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="60" y="130.1" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">3.0%</text>
+<text x="290.5" y="408" text-anchor="middle" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11">Compute Time-to-First-Byte (TTFB, log scale)</text>
+<text x="20" y="227.0" text-anchor="middle" transform="rotate(-90 20 227.0)" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11">Whisper-v3-Turbo WER (%)</text>
+<polyline points="103.2,184.2 153.3,184.2 295.6,190.1" fill="none" stroke="#f97316" stroke-width="1.5" stroke-dasharray="4,3" opacity="0.7"/>
+<polygon points="103.2,177.7 109.7,184.2 103.2,190.7 96.7,184.2" fill="#f97316" stroke="#fff" stroke-width="1.0"/>
+<text x="112.2" y="176.2" text-anchor="start" fill="#f97316" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="700">XSR v1.1 Dual</text>
+<polygon points="153.3,177.7 159.8,184.2 153.3,190.7 146.8,184.2" fill="#f97316" stroke="#fff" stroke-width="1.0"/>
+<text x="162.3" y="197.2" text-anchor="start" fill="#f97316" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="700">XSR v1.1 Stream</text>
+<polygon points="295.6,183.6 302.1,190.1 295.6,196.6 289.1,190.1" fill="#f97316" stroke="#fff" stroke-width="1.0"/>
+<text x="286.6" y="181.1" text-anchor="end" fill="#f97316" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="700">XSR v1.1 Offline</text>
+<circle cx="154.7" cy="184.2" r="5.2" fill="#38bdf8" stroke="#fff" stroke-width="0.9"/>
+<text x="163.7" y="196.2" text-anchor="start" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Phonon 31M</text>
+<circle cx="236.4" cy="278.5" r="5.2" fill="#38bdf8" stroke="#fff" stroke-width="0.9"/>
+<text x="245.4" y="291.5" text-anchor="start" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">nano-edge v2.3</text>
+<circle cx="71.6" cy="319.2" r="5.2" fill="#38bdf8" stroke="#fff" stroke-width="0.9"/>
+<text x="80.6" y="323.2" text-anchor="start" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">PiVo-1.4M*</text>
+<circle cx="365.5" cy="154.7" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="357.5" y="168.7" text-anchor="end" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Piper VITS</text>
+<circle cx="390.8" cy="160.5" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="398.8" y="172.5" text-anchor="start" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Kitten Nano</text>
+<circle cx="447.6" cy="260.8" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="439.6" y="249.8" text-anchor="end" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Kokoro-82M</text>
+<circle cx="473.7" cy="278.5" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="465.7" y="291.5" text-anchor="end" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Supertonic 3</text>
+<polygon points="286.4,166.5 292.2,177.1 280.6,177.1" fill="#c084fc" stroke="#fff" stroke-width="0.8"/>
+<text x="295.4" y="183.3" text-anchor="start" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Qwen3-0.6B (MLX)</text>
+<polygon points="304.4,249.1 310.2,259.7 298.6,259.7" fill="#c084fc" stroke="#fff" stroke-width="0.8"/>
+<text x="313.4" y="259.9" text-anchor="start" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Kokoro (4090)</text>
+<polygon points="310.1,125.3 315.9,135.9 304.3,135.9" fill="#c084fc" stroke="#fff" stroke-width="0.8"/>
+<text x="319.1" y="122.1" text-anchor="start" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Soprano (3090)</text>
+<rect x="595" y="82" width="455" height="290" rx="6" fill="#161b22" stroke="#262c36"/>
+<text x="822.5" y="74" text-anchor="middle" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12.5" font-weight="600">B. Throughput (RTFx) vs. Peak Process RAM (lower-right is better)</text>
+<line x1="631.4" y1="82" x2="631.4" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="631.4" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">3x</text>
+<line x1="677.1" y1="82" x2="677.1" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="677.1" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">5x</text>
+<line x1="739.3" y1="82" x2="739.3" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="739.3" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">10x</text>
+<line x1="801.4" y1="82" x2="801.4" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="801.4" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">20x</text>
+<line x1="863.6" y1="82" x2="863.6" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="863.6" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">40x</text>
+<line x1="925.7" y1="82" x2="925.7" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="925.7" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">80x</text>
+<line x1="987.9" y1="82" x2="987.9" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="987.9" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">160x</text>
+<line x1="1027.9" y1="82" x2="1027.9" y2="372" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="1027.9" y="388" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">250x</text>
+<line x1="595" y1="355.1" x2="1050" y2="355.1" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="587" y="358.6" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">64MB</text>
+<line x1="595" y1="307.8" x2="1050" y2="307.8" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="587" y="311.3" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">128MB</text>
+<line x1="595" y1="260.5" x2="1050" y2="260.5" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="587" y="264.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">256MB</text>
+<line x1="595" y1="213.2" x2="1050" y2="213.2" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="587" y="216.7" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">512MB</text>
+<line x1="595" y1="165.9" x2="1050" y2="165.9" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="587" y="169.4" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">1GB</text>
+<line x1="595" y1="118.6" x2="1050" y2="118.6" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="587" y="122.1" text-anchor="end" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">2GB</text>
+<text x="822.5" y="408" text-anchor="middle" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11">Single-Core Throughput (RTFx, log scale — higher is faster)</text>
+<text x="549" y="227.0" text-anchor="middle" transform="rotate(-90 549 227.0)" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11">Peak Process RSS (log scale)</text>
+<polygon points="922.8,332.5 929.3,339.0 922.8,345.5 916.3,339.0" fill="#f97316" stroke="#fff" stroke-width="1.0"/>
+<text x="914.8" y="331.0" text-anchor="end" fill="#f97316" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="700">XSR v1.0 (77x, 79MB)</text>
+<polygon points="918.5,327.4 925.0,333.9 918.5,340.4 912.0,333.9" fill="#f97316" stroke="#fff" stroke-width="1.0"/>
+<text x="910.5" y="345.9" text-anchor="end" fill="#f97316" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="700">XSR v1.1 Offline</text>
+<circle cx="853.8" cy="165.2" r="5.2" fill="#38bdf8" stroke="#fff" stroke-width="0.9"/>
+<text x="861.8" y="159.2" text-anchor="start" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Phonon 31M</text>
+<circle cx="1019.0" cy="187.9" r="5.2" fill="#38bdf8" stroke="#fff" stroke-width="0.9"/>
+<text x="1011.0" y="179.9" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">nano-edge v2.3</text>
+<circle cx="862.6" cy="257.2" r="5.2" fill="#38bdf8" stroke="#fff" stroke-width="0.9"/>
+<text x="870.6" y="261.2" text-anchor="start" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">PiVo-1.4M*</text>
+<circle cx="793.8" cy="205.1" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="801.8" y="216.1" text-anchor="start" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Piper VITS</text>
+<circle cx="803.8" cy="172.7" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="795.8" y="165.7" text-anchor="end" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Kitten Nano</text>
+<circle cx="671.0" cy="187.2" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="679.0" y="179.2" text-anchor="start" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Kokoro-82M</text>
+<circle cx="636.9" cy="184.1" r="5.2" fill="#161b22" stroke="#2dd4bf" stroke-width="2.0"/>
+<text x="632.9" y="200.1" text-anchor="start" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Supertonic 3</text>
+<polygon points="665.9,143.8 671.7,154.4 660.1,154.4" fill="#c084fc" stroke="#fff" stroke-width="0.8"/>
+<text x="673.9" y="143.6" text-anchor="start" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Qwen3-0.6B (MLX)</text>
+<polygon points="910.0,95.9 915.8,106.5 904.2,106.5" fill="#c084fc" stroke="#fff" stroke-width="0.8"/>
+<text x="902.0" y="93.7" text-anchor="end" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Kokoro (4090)</text>
+<polygon points="628.6,114.1 634.4,124.7 622.8,124.7" fill="#c084fc" stroke="#fff" stroke-width="0.8"/>
+<text x="636.6" y="113.9" text-anchor="start" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="9.8" font-weight="500">Soprano (3090)</text>
+<polygon points="150,419 155,424 150,429 145,424" fill="#f97316" stroke="#fff" stroke-width="0.8"/>
+<text x="162" y="427.5" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">XSR v1.0.0 (Pure-Rust INT8, 1 CPU core)</text>
+<circle cx="425" cy="424" r="4.5" fill="#38bdf8" stroke="#fff" stroke-width="0.8"/>
+<text x="436" y="427.5" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">Streaming CPU comparator (1 core)</text>
+<circle cx="660" cy="424" r="4.5" fill="#161b22" stroke="#2dd4bf" stroke-width="1.8"/>
+<text x="671" y="427.5" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">Non-streaming CPU (1 core)</text>
+<polygon points="850,419 855,428 845,428" fill="#c084fc" stroke="#fff" stroke-width="0.7"/>
+<text x="862" y="427.5" fill="#c084fc" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">Measured GPU anchor (Metal / CUDA)</text>
+</svg>

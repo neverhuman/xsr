@@ -99,6 +99,67 @@ class LogMel(nn.Module):
             return self._compute(wav)
 
 
+class LogMelConfigurable(nn.Module):
+    """Configurable causal log-mel frontend supporting both 16 kHz (v1.x) and 24 kHz (v2.0)."""
+
+    def __init__(
+        self,
+        sample_rate: int = SAMPLE_RATE,
+        n_fft: int = N_FFT,
+        win_length: int = WIN,
+        hop_length: int = HOP,
+        n_mels: int = N_MELS,
+        fmin: float = F_MIN,
+        fmax: float = F_MAX,
+        periodic_hann: bool = False,
+        differentiable: bool = False,
+    ):
+        super().__init__()
+        self.sample_rate = sample_rate
+        self.n_fft = n_fft
+        self.win_length = win_length
+        self.hop_length = hop_length
+        self.n_mels = n_mels
+        self.differentiable = differentiable
+        self.register_buffer(
+            "window", torch.hann_window(win_length, periodic=periodic_hann), persistent=False
+        )
+        self.register_buffer(
+            "fbank",
+            mel_filterbank(n_mels=n_mels, n_fft=n_fft, sr=sample_rate, fmin=fmin, fmax=fmax),
+            persistent=False,
+        )
+
+    def num_frames(self, n_samples: int) -> int:
+        return 0 if n_samples < self.win_length else 1 + (n_samples - self.win_length) // self.hop_length
+
+    def samples_for_frames(self, n_frames: int) -> int:
+        return 0 if n_frames <= 0 else self.win_length + (n_frames - 1) * self.hop_length
+
+    def _compute(self, wav: torch.Tensor) -> torch.Tensor:
+        squeeze = wav.ndim == 1
+        if squeeze:
+            wav = wav.unsqueeze(0)
+        b, n_samp = wav.shape
+        n = self.num_frames(n_samp)
+        if n == 0:
+            out = wav.new_zeros(b, 0, self.n_mels)
+            return out[0] if squeeze else out
+        frames = wav[:, : self.win_length + (n - 1) * self.hop_length].unfold(
+            1, self.win_length, self.hop_length
+        )
+        frames = frames - frames.mean(dim=-1, keepdim=True)
+        spec = torch.fft.rfft(frames * self.window, n=self.n_fft).abs().pow(2)
+        out = torch.log(spec @ self.fbank + LOG_FLOOR)
+        return out[0] if squeeze else out
+
+    def forward(self, wav: torch.Tensor) -> torch.Tensor:
+        if self.differentiable:
+            return self._compute(wav)
+        with torch.no_grad():
+            return self._compute(wav)
+
+
 def pcm_to_float(pcm: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(pcm.astype(np.float32) / 32768.0)
 
@@ -152,15 +213,21 @@ def stft_jsr(wav: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return (re[0], im[0]) if squeeze else (re, im)
 
 
-def istft_jsr(re: torch.Tensor, im: torch.Tensor, ola_eps: float = 1e-4) -> torch.Tensor:
-    """Exact inverse 512-pt RFFT + 400-sample Hann OLA at 160-sample hop.
+def istft_configurable(
+    re: torch.Tensor,
+    im: torch.Tensor,
+    fft_size: int = N_FFT,
+    win_length: int = WIN,
+    hop_length: int = HOP,
+    periodic_hann: bool = False,
+    ola_eps: float | None = None,
+) -> torch.Tensor:
+    """Exact differentiable IRFFT + Hann OLA matching `crates/xsr-audio::PortableIstft` bit-for-algorithm.
 
-    Matches `crates/xsr-audio` PortableIstft512 bit-for-algorithm:
-    each frame i is transformed via irfft(512), truncated to [0..400), multiplied by
-    Hann(400, periodic=False), overlap-added at offset 160*i, and divided by the exact
-    per-sample sum of squared Hann windows (steady-state in [0.8529, 1.0175]).
-
-    re, im: (B, T, 257) or (T, 257) -> wav (B, WIN + (T-1)*HOP) or (WIN + (T-1)*HOP,).
+    Supports:
+      - v1.0.0 legacy:  fft=512,  win=400,  hop=160, periodic=False, eps=1e-4
+      - v1.1 16k COLA:  fft=512,  win=480,  hop=160, periodic=True,  eps=0.25 (sum w^2 = 1.125 exact)
+      - v2.0 24k COLA:  fft=1024, win=1024, hop=256, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
     """
     squeeze = re.ndim == 2
     if squeeze:
@@ -170,26 +237,36 @@ def istft_jsr(re: torch.Tensor, im: torch.Tensor, ola_eps: float = 1e-4) -> torc
     if T == 0:
         out = re.new_zeros(B, 0)
         return out[0] if squeeze else out
-    win = torch.hann_window(WIN, periodic=False, device=re.device, dtype=torch.float32)
-    z = torch.complex(re.float(), im.float())
-    frames = torch.fft.irfft(z, n=N_FFT, dim=-1)[..., :WIN] * win  # (B, T, WIN)
-    out_len = samples_for_frames(T)
-    # Use F.fold over 1D (height=1, width=out_len) for fast differentiable OLA.
-    y = F.fold(
-        frames.transpose(1, 2),
-        output_size=(1, out_len),
-        kernel_size=(1, WIN),
-        stride=(1, HOP),
-    ).squeeze(1).squeeze(1)  # (B, out_len)
-    w2 = (win * win).view(1, WIN, 1).expand(1, WIN, T)
-    env = F.fold(
-        w2,
-        output_size=(1, out_len),
-        kernel_size=(1, WIN),
-        stride=(1, HOP),
-    ).squeeze(1).squeeze(1)  # (1, out_len)
-    y = y / env.clamp(min=ola_eps)
+    eps = (0.25 if periodic_hann else 1e-4) if ola_eps is None else ola_eps
+    with torch.autocast(device_type=re.device.type, enabled=False):
+        win = torch.hann_window(
+            win_length, periodic=periodic_hann, device=re.device, dtype=torch.float32
+        )
+        z = torch.complex(re.float(), im.float())
+        frames = torch.fft.irfft(z, n=fft_size, dim=-1)[..., :win_length] * win
+        out_len = win_length + (T - 1) * hop_length
+        y = F.fold(
+            frames.transpose(1, 2),
+            output_size=(1, out_len),
+            kernel_size=(1, win_length),
+            stride=(1, hop_length),
+        ).squeeze(1).squeeze(1)
+        w2 = (win * win).view(1, win_length, 1).expand(1, win_length, T)
+        env = F.fold(
+            w2,
+            output_size=(1, out_len),
+            kernel_size=(1, win_length),
+            stride=(1, hop_length),
+        ).squeeze(1).squeeze(1)
+        y = y / env.clamp(min=eps)
     return y[0] if squeeze else y
+
+
+def istft_jsr(re: torch.Tensor, im: torch.Tensor, ola_eps: float = 1e-4) -> torch.Tensor:
+    """Exact inverse 512-pt RFFT + 400-sample Hann OLA at 160-sample hop."""
+    return istft_configurable(
+        re, im, fft_size=N_FFT, win_length=WIN, hop_length=HOP, periodic_hann=False, ola_eps=ola_eps
+    )
 
 
 def extract_f0_energy(

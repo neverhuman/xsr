@@ -1,0 +1,22 @@
+{
+  "mode": "vocoder",
+  "step": 10000,
+  "n": 30,
+  "pesq": 2.963,
+  "stoi": 0.9564,
+  "mcd_db": 1.221,
+  "mel_l1": 0.3958,
+  "f0_rmse_hz": 11.23,
+  "vde_pct": 13.68,
+  "wer_ref_isosyll_pct": 0.447,
+  "wer_syn_isosyll_pct": 0.447,
+  "delta_wer_pct": 0.0,
+  "vocoder_gates": {
+    "pesq_ge_3_7": false,
+    "stoi_ge_0_95": true,
+    "zero_dead_or_clip": true,
+    "delta_wer_le_0_5": true
+  },
+  "vocoder_pass": false,
+  "elapsed_s": 103.5
+}

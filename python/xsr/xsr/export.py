@@ -136,10 +136,20 @@ def main() -> None:
 
     if a.e2e_ckpt:
         ck = torch.load(a.e2e_ckpt, map_location="cpu", weights_only=False)
-        ac = XsrAcousticModel(AcousticConfig.from_dict(ck["acoustic_cfg"])).eval()
-        ac.load_state_dict(ck["acoustic"])
-        voc = XsrVocos(VocosConfig(**ck["vocos_cfg"])).eval()
-        voc.load_state_dict(ck["vocos"])
+        if "acoustic_cfg" in ck and "vocos_cfg" in ck:
+            ac_cfg_d, voc_cfg_d = ck["acoustic_cfg"], ck["vocos_cfg"]
+            ac_sd, voc_sd = ck["acoustic"], ck["vocos"]
+        elif "cfg" in ck and "acoustic_cfg" in ck["cfg"] and "vocos_cfg" in ck["cfg"]:
+            ac_cfg_d, voc_cfg_d = ck["cfg"]["acoustic_cfg"], ck["cfg"]["vocos_cfg"]
+            src = ck.get("ema", ck["model"])
+            ac_sd = {k[len("acoustic.") :]: v for k, v in src.items() if k.startswith("acoustic.")}
+            voc_sd = {k[len("vocos.") :]: v for k, v in src.items() if k.startswith("vocos.")}
+        else:
+            raise ValueError(f"Unrecognized e2e checkpoint keys: {sorted(ck.keys())}")
+        ac = XsrAcousticModel(AcousticConfig.from_dict(ac_cfg_d)).eval()
+        ac.load_state_dict(ac_sd)
+        voc = XsrVocos(VocosConfig(**voc_cfg_d)).eval()
+        voc.load_state_dict(voc_sd)
     else:
         if not a.acoustic_ckpt or not a.vocoder_ckpt:
             raise ValueError("pass either --e2e-ckpt or both --acoustic-ckpt and --vocoder-ckpt")
@@ -148,7 +158,7 @@ def main() -> None:
         ac = XsrAcousticModel(AcousticConfig.from_dict(ack["cfg"])).eval()
         ac.load_state_dict(ack.get("ema", ack["model"]))
         voc = XsrVocos(VocosConfig(**vck["cfg"])).eval()
-        voc.load_state_dict(vck.get("gen_ema", vck["gen"]))
+        voc.load_state_dict(vck.get("gen_ema", vck.get("gen", vck.get("ema", vck.get("model")))))
 
     manifest = export_bundle(ac, voc, a.out, lexicon_path=a.lexicon or None)
     print(f"[export] Wrote {SCHEMA} bundle -> {a.out}")

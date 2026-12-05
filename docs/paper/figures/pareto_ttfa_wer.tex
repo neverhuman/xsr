@@ -1,0 +1,144 @@
+% Page-1 Hero Figure (pgfplots): Left = Compute TTFB vs Neutral WER; Right = RTFx vs Peak RSS
+\begin{tikzpicture}
+\begin{axis}[
+  name=leftpanel,
+  width=0.47\textwidth,
+  height=4.75cm,
+  xmode=log,
+  xmin=1.2, xmax=4200,
+  ymin=0.9, ymax=3.35,
+  xtick={2,5,10,30,100,300,1000,3000},
+  xticklabels={2,5,10,30,100,300,1k,3k},
+  ytick={1.0,1.5,2.0,2.5,3.0},
+  grid=major,
+  grid style={draw=gridline, densely dashed, line width=0.35pt},
+  axis line style={draw=hair, line width=0.5pt},
+  tick style={draw=hair, line width=0.45pt},
+  tick label style={font=\sffamily\fontsize{6.8}{8}\selectfont, text=sub},
+  label style={font=\sffamily\fontsize{7.5}{9}\selectfont, text=ink},
+  title style={font=\sffamily\bfseries\fontsize{7.8}{9.2}\selectfont, text=ink, yshift=-3pt},
+  title={A. Compute TTFB vs.\ Neutral WER (lower-left is better)},
+  xlabel={Compute TTFB p50 (ms, log scale)},
+  ylabel={Whisper-v3-Turbo WER (\%)},
+  clip=false,
+]
+% XSR diamond trajectory (dual_stream -> stream -> offline)
+\addplot[color=accent, densely dashed, line width=0.7pt, mark=diamond*, mark size=3.1pt,
+  mark options={fill=accent, draw=white, line width=0.35pt},
+  table/x=ttfb_ms, table/y=wer_turbo,
+  restrict expr to domain={\coordindex}{0:2}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+% Streaming CPU peers (indices 3..5: phonon, nano_edge, pivo)
+\addplot[only marks, mark=*, mark size=2.4pt,
+  mark options={fill=blue, draw=white, line width=0.35pt},
+  table/x=ttfb_ms, table/y=wer_turbo,
+  restrict expr to domain={\coordindex}{3:5}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+% Non-streaming CPU peers (indices 6..9: piper, kitten, kokoro, supertonic)
+\addplot[only marks, mark=*, mark size=2.4pt,
+  mark options={fill=white, draw=teal, line width=0.8pt},
+  table/x=ttfb_ms, table/y=wer_turbo,
+  restrict expr to domain={\coordindex}{6:9}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+% Measured GPU anchors (indices 10..12: qwen3 mlx, kokoro 4090, soprano 3090)
+\addplot[only marks, mark=triangle*, mark size=2.8pt,
+  mark options={fill=navy, draw=white, line width=0.3pt},
+  table/x=ttfb_ms, table/y=wer_turbo,
+  restrict expr to domain={\coordindex}{10:12}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+% Clean non-overlapping callouts
+\node[font=\sffamily\bfseries\fontsize{6.3}{7.2}\selectfont, text=accentdark, anchor=south] at (axis cs:2.8,2.56) {XSR v1.1 Dual};
+\node[font=\sffamily\fontsize{6.0}{7.0}\selectfont, text=accentdark, anchor=south] at (axis cs:9.5,2.58) {XSR Str.};
+\node[font=\sffamily\fontsize{6.0}{7.0}\selectfont, text=accentdark, anchor=south east] at (axis cs:80,2.52) {XSR Off.};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=north west] at (axis cs:7.6,2.42) {Phonon 31M};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=north west] at (axis cs:32,1.59) {nano-edge};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=west] at (axis cs:2.1,1.26) {PiVo$^\dagger$};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=north east] at (axis cs:275,2.71) {Piper};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=north west] at (axis cs:495,2.67) {Kitten};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=south east] at (axis cs:1210,1.84) {Kokoro};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=north east] at (axis cs:1850,1.58) {Supertonic};
+\node[font=\sffamily\fontsize{5.9}{6.8}\selectfont, text=navy, anchor=north west] at (axis cs:72,2.50) {Qwen3 MLX};
+\node[font=\sffamily\fontsize{5.9}{6.8}\selectfont, text=navy, anchor=west] at (axis cs:112,1.88) {Kokoro 4090};
+\node[font=\sffamily\fontsize{5.9}{6.8}\selectfont, text=navy, anchor=south west] at (axis cs:125,3.01) {Soprano 3090};
+\end{axis}
+
+\begin{axis}[
+  name=rightpanel,
+  at={($(leftpanel.east)+(1.15cm,0)$)},
+  anchor=west,
+  width=0.47\textwidth,
+  height=4.75cm,
+  xmode=log,
+  ymode=log,
+  xmin=2.2, xmax=350,
+  ymin=55, ymax=3800,
+  xtick={3,5,10,20,40,80,160,250},
+  xticklabels={3,5,10,20,40,80,160,250},
+  ytick={64,128,256,512,1024,2048},
+  yticklabels={64,128,256,512,1k,2k},
+  grid=major,
+  grid style={draw=gridline, densely dashed, line width=0.35pt},
+  axis line style={draw=hair, line width=0.5pt},
+  tick style={draw=hair, line width=0.45pt},
+  tick label style={font=\sffamily\fontsize{6.8}{8}\selectfont, text=sub},
+  label style={font=\sffamily\fontsize{7.5}{9}\selectfont, text=ink},
+  title style={font=\sffamily\bfseries\fontsize{7.8}{9.2}\selectfont, text=ink, yshift=-3pt},
+  title={B. Throughput vs.\ Peak RAM (lower-right is better)},
+  xlabel={Throughput (RTFx, log scale --- higher is faster)},
+  ylabel={Peak Process RSS (MB, log)},
+  clip=false,
+]
+% XSR (indices 0..2)
+\addplot[only marks, mark=diamond*, mark size=3.1pt,
+  mark options={fill=accent, draw=white, line width=0.35pt},
+  table/x=rtfx, table/y=rss_mb,
+  restrict expr to domain={\coordindex}{0:2}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+% Streaming CPU peers (indices 3..5)
+\addplot[only marks, mark=*, mark size=2.4pt,
+  mark options={fill=blue, draw=white, line width=0.35pt},
+  table/x=rtfx, table/y=rss_mb,
+  restrict expr to domain={\coordindex}{3:5}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+% Non-streaming CPU peers (indices 6..9)
+\addplot[only marks, mark=*, mark size=2.4pt,
+  mark options={fill=white, draw=teal, line width=0.8pt},
+  table/x=rtfx, table/y=rss_mb,
+  restrict expr to domain={\coordindex}{6:9}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+% Measured GPU anchors (indices 10..12)
+\addplot[only marks, mark=triangle*, mark size=2.8pt,
+  mark options={fill=navy, draw=white, line width=0.3pt},
+  table/x=rtfx, table/y=rss_mb,
+  restrict expr to domain={\coordindex}{10:12}]
+  table[col sep=comma]{data/pareto_cpu.csv};
+
+\node[font=\sffamily\bfseries\fontsize{6.4}{7.4}\selectfont, text=accentdark, anchor=south] at (axis cs:68,97) {XSR v1.0 (\XsrMFourDualRtfx{}\x, \XsrMFourDualRss{}\,MB)};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=west] at (axis cs:40,1040) {Phonon 31M};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=east] at (axis cs:205,740) {nano-edge};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=west] at (axis cs:45,295) {PiVo$^\dagger$};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=north] at (axis cs:18.4,530) {Piper};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=south east] at (axis cs:19.5,990) {Kitten};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=south west] at (axis cs:5.2,780) {Kokoro};
+\node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=sub, anchor=north] at (axis cs:3.6,680) {Supertonic};
+\node[font=\sffamily\fontsize{5.9}{6.8}\selectfont, text=navy, anchor=west] at (axis cs:4.9,1340) {Qwen3 MLX};
+\node[font=\sffamily\fontsize{5.9}{6.8}\selectfont, text=navy, anchor=east] at (axis cs:60,2650) {Kokoro 4090};
+\node[font=\sffamily\fontsize{5.9}{6.8}\selectfont, text=navy, anchor=west] at (axis cs:3.2,2050) {Soprano 3090};
+\end{axis}
+
+% Shared clean legend centered underneath both panels
+\node[anchor=north, font=\sffamily\fontsize{6.8}{8}\selectfont, text=sub]
+  at ($(leftpanel.south)!0.5!(rightpanel.south) + (0,-0.80cm)$) {%
+  \tikz[baseline=-0.5ex]\node[diamond,fill=accent,draw=white,inner sep=1.6pt]{};~\textbf{\color{accentdark}XSR v1.0 (1 core)}\quad
+  \tikz[baseline=-0.5ex]\fill[blue] (0,0) circle (2.2pt);~Streaming CPU (1 core)\quad
+  \tikz[baseline=-0.5ex]\draw[teal,line width=0.8pt,fill=white] (0,0) circle (2.2pt);~Non-streaming CPU (1 core)\quad
+  \tikz[baseline=-0.5ex]\fill[navy] (-2.3pt,-1.8pt)--(2.3pt,-1.8pt)--(0,2.5pt)--cycle;~Measured GPU anchor (Metal / CUDA)%
+};
+\end{tikzpicture}

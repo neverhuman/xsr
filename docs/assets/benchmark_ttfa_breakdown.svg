@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 490" width="1080" height="490">
+<rect width="1080" height="490" rx="12" fill="#0d1117"/>
+<text x="28" y="32" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15.5" font-weight="700">Raw Compute TTFB vs. Leading Silence Padding (-40 dBFS) → True Audible TTFA (p50, dev_clean100_cased)</text>
+<text x="28" y="51" fill="#8b949e" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11.5">Separating compute arrival (orange/purple) from initial silence padding (slate) exposes hidden latency in both non-AR and Speech-LLM synthesizers.</text>
+<rect x="215" y="66" width="730" height="376" rx="6" fill="#161b22" stroke="#262c36"/>
+<line x1="215.0" y1="66" x2="215.0" y2="442" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="215.0" y="458" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">0ms</text>
+<line x1="269.1" y1="66" x2="269.1" y2="442" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="269.1" y="458" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">200ms</text>
+<line x1="350.2" y1="66" x2="350.2" y2="442" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="350.2" y="458" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">500ms</text>
+<line x1="485.4" y1="66" x2="485.4" y2="442" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="485.4" y="458" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">1000ms</text>
+<line x1="620.6" y1="66" x2="620.6" y2="442" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="620.6" y="458" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">1500ms</text>
+<line x1="755.7" y1="66" x2="755.7" y2="442" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="755.7" y="458" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">2000ms</text>
+<line x1="890.9" y1="66" x2="890.9" y2="442" stroke="#262c36" stroke-dasharray="3,3"/>
+<text x="890.9" y="458" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,monospace" font-size="10">2500ms</text>
+<text x="205" y="91" text-anchor="end" fill="#fb923c" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="700">XSR v1.1 Dual</text>
+<rect x="215" y="80" width="2.0" height="15" rx="2" fill="#f97316"/>
+<rect x="215.8" y="80" width="21.6" height="15" rx="2" fill="#475569"/>
+<text x="245.4" y="91" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">2.8 + 80 = <tspan fill="#e6edf3" font-weight="600">82.9ms</tspan></text>
+<text x="205" y="119" text-anchor="end" fill="#fb923c" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="700">XSR v1.1 Stream</text>
+<rect x="215" y="108" width="2.0" height="15" rx="2" fill="#f97316"/>
+<rect x="216.8" y="108" width="21.6" height="15" rx="2" fill="#475569"/>
+<text x="246.5" y="119" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">6.8 + 80 = <tspan fill="#e6edf3" font-weight="600">87.0ms</tspan></text>
+<text x="205" y="147" text-anchor="end" fill="#fb923c" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="700">XSR v1.1 Offline</text>
+<rect x="215" y="136" width="22.9" height="15" rx="2" fill="#f97316"/>
+<rect x="237.9" y="136" width="21.6" height="15" rx="2" fill="#475569"/>
+<text x="267.5" y="147" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">84.8 + 80 = <tspan fill="#e6edf3" font-weight="600">167.9ms</tspan></text>
+<text x="205" y="175" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Phonon 31M</text>
+<rect x="215" y="164" width="2.0" height="15" rx="2" fill="#38bdf8"/>
+<rect x="216.9" y="164" width="39.2" height="15" rx="2" fill="#475569"/>
+<text x="264.1" y="175" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">7.0 + 145 = <tspan fill="#e6edf3" font-weight="600">155.2ms</tspan></text>
+<text x="205" y="203" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">nano-edge v2.3</text>
+<rect x="215" y="192" width="8.0" height="15" rx="2" fill="#38bdf8"/>
+<rect x="223.0" y="192" width="86.5" height="15" rx="2" fill="#475569"/>
+<text x="317.5" y="203" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">29.7 + 320 = <tspan fill="#e6edf3" font-weight="600">350.4ms</tspan></text>
+<text x="205" y="231" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">PiVo-1.4M*</text>
+<rect x="215" y="220" width="2.0" height="15" rx="2" fill="#38bdf8"/>
+<rect x="215.4" y="220" width="16.2" height="15" rx="2" fill="#475569"/>
+<text x="239.7" y="231" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">1.6 + 60 = <tspan fill="#e6edf3" font-weight="600">62.1ms</tspan></text>
+<text x="205" y="259" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Piper VITS</text>
+<rect x="215" y="248" width="79.2" height="15" rx="2" fill="#38bdf8"/>
+<rect x="294.2" y="248" width="16.2" height="15" rx="2" fill="#475569"/>
+<text x="318.4" y="259" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">292.9 + 60 = <tspan fill="#e6edf3" font-weight="600">355.9ms</tspan></text>
+<text x="205" y="287" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Kitten Nano</text>
+<rect x="215" y="276" width="123.9" height="15" rx="2" fill="#38bdf8"/>
+<rect x="338.9" y="276" width="32.4" height="15" rx="2" fill="#475569"/>
+<text x="379.3" y="287" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">458.2 + 120 = <tspan fill="#e6edf3" font-weight="600">575.8ms</tspan></text>
+<text x="205" y="315" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Kokoro-82M</text>
+<rect x="215" y="304" width="339.4" height="15" rx="2" fill="#38bdf8"/>
+<rect x="554.4" y="304" width="10.8" height="15" rx="2" fill="#475569"/>
+<text x="573.2" y="315" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">1255.3 + 40 = <tspan fill="#e6edf3" font-weight="600">1290.3ms</tspan></text>
+<text x="205" y="343" text-anchor="end" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Supertonic 3</text>
+<rect x="215" y="332" width="538.7" height="15" rx="2" fill="#38bdf8"/>
+<rect x="753.7" y="332" width="148.4" height="15" rx="2" fill="#475569"/>
+<text x="910.1" y="343" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">1992.5 + 549 = <tspan fill="#e6edf3" font-weight="600">2583.8ms</tspan></text>
+<text x="205" y="371" text-anchor="end" fill="#a855f7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Qwen3-0.6B (MLX)</text>
+<rect x="215" y="360" width="19.5" height="15" rx="2" fill="#a855f7"/>
+<rect x="234.5" y="360" width="117.6" height="15" rx="2" fill="#475569"/>
+<text x="360.1" y="371" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">72.1 + 435 = <tspan fill="#e6edf3" font-weight="600">510.5ms</tspan></text>
+<text x="205" y="399" text-anchor="end" fill="#a855f7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Kokoro (4090)</text>
+<rect x="215" y="388" width="26.8" height="15" rx="2" fill="#a855f7"/>
+<rect x="241.8" y="388" width="87.9" height="15" rx="2" fill="#475569"/>
+<text x="337.7" y="399" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">99.2 + 325 = <tspan fill="#e6edf3" font-weight="600">425.7ms</tspan></text>
+<text x="205" y="427" text-anchor="end" fill="#a855f7" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="500">Soprano (3090)</text>
+<rect x="215" y="416" width="29.7" height="15" rx="2" fill="#a855f7"/>
+<rect x="244.7" y="416" width="9.5" height="15" rx="2" fill="#475569"/>
+<text x="262.1" y="427" fill="#8b949e" font-family="ui-monospace,monospace" font-size="9.8">109.7 + 35 = <tspan fill="#e6edf3" font-weight="600">146.3ms</tspan></text>
+<rect x="215" y="466" width="12" height="10" rx="2" fill="#f97316"/><text x="233" y="475" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">XSR Compute TTFB</text>
+<rect x="375" y="466" width="12" height="10" rx="2" fill="#38bdf8"/><text x="393" y="475" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">CPU Peer Compute TTFB</text>
+<rect x="560" y="466" width="12" height="10" rx="2" fill="#a855f7"/><text x="578" y="475" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">GPU Anchor Compute TTFB</text>
+<rect x="755" y="466" width="12" height="10" rx="2" fill="#475569"/><text x="773" y="475" fill="#e6edf3" font-family="ui-sans-serif,system-ui,sans-serif" font-size="10.5">Leading Silence (to -40 dBFS)</text>
+</svg>

@@ -1,0 +1,102 @@
+[
+  {
+    "id": "short_01",
+    "category": "short_turn",
+    "text": "Got it, one second."
+  },
+  {
+    "id": "short_02",
+    "category": "short_turn",
+    "text": "Yes, go ahead."
+  },
+  {
+    "id": "short_03",
+    "category": "short_turn",
+    "text": "Sure, I can help."
+  },
+  {
+    "id": "short_04",
+    "category": "short_turn",
+    "text": "Hold on a moment."
+  },
+  {
+    "id": "short_05",
+    "category": "short_turn",
+    "text": "Thanks for checking."
+  },
+  {
+    "id": "short_06",
+    "category": "short_turn",
+    "text": "Sounds good to me."
+  },
+  {
+    "id": "short_07",
+    "category": "short_turn",
+    "text": "Let me look that up."
+  },
+  {
+    "id": "short_08",
+    "category": "short_turn",
+    "text": "No problem at all."
+  },
+  {
+    "id": "short_09",
+    "category": "short_turn",
+    "text": "Could you repeat that?"
+  },
+  {
+    "id": "short_10",
+    "category": "short_turn",
+    "text": "Ready when you are."
+  },
+  {
+    "id": "long_01",
+    "category": "long_form",
+    "text": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core."
+  },
+  {
+    "id": "long_02",
+    "category": "long_form",
+    "text": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bell buoy marking the shoals. Within twenty minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide."
+  },
+  {
+    "id": "long_03",
+    "category": "long_form",
+    "text": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models."
+  },
+  {
+    "id": "long_04",
+    "category": "long_form",
+    "text": "The library archive opened its reading room at nine o'clock, and researchers immediately spread out maps, field notebooks, and glass photographic plates across the long oak tables. Each folder carried a handwritten catalog label describing the expedition route, the weather conditions, and the names of the surveyors who documented the valley before the railway arrived in the autumn of eighteen ninety two."
+  },
+  {
+    "id": "long_05",
+    "category": "long_form",
+    "text": "When deploying on-device speech synthesis to laptops, phones, and embedded kiosks, predictable memory footprints and zero external runtime dependencies matter just as much as peak benchmark speed. Eliminating Python interpreters, dynamic tensor libraries, and GPU drivers cuts cold-start overhead to milliseconds and guarantees identical waveform output across desktop workstations and portable ARM processors."
+  },
+  {
+    "id": "long_06",
+    "category": "long_form",
+    "text": "After the storm passed over the ridge, the trail crew inspected the wooden footbridge above the creek and cleared fallen pine branches from the switchbacks. The air smelled sharply of wet cedar and cold granite, and meltwater rushed down every narrow gully beside the path. By afternoon the sky had cleared completely, leaving sharp shadows along the eastern cliffs."
+  },
+  {
+    "id": "long_07",
+    "category": "long_form",
+    "text": "Closed-loop acoustic training pairs a differentiable speech synthesizer directly with a frozen streaming recognizer so every pronunciation error produces an immediate gradient back into the duration, pitch, and spectral predictors. Adding light acoustic perturbations before the critic prevents adversarial overfitting while steadily lowering word error rates across unseen speakers and challenging out-of-vocabulary compounds."
+  },
+  {
+    "id": "long_08",
+    "category": "long_form",
+    "text": "Inside the small bakery on Fourth Street, bakers pulled trays of dark rye loaves from the brick oven while steam curled toward the ceiling fans. Regular customers stood in line holding canvas bags, trading neighborhood news about the weekend market, the repaired streetcar line, and the brass quartet scheduled to play in the park square before sunset."
+  },
+  {
+    "id": "long_09",
+    "category": "long_form",
+    "text": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate synthesizer. Computing normalized word error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptual clarity rather than overfitting to a single scorer."
+  },
+  {
+    "id": "long_10",
+    "category": "long_form",
+    "text": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer."
+  }
+]

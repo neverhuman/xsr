@@ -148,9 +148,283 @@ impl PortableIstft512 {
     }
 }
 
+fn run_portable_fft_slice(
+    re: &mut [f64],
+    im: &mut [f64],
+    tw_re: &[f64],
+    tw_im: &[f64],
+    bitrev: &[(u16, u16)],
+) {
+    match re.len() {
+        512 => {
+            if let (Ok(r), Ok(i), Ok(tr), Ok(ti)) = (
+                <&mut [f64; 512]>::try_from(re),
+                <&mut [f64; 512]>::try_from(im),
+                <&[f64; 512]>::try_from(tw_re),
+                <&[f64; 512]>::try_from(tw_im),
+            ) {
+                fft_in_place_portable_with_bitrev(r, i, tr, ti, bitrev);
+            }
+        }
+        1024 => {
+            if let (Ok(r), Ok(i), Ok(tr), Ok(ti)) = (
+                <&mut [f64; 1024]>::try_from(re),
+                <&mut [f64; 1024]>::try_from(im),
+                <&[f64; 1024]>::try_from(tw_re),
+                <&[f64; 1024]>::try_from(tw_im),
+            ) {
+                fft_in_place_portable_with_bitrev(r, i, tr, ti, bitrev);
+            }
+        }
+        other => panic!("unsupported FFT size {other}"),
+    }
+}
+
+/// Dynamic 0-ULP portable IRFFT + streaming Hann OLA supporting:
+/// - `v1.0.0` legacy: `512-pt FFT / 400-win / 160-hop` symmetric Hann (`periodic_hann = false`)
+/// - `v1.1` exact-COLA 16 kHz: `512-pt FFT / 480-win / 160-hop` periodic Hann (`sum w^2 = 1.125`)
+/// - `v2.0` exact-COLA 24 kHz: `1024-pt FFT / 1024-win / 256-hop` periodic Hann (`sum w^2 = 1.500`)
+#[derive(Debug, Clone)]
+pub struct PortableIstft {
+    pub fft_size: usize,
+    pub n_bins: usize,
+    pub win_samples: usize,
+    pub hop_samples: usize,
+    pub periodic_hann: bool,
+    pub soft_cubic_head: bool,
+    win: Vec<f64>,
+    win2: Vec<f64>,
+    tw_re: Vec<f64>,
+    tw_im: Vec<f64>,
+    bitrev: Vec<(u16, u16)>,
+    acc: Vec<f64>,
+    env: Vec<f64>,
+    re_buf: Vec<f64>,
+    im_buf: Vec<f64>,
+    frames_pushed: usize,
+}
+
+impl PortableIstft {
+    pub fn new(
+        fft_size: usize,
+        win_samples: usize,
+        hop_samples: usize,
+        periodic_hann: bool,
+        soft_cubic_head: bool,
+    ) -> Self {
+        assert!(
+            fft_size == 512 || fft_size == 1024,
+            "PortableIstft supports fft_size 512 or 1024, got {fft_size}"
+        );
+        assert!(win_samples <= fft_size && hop_samples > 0 && hop_samples < win_samples);
+        let n_bins = fft_size / 2 + 1;
+        let mut win = vec![0.0f64; win_samples];
+        let mut win2 = vec![0.0f64; win_samples];
+        let denom = if periodic_hann {
+            win_samples as f64
+        } else {
+            (win_samples - 1) as f64
+        };
+        for n in 0..win_samples {
+            let ang = 2.0 * std::f64::consts::PI * (n as f64) / denom;
+            let (_s, c) = sin_cos_portable(ang);
+            let w = f64::from((0.5 - 0.5 * c) as f32);
+            win[n] = w;
+            win2[n] = w * w;
+        }
+        let (tw_re, tw_im, bitrev) = if fft_size == 512 {
+            let (tr, ti) = build_portable_fft_twiddles::<512>();
+            (tr.to_vec(), ti.to_vec(), build_portable_fft_bitrev::<512>())
+        } else {
+            let (tr, ti) = build_portable_fft_twiddles::<1024>();
+            (
+                tr.to_vec(),
+                ti.to_vec(),
+                build_portable_fft_bitrev::<1024>(),
+            )
+        };
+        Self {
+            fft_size,
+            n_bins,
+            win_samples,
+            hop_samples,
+            periodic_hann,
+            soft_cubic_head,
+            win,
+            win2,
+            tw_re,
+            tw_im,
+            bitrev,
+            acc: vec![0.0; win_samples],
+            env: vec![0.0; win_samples],
+            re_buf: vec![0.0; fft_size],
+            im_buf: vec![0.0; fft_size],
+            frames_pushed: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.acc.fill(0.0);
+        self.env.fill(0.0);
+        self.frames_pushed = 0;
+    }
+
+    /// Push one Vocos head frame (`2 * n_bins` floats), decoding either Soft-Cubic complex
+    /// `(a, b) -> (a^2 + b^2 + 1e-3)(a + jb)` or `(log_mag, phase)` identically to PyTorch.
+    pub fn push_head_f32(&mut self, spec: &[f32], out_f32: &mut Vec<f32>) {
+        assert_eq!(spec.len(), 2 * self.n_bins);
+        self.re_buf.fill(0.0);
+        self.im_buf.fill(0.0);
+        if self.soft_cubic_head {
+            for k in 0..self.n_bins {
+                let a = f64::from(spec[k]);
+                let b = f64::from(spec[self.n_bins + k]);
+                let gain = a * a + b * b + 1e-3;
+                self.re_buf[k] = gain * a;
+                self.im_buf[k] = gain * b;
+            }
+        } else {
+            for k in 0..self.n_bins {
+                let mag = f64::from(exp_portable(spec[k].clamp(-12.0, 6.0)));
+                let (s, c) = sin_cos_portable(f64::from(spec[self.n_bins + k]));
+                self.re_buf[k] = mag * c;
+                self.im_buf[k] = mag * s;
+            }
+        }
+        self.run_irfft_and_ola(out_f32);
+    }
+
+    /// Push one raw half-complex STFT frame (`re[0..n_bins], im[0..n_bins]`).
+    pub fn push_complex_f32(&mut self, re_in: &[f32], im_in: &[f32], out_f32: &mut Vec<f32>) {
+        assert_eq!(re_in.len(), self.n_bins);
+        assert_eq!(im_in.len(), self.n_bins);
+        self.re_buf.fill(0.0);
+        self.im_buf.fill(0.0);
+        for k in 0..self.n_bins {
+            self.re_buf[k] = f64::from(re_in[k]);
+            self.im_buf[k] = f64::from(im_in[k]);
+        }
+        self.run_irfft_and_ola(out_f32);
+    }
+
+    fn run_irfft_and_ola(&mut self, out_f32: &mut Vec<f32>) {
+        let n = self.fft_size;
+        let nb = self.n_bins;
+        self.im_buf[0] = 0.0;
+        self.im_buf[nb - 1] = 0.0;
+        for k in 1..(nb - 1) {
+            self.re_buf[n - k] = self.re_buf[k];
+            self.im_buf[n - k] = -self.im_buf[k];
+        }
+        for v in self.im_buf.iter_mut() {
+            *v = -*v;
+        }
+        run_portable_fft_slice(
+            &mut self.re_buf,
+            &mut self.im_buf,
+            &self.tw_re,
+            &self.tw_im,
+            &self.bitrev,
+        );
+        let inv_n = 1.0 / (n as f64);
+        for i in 0..self.win_samples {
+            let x = self.re_buf[i] * inv_n;
+            self.acc[i] += x * self.win[i];
+            self.env[i] += self.win2[i];
+        }
+        let hop = self.hop_samples;
+        let tail = self.win_samples - hop;
+        // For exact-COLA periodic Hann, clamp small startup edge denominators to 0.25 so
+        // first-hop errors are never amplified +39.6 dB; legacy v1.0.0 keeps OLA_EPS = 1e-4 exact!
+        let eps = if self.periodic_hann { 0.25 } else { OLA_EPS };
+        out_f32.reserve(hop);
+        for i in 0..hop {
+            out_f32.push((self.acc[i] / self.env[i].max(eps)) as f32);
+        }
+        self.acc.copy_within(hop..self.win_samples, 0);
+        self.env.copy_within(hop..self.win_samples, 0);
+        self.acc[tail..self.win_samples].fill(0.0);
+        self.env[tail..self.win_samples].fill(0.0);
+        self.frames_pushed += 1;
+    }
+
+    pub fn flush_f32(&mut self, out_f32: &mut Vec<f32>) {
+        if self.frames_pushed == 0 {
+            return;
+        }
+        let tail = self.win_samples - self.hop_samples;
+        let eps = if self.periodic_hann { 0.25 } else { OLA_EPS };
+        out_f32.reserve(tail);
+        for i in 0..tail {
+            out_f32.push((self.acc[i] / self.env[i].max(eps)) as f32);
+        }
+        self.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_cola_16k_480_and_24k_1024_lossless_and_zero_ripple() {
+        for (fft, win, hop, expected_env) in [
+            (512usize, 480usize, 160usize, 1.125f64),
+            (1024, 1024, 256, 1.5),
+        ] {
+            let mut istft = PortableIstft::new(fft, win, hop, true, false);
+            // Verify steady-state COLA envelope is exact constant (0.000% hop-rate ripple!)
+            let mut sum_w2 = vec![0.0f64; win * 4];
+            let n_ov = (sum_w2.len() - win) / hop + 1;
+            for f in 0..n_ov {
+                for i in 0..win {
+                    sum_w2[f * hop + i] += istft.win2[i];
+                }
+            }
+            for &e in &sum_w2[win..sum_w2.len() - win] {
+                assert!(
+                    (e - expected_env).abs() < 1e-5,
+                    "COLA ripple for ({fft},{win},{hop}): got {e}, expected {expected_env}"
+                );
+            }
+
+            // Round-trip STFT -> PortableIstft SNR > 100 dB
+            let n = 16_384usize;
+            let wav: Vec<f64> = (0..n)
+                .map(|i| {
+                    let t = i as f64 / 24_000.0;
+                    0.4 * (2.0 * std::f64::consts::PI * 330.0 * t).sin()
+                        + 0.25 * (2.0 * std::f64::consts::PI * 1980.0 * t).sin()
+                })
+                .collect();
+            let n_frames = 1 + (n - win) / hop;
+            let mut rec = Vec::new();
+            for f in 0..n_frames {
+                let mut re = vec![0.0f64; fft];
+                let mut im = vec![0.0f64; fft];
+                for i in 0..win {
+                    re[i] = wav[f * hop + i] * istft.win[i];
+                }
+                run_portable_fft_slice(&mut re, &mut im, &istft.tw_re, &istft.tw_im, &istft.bitrev);
+                let re_f32: Vec<f32> = re[..istft.n_bins].iter().map(|&v| v as f32).collect();
+                let im_f32: Vec<f32> = im[..istft.n_bins].iter().map(|&v| v as f32).collect();
+                istft.push_complex_f32(&re_f32, &im_f32, &mut rec);
+            }
+            istft.flush_f32(&mut rec);
+            let mut sig_p = 0.0f64;
+            let mut err_p = 0.0f64;
+            for i in win..(rec.len() - win) {
+                sig_p += wav[i] * wav[i];
+                let e = wav[i] - f64::from(rec[i]);
+                err_p += e * e;
+            }
+            let snr_db = 10.0 * (sig_p / err_p.max(1e-16)).log10();
+            assert!(
+                snr_db > 100.0,
+                "({fft},{win},{hop}) SNR too low: {snr_db:.2} dB"
+            );
+        }
+    }
 
     #[test]
     fn forward_stft_to_portable_istft_lossless_steady_state() {

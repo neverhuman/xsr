@@ -1,0 +1,83 @@
+% XSR typesetting follows the NEVERHUMAN DOPE v3 technical report house style.
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{txfonts}
+\usepackage{charter}
+\usepackage[scaled=0.885]{helvet}
+\renewcommand{\ttdefault}{lmtt}
+\usepackage[italic,defaultmathsizes]{mathastext}
+\makeatletter
+\DeclareSymbolFontAlphabet{\mathrm}{mtoperatorfont}
+\renewcommand{\operator@font}{\mathgroup\symmtoperatorfont}
+\makeatother
+\usepackage[protrusion=true,expansion=true,final]{microtype}
+\DisableLigatures[-]{encoding=T1,family=tt*}
+
+\usepackage[letterpaper,left=0.80in,right=0.80in,top=0.98in,bottom=0.95in,
+            columnsep=0.29in,headheight=12pt,headsep=0.30in,footskip=0.42in]{geometry}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\newcommand{\hmcell}[2]{\cellcolor[HTML]{#1}#2}
+\usepackage{array,booktabs,tabularx,makecell,multirow}
+\usepackage{enumitem,fancyhdr,titlesec,caption,float,stfloats,xurl}
+\usepackage{tikz,pgfplots,xspace}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,patterns,shapes.geometric}
+\usepackage[numbers,sort&compress,square]{natbib}
+\input{house-colors.tex}
+
+% ---- links ---------------------------------------------------------------------
+\usepackage[colorlinks=true,linkcolor=accent,citecolor=blue,urlcolor=blue,
+            pdfusetitle,bookmarksnumbered=true]{hyperref}
+\urlstyle{same}
+
+% ---- text rhythm ---------------------------------------------------------------
+\linespread{1.03}
+\setlength{\parindent}{1.05em}
+\setlength{\parskip}{0pt}
+\emergencystretch=1.2em
+\raggedbottom
+\makeatletter\@secpenalty=0 \@beginparpenalty=0 \@endparpenalty=0 \@itempenalty=0 \makeatother
+\clubpenalty=6000 \widowpenalty=6000
+\setlist{leftmargin=1.5em,itemsep=2pt,topsep=4pt,parsep=0pt}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\dbltopfraction}{0.92}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.85}
+\renewcommand{\dblfloatpagefraction}{0.85}
+\setcounter{topnumber}{3}\setcounter{dbltopnumber}{3}\setcounter{totalnumber}{5}
+\setlength{\textfloatsep}{13pt plus 3pt minus 2pt}
+\setlength{\dbltextfloatsep}{13pt plus 3pt minus 2pt}
+\setlength{\floatsep}{11pt plus 2pt minus 2pt}
+\setlength{\intextsep}{9pt plus 2pt minus 2pt}
+
+% ---- headings ------------------------------------------------------------------
+\titleformat{\section}{\sffamily\bfseries\fontsize{11.4}{13.8}\selectfont\color{ink}\raggedright}
+  {\textcolor{accent}{\thesection}}{0.62em}{}
+\titlespacing*{\section}{0pt}{14pt plus 3pt minus 2pt}{4.5pt plus 1pt}
+\titleformat{\subsection}{\sffamily\bfseries\fontsize{9.1}{11.4}\selectfont\color{ink}\raggedright}
+  {\thesubsection}{0.62em}{}
+\titlespacing*{\subsection}{0pt}{9.5pt plus 2pt minus 1pt}{3pt plus 1pt}
+\titleformat{\subsubsection}[runin]{\normalfont\bfseries}{}{0pt}{}[.]
+\titlespacing*{\subsubsection}{0pt}{6pt plus 1pt minus 1pt}{0.5em}
+\newcommand{\runin}[1]{\par\smallskip\noindent\textbf{#1.}\hspace{0.45em}\ignorespaces}
+
+\pagestyle{fancy}\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}\renewcommand{\footrulewidth}{0pt}
+\fancyhead[L]{\sffamily\fontsize{7.4}{9}\selectfont\textcolor{sub}{\PaperTitle}}
+\fancyhead[R]{\sffamily\fontsize{7.4}{9}\selectfont\textcolor{sub}{\thepage}}
+\fancypagestyle{front}{\fancyhf{}%
+  \fancyfoot[C]{\sffamily\fontsize{7.4}{9}\selectfont\textcolor{sub}{\thepage}}}
+
+% ---- captions -------------------------------------------------------------------
+\DeclareCaptionLabelFormat{house}{\textcolor{accent}{\bfseries #1~#2}}
+\DeclareCaptionLabelSeparator{housebar}{\hspace{0.5em}\textcolor{hair}{\rule[-0.22em]{0.6pt}{1.05em}}\hspace{0.5em}}
+\DeclareCaptionFont{housefont}{\sffamily\fontsize{7.9}{10.2}\selectfont\color{sub}}
+\captionsetup{font=housefont,labelformat=house,labelsep=housebar,
+              justification=raggedright,singlelinecheck=false,skip=5.5pt}
+\captionsetup[table]{position=top,skip=5pt}
+\newcommand{\ct}[1]{{\bfseries\color{ink}#1}}
+
+\usepackage[capitalise,nameinlink]{cleveref}

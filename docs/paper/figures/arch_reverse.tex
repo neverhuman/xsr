@@ -1,0 +1,58 @@
+% Figure 2: Exact Architectural Reversal (JSR ASR -> XSR TTS) + 0-ULP INT8 dataflow.
+\begin{tikzpicture}[
+  font=\sffamily\scriptsize,
+  node distance=4.5mm and 5mm,
+  box/.style={
+    rectangle, rounded corners=2pt, draw=#1, fill=#1!10, line width=0.7pt,
+    minimum height=9.5mm, text width=21mm, align=center, inner sep=2.5pt, text=ink
+  },
+  asrbox/.style={
+    rectangle, rounded corners=2pt, draw=slate, fill=surface, line width=0.55pt,
+    minimum height=7.5mm, text width=21mm, align=center, inner sep=2pt, text=sub
+  },
+  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, line width=0.75pt, color=ink},
+  darr/.style={-{Stealth[length=2.0mm,width=1.4mm]}, line width=0.55pt, color=slate, densely dashed},
+  inv/.style={{Stealth[length=1.8mm,width=1.3mm]}-{Stealth[length=1.8mm,width=1.3mm]}, line width=0.5pt, color=accent!75, densely dotted},
+  lbl/.style={font=\sffamily\fontsize{6.4}{7.6}\selectfont, color=sub}
+]
+
+% Top row: JSR / Isosyll ASR (left -> right)
+\node[asrbox] (a1) {\textbf{16\,kHz PCM}\\+ 80-bin Log-Mel\\[-1pt]{\tiny 400w / 160h, 512 FFT}};
+\node[asrbox, right=of a1] (a2) {\textbf{GlobalCMVN}\\+ CausalStem\\[-1pt]{\tiny 100$\to$50$\to$25\,Hz}};
+\node[asrbox, right=of a2] (a3) {\textbf{Multirate RoPE}\\Conformer\\[-1pt]{\tiny 25$\leftrightarrow$12.5\,Hz INT8}};
+\node[asrbox, right=of a3] (a4) {\textbf{RNN-T / CTC}\\Joiner \& Pred\\[-1pt]{\tiny Streaming commit}};
+\node[asrbox, right=of a4] (a5) {\textbf{Text Tokens}\\(BPE / Words)\\[-1pt]{\tiny 31.5$\times$ RT, 0-ULP}};
+
+\draw[darr] (a1) -- (a2);
+\draw[darr] (a2) -- (a3);
+\draw[darr] (a3) -- (a4);
+\draw[darr] (a4) -- (a5);
+
+\node[lbl, anchor=east, text=slate] at ([xshift=-2.5mm]a1.west) {\textbf{JSR ASR}};
+
+% Bottom row: XSR TTS (exact reverse: right -> left aligned, drawn left -> right for reading)
+\node[box=blue, below=11mm of a1] (x1) {\textbf{xsr-text}\\Normalizer + 76.9k\\[-1pt]{\tiny MFA Lex + OOV G2P}};
+\node[box=blue, right=of x1] (x2) {\textbf{TextEnc + VarAd.}\\4-blk RoPE Conf.\\[-1pt]{\tiny Dur + 4:1 Pack + F0/E}};
+\node[box=accent, right=of x2] (x3) {\textbf{Acoustic Trunk}\\Multirate Conformer\\[-1pt]{\tiny 25$\leftrightarrow$12.5\,Hz, 4$\to$8$\to$16}};
+\node[box=teal, right=of x3] (x4) {\textbf{Inverse UpStem}\\25$\to$50$\to$100\,Hz\\[-1pt]{\tiny Sub-Pix + Post + InvCMVN}};
+\node[box=teal, right=of x4] (x5) {\textbf{VOCOS\_M\_LA2}\\100\,Hz ConvNeXt\\[-1pt]{\tiny 20\,ms LA + 0-ULP iSTFT}};
+
+\draw[arr] (x1) -- (x2);
+\draw[arr] (x2) -- (x3);
+\draw[arr] (x3) -- (x4);
+\draw[arr] (x4) -- (x5);
+
+\node[lbl, anchor=east, text=accentdark] at ([xshift=-2.5mm]x1.west) {\textbf{XSR TTS}};
+
+% Exact mirror annotations between shared components
+\draw[inv] (a2.south) -- (x4.north);
+\draw[inv] (a1.south) -- (x5.north);
+\draw[inv] (a3.south) -- node[right=1.5pt, lbl, text=accentdark, align=left, fill=white, inner sep=1.2pt, rounded corners=1pt] {Exact same\\INT8 trunk} (x3.north);
+
+% Closed-loop training bracket underneath
+\draw[color=accent, line width=0.65pt, rounded corners=2pt, -{Stealth[length=2mm]}]
+  (x5.south) -- ++(0,-4.5mm) -| node[pos=0.25, below, lbl, text=accentdark]
+  {\textbf{Stage 3A/3B Closed-Loop Training:} 16\,kHz $\hat{y}$ $\to$ anti-gaming noise $\to$ frozen JSR $D2\_S$ RNN-T/CTC + 3-layer Speech LPIPS $\to$ exact per-row INT8 QAT}
+  (x2.south);
+
+\end{tikzpicture}

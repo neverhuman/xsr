@@ -1,0 +1,137 @@
+{
+  "provenance": "Strictly separated [reported] published figures compiled Dec 4, 2026 from Hugging Face Open TTS Leaderboard (2026-12-03 snapshot) and model cards archived in tips/bench/tts_hf_models_ttfa_wer_2026-12-04.md and tips/bench/open-tts-models-ttfa-wer.md. NEVER mixed into measured 1-core CPU tables or plots.",
+  "rows": [
+    {
+      "model": "Zyphra ZONOS3-Mini",
+      "repo": "Zyphra/ZONOS3-Mini",
+      "params": "0.8B (100M act.)",
+      "hardware": "A100 GPU / CPU ggml",
+      "streaming": "Yes (A)",
+      "reported_ttfa": "12.1 ms (A100) / 163.2 ms (CPU)",
+      "reported_rtfx": "14.1x (A100) / 3.1x (CPU)",
+      "reported_wer": "1.16% (HF CPU)",
+      "license": "Apache-2.0",
+      "source": "HF Open TTS Leaderboard (2026-12-03)"
+    },
+    {
+      "model": "Kyutai Pocket TTS",
+      "repo": "kyutai/pocket-tts",
+      "params": "100M",
+      "hardware": "CPU / A100 GPU",
+      "streaming": "Yes (A)",
+      "reported_ttfa": "125.9 ms (CPU) / 41.0 ms (A100)",
+      "reported_rtfx": "3.19x (CPU) / 6.49x (A100)",
+      "reported_wer": "1.00% (HF CPU)",
+      "license": "CC-BY-4.0 (Gated)",
+      "source": "HF Open TTS Leaderboard (2026-12-03)"
+    },
+    {
+      "model": "Qwen3-TTS 1.7B (CustomVoice)",
+      "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+      "params": "1.7B",
+      "hardware": "A100 GPU (audio.cpp / default)",
+      "streaming": "Yes (T+A)",
+      "reported_ttfa": "22.0 ms (audio.cpp) / 389 ms (def.)",
+      "reported_rtfx": "6.09x / 2.71x (A100)",
+      "reported_wer": "1.24% (Seed-TTS en)",
+      "license": "Apache-2.0",
+      "source": "HF Leaderboard & Vendor Card"
+    },
+    {
+      "model": "Maya2 Native",
+      "repo": "maya-research/maya2-native",
+      "params": "2.5B",
+      "hardware": "A100 / H100 GPU",
+      "streaming": "Yes (T+A)",
+      "reported_ttfa": "19.1 ms (A100)",
+      "reported_rtfx": "5.45x (A100)",
+      "reported_wer": "9.69% en (3.49% 12-lang CER)",
+      "license": "Apache-2.0",
+      "source": "HF Leaderboard & Vendor Card"
+    },
+    {
+      "model": "Chatterbox Flash",
+      "repo": "ResembleAI/chatterbox-flash",
+      "params": "0.5B",
+      "hardware": "GPU (unspecified)",
+      "streaming": "Yes (A)",
+      "reported_ttfa": "118 ms (default) / 103 ms (fast)",
+      "reported_rtfx": "9.35x (RTF 0.107)",
+      "reported_wer": "1.96--2.04% (Seed-TTS en)",
+      "license": "MIT",
+      "source": "Vendor Model Card"
+    },
+    {
+      "model": "Fun-CosyVoice 3 (0.5B)",
+      "repo": "FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+      "params": "0.5B",
+      "hardware": "GPU (vLLM / TRT-LLM)",
+      "streaming": "Yes (T+A)",
+      "reported_ttfa": "~150 ms",
+      "reported_rtfx": "n/p",
+      "reported_wer": "1.68--2.24% (Seed-TTS en)",
+      "license": "Apache-2.0",
+      "source": "Vendor Model Card"
+    },
+    {
+      "model": "VibeVoice-Realtime 0.5B",
+      "repo": "microsoft/VibeVoice-Realtime-0.5B",
+      "params": "0.5B",
+      "hardware": "A100 GPU",
+      "streaming": "Yes (T+A)",
+      "reported_ttfa": "79.6 ms (A100) / ~300 ms (vendor)",
+      "reported_rtfx": "1.60x (A100)",
+      "reported_wer": "2.00% (LibriSpeech test-clean)",
+      "license": "MIT (Research)",
+      "source": "HF Leaderboard & Vendor Card"
+    },
+    {
+      "model": "MOSS-TTS-Realtime",
+      "repo": "OpenMOSS-Team/MOSS-TTS-Realtime",
+      "params": "1.7B",
+      "hardware": "NVIDIA L20 GPU",
+      "streaming": "Yes (T+A)",
+      "reported_ttfa": "~180 ms (L20)",
+      "reported_rtfx": "n/p",
+      "reported_wer": "n/p",
+      "license": "Apache-2.0",
+      "source": "Vendor Model Card"
+    },
+    {
+      "model": "Ming-3.0-tts 0.5B",
+      "repo": "inclusionAI/Ming-3.0-tts-0.5B",
+      "params": "0.5B",
+      "hardware": "GPU (vLLM-Omni)",
+      "streaming": "Yes (PCM)",
+      "reported_ttfa": "n/p",
+      "reported_rtfx": "n/p",
+      "reported_wer": "0.82--1.58% (Seed-TTS en)",
+      "license": "MIT",
+      "source": "Vendor Model Card"
+    },
+    {
+      "model": "Fish Audio S2-Pro",
+      "repo": "fishaudio/s2-pro",
+      "params": "4--5B",
+      "hardware": "NVIDIA H200 GPU",
+      "streaming": "Yes (A)",
+      "reported_ttfa": "~100 ms (H200)",
+      "reported_rtfx": "n/p",
+      "reported_wer": "1.31% (Seed-TTS en)",
+      "license": "Non-Commercial",
+      "source": "Vendor / Boson Table"
+    },
+    {
+      "model": "Higgs TTS 3 (4B)",
+      "repo": "bosonai/higgs-tts-3-4b",
+      "params": "4B",
+      "hardware": "NVIDIA H100 GPU",
+      "streaming": "No (batch)",
+      "reported_ttfa": "617 ms end-to-end (H100)",
+      "reported_rtfx": "n/p",
+      "reported_wer": "1.11% (Seed-TTS en)",
+      "license": "Non-Commercial",
+      "source": "Vendor Model Card"
+    }
+  ]
+}

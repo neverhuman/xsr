@@ -3,7 +3,11 @@
 
 pub mod istft;
 pub mod portable_math;
+pub mod resample;
 pub mod wav;
 
-pub use istft::{PortableIstft512, FFT_SIZE, HOP_SAMPLES, N_BINS, SAMPLE_RATE, WIN_SAMPLES};
+pub use istft::{
+    PortableIstft, PortableIstft512, FFT_SIZE, HOP_SAMPLES, N_BINS, SAMPLE_RATE, WIN_SAMPLES,
+};
+pub use resample::{OutputConditioner, PolyphaseSincResampler};
 pub use wav::write_wav_pcm16;

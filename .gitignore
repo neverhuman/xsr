@@ -19,3 +19,10 @@ __pycache__/
 /cache/
 /bundles/
 /samples/
+/exports/
+docs/paper/paper.aux
+docs/paper/paper.bbl
+docs/paper/paper.blg
+docs/paper/paper.log
+docs/paper/paper.out
+docs/paper/paper.pdf

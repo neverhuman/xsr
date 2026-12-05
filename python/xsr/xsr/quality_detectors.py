@@ -35,7 +35,7 @@ from xsr.g2p import normalize_text_tokens
 
 
 def norm_words(text: str) -> list[str]:
-    return re.findall(r"[a-z']+", text.lower())
+    return re.findall(r"[a-z0-9']+", text.lower())
 
 
 def eval_norm_words(text: str) -> list[str]:
@@ -80,6 +80,112 @@ def edit_distance(ref: list[Any], hyp: list[Any]) -> int:
             dp[j] = min(dp[j] + 1, dp[j - 1] + 1, prev + cost)
             prev = cur
     return dp[m]
+
+
+def compute_lead_silence_ms(wav: np.ndarray, sr: int = SAMPLE_RATE, thresh_dbfs: float = -40.0) -> float:
+    """Milliseconds from start until first 10 ms frame (5 ms hop) exceeds `thresh_dbfs`."""
+    w = np.asarray(wav, dtype=np.float32)
+    win = max(1, int(round(0.010 * sr)))
+    hop = max(1, int(round(0.005 * sr)))
+    thresh_lin = 10.0 ** (thresh_dbfs / 20.0)
+    for start in range(0, max(1, len(w) - win + 1), hop):
+        rms = float(np.sqrt(np.mean(w[start : start + win] ** 2) + 1e-12))
+        if rms >= thresh_lin:
+            return 1000.0 * start / float(sr)
+    return 1000.0 * len(w) / float(sr)
+
+
+def compute_hop_line_db(wav: np.ndarray, sr: int = SAMPLE_RATE, hop_hz: float = 100.0) -> dict[str, float]:
+    """Measure envelope modulation line prominence (dB above local median) at 1x/2x/3x `hop_hz`."""
+    from scipy.signal import hilbert
+
+    w = np.asarray(wav, dtype=np.float64)
+    if len(w) < sr // 2:
+        return {"h1_db": 0.0, "h2_db": 0.0, "h3_db": 0.0, "max_db": 0.0}
+    env = np.abs(hilbert(w))
+    # Decimate envelope to ~1000 Hz for sharp modulation spectrum up to 500 Hz
+    dec = max(1, sr // 1000)
+    env_d = env[::dec]
+    env_d = env_d - np.mean(env_d)
+    fs_e = sr / float(dec)
+    win = np.hanning(len(env_d))
+    spec = np.abs(np.fft.rfft(env_d * win)) ** 2 + 1e-20
+    freqs = np.fft.rfftfreq(len(env_d), d=1.0 / fs_e)
+
+    out: dict[str, float] = {}
+    vals = []
+    for k in (1, 2, 3):
+        f0 = k * hop_hz
+        if f0 + 15.0 >= fs_e / 2.0:
+            out[f"h{k}_db"] = 0.0
+            continue
+        peak_mask = (freqs >= f0 - 2.0) & (freqs <= f0 + 2.0)
+        bg_mask = ((freqs >= f0 - 20.0) & (freqs <= f0 - 5.0)) | ((freqs >= f0 + 5.0) & (freqs <= f0 + 20.0))
+        if not np.any(peak_mask) or not np.any(bg_mask):
+            out[f"h{k}_db"] = 0.0
+            continue
+        p_peak = float(np.max(spec[peak_mask]))
+        p_bg = float(np.median(spec[bg_mask]))
+        db = float(10.0 * np.log10(p_peak / max(p_bg, 1e-20)))
+        out[f"h{k}_db"] = round(db, 2)
+        vals.append(db)
+    out["max_db"] = round(max(vals) if vals else 0.0, 2)
+    return out
+
+
+def compute_subband_periodicity_db(wav: np.ndarray, sr: int = SAMPLE_RATE) -> dict[str, float]:
+    """Voiced sub-band harmonic-to-noise periodicity (dB) across 0.5-1, 1-2, 2-4, and 4-8 kHz."""
+    from scipy.signal import butter, sosfiltfilt
+
+    w = np.asarray(wav, dtype=np.float64)
+    nyq = sr / 2.0
+    bands = [
+        ("0.5_1k", 500.0, 1000.0),
+        ("1_2k", 1000.0, 2000.0),
+        ("2_4k", 2000.0, 4000.0),
+        ("4_8k", 4000.0, min(7800.0, nyq - 200.0)),
+    ]
+    win = int(round(0.032 * sr))
+    hop = int(round(0.010 * sr))
+    lag_lo = int(round(sr / 350.0))
+    lag_hi = int(round(sr / 75.0))
+
+    # Identify active voiced frames from broadband energy + lag-peak > 0.55
+    active_starts = []
+    for s in range(0, max(0, len(w) - win), hop):
+        fr = w[s : s + win]
+        e = float(np.mean(fr * fr))
+        if e < 1e-4:
+            continue
+        fr0 = fr - np.mean(fr)
+        ac = np.correlate(fr0, fr0, mode="full")[win - 1 :]
+        if ac[0] <= 1e-12:
+            continue
+        r = ac[lag_lo : min(lag_hi, len(ac))] / ac[0]
+        if len(r) > 0 and float(np.max(r)) >= 0.55:
+            active_starts.append(s)
+
+    if not active_starts:
+        return {name: -20.0 for name, _, _ in bands}
+
+    res: dict[str, float] = {}
+    for name, lo, hi in bands:
+        if hi <= lo + 50.0 or hi >= nyq:
+            res[name] = 0.0
+            continue
+        sos = butter(4, [lo / nyq, hi / nyq], btype="bandpass", output="sos")
+        wb = sosfiltfilt(sos, w)
+        snrs = []
+        for s in active_starts:
+            fr = wb[s : s + win]
+            fr0 = fr - np.mean(fr)
+            ac = np.correlate(fr0, fr0, mode="full")[win - 1 :]
+            if ac[0] <= 1e-12:
+                continue
+            rmax = float(np.clip(np.max(ac[lag_lo : min(lag_hi, len(ac))]) / ac[0], 1e-4, 0.999))
+            snrs.append(10.0 * math.log10(rmax / (1.0 - rmax)))
+        res[name] = round(float(np.median(snrs)) if snrs else -20.0, 2)
+    return res
 
 
 def compute_wer_cer(refs: list[str], hyps: list[str]) -> tuple[float, float, list[float]]:
@@ -468,10 +574,33 @@ def evaluate_tts_batch(
         with open(os.path.join(worst_out_dir, "worst5.json"), "w", encoding="utf-8") as fh:
             json.dump(worst5, fh, indent=2)
 
-    # Hard v1.0.0 release gate evaluation
+    # Compute hop-line, lead-silence, and sub-band periodicity across batch
+    hop_lines, lead_sils = [], []
+    band_accum: dict[str, list[float]] = {"0.5_1k": [], "1_2k": [], "2_4k": [], "4_8k": []}
+    for wp in wav_paths:
+        if os.path.exists(wp):
+            w_np, sr_w = sf.read(wp, dtype="float32")
+            if w_np.ndim > 1:
+                w_np = w_np.mean(axis=1)
+            hop_lines.append(compute_hop_line_db(w_np, sr=sr_w)["max_db"])
+            lead_sils.append(compute_lead_silence_ms(w_np, sr=sr_w))
+            per_b = compute_subband_periodicity_db(w_np, sr=sr_w)
+            for bk, bv in per_b.items():
+                band_accum[bk].append(bv)
+
+    mean_hop_line = float(np.mean(hop_lines)) if hop_lines else 0.0
+    mean_lead_sil = float(np.mean(lead_sils)) if lead_sils else 0.0
+    subband_per = {
+        bk: round(float(np.mean(vals)), 2) for bk, vals in band_accum.items() if vals
+    }
+    n_noisy = alarm_counts.get("noisy_or_buzzing", 0)
+
+    # Hard fail-closed release gate evaluation (white noise or missing oracles can NEVER pass)
     gates: dict[str, bool] = {
+        "has_asr_oracle": (wer_iso is not None) or (wer_whisp is not None),
         "zero_dead_silence": n_dead == 0,
         "zero_clipping": n_clip == 0,
+        "low_buzz_alarm_rate": (n_noisy / max(1, n)) <= 0.10,
     }
     if wer_iso is not None:
         gates["isosyll_wer_le_5"] = wer_iso <= 5.0
@@ -499,6 +628,9 @@ def evaluate_tts_batch(
         "mcd_db": round(float(np.mean(mcds)), 3) if mcds else None,
         "f0_rmse_hz": round(float(np.mean(f0_rmses)), 2) if f0_rmses else None,
         "vde_pct": round(float(np.mean(vdes)), 2) if vdes else None,
+        "mean_hop_line_db": round(mean_hop_line, 2),
+        "mean_lead_sil_ms": round(mean_lead_sil, 1),
+        "subband_periodicity_db": subband_per,
         "mean_rms_dbfs": round(float(np.mean([r.rms_dbfs for r in sig_reports])), 2),
         "mean_dur_ratio": round(float(np.mean(dur_ratios)), 3) if dur_ratios else None,
         "dead_silence_pct": round(100.0 * n_dead / max(1, n), 2),

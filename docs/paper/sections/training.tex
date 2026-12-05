@@ -1,0 +1,16 @@
+\section{Training Recipe and Closed-Loop Optimization}
+\label{sec:training}
+
+\xsr{} v1.0.0 is trained exclusively on open LibriSpeech~\cite{panayotov2015librispeech} corpora (460\,h clean for Stage~1/2, scaling to full 960\,h across 2,338 speakers with 33.3M Montreal Forced Aligner~\cite{mcauliffe2017mfa} phone alignments for Stage~3) distributed across a five-node heterogeneous fleet using \texttt{XSR-StreamSync} (local SGD with periodic outer-momentum synchronization across NVIDIA RTX~4090, RTX~3090, and Apple~M3~Ultra workers).
+
+\runin{Stage 1: Causal Lookahead-2 Neural Vocoder (\texttt{VOCOS\_M\_LA2})}
+We train \texttt{VOCOS\_M\_LA2} (7.54M parameters, 20\,ms lookahead) on 460\,h LibriSpeech clean speech with a composite objective combining log-mel $L_1$ (weight 45.0), multi-resolution STFT loss (15.0), multi-period and multi-resolution discriminator feature matching (2.0), and adversarial hinge loss starting at step 2,000. On copy-synthesis over \texttt{validation.clean}, \texttt{VOCOS\_M\_LA2} reaches Wideband PESQ \VocosMLaPesq{}, STOI \VocosMLaStoi{}, MCD \VocosMLaMcd{}\,dB, Mel-$L_1$ \VocosMLaMel{}, and \VocosMLaDeltaWer{}\% \jsr{} $\Delta$WER in just 10,000 steps---surpassing the 72,000-step zero-lookahead \texttt{VOCOS\_S} baseline (PESQ \VocosSPesq{}, STOI \VocosSStoi{}, MCD \VocosSMcd{}\,dB) in $7.2\times$ fewer updates (\cref{tab:vocoder}).
+
+\runin{Stage 2: Multi-Speaker Acoustic Pretraining}
+The acoustic generator trains on MFA phoneme durations, continuous $F_0$/VUV, frame energy, and 80-bin CMVN-normalized log-mel targets with multi-chunk masking ($c \in \{0, 4, 8\}$) and delta-mel smoothness regularization.
+
+\runin{Stage 3A: Differentiable Closed-Loop \xsr{}$\rightleftarrows$\jsr{} Fine-Tuning}
+Conventional mel-$L_1$ loss under-penalizes subtle consonant blurring and duration misalignments that drive ASR word errors. Because \xsr{}'s output mel space matches \jsr{}'s front-end exactly, we route predicted acoustic features through a straight-through soft length regulator and gradient-checkpointed \texttt{XsrVocos} into a frozen \jsr{} $D2\_S\_960\text{h}$ critic, optimizing a combined RNN-T/CTC \texttt{TTS-MWER} objective plus 3-layer intermediate Speech~LPIPS feature distance. Two safeguards prevent critic gaming: (i) stochastic waveform perturbations (additive noise, random gain, and slight band-limiting) before the critic, and (ii) continuous Dual-Oracle validation against an independent Whisper scorer. A 128-core CPU hard-utterance miner continuously identifies high-WER LibriSpeech utterances and feeds them back into the sampling mixture.
+
+\runin{Stage 3B: Exact Per-Row INT8 QAT \& Top-$K$ Checkpoint Soup}
+To eliminate post-training quantization drift, Stage~3B inserts exact straight-through per-row symmetric INT8 fake-quantization ($|q|\le 127$) mirroring \texttt{xsr-kernels} bit-for-algorithm across all linear layers. Finally, uniform weight averaging (\texttt{xsr.soup}~\cite{wortsman2022soup}) over the top lowest-WER checkpoints produces the single released \texttt{xsr-s-mr-v1.0.0-int8} weight bundle.

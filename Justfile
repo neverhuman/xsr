@@ -38,4 +38,10 @@ train-e2e:
     PYTHONPATH=python/xsr JSR_DATA={{JSR_DATA}} XSR_DATA={{XSR_DATA}} {{PY}} -m xsr.train_e2e --out {{XSR_DATA}}/runs/e2e_s_mr_libri460
 
 bench-rust bundle:
-    cargo run --release -p xsr-cli -- bench --model {{bundle}} --threads 1
+    cargo run --release -p xsr-cli -- bench --model {{bundle}} --dual-stream
+
+paper-data:
+    python3 scripts/build_paper_data.py
+
+paper: paper-data
+    ./docs/paper/build.sh

@@ -1,0 +1,31 @@
+\section{Standardized Benchmarking Protocol}
+\label{sec:protocol}
+
+Published TTS numbers across Hugging Face model cards are frequently non-comparable: vendors mix raw time-to-first-byte with audible onset, evaluate on unnamed GPUs or unpinned multi-core CPUs, and score clean subsets with different ASR models and text normalizers~\cite{hfaudio2026leaderboard}. We enforce five strict controls across every measured system.
+
+\runin{1. Hardware \& Single-Core Thread Pinning}
+Every Track~A CPU comparator is executed in an isolated process strictly pinned to \textbf{one CPU core}: \texttt{OMP\_NUM\_THREADS=1}, \texttt{OPENBLAS\_NUM\_THREADS=1}, \texttt{MKL\_NUM\_THREADS=1}, \texttt{ORT\_NUM\_THREADS=1}, explicit \texttt{SessionOptions(intra\_op=1, inter\_op=1, ORT\_SEQUENTIAL)} monkey-patched into ONNX Runtime, \texttt{ptts.set\_num\_threads(1)} for Phonon-31M, and OS-level core affinity (\texttt{taskset -c 10} on quiet server \texttt{xbabe0}) on Linux AMD~Zen~2. We report results across \textbf{Apple~M4~Max} (\texttt{aarch64}, 1 core), \textbf{Apple~M3~Ultra} (\texttt{aarch64}, 1 core), and \textbf{AMD Threadripper PRO 3995WX Zen~2} (\texttt{x86\_64}, 1 core), alongside measured Apple Metal and NVIDIA RTX~4090/3090 GPU anchors. Three warm-up utterances are synthesized and discarded before measurement.
+
+\runin{2. Raw TTFB vs.\ True Audible TTFA}
+Many neural synthesizers emit 60--350\,ms of leading silence before speech energy begins. Measuring only first-byte arrival conceals this pause. For every utterance we record both:
+\begin{equation}
+  \text{TTFB} = t_{\text{first\_pcm}} - t_{\text{request}},
+\end{equation}
+\begin{equation}
+  \text{TTFA}_{\text{true}} = \text{TTFB} + t_{\text{lead-silence}(-40\,\text{dBFS})},
+\end{equation}
+where $t_{\text{lead-silence}}$ is the timestamp of the first 10\,ms frame (5\,ms hop) whose RMS amplitude exceeds $-40$\,dBFS ($0.01$ linear). We report p50 (median) and p95 percentiles alongside pooled and median inverse real-time factor ($\text{RTFx} = T_{\text{audio}} / T_{\text{gen}}$), peak process resident memory (RSS, MB), and loaded artifact size (MB).
+
+\runin{3. Three Standardized Prompt Suites (145 Prompts Total)}
+Every measured engine synthesizes identical UTF-8 inputs:
+\begin{itemize}
+  \item \textbf{\texttt{dev\_clean100\_cased}} (100 utterances, 40 unseen LibriSpeech \texttt{validation.clean} speakers, sentence-cased with terminal punctuation): primary fair read-speech intelligibility benchmark (with raw ALL-CAPS \texttt{dev\_clean100} run as an ablation).
+  \item \textbf{\texttt{adversarial\_panel}} (25 hard-text prompts): currency (\texttt{\$42.50}, \texttt{\$1,250.00}), years (\texttt{2026}), decimals (\texttt{99.5\%}, \texttt{3.14}), ordinals (\texttt{1st}, \texttt{21st}), versions (\texttt{v1.0.0}), abbreviations (\texttt{Dr.}, \texttt{Prof.}), acronyms (\texttt{API}, \texttt{TTS}, \texttt{ARM64}), British/American spellings, and silent-letter words.
+  \item \textbf{\texttt{latency\_sweep\_20}} (10 short 2--5 word turn-taking backchannels + 10 long 75--120 word paragraphs): isolates fixed startup overhead on short turns versus streaming drift, repetition, and memory stability on long-form text.
+\end{itemize}
+
+\runin{4. Neutral Multi-Oracle ASR Jury}
+Because \xsr{} was fine-tuned with a frozen \jsr{} critic, scoring with \jsr{} alone would introduce evaluator bias. Every synthesized 16\,kHz PCM16 WAV across all systems is therefore scored by \textbf{\texttt{openai/whisper-large-v3-turbo}}~\cite{radford2023whisper} (\texttt{faster-whisper}, greedy \texttt{beam\_size=1}, \texttt{temperature=0.0}, normalized with \nolinkurl{whisper_normalizer.english.EnglishTextNormalizer} and \texttt{jiwer}) with 1,000-resample bootstrap 95\% confidence intervals. We also report secondary continuity scores from \texttt{faster-whisper small.en} and \jsr{}~v5.0.0.
+
+\runin{5. Strict Measured vs.\ Reported Separation}
+Published figures from third-party GPU Speech-LLMs and gated checkpoints (\cref{tab:reported_gpu}) are tagged \texttt{[reported]} with source provenance and \textbf{never} appear inside measured CPU tables or Pareto plots. Every empirical macro in this paper is auto-generated from SHA-256-pinned JSONL receipts in \texttt{docs/paper/data/evidence/}.

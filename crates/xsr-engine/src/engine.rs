@@ -10,12 +10,37 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use xsr_audio::{PortableIstft512, HOP_SAMPLES, SAMPLE_RATE};
+use xsr_audio::{PortableIstft, PortableIstft512};
 use xsr_core::XsrError;
 use xsr_kernels::{
     add_scaled, depthwise_conv_frame, layer_norm, silu_inplace, Isa, Precision, QuantScratch,
 };
-use xsr_text::{IncrementalTextBuffer, LexiconG2P};
+use xsr_text::{IncrementalTextBuffer, LexiconG2P, EOS_ID, SIL_ID};
+
+/// Minimum allowed intuitive speaking speed multiplier (`0.50` = half speed / 2× slower).
+pub const MIN_SPEED: f32 = 0.50;
+/// Maximum allowed intuitive speaking speed multiplier (`2.00` = double speed / 2× faster).
+pub const MAX_SPEED: f32 = 2.00;
+
+/// Convert intuitive speaking speed (`1.25` = 25% faster) to internal `dur_scale` (`1.0 / speed`).
+pub fn speed_to_dur_scale(speed: f32) -> Result<f32, XsrError> {
+    if !speed.is_finite() || !(MIN_SPEED..=MAX_SPEED).contains(&speed) {
+        return Err(XsrError::Shape(format!(
+            "speed must be within [{MIN_SPEED:.2}, {MAX_SPEED:.2}], got {speed}"
+        )));
+    }
+    Ok(1.0 / speed)
+}
+
+/// Convert internal `dur_scale` back to intuitive speaking speed (`1.0 / dur_scale`).
+#[inline]
+pub fn dur_scale_to_speed(dur_scale: f32) -> f32 {
+    if dur_scale.is_finite() && dur_scale > 0.0 {
+        1.0 / dur_scale
+    } else {
+        1.0
+    }
+}
 
 use crate::conformer::{run_trunk_chunk, run_trunk_full, TrunkState};
 use crate::layers::{Conv1d, DwConv1d, Norm, XsrModel};
@@ -223,6 +248,9 @@ pub struct XsrStream {
     engine: XsrEngine,
     speaker: usize,
     dur_scale: f32,
+    dur_err_carry: f32,
+    max_lead_sil_frames: usize,
+    seen_speech_phone: bool,
     schedule: ChunkSchedule,
     chunk_idx: usize,
     text_chunk: usize,
@@ -251,12 +279,26 @@ pub struct XsrStream {
     voc_in_h: Vec<f32>,
     voc_la_primed: usize,
     voc_dw_h: Vec<Vec<f32>>,
-    istft: PortableIstft512,
+    istft: PortableIstft,
     ws: StreamWorkspace,
     pub text_ms: f64,
 }
 
 impl XsrStream {
+    /// Cap leading `<SIL>` duration in milliseconds (`0` = uncapped exact `v1.0.0` parity).
+    /// Setting e.g. `30` collapses real-world audible onset from ~315 ms down to ~40 ms while
+    /// preserving a 30 ms acoustic runway for quiet fricatives and plosives.
+    pub fn set_max_lead_sil_ms(&mut self, max_ms: usize) {
+        if max_ms == 0 {
+            self.max_lead_sil_frames = 0;
+        } else {
+            let vc = &self.engine.model.arch.vocos;
+            let frame_ms = 1000.0 * (vc.effective_hop_samples() as f64)
+                / f64::from(vc.effective_sample_rate());
+            self.max_lead_sil_frames = ((max_ms as f64) / frame_ms).round().max(1.0) as usize;
+        }
+    }
+
     pub fn is_finished(&self) -> bool {
         self.audio_finished
     }
@@ -440,10 +482,28 @@ impl XsrStream {
         let carry_slots = self.lr_carry_100.len() / slot_dim;
         let mut new_100 = 0usize;
         let mut durs = Vec::with_capacity(u);
-        for &ld in log_dur.iter() {
-            let d = ((xsr_kernels::scalar::exp_approx(ld) - 1.0).max(0.0) * self.dur_scale)
-                .round()
-                .max(1.0) as usize;
+        let exact_unit = (self.dur_scale - 1.0).abs() < 1e-6;
+        for (&pid, &ld) in phones.iter().zip(log_dur.iter()) {
+            let raw_d = (xsr_kernels::scalar::exp_approx(ld) - 1.0).max(0.0);
+            let mut d = if exact_unit {
+                // Exact v1.0.0 0-ULP bit-identical path at default speed == 1.0.
+                (raw_d * self.dur_scale).round().max(1.0) as usize
+            } else if pid <= EOS_ID {
+                // Reset fractional carry on silence/pause/boundary tokens.
+                self.dur_err_carry = 0.0;
+                (raw_d * self.dur_scale).round().max(1.0) as usize
+            } else {
+                // Error-diffused rounding keeps fast/slow speech duration tracking 1/speed smoothly.
+                let target = raw_d * self.dur_scale + self.dur_err_carry;
+                let q = target.round().max(1.0);
+                self.dur_err_carry = (target - q).clamp(-0.5, 0.5);
+                q as usize
+            };
+            if pid > EOS_ID {
+                self.seen_speech_phone = true;
+            } else if !self.seen_speech_phone && pid == SIL_ID && self.max_lead_sil_frames > 0 {
+                d = d.min(self.max_lead_sil_frames);
+            }
             durs.push(d);
             new_100 += d;
         }
@@ -531,10 +591,78 @@ impl XsrStream {
             target
         } else if self.text_finished && avail > 0 {
             avail
-        } else {
-            if self.text_finished && avail == 0 {
-                self.audio_finished = true;
+        } else if self.text_finished && avail == 0 {
+            // Drain any remaining vocoder lookahead frames + iSTFT tail cleanly!
+            let m = &self.engine.model;
+            let vc = &m.arch.vocos;
+            let n_mels = m.arch.acoustic.n_mels;
+            let d_voc = vc.d_model;
+            let spec_stride = 2 * vc.n_bins;
+            let isa = self.engine.isa;
+            mel_out.clear();
+            pcm_out.clear();
+            let t0_voc = Instant::now();
+            let emit_100 = self.voc_la_primed;
+            if emit_100 > 0 {
+                let voc_in = grow_f32(&mut self.ws.voc_in, emit_100 * n_mels);
+                voc_in.fill(0.0);
+                let vx_raw = grow_f32(&mut self.ws.vx_raw, emit_100 * d_voc);
+                run_conv1d_causal_stream(
+                    isa,
+                    &m.vocos.in_conv,
+                    &self.ws.voc_in[..emit_100 * n_mels],
+                    emit_100,
+                    &mut self.voc_in_h,
+                    &mut self.ws.col,
+                    vx_raw,
+                    &mut self.ws.conf.q,
+                );
+                let vx = grow_f32(&mut self.ws.vx, emit_100 * d_voc);
+                apply_norm(isa, &m.vocos.in_norm, vx_raw, d_voc, vx);
+                let v_dw = grow_f32(&mut self.ws.v_dw, emit_100 * d_voc);
+                let v_ln = grow_f32(&mut self.ws.v_ln, emit_100 * d_voc);
+                let v_h = grow_f32(&mut self.ws.v_h, emit_100 * d_voc * vc.ffn_mult);
+                let v_y = grow_f32(&mut self.ws.v_y, emit_100 * d_voc);
+                for (bi, blk) in m.vocos.blocks.iter().enumerate() {
+                    run_dw_causal_stream(isa, &blk.dw, vx, emit_100, &mut self.voc_dw_h[bi], v_dw);
+                    apply_norm(isa, &blk.norm, v_dw, d_voc, v_ln);
+                    self.ws
+                        .conf
+                        .q
+                        .run_linear(isa, &blk.pw1, v_ln, emit_100, v_h);
+                    silu_inplace(isa, v_h);
+                    self.ws.conf.q.run_linear(isa, &blk.pw2, v_h, emit_100, v_y);
+                    add_scaled(isa, vx, v_y, 1.0);
+                }
+                let v_fin = grow_f32(&mut self.ws.v_fin, emit_100 * d_voc);
+                apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
+                let spec = grow_f32(&mut self.ws.spec, emit_100 * spec_stride);
+                self.ws
+                    .conf
+                    .q
+                    .run_linear(isa, &m.vocos.head, v_fin, emit_100, spec);
+                self.voc_la_primed = 0;
             }
+            let voc_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
+            let t0_is = Instant::now();
+            self.ws.pcm_f32.clear();
+            for t in 0..emit_100 {
+                self.istft.push_head_f32(
+                    &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                    &mut self.ws.pcm_f32,
+                );
+            }
+            self.istft.flush_f32(&mut self.ws.pcm_f32);
+            self.audio_finished = true;
+            PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
+            let is_ms = t0_is.elapsed().as_secs_f64() * 1000.0;
+            if pcm_out.is_empty() {
+                return None;
+            }
+            let cur_idx = self.chunk_idx;
+            self.chunk_idx += 1;
+            return Some((cur_idx, 0, 0.0, voc_ms, is_ms));
+        } else {
             return None;
         };
 
@@ -811,11 +939,11 @@ impl XsrStream {
         }
         let vocos_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
 
-        // 7. Portable 0-ULP 512-pt IRFFT + exact 400w/160h Hann OLA
+        // 7. Portable 0-ULP IRFFT + exact Hann OLA (512-pt 16 kHz or 1024-pt 24 kHz)
         let t0_istft = Instant::now();
         self.ws.pcm_f32.clear();
         for t in 0..emit_100 {
-            self.istft.push_logmag_phase_f32(
+            self.istft.push_head_f32(
                 &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
                 &mut self.ws.pcm_f32,
             );
@@ -842,7 +970,8 @@ impl XsrStream {
 
     /// Convenience wrapper returning an owned `ChunkOutput`.
     pub fn poll_chunk(&mut self) -> Option<ChunkOutput> {
-        let mut pcm = Vec::with_capacity(self.schedule.max_step() * 4 * HOP_SAMPLES + 256);
+        let hop = self.engine.model.arch.vocos.effective_hop_samples();
+        let mut pcm = Vec::with_capacity(self.schedule.max_step() * 4 * hop + 1024);
         let mut mel_raw = Vec::with_capacity(
             self.schedule.max_step() * 4 * self.engine.model.arch.acoustic.n_mels,
         );
@@ -866,6 +995,10 @@ impl XsrStream {
 }
 
 impl XsrEngine {
+    pub fn sample_rate(&self) -> u32 {
+        self.model.arch.vocos.effective_sample_rate()
+    }
+
     pub fn load(dir: &Path, isa: Isa, prec: Precision, verify: bool) -> Result<Self, XsrError> {
         if !isa.is_available() {
             return Err(XsrError::Unsupported(format!(
@@ -881,6 +1014,17 @@ impl XsrEngine {
             isa,
             precision: prec,
         })
+    }
+
+    /// Create an incremental dual-streaming synthesizer using intuitive `speed` (`1.25` = 25% faster).
+    pub fn create_stream_with_speed(
+        &self,
+        speaker: usize,
+        schedule: ChunkSchedule,
+        speed: f32,
+    ) -> Result<XsrStream, XsrError> {
+        let dur_scale = speed_to_dur_scale(speed)?;
+        self.create_stream(speaker, schedule, dur_scale)
     }
 
     /// Create an incremental dual-streaming synthesizer (`push_text` / `poll_chunk` / `finish_text`).
@@ -938,14 +1082,19 @@ impl XsrEngine {
 
         // Pre-warm workspace to max schedule chunk so steady-state `poll_chunk_into` does 0 allocs!
         let mut ws = StreamWorkspace::default();
+        let vc = &m.arch.vocos;
         let max_n25 = schedule.max_step();
         let max_n100 = max_n25 * 4;
-        ws.pcm_f32.reserve(max_n100 * HOP_SAMPLES + 256);
+        ws.pcm_f32
+            .reserve(max_n100 * vc.effective_hop_samples() + vc.effective_win_samples());
 
         Ok(XsrStream {
             engine: self.clone(),
             speaker,
             dur_scale,
+            dur_err_carry: 0.0,
+            max_lead_sil_frames: 0,
+            seen_speech_phone: false,
             schedule,
             chunk_idx: 0,
             text_chunk,
@@ -970,25 +1119,38 @@ impl XsrEngine {
             voc_in_h: vec![0.0; (m.vocos.in_conv.k - 1) * m.vocos.in_conv.c_in],
             voc_la_primed: 0,
             voc_dw_h,
-            istft: PortableIstft512::new(),
+            istft: PortableIstft::new(
+                vc.effective_fft_size(),
+                vc.effective_win_samples(),
+                vc.effective_hop_samples(),
+                vc.periodic_hann,
+                vc.soft_cubic_head,
+            ),
             ws,
             text_ms: 0.0,
         })
     }
 
-    pub fn synthesize_scheduled(
+    pub fn synthesize_scheduled_with_lead_sil(
         &self,
         text: &str,
         speaker: usize,
         schedule: ChunkSchedule,
         dur_scale: f32,
+        max_lead_sil_ms: usize,
     ) -> Result<SynthOutput, XsrError> {
         let mut st = self.create_stream(speaker, schedule, dur_scale)?;
+        if max_lead_sil_ms > 0 {
+            st.set_max_lead_sil_ms(max_lead_sil_ms);
+        }
         st.push_text(text)?;
         st.finish_text()?;
+        let vc = &self.model.arch.vocos;
+        let hop = vc.effective_hop_samples();
+        let sr = vc.effective_sample_rate();
         let mut pcm = Vec::new();
         let mut mel_raw = Vec::new();
-        let mut pcm_tmp = Vec::with_capacity(16 * 4 * HOP_SAMPLES + 256);
+        let mut pcm_tmp = Vec::with_capacity(16 * 4 * hop + vc.effective_win_samples());
         let mut mel_tmp = Vec::with_capacity(16 * 4 * self.model.arch.acoustic.n_mels);
         let (mut ac_ms, mut voc_ms, mut is_ms) = (0.0, 0.0, 0.0);
         let mut ttfa_ms = 0.0;
@@ -1005,7 +1167,7 @@ impl XsrEngine {
             is_ms += i;
         }
         let total_ms = st.text_ms + ac_ms + voc_ms + is_ms;
-        let audio_s = pcm.len() as f64 / f64::from(SAMPLE_RATE);
+        let audio_s = pcm.len() as f64 / f64::from(sr);
         let rtf_speed = if total_ms > 0.0 {
             audio_s / (total_ms / 1000.0)
         } else {
@@ -1028,6 +1190,28 @@ impl XsrEngine {
         })
     }
 
+    pub fn synthesize_scheduled(
+        &self,
+        text: &str,
+        speaker: usize,
+        schedule: ChunkSchedule,
+        dur_scale: f32,
+    ) -> Result<SynthOutput, XsrError> {
+        self.synthesize_scheduled_with_lead_sil(text, speaker, schedule, dur_scale, 0)
+    }
+
+    /// Synthesize text with intuitive `speed` (`1.25` = 25% faster, valid `[0.50, 2.00]`).
+    pub fn synthesize_with_speed(
+        &self,
+        text: &str,
+        speaker: usize,
+        schedule: ChunkSchedule,
+        speed: f32,
+    ) -> Result<SynthOutput, XsrError> {
+        let dur_scale = speed_to_dur_scale(speed)?;
+        self.synthesize_scheduled(text, speaker, schedule, dur_scale)
+    }
+
     pub fn synthesize(
         &self,
         text: &str,
@@ -1036,5 +1220,67 @@ impl XsrEngine {
         dur_scale: f32,
     ) -> Result<SynthOutput, XsrError> {
         self.synthesize_scheduled(text, speaker, ChunkSchedule::fixed(chunk25), dur_scale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_to_dur_scale_validates_bounds() {
+        assert!((speed_to_dur_scale(1.0).expect("1.0 valid") - 1.0).abs() < 1e-6);
+        assert!((speed_to_dur_scale(1.25).expect("1.25 valid") - 0.8).abs() < 1e-6);
+        assert!((speed_to_dur_scale(0.50).expect("0.50 valid") - 2.0).abs() < 1e-6);
+        assert!((speed_to_dur_scale(2.00).expect("2.00 valid") - 0.5).abs() < 1e-6);
+
+        for bad in [0.0, -1.0, 0.49, 2.01, f32::NAN, f32::INFINITY] {
+            assert!(speed_to_dur_scale(bad).is_err(), "expected err for {bad}");
+        }
+    }
+
+    #[test]
+    fn speed_1_0_is_bit_identical_and_faster_shortens_monotonically() {
+        let model_dir = std::env::var_os("XSR_TEST_MODEL")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| std::path::PathBuf::from(h).join(".local/share/xsr/model"))
+            });
+        let Some(dir) = model_dir.filter(|p| p.join("MANIFEST.json").is_file()) else {
+            return;
+        };
+        let eng = XsrEngine::load(&dir, Isa::detect(), Precision::Int8, true)
+            .expect("load local verified model");
+        let text = "The quick brown fox jumps over the lazy dog with crystal clarity.";
+        let sched = ChunkSchedule::adaptive_default();
+
+        let base = eng
+            .synthesize_scheduled(text, 0, sched.clone(), 1.0)
+            .expect("baseline synth");
+        let s100 = eng
+            .synthesize_with_speed(text, 0, sched.clone(), 1.0)
+            .expect("speed 1.0 synth");
+        assert_eq!(base.pcm, s100.pcm, "speed=1.0 must be 0-ULP bit-identical");
+
+        let s075 = eng
+            .synthesize_with_speed(text, 0, sched.clone(), 0.75)
+            .expect("speed 0.75 synth");
+        let s125 = eng
+            .synthesize_with_speed(text, 0, sched.clone(), 1.25)
+            .expect("speed 1.25 synth");
+        let s150 = eng
+            .synthesize_with_speed(text, 0, sched, 1.50)
+            .expect("speed 1.50 synth");
+
+        assert!(s075.pcm.len() > s100.pcm.len(), "0.75x should be longer");
+        assert!(s100.pcm.len() > s125.pcm.len(), "1.25x should be shorter");
+        assert!(s125.pcm.len() > s150.pcm.len(), "1.50x should be shorter");
+
+        let ratio_150 = s100.pcm.len() as f32 / s150.pcm.len() as f32;
+        assert!(
+            (1.30..=1.65).contains(&ratio_150),
+            "1.50x speedup ratio out of expected range: {ratio_150:.3}"
+        );
     }
 }

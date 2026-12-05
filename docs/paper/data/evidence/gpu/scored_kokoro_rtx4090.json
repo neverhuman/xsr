@@ -1,0 +1,343 @@
+{
+  "scored_utc": "2026-12-04T20:30:18Z",
+  "elapsed_s": 44.4,
+  "primary_judge": "openai/whisper-large-v3-turbo",
+  "results": [
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_gpu/kokoro_82m_gpu__adversarial_panel.jsonl",
+      "source_sha256": "ab0bbc6760c05ed2d214a04bdb78a5f5482e5a45e38d63f43d0549fd63a2f59c",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kokoro_82m_gpu",
+        "suite": "adversarial_panel",
+        "streaming": false,
+        "hardware_class": "nvidia_gpu_nvidia_geforce_rtx_4090",
+        "native_sr": 24000,
+        "artifact_mb": 327.0,
+        "license": "Apache-2.0",
+        "runtime": "kokoro PyTorch CUDA (82M FP32)",
+        "model_load_ms": 8644.66,
+        "n_prompts": 25,
+        "host": {
+          "os": "Linux",
+          "arch": "x86_64",
+          "gpu_name": "NVIDIA GeForce RTX 4090"
+        },
+        "timestamp_utc": "2026-12-04T20:21:43Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kokoro_82m_gpu",
+        "suite": "adversarial_panel",
+        "gpu_name": "NVIDIA GeForce RTX 4090",
+        "n_total": 25,
+        "n_ok": 25,
+        "n_err": 0,
+        "ttfb_p50_ms": 95.7,
+        "ttfb_p95_ms": 108.7,
+        "lead_silence_p50_ms": 320.0,
+        "true_ttfa_p50_ms": 411.27,
+        "true_ttfa_p95_ms": 452.39,
+        "true_ttfa_p99_ms": 490.48,
+        "rtfx_median": 60.12,
+        "rtfx_pooled": 57.05,
+        "total_audio_s": 137.03,
+        "total_gen_s": 2.4,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2521.9,
+        "peak_vram_mb": 730.0,
+        "artifact_mb": 327.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 7.09,
+        "cer_pct": 1.578,
+        "wer_ci95_lo": 1.393,
+        "wer_ci95_hi": 17.285,
+        "n": 25,
+        "total_ref_words": 268,
+        "total_word_edits": 19
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 10.954,
+        "cer_pct": 4.842,
+        "wer_ci95_lo": 4.027,
+        "wer_ci95_hi": 19.931,
+        "n": 25,
+        "total_ref_words": 283,
+        "total_word_edits": 31
+      },
+      "whisper_small_en": null,
+      "isosyll_v5": null,
+      "worst5": [
+        {
+          "uid": "adv-010",
+          "ref": "Zero, one, two, three, four, five, six, seven, eight, nine, ten!",
+          "hyp_turbo": "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10.",
+          "wer_pct": 1100.0
+        },
+        {
+          "uid": "adv-015",
+          "ref": "Neither Mr. Brown nor St. Claire knew whether the cinema closed at 11:30.",
+          "hyp_turbo": "Neither Mr. Brown nor St. Clair knew whether the cinema closed at 11.30.",
+          "wer_pct": 21.43
+        },
+        {
+          "uid": "adv-013",
+          "ref": "The organisation's centre prioritised colour, honour, and favour over speed.",
+          "hyp_turbo": "The organization center prioritized color, honor, and favor over speed.",
+          "wer_pct": 10.0
+        },
+        {
+          "uid": "adv-023",
+          "ref": "No row, no rope, no role \u2014 pronounce every final consonant distinctly.",
+          "hyp_turbo": "No row, no rope, no roll pronounce every final consonant distinctly.",
+          "wer_pct": 9.09
+        },
+        {
+          "uid": "adv-025",
+          "ref": "Good morning! Today is December 4th, 2026, and all systems are nominal.",
+          "hyp_turbo": "Good morning. Today is December 4, 2026, and all systems are nominal.",
+          "wer_pct": 8.33
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_gpu/kokoro_82m_gpu__dev_clean100_cased.jsonl",
+      "source_sha256": "f8c8279f65e967b062947dedf3d61fd1b3e54ac87559457ca206c86e267b3e10",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kokoro_82m_gpu",
+        "suite": "dev_clean100_cased",
+        "streaming": false,
+        "hardware_class": "nvidia_gpu_nvidia_geforce_rtx_4090",
+        "native_sr": 24000,
+        "artifact_mb": 327.0,
+        "license": "Apache-2.0",
+        "runtime": "kokoro PyTorch CUDA (82M FP32)",
+        "model_load_ms": 13895.07,
+        "n_prompts": 100,
+        "host": {
+          "os": "Linux",
+          "arch": "x86_64",
+          "gpu_name": "NVIDIA GeForce RTX 4090"
+        },
+        "timestamp_utc": "2026-12-04T20:21:14Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kokoro_82m_gpu",
+        "suite": "dev_clean100_cased",
+        "gpu_name": "NVIDIA GeForce RTX 4090",
+        "n_total": 100,
+        "n_ok": 100,
+        "n_err": 0,
+        "ttfb_p50_ms": 99.17,
+        "ttfb_p95_ms": 129.61,
+        "lead_silence_p50_ms": 325.0,
+        "true_ttfa_p50_ms": 425.74,
+        "true_ttfa_p95_ms": 454.49,
+        "true_ttfa_p99_ms": 479.99,
+        "rtfx_median": 67.13,
+        "rtfx_pooled": 65.87,
+        "total_audio_s": 655.4,
+        "total_gen_s": 9.95,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2623.6,
+        "peak_vram_mb": 774.8,
+        "artifact_mb": 327.0
+      },
+      "by_category": {},
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 1.85,
+        "cer_pct": 0.656,
+        "wer_ci95_lo": 1.159,
+        "wer_ci95_hi": 2.605,
+        "n": 100,
+        "total_ref_words": 1892,
+        "total_word_edits": 35
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 2.595,
+        "cer_pct": 1.054,
+        "wer_ci95_lo": 1.773,
+        "wer_ci95_hi": 3.551,
+        "n": 100,
+        "total_ref_words": 1888,
+        "total_word_edits": 49
+      },
+      "whisper_small_en": null,
+      "isosyll_v5": null,
+      "worst5": [
+        {
+          "uid": "2078-142845-0002",
+          "ref": "To make good home made bread.",
+          "hyp_turbo": "to make good homemade bread.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2078-142845-0009",
+          "ref": "Illustration italian millet.",
+          "hyp_turbo": "Italian millet.",
+          "wer_pct": 33.33
+        },
+        {
+          "uid": "2277-149896-0002",
+          "ref": "Hurstwood walked the floor mentally arranging the chief points of his situation.",
+          "hyp_turbo": "Hurst would walk the floor mentally, arranging the chief points of his situation.",
+          "wer_pct": 25.0
+        },
+        {
+          "uid": "3000-15664-0000",
+          "ref": "Shasta rambles and modoc memories.",
+          "hyp_turbo": "Shasta Rambles and MADOC Memories.",
+          "wer_pct": 20.0
+        },
+        {
+          "uid": "777-126732-0001",
+          "ref": "Then why indulge in prophetic phantasies.",
+          "hyp_turbo": "Then why indulge in prophetic fantasies?",
+          "wer_pct": 16.67
+        }
+      ]
+    },
+    {
+      "source_jsonl": "/mnt/xbabe3-external/xsr/bench/results_gpu/kokoro_82m_gpu__latency_sweep_20.jsonl",
+      "source_sha256": "72829a4f199d060efa6bb120999491f4547b27181604ab24c89de749e86c1f43",
+      "meta": {
+        "record_type": "meta",
+        "engine": "kokoro_82m_gpu",
+        "suite": "latency_sweep_20",
+        "streaming": false,
+        "hardware_class": "nvidia_gpu_nvidia_geforce_rtx_4090",
+        "native_sr": 24000,
+        "artifact_mb": 327.0,
+        "license": "Apache-2.0",
+        "runtime": "kokoro PyTorch CUDA (82M FP32)",
+        "model_load_ms": 7834.58,
+        "n_prompts": 20,
+        "host": {
+          "os": "Linux",
+          "arch": "x86_64",
+          "gpu_name": "NVIDIA GeForce RTX 4090"
+        },
+        "timestamp_utc": "2026-12-04T20:22:01Z"
+      },
+      "timing": {
+        "record_type": "summary",
+        "engine": "kokoro_82m_gpu",
+        "suite": "latency_sweep_20",
+        "gpu_name": "NVIDIA GeForce RTX 4090",
+        "n_total": 20,
+        "n_ok": 20,
+        "n_err": 0,
+        "ttfb_p50_ms": 130.49,
+        "ttfb_p95_ms": 241.28,
+        "lead_silence_p50_ms": 325.0,
+        "true_ttfa_p50_ms": 473.6,
+        "true_ttfa_p95_ms": 575.2,
+        "true_ttfa_p99_ms": 592.82,
+        "rtfx_median": 69.55,
+        "rtfx_pooled": 88.3,
+        "total_audio_s": 276.7,
+        "total_gen_s": 3.13,
+        "dead_silence_pct": 0.0,
+        "clipping_utts_pct": 0.0,
+        "peak_rss_mb": 2520.7,
+        "peak_vram_mb": 1087.5,
+        "artifact_mb": 327.0
+      },
+      "by_category": {
+        "long_form": {
+          "n": 10,
+          "ttfb_p50_ms": 221.33,
+          "true_ttfa_p50_ms": 545.63,
+          "true_ttfa_p95_ms": 586.79,
+          "rtfx_median": 113.7,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.495,
+            "cer_pct": 0.196,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 1.258,
+            "n": 10,
+            "total_ref_words": 606,
+            "total_word_edits": 3
+          }
+        },
+        "short_turn": {
+          "n": 10,
+          "ttfb_p50_ms": 93.62,
+          "true_ttfa_p50_ms": 422.13,
+          "true_ttfa_p95_ms": 467.15,
+          "rtfx_median": 18.73,
+          "whisper_turbo_norm": {
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "wer_ci95_lo": 0.0,
+            "wer_ci95_hi": 0.0,
+            "n": 10,
+            "total_ref_words": 38,
+            "total_word_edits": 0
+          }
+        }
+      },
+      "asr_primary_model": "openai/whisper-large-v3-turbo",
+      "whisper_turbo_norm": {
+        "wer_pct": 0.466,
+        "cer_pct": 0.188,
+        "wer_ci95_lo": 0.0,
+        "wer_ci95_hi": 1.153,
+        "n": 20,
+        "total_ref_words": 644,
+        "total_word_edits": 3
+      },
+      "whisper_turbo_raw": {
+        "wer_pct": 1.698,
+        "cer_pct": 1.207,
+        "wer_ci95_lo": 0.48,
+        "wer_ci95_hi": 2.941,
+        "n": 20,
+        "total_ref_words": 648,
+        "total_word_edits": 11
+      },
+      "whisper_small_en": null,
+      "isosyll_v5": null,
+      "worst5": [
+        {
+          "uid": "long_03",
+          "ref": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models.",
+          "hyp_turbo": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment tradeoffs between compact deterministic engines and large autoregressive speech language models.",
+          "wer_pct": 3.12
+        },
+        {
+          "uid": "long_01",
+          "ref": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "hyp_turbo": "Real-time voice agents fail in production when first audio latency exceeds 200 milliseconds because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs graphs without drift, repetition, or buffer underruns on a single commodity processor core.",
+          "wer_pct": 1.41
+        },
+        {
+          "uid": "short_01",
+          "ref": "Got it, one second.",
+          "hyp_turbo": "Got it one second.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_02",
+          "ref": "Yes, go ahead.",
+          "hyp_turbo": "Yes, go ahead.",
+          "wer_pct": 0.0
+        },
+        {
+          "uid": "short_03",
+          "ref": "Sure, I can help.",
+          "hyp_turbo": "Sure I can help.",
+          "wer_pct": 0.0
+        }
+      ]
+    }
+  ]
+}

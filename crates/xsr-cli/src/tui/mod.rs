@@ -10,7 +10,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::execute;
@@ -25,7 +25,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Sparkline, Wrap};
 use ratatui::{Frame, Terminal};
 
 use xsr_audio::{write_wav_pcm16, SAMPLE_RATE};
-use xsr_engine::{ChunkSchedule, XsrEngine};
+use xsr_engine::{ChunkSchedule, XsrEngine, MAX_SPEED, MIN_SPEED};
 use xsr_text::SYMBOLS;
 
 use self::audio_out::{AudioSink, AudioTelemetry};
@@ -48,10 +48,13 @@ pub struct TuiConfig {
     pub model_dir: PathBuf,
     pub speaker: usize,
     pub schedule: ChunkSchedule,
-    pub dur_scale: f32,
+    pub speed: f32,
     pub theme: ThemeKind,
     pub no_audio: bool,
     pub smoke_render: bool,
+    pub out_dir: PathBuf,
+    pub auto_save: bool,
+    pub max_lead_sil_ms: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -71,16 +74,19 @@ struct UtteranceRecord {
     ttfa_ms: f64,
     audio_s: f64,
     speaker: usize,
+    saved_wav: Option<PathBuf>,
 }
 
 enum SynthCmd {
     Speak {
+        gen: u64,
         text: String,
         speaker: usize,
         schedule: ChunkSchedule,
         dur_scale: f32,
     },
     LiveDelta {
+        gen: u64,
         delta: String,
         speaker: usize,
         schedule: ChunkSchedule,
@@ -102,6 +108,12 @@ enum SynthMsg {
         voc_ms: f64,
         istft_ms: f64,
         pcm: Vec<i16>,
+        is_live: bool,
+    },
+    LiveFinished {
+        speaker: usize,
+        audio_s: f64,
+        total_ms: f64,
     },
     Finished {
         text: String,
@@ -127,7 +139,7 @@ struct AppState {
     num_speakers: usize,
     speaker: usize,
     sched_idx: usize,
-    dur_scale: f32,
+    speed: f32,
     theme: ThemeKind,
     live_type: bool,
 
@@ -152,6 +164,11 @@ struct AppState {
     rtf_spark: Vec<u64>,
     chunks: VecDeque<ChunkRow>,
     last_pcm: Vec<i16>,
+    last_text: String,
+    last_speaker: usize,
+    out_dir: PathBuf,
+    auto_save: bool,
+    last_saved_wav: Option<PathBuf>,
     save_counter: usize,
 }
 
@@ -180,7 +197,7 @@ impl AppState {
             num_speakers,
             speaker: cfg.speaker % num_speakers,
             sched_idx,
-            dur_scale: cfg.dur_scale,
+            speed: cfg.speed.clamp(MIN_SPEED, MAX_SPEED),
             theme: cfg.theme,
             live_type: false,
             input: String::new(),
@@ -203,6 +220,11 @@ impl AppState {
             rtf_spark: Vec::with_capacity(48),
             chunks: VecDeque::with_capacity(16),
             last_pcm: Vec::new(),
+            last_text: String::new(),
+            last_speaker: cfg.speaker % num_speakers,
+            out_dir: cfg.out_dir.clone(),
+            auto_save: cfg.auto_save,
+            last_saved_wav: None,
             save_counter: 0,
         }
     }
@@ -210,6 +232,19 @@ impl AppState {
     fn current_schedule(&self) -> ChunkSchedule {
         ChunkSchedule::parse(SCHEDULES[self.sched_idx].1)
             .unwrap_or_else(|_| ChunkSchedule::adaptive_default())
+    }
+
+    #[inline]
+    fn current_dur_scale(&self) -> f32 {
+        1.0 / self.speed.clamp(MIN_SPEED, MAX_SPEED)
+    }
+
+    fn adjust_speed(&mut self, delta: f32) {
+        // Round to nearest 0.05 step to prevent float drift across repeated presses.
+        let next = ((self.speed + delta) * 20.0).round() / 20.0;
+        self.speed = next.clamp(MIN_SPEED, MAX_SPEED);
+        let dir = if delta > 0.0 { "faster" } else { "slower" };
+        self.status_note = format!("Speed -> {:.2}× ({dir})", self.speed);
     }
 
     fn update_phonemes(&mut self, engine: &XsrEngine) {
@@ -248,29 +283,45 @@ fn dir_size_mb(dir: &PathBuf) -> f64 {
     tot as f64 / (1024.0 * 1024.0)
 }
 
+struct LiveStreamState {
+    st: xsr_engine::XsrStream,
+    gen: u64,
+    speaker: usize,
+    dur_scale: f32,
+    tot_a: f64,
+    tot_c: f64,
+    s_ac: f64,
+    s_voc: f64,
+    s_is: f64,
+}
+
 fn spawn_synth_worker(
     engine: Arc<XsrEngine>,
+    audio: AudioSink,
+    max_lead_sil_ms: usize,
     rx: mpsc::Receiver<SynthCmd>,
     tx: mpsc::Sender<SynthMsg>,
 ) {
     std::thread::spawn(move || {
         let mut pcm_tmp = Vec::with_capacity(16 * 4 * 160 + 256);
         let mut mel_tmp = Vec::with_capacity(16 * 4 * 80);
-        let mut live_stream: Option<(xsr_engine::XsrStream, usize, f64, f64, f64, f64, f64)> = None;
+        let mut live_stream: Option<LiveStreamState> = None;
 
         while let Ok(cmd) = rx.recv() {
             match cmd {
                 SynthCmd::Shutdown => break,
                 SynthCmd::LiveFinish => {
-                    if let Some((
+                    if let Some(LiveStreamState {
                         mut st,
-                        _spk,
+                        gen,
+                        speaker: spk,
+                        dur_scale: _,
                         mut tot_a,
                         mut tot_c,
                         mut s_ac,
                         mut s_voc,
                         mut s_is,
-                    )) = live_stream.take()
+                    }) = live_stream.take()
                     {
                         let _ = st.finish_text();
                         let mut prev_txt = st.text_ms;
@@ -287,6 +338,8 @@ fn spawn_synth_worker(
                             s_ac += ac;
                             s_voc += voc;
                             s_is += is;
+                            // Push directly to AudioSink (bypasses 16 ms UI render-loop jitter!)
+                            audio.push_pcm_gen(gen, pcm_tmp.clone());
                             let _ = tx.send(SynthMsg::Chunk {
                                 row: ChunkRow {
                                     idx: ci,
@@ -301,11 +354,18 @@ fn spawn_synth_worker(
                                 voc_ms: s_voc,
                                 istft_ms: s_is,
                                 pcm: pcm_tmp.clone(),
+                                is_live: true,
                             });
                         }
+                        let _ = tx.send(SynthMsg::LiveFinished {
+                            speaker: spk,
+                            audio_s: tot_a / 1000.0,
+                            total_ms: tot_c,
+                        });
                     }
                 }
                 SynthCmd::LiveDelta {
+                    gen,
                     delta,
                     speaker,
                     schedule,
@@ -314,13 +374,27 @@ fn spawn_synth_worker(
                     if delta.is_empty() {
                         continue;
                     }
-                    if live_stream
-                        .as_ref()
-                        .is_none_or(|(_, spk, ..)| *spk != speaker)
-                    {
+                    if live_stream.as_ref().is_none_or(|ls| {
+                        ls.speaker != speaker
+                            || ls.gen != gen
+                            || (ls.dur_scale - dur_scale).abs() > 1e-4
+                    }) {
                         match engine.create_stream(speaker, schedule, dur_scale) {
-                            Ok(st) => {
-                                live_stream = Some((st, speaker, 0.0, 0.0, 0.0, 0.0, 0.0));
+                            Ok(mut st) => {
+                                if max_lead_sil_ms > 0 {
+                                    st.set_max_lead_sil_ms(max_lead_sil_ms);
+                                }
+                                live_stream = Some(LiveStreamState {
+                                    st,
+                                    gen,
+                                    speaker,
+                                    dur_scale,
+                                    tot_a: 0.0,
+                                    tot_c: 0.0,
+                                    s_ac: 0.0,
+                                    s_voc: 0.0,
+                                    s_is: 0.0,
+                                });
                             }
                             Err(e) => {
                                 let _ = tx.send(SynthMsg::Error(e.to_string()));
@@ -328,27 +402,28 @@ fn spawn_synth_worker(
                             }
                         }
                     }
-                    if let Some((st, _, tot_a, tot_c, s_ac, s_voc, s_is)) = live_stream.as_mut() {
-                        let prev_txt = st.text_ms;
-                        if let Err(e) = st.push_text(&delta) {
+                    if let Some(ls) = live_stream.as_mut() {
+                        let prev_txt = ls.st.text_ms;
+                        if let Err(e) = ls.st.push_text(&delta) {
                             let _ = tx.send(SynthMsg::Error(e.to_string()));
                             live_stream = None;
                             continue;
                         }
                         let mut ptxt = prev_txt;
                         while let Some((ci, n25, ac, voc, is)) =
-                            st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
+                            ls.st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
                         {
-                            let d_txt = st.text_ms - ptxt;
-                            ptxt = st.text_ms;
+                            let d_txt = ls.st.text_ms - ptxt;
+                            ptxt = ls.st.text_ms;
                             let comp_ms = d_txt + ac + voc + is;
                             let aud_ms = pcm_tmp.len() as f64 / (f64::from(SAMPLE_RATE) / 1000.0);
-                            *tot_c += comp_ms;
-                            let headroom_ms = *tot_a - *tot_c;
-                            *tot_a += aud_ms;
-                            *s_ac += ac;
-                            *s_voc += voc;
-                            *s_is += is;
+                            ls.tot_c += comp_ms;
+                            let headroom_ms = ls.tot_a - ls.tot_c;
+                            ls.tot_a += aud_ms;
+                            ls.s_ac += ac;
+                            ls.s_voc += voc;
+                            ls.s_is += is;
+                            audio.push_pcm_gen(ls.gen, pcm_tmp.clone());
                             let _ = tx.send(SynthMsg::Chunk {
                                 row: ChunkRow {
                                     idx: ci,
@@ -358,16 +433,18 @@ fn spawn_synth_worker(
                                     headroom_ms,
                                     underrun: ci > 0 && headroom_ms < 0.0,
                                 },
-                                text_ms: st.text_ms,
-                                ac_ms: *s_ac,
-                                voc_ms: *s_voc,
-                                istft_ms: *s_is,
+                                text_ms: ls.st.text_ms,
+                                ac_ms: ls.s_ac,
+                                voc_ms: ls.s_voc,
+                                istft_ms: ls.s_is,
                                 pcm: pcm_tmp.clone(),
+                                is_live: true,
                             });
                         }
                     }
                 }
                 SynthCmd::Speak {
+                    gen,
                     text,
                     speaker,
                     schedule,
@@ -383,7 +460,12 @@ fn spawn_synth_worker(
                     });
                     let t_wall = Instant::now();
                     let mut st = match engine.create_stream(speaker, schedule, dur_scale) {
-                        Ok(s) => s,
+                        Ok(mut s) => {
+                            if max_lead_sil_ms > 0 {
+                                s.set_max_lead_sil_ms(max_lead_sil_ms);
+                            }
+                            s
+                        }
                         Err(e) => {
                             let _ = tx.send(SynthMsg::Error(e.to_string()));
                             continue;
@@ -416,6 +498,8 @@ fn spawn_synth_worker(
                             sum_voc += voc;
                             sum_is += is;
                             all_pcm.extend_from_slice(&pcm_tmp);
+                            // Push directly to AudioSink with generation barrier (0 UI-poll jitter!)
+                            audio.push_pcm_gen(gen, pcm_tmp.clone());
                             let _ = tx.send(SynthMsg::Chunk {
                                 row: ChunkRow {
                                     idx: ci,
@@ -429,7 +513,8 @@ fn spawn_synth_worker(
                                 ac_ms: sum_ac,
                                 voc_ms: sum_voc,
                                 istft_ms: sum_is,
-                                pcm: pcm_tmp.clone(),
+                                pcm: Vec::new(),
+                                is_live: false,
                             });
                         }
                     };
@@ -480,7 +565,13 @@ pub fn run_tui(engine: Arc<XsrEngine>, cfg: TuiConfig) -> Result<(), String> {
     let mut app = AppState::new(&engine, &cfg);
     let (cmd_tx, cmd_rx) = mpsc::channel::<SynthCmd>();
     let (msg_tx, msg_rx) = mpsc::channel::<SynthMsg>();
-    spawn_synth_worker(Arc::clone(&engine), cmd_rx, msg_tx);
+    spawn_synth_worker(
+        Arc::clone(&engine),
+        audio.clone(),
+        cfg.max_lead_sil_ms,
+        cmd_rx,
+        msg_tx,
+    );
 
     enable_raw_mode().map_err(|e| format!("raw mode: {e}"))?;
     let mut stdout = io::stdout();
@@ -491,7 +582,7 @@ pub fn run_tui(engine: Arc<XsrEngine>, cfg: TuiConfig) -> Result<(), String> {
     let loop_res = run_event_loop(&mut terminal, &engine, &audio, &mut app, &cmd_tx, &msg_rx);
 
     let _ = cmd_tx.send(SynthCmd::Shutdown);
-    audio.stop();
+    audio.shutdown();
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
     let _ = terminal.show_cursor();
@@ -564,6 +655,7 @@ fn run_event_loop<B: Backend>(
                     voc_ms,
                     istft_ms,
                     pcm,
+                    is_live,
                 } => {
                     if row.underrun {
                         app.underruns += 1;
@@ -572,11 +664,45 @@ fn run_event_loop<B: Backend>(
                     app.last_ac_ms = ac_ms;
                     app.last_voc_ms = voc_ms;
                     app.last_istft_ms = istft_ms;
+                    if is_live {
+                        if row.idx == 0 {
+                            app.last_pcm.clear();
+                        }
+                        app.last_pcm.extend_from_slice(&pcm);
+                        app.last_audio_s = app.last_pcm.len() as f64 / f64::from(SAMPLE_RATE);
+                    }
                     if app.chunks.len() >= 10 {
                         app.chunks.pop_front();
                     }
                     app.chunks.push_back(row);
-                    audio.push_pcm(pcm);
+                    // Audio is already pushed directly by the synth worker with generation barrier!
+                }
+                SynthMsg::LiveFinished {
+                    speaker,
+                    audio_s,
+                    total_ms,
+                } => {
+                    app.synthesizing = false;
+                    app.last_speaker = speaker;
+                    app.last_audio_s = audio_s;
+                    app.last_compute_ms = total_ms;
+                    if app.auto_save && !app.last_pcm.is_empty() {
+                        match export_last_wav(app) {
+                            Ok(path) => {
+                                app.status_note = format!(
+                                    "Live done ({:.2}s) | Auto-saved -> {} (+ xsr_latest.wav)",
+                                    audio_s,
+                                    path.display()
+                                );
+                            }
+                            Err(e) => app.status_note = format!("Auto-save failed: {e}"),
+                        }
+                    } else if !app.last_pcm.is_empty() {
+                        app.status_note = format!(
+                            "Live done ({:.2}s) — press Ctrl+S (or F4) to save WAV",
+                            audio_s
+                        );
+                    }
                 }
                 SynthMsg::Finished {
                     text,
@@ -601,6 +727,8 @@ fn run_event_loop<B: Backend>(
                     app.last_voc_ms = voc_ms;
                     app.last_istft_ms = istft_ms;
                     app.last_pcm = pcm_all;
+                    app.last_text = text.clone();
+                    app.last_speaker = speaker;
                     if app.rtf_spark.len() >= 40 {
                         app.rtf_spark.remove(0);
                     }
@@ -614,11 +742,26 @@ fn run_event_loop<B: Backend>(
                         ttfa_ms,
                         audio_s,
                         speaker,
+                        saved_wav: None,
                     });
-                    app.status_note = format!(
-                        "Done: {:.2}s audio in {:.1}ms ({:.1}x RT, TTFA {:.2}ms) — press F4 to save WAV",
-                        audio_s, total_ms, rtf, ttfa_ms
-                    );
+                    if app.auto_save {
+                        match export_last_wav(app) {
+                            Ok(path) => {
+                                app.status_note = format!(
+                                    "Done ({:.2}s, {:.1}x RT) | Auto-saved -> {} (+ xsr_latest.wav)",
+                                    audio_s,
+                                    rtf,
+                                    path.display()
+                                );
+                            }
+                            Err(e) => app.status_note = format!("Auto-save failed: {e}"),
+                        }
+                    } else {
+                        app.status_note = format!(
+                            "Done: {:.2}s in {:.1}ms ({:.1}x RT, TTFA {:.2}ms) — Ctrl+S to save WAV",
+                            audio_s, total_ms, rtf, ttfa_ms
+                        );
+                    }
                 }
                 SynthMsg::Error(err) => {
                     app.synthesizing = false;
@@ -645,6 +788,72 @@ fn run_event_loop<B: Backend>(
     Ok(())
 }
 
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Export `app.last_pcm` to a numbered `.wav` file, update the stable `xsr_latest.wav` pointer,
+/// and write AI-readable JSON metadata sidecars (`<stem>.json` + `xsr_latest.json`).
+fn export_last_wav(app: &mut AppState) -> Result<PathBuf, String> {
+    if app.last_pcm.is_empty() {
+        return Err("No audio synthesized yet to save.".into());
+    }
+    std::fs::create_dir_all(&app.out_dir)
+        .map_err(|e| format!("create export dir '{}': {e}", app.out_dir.display()))?;
+    app.save_counter += 1;
+    let stem = format!(
+        "xsr_tui_{:03}_spk{}_{:.2}x",
+        app.save_counter, app.last_speaker, app.speed
+    );
+    let out_path = app.out_dir.join(format!("{stem}.wav"));
+    let latest_wav = app.out_dir.join("xsr_latest.wav");
+    write_wav_pcm16(&out_path, SAMPLE_RATE, &app.last_pcm).map_err(|e| e.to_string())?;
+    write_wav_pcm16(&latest_wav, SAMPLE_RATE, &app.last_pcm).map_err(|e| e.to_string())?;
+
+    let audio_s = app.last_pcm.len() as f64 / f64::from(SAMPLE_RATE);
+    let ts_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let meta_json = format!(
+        "{{\n  \"wav_path\": \"{}\",\n  \"latest_wav\": \"{}\",\n  \"text\": \"{}\",\n  \"speaker\": {},\n  \"speed\": {:.2},\n  \"schedule\": \"{}\",\n  \"sample_rate_hz\": {},\n  \"samples\": {},\n  \"audio_s\": {:.4},\n  \"rtf\": {:.2},\n  \"ttfa_ms\": {:.2},\n  \"timestamp_unix\": {}\n}}\n",
+        json_escape(&out_path.display().to_string()),
+        json_escape(&latest_wav.display().to_string()),
+        json_escape(&app.last_text),
+        app.last_speaker,
+        app.speed,
+        json_escape(SCHEDULES[app.sched_idx].0),
+        SAMPLE_RATE,
+        app.last_pcm.len(),
+        audio_s,
+        app.last_rtf,
+        app.last_ttfa_ms,
+        ts_unix,
+    );
+    let _ = std::fs::write(app.out_dir.join(format!("{stem}.json")), &meta_json);
+    let _ = std::fs::write(app.out_dir.join("xsr_latest.json"), &meta_json);
+
+    app.last_saved_wav = Some(out_path.clone());
+    if let Some(first) = app.history.front_mut() {
+        if first.saved_wav.is_none() {
+            first.saved_wav = Some(out_path.clone());
+        }
+    }
+    Ok(out_path)
+}
+
 fn trigger_speak(
     app: &mut AppState,
     audio: &AudioSink,
@@ -654,12 +863,13 @@ fn trigger_speak(
     if text.trim().is_empty() {
         return;
     }
-    audio.stop();
+    let gen = audio.stop();
     let _ = cmd_tx.send(SynthCmd::Speak {
+        gen,
         text,
         speaker: app.speaker,
         schedule: app.current_schedule(),
-        dur_scale: app.dur_scale,
+        dur_scale: app.current_dur_scale(),
     });
 }
 
@@ -671,6 +881,7 @@ fn handle_key(
     cmd_tx: &mpsc::Sender<SynthCmd>,
 ) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
     match key.code {
         KeyCode::Char('q') | KeyCode::Char('c') if ctrl => return true,
         KeyCode::Char('l') if ctrl => {
@@ -704,33 +915,38 @@ fn handle_key(
             app.sched_idx = (app.sched_idx + 1) % SCHEDULES.len();
             app.status_note = format!("Chunk schedule -> {}", SCHEDULES[app.sched_idx].0);
         }
-        KeyCode::F(4) => {
-            if app.last_pcm.is_empty() {
-                app.status_note = "No audio synthesized yet to save.".into();
-            } else {
-                app.save_counter += 1;
-                let out_dir = std::env::var_os("XSR_OUT_DIR")
-                    .map(PathBuf::from)
-                    .or_else(|| {
-                        std::env::var_os("HOME")
-                            .map(|h| PathBuf::from(h).join("Downloads"))
-                            .filter(|p| p.is_dir())
-                    })
-                    .unwrap_or_else(std::env::temp_dir);
-                let out_path = out_dir.join(format!("xsr_tui_{:03}.wav", app.save_counter));
-                match write_wav_pcm16(&out_path, SAMPLE_RATE, &app.last_pcm) {
-                    Ok(()) => app.status_note = format!("Saved {}", out_path.display()),
-                    Err(e) => app.status_note = format!("Save failed: {e}"),
-                }
+        KeyCode::Char('s') if ctrl => match export_last_wav(app) {
+            Ok(path) => {
+                app.status_note = format!("Saved WAV -> {} (+ xsr_latest.wav)", path.display());
             }
+            Err(e) => app.status_note = e,
+        },
+        KeyCode::Char('e') if ctrl => {
+            app.auto_save = !app.auto_save;
+            app.status_note = if app.auto_save {
+                format!(
+                    "Auto-Export WAV ON -> {} (writes xsr_latest.wav after each utterance)",
+                    app.out_dir.display()
+                )
+            } else {
+                "Auto-Export WAV OFF (press Ctrl+S or F4 to save manually)".into()
+            };
         }
-        KeyCode::F(9) => {
-            app.dur_scale = (app.dur_scale - 0.05).clamp(0.70, 1.50);
-            app.status_note = format!("Duration scale -> {:.2}x (faster)", app.dur_scale);
-        }
-        KeyCode::F(10) => {
-            app.dur_scale = (app.dur_scale + 0.05).clamp(0.70, 1.50);
-            app.status_note = format!("Duration scale -> {:.2}x (slower)", app.dur_scale);
+        KeyCode::F(4) => match export_last_wav(app) {
+            Ok(path) => {
+                app.status_note = format!("Saved WAV -> {} (+ xsr_latest.wav)", path.display());
+            }
+            Err(e) => app.status_note = e,
+        },
+        KeyCode::F(9) => app.adjust_speed(-0.05),
+        KeyCode::F(10) => app.adjust_speed(0.05),
+        KeyCode::Char('[') if ctrl => app.adjust_speed(-0.05),
+        KeyCode::Char(']') if ctrl => app.adjust_speed(0.05),
+        KeyCode::Left if alt => app.adjust_speed(-0.05),
+        KeyCode::Right if alt => app.adjust_speed(0.05),
+        KeyCode::Char('0') if ctrl => {
+            app.speed = 1.0;
+            app.status_note = "Speed -> 1.00× (reset)".into();
         }
         KeyCode::F(n @ 5..=8) => {
             let demo = DEMO_PROMPTS[(n - 5) as usize].to_string();
@@ -800,7 +1016,7 @@ fn handle_key(
             }
             app.update_phonemes(engine);
         }
-        KeyCode::Char(c) if !ctrl => {
+        KeyCode::Char(c) if !ctrl && !alt => {
             app.input.insert(app.cursor, c);
             app.cursor += c.len_utf8();
             app.update_phonemes(engine);
@@ -815,11 +1031,14 @@ fn handle_key(
                 let delta = app.input[start..].to_string();
                 if !delta.trim().is_empty() {
                     app.live_sent_len = app.input.len();
+                    app.last_text = app.input.trim().to_string();
+                    app.last_speaker = app.speaker;
                     let _ = cmd_tx.send(SynthCmd::LiveDelta {
+                        gen: audio.current_gen(),
                         delta,
                         speaker: app.speaker,
                         schedule: app.current_schedule(),
-                        dur_scale: app.dur_scale,
+                        dur_scale: app.current_dur_scale(),
                     });
                 }
             }
@@ -921,6 +1140,14 @@ fn draw_header(f: &mut Frame, area: Rect, app: &AppState, audio: &AudioTelemetry
             Style::default()
                 .fg(p.bg)
                 .bg(status_col)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(if app.auto_save { " " } else { "" }),
+        Span::styled(
+            if app.auto_save { " AUTO-WAV " } else { "" },
+            Style::default()
+                .fg(p.bg)
+                .bg(p.ok)
                 .add_modifier(Modifier::BOLD),
         ),
     ]);
@@ -1098,7 +1325,15 @@ fn draw_left_column(f: &mut Frame, area: Rect, app: &AppState, p: &Palette) {
                     format!("#{}] ", rec.speaker),
                     Style::default().fg(p.accent2),
                 ),
-                Span::styled(truncate(&rec.text, 44), Style::default().fg(p.fg)),
+                Span::styled(
+                    if rec.saved_wav.is_some() {
+                        "[WAV] "
+                    } else {
+                        ""
+                    },
+                    Style::default().fg(p.ok).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(truncate(&rec.text, 40), Style::default().fg(p.fg)),
             ]));
         }
     }
@@ -1117,9 +1352,9 @@ fn draw_right_telemetry(f: &mut Frame, area: Rect, app: &AppState, p: &Palette) 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(9), // Speed / TTFA / Settings / Stage bar
-            Constraint::Length(4), // RTF Sparkline
-            Constraint::Min(5),    // Chunk Telemetry Table
+            Constraint::Length(10), // Speed / TTFA / Settings / Stage bar / WAV export
+            Constraint::Length(4),  // RTF Sparkline
+            Constraint::Min(5),     // Chunk Telemetry Table
         ])
         .split(area);
 
@@ -1202,8 +1437,42 @@ fn draw_right_telemetry(f: &mut Frame, area: Rect, app: &AppState, p: &Palette) 
         Line::from(vec![
             Span::styled(" Theme    : ", Style::default().fg(p.muted)),
             Span::styled(app.theme.label(), Style::default().fg(p.accent2)),
-            Span::styled("   Rate: ", Style::default().fg(p.muted)),
-            Span::styled(format!("{:.2}×", app.dur_scale), Style::default().fg(p.fg)),
+            Span::styled("   Speed: ", Style::default().fg(p.muted)),
+            Span::styled(
+                format!("{:.2}×", app.speed),
+                Style::default().fg(if (app.speed - 1.0).abs() > 1e-3 {
+                    p.accent
+                } else {
+                    p.fg
+                }),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" WAV Out  : ", Style::default().fg(p.muted)),
+            Span::styled(
+                if app.auto_save { "AUTO ON" } else { "Manual" },
+                Style::default()
+                    .fg(if app.auto_save { p.ok } else { p.muted })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                match &app.last_saved_wav {
+                    Some(wp) => format!(
+                        "  ({})",
+                        wp.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("saved.wav")
+                    ),
+                    None => format!(
+                        "  ({})",
+                        app.out_dir
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("exports")
+                    ),
+                },
+                Style::default().fg(p.fg),
+            ),
         ]),
     ];
     let kpi_block = Block::default()
@@ -1278,9 +1547,11 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &AppState, p: &Palette) {
     keys.extend(pill("Enter", "Speak"));
     keys.extend(pill("Esc", "Stop"));
     keys.extend(pill("Tab", "Voice"));
+    keys.extend(pill("^[/]", "Speed"));
     keys.extend(pill("F2", "Theme"));
     keys.extend(pill("F3", "Sched"));
-    keys.extend(pill("F4", "Save WAV"));
+    keys.extend(pill("^S", "Save WAV"));
+    keys.extend(pill("^E", "Auto-WAV"));
     keys.extend(pill("F5-F8", "Demos"));
     keys.extend(pill("^L", "Live"));
     keys.extend(pill("^Q", "Quit"));
@@ -1305,7 +1576,7 @@ mod tests {
             num_speakers: 1172,
             speaker: 0,
             sched_idx: 0,
-            dur_scale: 1.0,
+            speed: 1.0,
             theme: ThemeKind::Obsidian,
             live_type: false,
             input: "Hello world from XSR!".into(),
@@ -1318,6 +1589,7 @@ mod tests {
                 ttfa_ms: 3.8,
                 audio_s: 1.25,
                 speaker: 0,
+                saved_wav: Some(PathBuf::from("/tmp/xsr_tui_001_spk0_1.00x.wav")),
             }]),
             hist_browse: None,
             synthesizing: false,
@@ -1341,7 +1613,12 @@ mod tests {
                 underrun: false,
             }]),
             last_pcm: Vec::new(),
-            save_counter: 0,
+            last_text: "Hello world!".into(),
+            last_speaker: 0,
+            out_dir: std::env::temp_dir().join("xsr_test_exports"),
+            auto_save: true,
+            last_saved_wav: Some(PathBuf::from("/tmp/xsr_tui_001_spk0_1.00x.wav")),
+            save_counter: 1,
         };
         let audio = AudioTelemetry {
             rms_dbfs: -12.0,
@@ -1358,5 +1635,81 @@ mod tests {
                 term.draw(|f| draw_ui(f, &app, &audio)).expect("draw frame");
             }
         }
+    }
+
+    #[test]
+    fn export_last_wav_writes_numbered_latest_and_json_sidecar() {
+        let dir =
+            std::env::temp_dir().join(format!("xsr_tui_wav_export_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = AppState {
+            model_name: "xsr-s-mr".into(),
+            bundle_mb: 52.5,
+            isa_label: "NEON".into(),
+            prec_label: "INT8".into(),
+            num_speakers: 2338,
+            speaker: 0,
+            sched_idx: 0,
+            speed: 1.25,
+            theme: ThemeKind::Obsidian,
+            live_type: false,
+            input: String::new(),
+            cursor: 0,
+            live_sent_len: 0,
+            phoneme_preview: String::new(),
+            history: VecDeque::from([UtteranceRecord {
+                text: "Testing WAV export for AI listening.".into(),
+                rtf: 77.0,
+                ttfa_ms: 3.4,
+                audio_s: 0.2,
+                speaker: 7,
+                saved_wav: None,
+            }]),
+            hist_browse: None,
+            synthesizing: false,
+            status_note: String::new(),
+            last_rtf: 77.0,
+            last_ttfa_ms: 3.4,
+            last_audio_s: 0.2,
+            last_compute_ms: 2.6,
+            last_text_ms: 0.2,
+            last_ac_ms: 1.4,
+            last_voc_ms: 0.8,
+            last_istft_ms: 0.2,
+            underruns: 0,
+            rtf_spark: vec![77],
+            chunks: VecDeque::new(),
+            last_pcm: vec![0, 1200, -1200, 3400, -3400, 0],
+            last_text: "Testing WAV export for AI listening.".into(),
+            last_speaker: 7,
+            out_dir: dir.clone(),
+            auto_save: false,
+            last_saved_wav: None,
+            save_counter: 0,
+        };
+
+        let saved = export_last_wav(&mut app).expect("export wav");
+        assert!(saved.is_file(), "numbered wav missing");
+        let latest_wav = dir.join("xsr_latest.wav");
+        let latest_json = dir.join("xsr_latest.json");
+        assert!(latest_wav.is_file(), "xsr_latest.wav missing");
+        assert!(latest_json.is_file(), "xsr_latest.json missing");
+
+        let b1 = std::fs::read(&saved).expect("read numbered wav");
+        let b2 = std::fs::read(&latest_wav).expect("read latest wav");
+        assert_eq!(&b1[..4], b"RIFF");
+        assert_eq!(&b1[8..12], b"WAVE");
+        assert_eq!(
+            b1, b2,
+            "xsr_latest.wav must match numbered wav byte-for-byte"
+        );
+
+        let meta = std::fs::read_to_string(&latest_json).expect("read latest json");
+        assert!(meta.contains("Testing WAV export for AI listening."));
+        assert!(meta.contains("\"speaker\": 7"));
+        assert!(meta.contains("\"speed\": 1.25"));
+        assert_eq!(app.history[0].saved_wav.as_ref(), Some(&saved));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

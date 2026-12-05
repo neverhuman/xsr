@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use xsr_audio::SAMPLE_RATE;
+#[cfg(target_os = "macos")]
+use xsr_audio::{OutputConditioner, PolyphaseSincResampler};
 
 pub const WAVEFORM_BINS: usize = 72;
 
@@ -60,7 +62,7 @@ impl SharedAudioState {
         self.gen_id.load(Ordering::Acquire) != gen
     }
 
-    fn record_block(&self, pcm: &[i16]) {
+    fn record_block(&self, pcm: &[i16], count_samples: bool) {
         if pcm.is_empty() {
             return;
         }
@@ -81,8 +83,10 @@ impl SharedAudioState {
         let prev_peak = f32::from_bits(self.peak_bits.load(Ordering::Relaxed));
         let decayed = (prev_peak - 0.8).max(peak_db);
         self.peak_bits.store(decayed.to_bits(), Ordering::Relaxed);
-        self.samples_played
-            .fetch_add(pcm.len() as u64, Ordering::Relaxed);
+        if count_samples {
+            self.samples_played
+                .fetch_add(pcm.len() as u64, Ordering::Relaxed);
+        }
 
         if let Ok(mut wf) = self.waveform.lock() {
             // Append downsampled peak envelopes (one bin per ~20 ms = 320 samples).
@@ -109,6 +113,7 @@ impl SharedAudioState {
     }
 }
 
+#[derive(Clone)]
 pub struct AudioSink {
     backend_name: String,
     state: Arc<SharedAudioState>,
@@ -261,18 +266,30 @@ impl AudioSink {
         }
     }
 
-    pub fn push_pcm(&self, pcm: Vec<i16>) {
-        if pcm.is_empty() {
+    pub fn current_gen(&self) -> u64 {
+        self.state.current_gen()
+    }
+
+    /// Push PCM tagged with a captured utterance `gen` so stale chunks from a cancelled
+    /// utterance can never leak into a newly triggered utterance.
+    pub fn push_pcm_gen(&self, gen: u64, pcm: Vec<i16>) {
+        if pcm.is_empty() || self.state.is_stale(gen) {
             return;
         }
-        let gen = self.state.current_gen();
         let _ = self.tx.send(AudioCmd::Push { gen, pcm });
     }
 
-    pub fn stop(&self) {
-        self.state.gen_id.fetch_add(1, Ordering::AcqRel);
+    /// Stop playback and return the new active generation ID atomically.
+    pub fn stop(&self) -> u64 {
+        let next = self.state.gen_id.fetch_add(1, Ordering::AcqRel) + 1;
         self.state.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(AudioCmd::Clear);
+        next
+    }
+
+    pub fn shutdown(&self) {
+        self.state.gen_id.fetch_add(1, Ordering::AcqRel);
+        let _ = self.tx.send(AudioCmd::Shutdown);
     }
 
     pub fn reset_played_counter(&self) {
@@ -301,12 +318,8 @@ impl AudioSink {
     }
 }
 
-impl Drop for AudioSink {
-    fn drop(&mut self) {
-        self.state.gen_id.fetch_add(1, Ordering::AcqRel);
-        let _ = self.tx.send(AudioCmd::Shutdown);
-    }
-}
+// AudioSink is Clone so the synth worker can push audio directly without UI render-loop latency;
+// callers call `audio.shutdown()` explicitly on TUI exit.
 
 fn paced_silent_loop(rx: std::sync::mpsc::Receiver<AudioCmd>, state: Arc<SharedAudioState>) {
     while let Ok(cmd) = rx.recv() {
@@ -324,7 +337,7 @@ fn paced_silent_loop(rx: std::sync::mpsc::Receiver<AudioCmd>, state: Arc<SharedA
                     if state.is_stale(gen) {
                         break;
                     }
-                    state.record_block(chunk);
+                    state.record_block(chunk, true);
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 state.playing.store(false, Ordering::Relaxed);
@@ -434,14 +447,14 @@ fn linux_pipe_loop(
                     }
                 }
                 if wrote_ok {
-                    state.record_block(&pcm);
+                    state.record_block(&pcm, true);
                 } else {
                     kill_child(&mut child);
                     for chunk in pcm.chunks(320) {
                         if state.is_stale(gen) {
                             break;
                         }
-                        state.record_block(chunk);
+                        state.record_block(chunk, true);
                         std::thread::sleep(Duration::from_millis(20));
                     }
                 }
@@ -476,6 +489,8 @@ fn spawn_macos_cpal(
 
     let st_cb = Arc::clone(&state);
     let mut last_out_sample = 0.0f32;
+    // Sample-rate-invariant 5 ms exponential decay factor on stop/underrun (no click, no rate bias).
+    let decay_per_sample = (-4.6f32 / (0.005 * out_rate.max(8000) as f32)).exp();
     let write_samples = move |data: &mut [f32]| {
         let mut any = false;
         let mut sum_sq = 0.0f64;
@@ -491,8 +506,7 @@ fn spawn_macos_cpal(
                     }
                     Ok(_) => continue, // Drop stale generation cleanly!
                     Err(_) => {
-                        // Gentle 5 ms anti-click decay to zero on stop/end.
-                        last_out_sample *= 0.92;
+                        last_out_sample *= decay_per_sample;
                         if last_out_sample.abs() < 1e-5 {
                             last_out_sample = 0.0;
                         }
@@ -540,14 +554,20 @@ fn spawn_macos_cpal(
         }
         cpal::SampleFormat::I16 => {
             let mut f = write_samples;
+            // Zero-allocation real-time callback using fixed stack buffer (no heap alloc in audio thread!)
+            let chunk_cap = 256 * channels.max(1);
+            let mut scratch = vec![0.0f32; chunk_cap];
             device
                 .build_output_stream(
                     cfg.into(),
                     move |data: &mut [i16], _| {
-                        let mut tmp = vec![0.0f32; data.len()];
-                        f(&mut tmp);
-                        for (dst, &src) in data.iter_mut().zip(&tmp) {
-                            *dst = (src.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        let step = scratch.len().max(channels.max(1));
+                        for out_chunk in data.chunks_mut(step) {
+                            let n = out_chunk.len();
+                            f(&mut scratch[..n]);
+                            for (dst, &src) in out_chunk.iter_mut().zip(&scratch[..n]) {
+                                *dst = (src.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            }
                         }
                     },
                     err_fn,
@@ -563,7 +583,9 @@ fn spawn_macos_cpal(
     let st_feed = Arc::clone(&state);
     std::thread::spawn(move || {
         let _keep_alive = stream;
-        let mut resampler = CubicResampler::new(SAMPLE_RATE, out_rate);
+        let mut resampler = PolyphaseSincResampler::new(SAMPLE_RATE, out_rate);
+        let mut conditioner = OutputConditioner::new(out_rate);
+        let mut scratch_f32 = Vec::with_capacity(16 * 4 * 160 + 256);
         let mut resampled = Vec::with_capacity(out_rate as usize / 2);
         let mut active_gen = 0u64;
         while let Ok(cmd) = rx.recv() {
@@ -571,6 +593,7 @@ fn spawn_macos_cpal(
                 AudioCmd::Shutdown => break,
                 AudioCmd::Clear => {
                     resampler.reset();
+                    conditioner.reset();
                 }
                 AudioCmd::Push { gen, pcm } => {
                     if st_feed.is_stale(gen) {
@@ -578,10 +601,13 @@ fn spawn_macos_cpal(
                     }
                     if gen != active_gen {
                         resampler.reset();
+                        conditioner.reset();
                         active_gen = gen;
                     }
-                    st_feed.record_block(&pcm);
-                    resampler.resample_chunk(&pcm, &mut resampled);
+                    // Update waveform envelope only (callback owns `samples_played` -> no double counting!)
+                    st_feed.record_block(&pcm, false);
+                    resampler.resample_i16(&pcm, &mut scratch_f32, &mut resampled);
+                    conditioner.process_inplace(&mut resampled);
                     for &sample in &resampled {
                         while prod.push((gen, sample)).is_err() {
                             if st_feed.is_stale(gen) {
@@ -598,7 +624,7 @@ fn spawn_macos_cpal(
         }
     });
 
-    Some(format!("CoreAudio ({dev_name} @ {}Hz)", out_rate))
+    Some(format!("CoreAudio ({dev_name} @ {}Hz FIR)", out_rate))
 }
 
 #[cfg(test)]
