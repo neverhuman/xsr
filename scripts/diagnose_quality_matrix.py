@@ -111,7 +111,8 @@ def snr_db(ref: np.ndarray, test: np.ndarray) -> float:
     return float(10.0 * np.log10((np.sum(r * r) + 1e-12) / (np.sum((r - t) ** 2) + 1e-12)))
 
 
-def summarize_wavs(wavs: list[np.ndarray], refs=None, *, sr=SAMPLE_RATE, hop_hz=100.0) -> dict[str, Any]:
+def summarize_wavs(wavs: list[np.ndarray], refs=None, *, sr=SAMPLE_RATE, hop_hz=100.0,
+                   aligned_metrics=True) -> dict[str, Any]:
     harmonics = {name: [] for name in ("h1_db", "h2_db", "h3_db", "max_db")}
     fixed = {name: [] for name in harmonics}
     leads = []
@@ -129,12 +130,13 @@ def summarize_wavs(wavs: list[np.ndarray], refs=None, *, sr=SAMPLE_RATE, hop_hz=
             bands[k].append(v)
         if refs is not None:
             r = refs[i]
-            p, st = compute_pesq_stoi(r, w, sr=sr) if sr == SAMPLE_RATE else (0, 0)
-            if p > 0:
-                pesqs.append(p)
-            if st > 0:
-                stois.append(st)
-            mcds.append(compute_mcd_db(r, w, sr=sr))
+            if aligned_metrics and sr == SAMPLE_RATE:
+                p, st = compute_pesq_stoi(r, w, sr=sr)
+                if p > 0:
+                    pesqs.append(p)
+                if st > 0:
+                    stois.append(st)
+                mcds.append(compute_mcd_db(r, w, sr=sr))
             snrs.append(snr_db(r, w))
     out: dict[str, Any] = {
         "n": len(wavs),
@@ -206,6 +208,8 @@ def main() -> None:
     ap.add_argument("--rust-bin")
     ap.add_argument("--rust-bundle", type=Path)
     ap.add_argument("--hop-strata", action="store_true", help="Measure voiced, unvoiced, and F0-stratified hop artifacts")
+    ap.add_argument("--skip-simulated-int8", action="store_true", help="Use FP32 and the actual Rust INT8 export")
+    ap.add_argument("--skip-aligned-metrics", action="store_true", help="Skip PESQ, STOI and DTW mel-cepstral distance")
     ap.add_argument("--max-utts", type=int, help="Defaults to the complete matched manifest or 20 parquet rows")
     ap.add_argument("--out-wavs", type=Path, help="Save waveform pairs by rendering and utterance ID")
     ap.add_argument("--out-json", required=True)
@@ -250,8 +254,15 @@ def main() -> None:
         voc_fp32 = XsrVocos(voc_cfg).to(dev).eval()
         voc_fp32.load_state_dict(vck.get("gen_ema", vck.get("gen", vck.get("ema", vck.get("model")))))
 
-    ac_int8 = quantize_module_rust_exact(ac_fp32, is_vocos=False, postnet_layers=ac_cfg.postnet_layers).eval()
-    voc_int8 = quantize_module_rust_exact(voc_fp32, is_vocos=True).eval()
+    matrix_cfgs = [("P00_fp32_fp32", ac_fp32, voc_fp32)]
+    voc_int8 = None
+    if not a.skip_simulated_int8:
+        ac_int8 = quantize_module_rust_exact(ac_fp32, is_vocos=False, postnet_layers=ac_cfg.postnet_layers).eval()
+        voc_int8 = quantize_module_rust_exact(voc_fp32, is_vocos=True).eval()
+        matrix_cfgs.extend([
+            ("P10_int8_fp32", ac_int8, voc_fp32), ("P01_fp32_int8", ac_fp32, voc_int8),
+            ("P11_int8_int8", ac_int8, voc_int8),
+        ])
 
     profile = voc_cfg.feature_profile
     g2p = LexiconG2P.from_tsv(a.lexicon)
@@ -308,7 +319,10 @@ def main() -> None:
         refs_prosody.append(torch.from_numpy(np.stack(prosody, axis=-1)).unsqueeze(0).to(dev))
 
     def summarize(wavs, refs=None, *, tag=None):
-        result = summarize_wavs(wavs, refs, sr=profile.sample_rate, hop_hz=profile.frame_rate)
+        result = summarize_wavs(
+            wavs, refs, sr=profile.sample_rate, hop_hz=profile.frame_rate,
+            aligned_metrics=not a.skip_aligned_metrics,
+        )
         if a.hop_strata:
             result["hop_strata"] = hop_strata(wavs, profile)
         if a.out_wavs is not None and tag is not None:
@@ -323,6 +337,7 @@ def main() -> None:
         "n_utts": len(refs_wav),
         "matched_speakers": mapping is not None or a.matched_manifest is not None,
         "matched_manifest_sha256": sha256_file(a.matched_manifest) if a.matched_manifest else None,
+        "aligned_metrics": not a.skip_aligned_metrics,
         "utterance_ids": refs_uid,
         "python_checkpoint_sha256": sha256_file(a.e2e_ckpt) if a.e2e_ckpt else None,
         "natural_gt": {
@@ -338,23 +353,18 @@ def main() -> None:
         for m, prosody in zip(refs_mel, refs_prosody, strict=True):
             m_t = m.unsqueeze(0).to(dev)
             w_f = voc_fp32(m_t, prosody=prosody)[0].float().cpu().numpy()
-            w_q = voc_int8(m_t, prosody=prosody)[0].float().cpu().numpy()
             cs_fp32.append(w_f)
-            cs_int8.append(w_q)
+            if voc_int8 is not None:
+                cs_int8.append(voc_int8(m_t, prosody=prosody)[0].float().cpu().numpy())
 
     report["copy_synth_fp32"] = summarize(cs_fp32, refs=refs_wav, tag="copy_synth_fp32")
-    report["copy_synth_int8"] = summarize(cs_int8, refs=refs_wav, tag="copy_synth_int8")
-    report["vocos_int8_vs_fp32_snr_db"] = round(
-        float(np.mean([snr_db(f, q) for f, q in zip(cs_fp32, cs_int8, strict=True)])), 2
-    )
+    if cs_int8:
+        report["copy_synth_int8"] = summarize(cs_int8, refs=refs_wav, tag="copy_synth_int8")
+        report["vocos_int8_vs_fp32_snr_db"] = round(
+            float(np.mean([snr_db(f, q) for f, q in zip(cs_fp32, cs_int8, strict=True)])), 2
+        )
 
-    # 2. End-to-End 2x2 Matrix: P00, P10, P01, P11 (streaming chunk=4)
-    matrix_cfgs = [
-        ("P00_fp32_fp32", ac_fp32, voc_fp32),
-        ("P10_int8_fp32", ac_int8, voc_fp32),
-        ("P01_fp32_int8", ac_fp32, voc_int8),
-        ("P11_int8_int8", ac_int8, voc_int8),
-    ]
+    # End-to-end rendering on the release chunk schedule.
     pred_ripples_fp32 = []
     with torch.no_grad():
         for tag, ac_m, voc_m in matrix_cfgs:

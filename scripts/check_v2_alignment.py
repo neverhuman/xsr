@@ -7,7 +7,10 @@ import csv
 import hashlib
 import io
 import json
+import sqlite3
 from collections import defaultdict, deque
+from contextlib import closing
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -143,15 +146,40 @@ def compare(panel, jsr_path, mfa_root, out, reference_name):
     out.write_text(json.dumps(report, indent=2) + "\n")
 
 
-def export_mfa(root, out):
+def mfa_db_records(path: Path):
+    """Read the completed alignment workflow when MFA's export was interrupted."""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        if not db.execute(
+            "SELECT 1 FROM corpus_workflow WHERE workflow_type = 'alignment' AND alignments_collected = 1"
+        ).fetchone():
+            raise ValueError(f"Missing collected MFA alignments: {path}")
+        rows = db.execute("""
+            WITH spoken_words AS (
+                SELECT wi.id, ROW_NUMBER() OVER (PARTITION BY wi.utterance_id ORDER BY wi.begin, wi.id) - 1 AS idx
+                FROM word_interval wi JOIN word w ON w.id = wi.word_id
+                WHERE w.word_type != 'silence'
+            )
+            SELECT f.name, p.phone, i.begin, i.end, COALESCE(w.idx, -1)
+            FROM phone_interval i
+            JOIN phone p ON p.id = i.phone_id
+            JOIN utterance u ON u.id = i.utterance_id
+            JOIN file f ON f.id = u.file_id
+            LEFT JOIN spoken_words w ON w.id = i.word_interval_id
+            WHERE p.phone_type != 'silence'
+            ORDER BY f.name, i.begin, i.id
+            """)
+        for uid, intervals in groupby(rows, key=lambda row: row[0]):
+            yield uid, [row[1:] for row in intervals]
+
+
+def export_mfa(records, out):
     phone_index = {label: i for i, label in enumerate(MFA_PHONES)}
     uids, offsets = [], [0]
     ids, starts, stops, word_ids = [], [], [], []
-    for path in sorted(root.rglob("*.json")):
-        phones = parse_mfa(path)
+    for uid, phones in records:
         if not phones or any(label not in phone_index for label, *_ in phones):
             continue
-        uids.append(path.stem.encode("ascii"))
+        uids.append(uid.encode("ascii"))
         for phone, start, stop, word in phones:
             ids.append(phone_index[phone])
             starts.append(round(1000 * start))
@@ -182,7 +210,9 @@ def main():
     score.add_argument("--reference-name", default="Montreal Forced Aligner")
     score.add_argument("--out", required=True, type=Path)
     pack = sub.add_parser("pack-mfa")
-    pack.add_argument("--mfa", required=True, type=Path)
+    source = pack.add_mutually_exclusive_group(required=True)
+    source.add_argument("--mfa", type=Path)
+    source.add_argument("--mfa-db", type=Path, nargs="+")
     pack.add_argument("--out", required=True, type=Path)
     a = ap.parse_args()
     if a.command == "stage":
@@ -191,7 +221,11 @@ def main():
         panel = {r["uid"]: r for r in json.loads(a.panel.read_text())}
         compare(panel, a.jsr, a.reference, a.out, a.reference_name)
     else:
-        export_mfa(a.mfa, a.out)
+        if a.mfa_db:
+            records = (row for source in a.mfa_db for row in mfa_db_records(source))
+        else:
+            records = ((path.stem, parse_mfa(path)) for path in sorted(a.mfa.rglob("*.json")))
+        export_mfa(records, a.out)
 
 
 if __name__ == "__main__":
