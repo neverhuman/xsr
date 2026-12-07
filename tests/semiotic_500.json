@@ -1,0 +1,407 @@
+{
+  "count": 500,
+  "passed": 500,
+  "pass_rate": 1.0,
+  "cases": [
+    {
+      "cat": "time",
+      "text": "Meet at 1:00 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:00 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:05 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:05 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:15 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:15 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:30 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:30 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:45 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 1:45 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:00 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:00 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:05 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:05 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:15 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:15 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:30 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:30 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:45 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 2:45 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:00 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:00 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:05 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:05 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:15 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:15 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:30 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:30 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:45 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 3:45 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:00 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:00 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:05 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:05 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:15 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:15 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:30 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:30 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:45 AM.",
+      "must_contain": [
+        "AM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    },
+    {
+      "cat": "time",
+      "text": "Meet at 4:45 PM.",
+      "must_contain": [
+        "PM"
+      ],
+      "must_not_contain": [
+        ","
+      ]
+    }
+  ]
+}

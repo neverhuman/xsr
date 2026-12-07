@@ -5,7 +5,7 @@ use std::path::Path;
 
 use xsr_core::manifest::{
     load_arch, sha256_file, verify_manifest, ArchConfig, BundleManifest, ConformerArch, FileEntry,
-    BUNDLE_SCHEMA_V2,
+    BUNDLE_SCHEMA_V2, BUNDLE_SCHEMA_V3,
 };
 use xsr_core::safetensors::{write_safetensors, LazyTensors, OwnedTensor};
 use xsr_core::XsrError;
@@ -122,6 +122,30 @@ pub struct FlowRefinerW {
 }
 
 #[derive(Debug, Clone)]
+pub struct TokenDurationFlowW {
+    pub steps: usize,
+    pub d_flow: usize,
+    pub cond_proj: Linear,
+    pub in_proj: Linear,
+    pub blk1: FlowBlockW,
+    pub blk2: FlowBlockW,
+    pub norm: Norm,
+    pub out_proj: Linear,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackProsodyFlowW {
+    pub steps: usize,
+    pub d_flow: usize,
+    pub out_dim: usize,
+    pub cond_proj: Linear,
+    pub in_proj: Linear,
+    pub blocks: Vec<FlowBlockW>,
+    pub norm: Norm,
+    pub out_proj: Linear,
+}
+
+#[derive(Debug, Clone)]
 pub struct ConvNeXtBlockW {
     pub dw: DwConv1d,
     pub norm: Norm,
@@ -151,8 +175,10 @@ pub struct XsrModel {
     pub spk_emb: Vec<f32>,
     pub text_enc: ConformerTrunkW,
     pub dur_pred: DurationPredW,
+    pub dur_flow: Option<TokenDurationFlowW>,
     pub lr_pack: Linear,
     pub prosody_pred: ProsodyPredW,
+    pub prosody_flow: Option<PackProsodyFlowW>,
     pub prosody_proj: Linear,
     pub decoder: ConformerTrunkW,
     pub up_stem: UpsamplingStemW,
@@ -390,15 +416,20 @@ impl XsrModel {
         };
         let arch = load_arch(dir)?;
         let use_prepared = match manifest.as_ref() {
-            Some(m) if m.schema == BUNDLE_SCHEMA_V2 => m.precision == "int8",
+            Some(m) if m.schema == BUNDLE_SCHEMA_V2 || m.schema == BUNDLE_SCHEMA_V3 => {
+                m.precision == "int8"
+            }
             _ => {
                 manifest.as_ref().is_some_and(|m| m.precision == "int8")
                     || dir.join("acoustic.int8.safetensors").exists()
             }
         };
-        if arch.schema == BUNDLE_SCHEMA_V2 && use_prepared && prec == Precision::F32 {
+        if (arch.schema == BUNDLE_SCHEMA_V2 || arch.schema == BUNDLE_SCHEMA_V3)
+            && use_prepared
+            && prec == Precision::F32
+        {
             return Err(XsrError::Format(
-                "v2 INT8 bundle has no FP32 weights".into(),
+                "v2/v3 INT8 bundle has no FP32 weights".into(),
             ));
         }
         let voc_fp32_forced = arch.vocos.fp32_weights || dir.join("vocos.fp32.safetensors").exists() && !dir.join("vocos.int8.safetensors").exists();
@@ -433,6 +464,29 @@ impl XsrModel {
             n2: load_norm(&ac_st, "dur_pred.n2", d_txt, true)?,
             out: load_linear(&ac_st, "dur_pred.out", 1, d_txt, prec, false)?,
         };
+        let dur_flow = if ac.use_prosody_flow {
+            let df = ac.prosody_flow_dim.max(128);
+            let load_fb = |pfx: &str, k: usize| -> Result<FlowBlockW, XsrError> {
+                Ok(FlowBlockW {
+                    dw: load_dw(&ac_st, &format!("{pfx}.dw"), df, k)?,
+                    norm: load_norm(&ac_st, &format!("{pfx}.norm"), df, true)?,
+                    pw1: load_linear(&ac_st, &format!("{pfx}.pw1"), 2 * df, df, Precision::F32, false)?,
+                    pw2: load_linear(&ac_st, &format!("{pfx}.pw2"), df, 2 * df, Precision::F32, false)?,
+                })
+            };
+            Some(TokenDurationFlowW {
+                steps: ac.prosody_flow_steps.max(1),
+                d_flow: df,
+                cond_proj: load_linear(&ac_st, "dur_flow.cond_proj", df, d_txt, Precision::F32, false)?,
+                in_proj: load_linear(&ac_st, "dur_flow.in_proj", df, 3, Precision::F32, false)?,
+                blk1: load_fb("dur_flow.blk1", 3)?,
+                blk2: load_fb("dur_flow.blk2", 3)?,
+                norm: load_norm(&ac_st, "dur_flow.norm", df, true)?,
+                out_proj: load_linear(&ac_st, "dur_flow.out_proj", 1, df, Precision::F32, false)?,
+            })
+        } else {
+            None
+        };
         let lr_pack = load_linear(&ac_st, "lr.pack", d_dec, 4 * (d_txt + 2), prec, true)?;
         let prosody_pred = ProsodyPredW {
             c1: load_dw(&ac_st, "prosody_pred.c1", d_dec, 5)?,
@@ -443,13 +497,40 @@ impl XsrModel {
             n2: load_norm(&ac_st, "prosody_pred.n2", d_dec, true)?,
             out: load_linear(&ac_st, "prosody_pred.out", 12, d_dec, prec, false)?,
         };
-        let prosody_proj = load_linear(&ac_st, "prosody_proj", d_dec, 12, prec, false)?;
+        let pros_pack_dim = if ac.predict_ap_4band { 28 } else { 12 };
+        let prosody_flow = if ac.use_prosody_flow {
+            let df = ac.prosody_flow_dim.max(128);
+            let mut pblocks = Vec::with_capacity(3);
+            for i in 0..3 {
+                let pfx = format!("prosody_flow.blocks.{i}");
+                pblocks.push(FlowBlockW {
+                    dw: load_dw(&ac_st, &format!("{pfx}.dw"), df, 5)?,
+                    norm: load_norm(&ac_st, &format!("{pfx}.norm"), df, true)?,
+                    pw1: load_linear(&ac_st, &format!("{pfx}.pw1"), 2 * df, df, Precision::F32, false)?,
+                    pw2: load_linear(&ac_st, &format!("{pfx}.pw2"), df, 2 * df, Precision::F32, false)?,
+                });
+            }
+            Some(PackProsodyFlowW {
+                steps: ac.prosody_flow_steps.max(1),
+                d_flow: df,
+                out_dim: pros_pack_dim,
+                cond_proj: load_linear(&ac_st, "prosody_flow.cond_proj", df, d_dec, Precision::F32, false)?,
+                in_proj: load_linear(&ac_st, "prosody_flow.in_proj", df, pros_pack_dim + 2, Precision::F32, false)?,
+                blocks: pblocks,
+                norm: load_norm(&ac_st, "prosody_flow.norm", df, true)?,
+                out_proj: load_linear(&ac_st, "prosody_flow.out_proj", pros_pack_dim, df, Precision::F32, false)?,
+            })
+        } else {
+            None
+        };
+        let prosody_proj = load_linear(&ac_st, "prosody_proj", d_dec, pros_pack_dim, prec, false)?;
         let decoder = load_trunk(&ac_st, "decoder", &ac.decoder, prec)?;
+        let up_out = if ac.anti_checkerboard { ac.d_up } else { 2 * ac.d_up };
         let up_stem = UpsamplingStemW {
-            up1: load_linear(&ac_st, "up_stem.up1", 2 * ac.d_up, d_dec, prec, true)?,
+            up1: load_linear(&ac_st, "up_stem.up1", up_out, d_dec, prec, true)?,
             dw1: load_dw(&ac_st, "up_stem.dw1", ac.d_up, 5)?,
             n1: load_norm(&ac_st, "up_stem.n1", ac.d_up, true)?,
-            up2: load_linear(&ac_st, "up_stem.up2", 2 * ac.d_up, ac.d_up, prec, true)?,
+            up2: load_linear(&ac_st, "up_stem.up2", up_out, ac.d_up, prec, true)?,
             dw2: load_dw(&ac_st, "up_stem.dw2", ac.d_up, 5)?,
             n2: load_norm(&ac_st, "up_stem.n2", ac.d_up, true)?,
             mel_proj: load_linear(&ac_st, "up_stem.mel_proj", ac.n_mels, ac.d_up, prec, false)?,
@@ -567,7 +648,9 @@ impl XsrModel {
                 )?,
             });
         }
-        let head_out = if vc.use_hns && vc.hns_spectral_residual {
+        let head_out = if vc.use_hns && vc.three_comp_v3 {
+            4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
+        } else if vc.use_hns && vc.hns_spectral_residual {
             4 * vc.n_bins
         } else {
             2 * vc.n_bins
@@ -600,8 +683,10 @@ impl XsrModel {
             spk_emb,
             text_enc,
             dur_pred,
+            dur_flow,
             lr_pack,
             prosody_pred,
+            prosody_flow,
             prosody_proj,
             decoder,
             up_stem,
@@ -622,6 +707,8 @@ fn should_quantize_key(prefix: &str, is_vocos: bool, postnet_layers: usize) -> b
         || prefix == "prosody_proj"
         || prefix == "up_stem.mel_proj"
         || prefix == "flow_refiner.out_proj"
+        || prefix.starts_with("dur_flow.")
+        || prefix.starts_with("prosody_flow.")
     {
         return false;
     }

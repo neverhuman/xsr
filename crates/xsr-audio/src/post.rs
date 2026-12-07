@@ -191,6 +191,8 @@ pub struct TruePeakLimiter4x {
     write_pos: usize,
     filled: usize,
     gain: f32,
+    gr_samples: u64,
+    out_samples: u64,
 }
 
 impl TruePeakLimiter4x {
@@ -212,11 +214,22 @@ impl TruePeakLimiter4x {
             write_pos: 0,
             filled: 0,
             gain: 1.0,
+            gr_samples: 0,
+            out_samples: 0,
         }
     }
 
     pub fn lookahead_samples(&self) -> usize {
         self.lookahead
+    }
+
+    /// Percentage of output samples where gain reduction was active (`gain < 0.999`).
+    pub fn gr_duty_pct(&self) -> f32 {
+        if self.out_samples == 0 {
+            0.0
+        } else {
+            100.0 * (self.gr_samples as f64 / self.out_samples as f64) as f32
+        }
     }
 
     pub fn reset(&mut self) {
@@ -227,6 +240,8 @@ impl TruePeakLimiter4x {
         self.write_pos = 0;
         self.filled = 0;
         self.gain = 1.0;
+        self.gr_samples = 0;
+        self.out_samples = 0;
     }
 
     #[inline]
@@ -285,11 +300,21 @@ impl TruePeakLimiter4x {
             1.0
         };
         if target_gain < self.gain {
-            // Smooth instant attack across lookahead window
-            let atk_step = (self.gain - target_gain) / (self.lookahead as f32).min(16.0);
+            // v3 fix: spread attack smoothly across the FULL lookahead window (e.g. 240 samples = 5 ms)
+            // instead of 16 samples (0.33 ms), eliminating limiter transient harmonic distortion!
+            let ramp_len = (self.lookahead as f32).max(1.0);
+            // Compute exact remaining samples until the peak exits delay_buf so gain reaches target_gain in time.
+            let peak_idx = self.max_deque.front().map_or(idx, |&(pi, _)| pi);
+            let age = idx.saturating_sub(peak_idx) as usize;
+            let rem = self.lookahead.saturating_sub(age).max(1) as f32;
+            let atk_step = (self.gain - target_gain) / rem.min(ramp_len);
             self.gain = (self.gain - atk_step).max(target_gain);
         } else {
             self.gain = self.release_coeff * self.gain + (1.0 - self.release_coeff) * target_gain;
+        }
+        self.out_samples += 1;
+        if self.gain < 0.999 {
+            self.gr_samples += 1;
         }
         // Hard safety guard so output sample can never exceed ceiling
         let out = (delayed * self.gain).clamp(-self.ceiling, self.ceiling);
@@ -365,6 +390,10 @@ impl BroadcastPostProcessor {
 
     pub fn studio_default(sample_rate: u32, voice_gain_db: f32) -> Self {
         Self::new(sample_rate, 68.0, voice_gain_db, -1.5, 6.0, 25.0, true)
+    }
+
+    pub fn limiter_gr_duty_pct(&self) -> f32 {
+        self.limiter.gr_duty_pct()
     }
 
     pub fn reset(&mut self) {

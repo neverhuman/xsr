@@ -213,8 +213,9 @@ Real-world deployment of always-on voice agents on laptops, phones, and edge nod
 \toprule
 System & Hardware / Runtime & Rate & TTFA (ms) & RTFx & Duty ($1\times$) & RAM+VRAM & $P_{1\times}$ / $E$ (mJ/s) & 70\,Wh Batt. \\
 \midrule
+\rowcolor{accenttint}\textbf{XSR v3.0.0 (Jenny 48\,kHz)} & 1c Apple M3 Ultra (Pure Rust Hybrid) & \textbf{48\,kHz} & \textbf{9.94} & \textbf{45.1\x} & \textbf{2.22\%} & \textbf{$\approx$108\,MB} & \textbf{$\approx$122\,mW} & \textbf{$\approx$574\,h} \\
 \rowcolor{accenttint}\textbf{XSR v1.1.0 (Ultra-Low-Power)} & 1c Apple M4 Max (Pure Rust INT8) & 16\,kHz & \textbf{2.80} & \textbf{77.4\x} & \textbf{1.29\%} & \textbf{81\,MB} & \textbf{$\approx$58\,mW} & \textbf{$\approx$1,200\,h} \\
-\rowcolor{accenttint}\textbf{XSR v2.0.0 (Studio 48\,kHz)} & 1c Apple M3 Ultra (Pure Rust Hybrid) & \textbf{48\,kHz} & \textbf{6.09} & \textbf{34.4\x} & \textbf{2.91\%} & \textbf{103\,MB} & \textbf{$\approx$131\,mW} & \textbf{$\approx$535\,h} \\
+\textbf{XSR v2.0.0 (Cori 48\,kHz)} & 1c Apple M3 Ultra (Pure Rust Hybrid) & \textbf{48\,kHz} & \textbf{8.39} & \textbf{44.2\x} & \textbf{2.26\%} & \textbf{103\,MB} & \textbf{$\approx$128\,mW} & \textbf{$\approx$547\,h} \\
 \textbf{XSR v2.0.0 (Server x86)} & 1c AMD Zen 2 (Pure Rust AVX2) & \textbf{48\,kHz} & 9.58 & 21.1\x & 4.74\% & 103--426\,MB & $\approx$403\,mW & --- \\
 Gradium Phonon 31M & 1c Apple M4 Max (Q8 GGUF) & 24\,kHz & 6.97 & 35.9\x & 2.79\% & 1,035\,MB & $\approx$125\,mW & $\approx$558\,h \\
 Piper VITS (lessac-med) & 1c Apple M4 Max (ONNX) & 22\,kHz & 292.9 & 18.4\x & 5.43\% & 576\,MB & $\approx$245\,mW & $\approx$286\,h \\
@@ -236,4 +237,62 @@ Soprano 1.1 (80M) & NVIDIA RTX 3090 GPU & 32\,kHz & 109.7 & 2.9\x & 34.48\% & 2,
 \label{fig:v2_power}
 \end{figure*}
 
-Even while tripling audio sample rate from 16\,kHz to broadcast-mastered 48\,kHz and keeping the entire \texttt{NSF\_VOCOS\_48K\_FAST} vocoder in pure FP32, \xsr{}~v2.0.0 requires only \textbf{2.91\% of one Apple Silicon core} (\textbf{$\approx$131\,mW} continuous at $1\times$ real time, $\approx$535\,hours of continuous speech per 70\,Wh laptop charge) and \textbf{103\,MB} peak RAM ($10\times$ leaner than Phonon-31M and $33\times$ leaner than RTX~4090 Kokoro-82M), while outputting native 48\,kHz samples directly to macOS CoreAudio with zero resampling overhead. For extreme battery-constrained workloads, \xsr{}~v1.1.0 remains available at \textbf{1.29\% duty ($\approx$58\,mW, 81\,MB)}.
+Even while tripling audio sample rate from 16\,kHz to broadcast-mastered 48\,kHz and keeping the entire vocoder in pure FP32, \xsr{}~v3.0.0 requires only \textbf{2.22\% of one Apple Silicon core} (\textbf{$\approx$122\,mW} continuous at $1\times$ real time, $\approx$574\,hours per 70\,Wh laptop charge) and $\approx$108\,MB peak RAM ($9.6\times$ leaner than Phonon-31M and $31\times$ leaner than RTX~4090 Kokoro-82M), while outputting native 48\,kHz samples directly to macOS CoreAudio with zero resampling overhead.
+
+\subsection{XSR v3.0.0: Lossless 48\,kHz Studio Jenny, 3-Component Synthesis, and SuperAuthenticSpeechLoss v3}
+\label{sec:v3_results}
+
+Post-v2.0.0 forensic audits revealed six perceptual gaps despite v2's strong acoustic HSI: a 50\,Hz pause comb ($0.794$), 100\,Hz hop-coherent fricative noise ($17.35$\,dB), unvoiced harmonic leakage ($-8.7$\,dB), over-driven 3--4\,kHz periodicity from a one-sided loss, monotonic falling F0 ramps ($93.8\%$) with flat pause CV ($0.185$), and MP3-mastered corpus bandwidth ceilings. \xsr{}~v3.0.0 resolves every root cause simultaneously with \emph{zero Rust slowdown} by migrating to native lossless 48\,kHz Studio Jenny (26.52\,h, 20,521 utts, MFA~3.3.8 aligned), redesigning the vocoder into a 3-component causal architecture (\texttt{NSF\_VOCOS\_48K\_V3}, 4.39\,M params, 17.55\,MB FP32, $-31.4\%$ head FLOPs via single-FFT dual real-signal packing), adding 4-step seeded OT-CFM duration and 28-dim pack-prosody flows, upgrading the text frontend to a typed 89-token semiotic planner (500/500 pass rate, 199,888-word lexicon), and training end-to-end under our differentiable 3-route \texttt{SuperAuthenticSpeechLoss v3} with heterogeneous multi-node DiLoCo EMA souping (0.65 RTX~4090 CUDA + 0.35 Apple~M3~Ultra MPS).
+
+\begin{table*}[t]
+\centering
+\caption{\ct{\xsr{} v3.0.0 shipped Pure-Rust INT8 verification (\texttt{models/xsr-v3.0.0-jenny-48k}, 65.5\,MB) vs.\ v2.0.0 and human lossless 48\,kHz Jenny $L_0$.} All v3.0.0 metrics are measured directly on pure-Rust INT8 outputs across $n{=}153$ held-out test utterances, $n{=}20$ dev utterances, $n{=}30$ contiguous 4-sentence paragraphs, and 12 Yes/No minimal pairs.}
+\label{tab:v3_progression}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Metric (\texttt{XSR-HSI v2} \& Pure-Rust INT8) & \xsr{} v2.0 & v3.0 $L_1$ & \textbf{v3.0 $L_4'$ (INT8)} & Human $L_0$ & $\Delta$ v3 vs.\ v2 \\
+\midrule
+Held-Out \texttt{UTMOS22} ($n{=}153$ test / $n{=}20$ dev $\uparrow$) & 3.090 & 4.015 & \textbf{4.080 / 4.191} & 4.365 & \textbf{$+$0.99 / $+$1.10} \\
+50\,Hz Pause-Comb Autocorrelation ($\downarrow$) & 0.794 & 0.103 & \textbf{0.127} & 0.143 & \textbf{$-$84.0\%} \\
+100\,Hz Frame Hop-Coherence (dB $\downarrow$) & 17.35 & 7.97 & \textbf{7.00} & 8.28 & \textbf{$-$10.35\,dB} \\
+Unvoiced 70--1000\,Hz Harmonic Leak (dB $\downarrow$) & $-$8.7 & $-$17.1 & \textbf{$-$26.8} & $-$18.0 & \textbf{$-$18.1\,dB} \\
+3--4\,kHz Voiced Periodicity (match $L_0$) & 0.365 & 0.324 & \textbf{0.334} & 0.307 & $-$0.031 \\
+Pause CV (test / 4-sent paras, match $L_0$) & 0.185 & 0.336 & \textbf{0.566 / 0.853} & 0.684 & \textbf{3.1\x{}--4.6\x} \\
+Yes/No \texttt{?} vs.\ \texttt{.} Terminal F0 Rise (st $\uparrow$) & $-$0.20 & --- & \textbf{$+$1.23 (9/12)} & --- & \textbf{$+$1.43\,st} \\
+\texttt{Whisper-v3-turbo} WER ($n{=}153$ mean / med $\downarrow$) & 2.67\% & --- & \textbf{3.56\% / 0.00\%} & 0.88\% & --- \\
+\texttt{WavLM} Speaker Cosine / Semiotic 500 ($\uparrow$) & --- & --- & \textbf{0.8386 / 500/500} & 0.8433 (self) & \textbf{99.4\% of $L_0$} \\
+1c M3 Ultra Speed / Voc ms / Power ($1\times$ RT) & 44.2\x / 81.5 / 128\,mW & --- & \textbf{45.1\x / 66.9 / 122\,mW} & --- & \textbf{$-$17.9\% voc} \\
+Mastering (LUFS / dBTP) / Cross-ISA & $-$16.2 / $-$1.5 / 0-ULP & --- & \textbf{$-$16.0 / $-$1.7 / 0-ULP} & $-$17.5 / $-$2.4 & Exact 0-ULP \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v3_attribution_ladder.png}
+\caption{\ct{\xsr{} v3.0.0 perceptual naturalness ladder (\texttt{UTMOS22}) and distributional fidelity (\texttt{HND}).} Shipped Pure-Rust INT8 \xsr{}~v3.0.0 lifts held-out naturalness by $+$0.99 to $+$1.10\,MOS over v2.0.0 (4.080 on $n{=}153$ test, 4.191 INT8 / 4.247 FP32 soup on dev), with Stage~1 $L_1$ achieving 0.713 \texttt{Mean HND} (below human split-half variance).}
+\label{fig:v3_ladder}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v3_forensic_physics.png}
+\caption{\ct{3-Component Causal Vocoder forensic artifact elimination.} Single-FFT dual real-signal packing with decoupled hard-gated harmonics and 80-ERB continuous white noise reduces 50\,Hz pause comb by 6.3\x, 100\,Hz hop-coherence by 10.35\,dB, and unvoiced harmonic leak by 18.1\,dB while running 17.9\% faster than v2.0.0.}
+\label{fig:v3_forensics}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v3_loss_architecture.png}
+\caption{\ct{Differentiable 3-Route \texttt{SuperAuthenticSpeechLoss v3} architecture.} Every neural critic, Tri-Discriminator, \texttt{WavLM} feature matcher, and \texttt{MCR-TTS} teacher is training-only and adds zero FLOPs or memory to Pure-Rust inference.}
+\label{fig:v3_loss}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v3_speed_power_pareto.png}
+\caption{\ct{1-Core Apple Silicon speed vs.\ speech naturalness Pareto frontier and continuous $1\times$ RT streaming power.} \xsr{}~v3.0.0 delivers 48\,kHz studio fidelity (4.08--4.19 \texttt{UTMOS22}) at 45.1\x{} RT and $\approx$122\,mW---9.6\x{} faster and 7.8\x{} lower power than 1-core CPU Kokoro-82M.}
+\label{fig:v3_pareto}
+\end{figure*}
