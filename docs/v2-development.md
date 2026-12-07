@@ -1,68 +1,42 @@
-# XSR v2 development
+# XSR v2.0.0 — Studio 48 kHz Architecture, Training & `XSR-HSI / HSL v1` Guide
 
-The native profile uses mono 24,000 Hz audio, a 256-sample hop, a 1,024-point FFT, a 1,024-sample periodic Hann window, and 100 mel bins. The four-frame acoustic pack runs at 23.4375 Hz and the vocoder runs at 93.75 Hz. `VOCOS_V2_24K` uses eight 320-wide ConvNeXt blocks, one frame of lookahead, and an FP32 complex spectral projection.
+XSR **v2.0.0** ships a native **48 kHz broadcast-mastered** pure-Rust dual-streaming TTS engine paired with a single studio-grade General American female voice (**Cori — Hi-Fi TTS Speaker `92`, 26.35 h clean studio recordings**) committed directly in [`models/xsr-v2.0.0-cori-48k/`](../models/xsr-v2.0.0-cori-48k/).
 
-## Bundles and playback
+## 1. Committed Release Bundle (`models/xsr-v2.0.0-cori-48k/`)
 
-A native release bundle uses `xsr.bundle/v2`. The manifest covers the audio geometry, catalog, and any provenance in the bundle. Use a catalog JSON object with a `default` voice ID and a `voices` array. Each entry has a stable `id`, a display `name`, and a `speaker` embedding row. Use `--voice ID` with v2 and `--speaker N` with v1.
+| File | Size | Precision / Role |
+| :--- | ---: | :--- |
+| `acoustic.int8.safetensors` | `42.36 MB` | Per-row centered INT8 `PackedI8` (`XSR_S_MR_48K_STUDIO` + 2-step `FlowMelRefiner`) |
+| `vocos.fp32.safetensors` | `18.85 MB` | Pure-FP32 `NSF_VOCOS_48K_FAST` (`d=256`, 8 ConvNeXt blocks, 48-harmonic HNS residual) |
+| `lexicon.tsv` | `2.09 MB` | Canonical 76,908-word MFA English pronunciation lexicon |
+| `arch.json` | `2.3 KB` | Full `xsr.bundle/v2` architecture, `cori` voice catalog, and `-16.5 LUFS` Tier-0 DSP config |
+| `MANIFEST.json` | `0.6 KB` | SHA-256 digests and exact byte sizes verified by `xsr verify` |
 
-```sh
-python -m xsr.export --e2e-ckpt pilot.pt --lexicon lexicon.tsv \
-  --voice-catalog voices.json --provenance provenance.json --out candidate-fp32
-xsr prepare-int8 --in candidate-fp32 --out candidate-int8
-xsr verify --model candidate-int8
-xsr stream --model candidate-int8 --voice ID --text 'Did you hear that?' -o reply.wav
+Total footprint: **`63.3 MB`** (both `.safetensors` files comfortably under GitHub's 100 MB limit).
+
+## 2. Exact `V2_48K` Studio Geometry & Pure-Rust Engine
+
+- **Audio Profile (`V2_48K`):** `sample_rate = 48_000`, `hop = 480` (`10.0 ms` exact `100.0 Hz`), `win = 1920` (`40.0 ms`, exact 4-overlap periodic Hann COLA $\sum w^2 = 1.500$), `fft_size = 2048`, `128` log-mel bins (`20 Hz–24 kHz`), hard-zeroed DC bin + `0.25×` bin-1 taper.
+- **48-Harmonic Causal HNS + Dual-Domain Spectral Residual:** `crates/xsr-audio/src/hns.rs` & `python/xsr/xsr/hns.py` generate bit-exact Chebyshev Nyquist-capped harmonics (`k = 1..48`, `0.1/sqrt(k)` tilt, `cos²` anti-alias taper `0.40..0.46·sr`, deterministic xorshift32 noise) combined via `Z_out = 4·tanh(0.25·H)·STFT(exc) + Z_res`.
+- **Tier-0 Broadcast Mastering DSP (`crates/xsr-audio/src/post.rs`):** `68 Hz` 4th-order `f64` Butterworth TDF-II HPF → static calibrated `voice_gain_db` → 4× polyphase Kaiser-sinc `TruePeakLimiter4x` (`5 ms` lookahead, `80 ms` release, `O(1)` monotonic deque, `-1.50 dBTP` ceiling) → `6/25 ms` raised-cosine fades → deterministic xorshift64 TPDF dither.
+- **0-ULP Cross-ISA SIMD (`crates/xsr-kernels`):** Register-blocked `6×16` AVX2 FMA and `4×16` ARM64 NEON `gemm_f32` (`2.3×` FP32 vocoder speedup), verified 0-ULP SHA-256 bit-identical (`3dffbbd9e94049fc...`) across Linux `x86_64` and Apple M3 Ultra `aarch64`.
+
+## 3. Reproducible Multi-Stage Training & `HolisticHumanSpeechLoss`
+
+1. **Corpus & MFA 3.4.5 Alignment (`scripts/prep_studio_female_48k.py`, `scripts/pack_mfa_48k.py`):** 34,517 train (`26.35 h`) / 38 dev / 83 test utterances (`soxr VHQ` 44.1→48 kHz, 50 Hz zero-phase HPF, breaths/pauses preserved, `99.99%` exact `10.0 ms` MFA alignment).
+2. **Stage 3 Vocoder (`scripts/train_vocoder_48k_studio.py`):** 45,000 steps `NSF_VOCOS_48K_FAST` on RTX 4090 (`val_ms_mel = 0.8012`, top-3 soup `39k/42k/45k`).
+3. **Stage 4a Acoustic (`scripts/train_acoustic_48k_studio.py --stage acoustic`):** 17,500 steps `XSR_S_MR_48K_STUDIO` (`val_mel_l1 = 0.3868`, `val_dur_l1 = 17.25 ms`) on Apple M3 Ultra MPS.
+4. **Stage 4b Joint E2E (`--stage e2e`):** 12,000 steps joint Acoustic + FP32 Vocos on RTX 4090 (`val_mel_l1 = 0.3482`, `val_dur_l1 = 17.13 ms`, top-3 soup `8k/10k/12k`).
+5. **Stage 4c Differentiable `HolisticHumanSpeechLoss` + Acoustic INT8 QAT (`--qat --holistic-loss`):** 6,000 steps optimizing multi-band pitch-lag periodicity, continuous $\cos^2/\sin^2$ HIR, `4–8 kHz` Hilbert pitch-sync, `100 Hz` hop-buzz notch, `0.5 ms` plosive onset sharpness, `H1-A3`/`H1-H2`/air balance, pause floor, and `Δmel/Δ²mel` coarticulation. Final champion pairs `Stage 4b` Acoustic (`2.08%–2.67%` WER, `100%` tech pass) with the `40/30/30` Stage 3/4b/4c Holistic Vocos basin (`HSL = 0.2752`, `HSI = 79.15`, `Acoustic HSI = 92.86`, `UTMOS = 3.090`).
+
+## 4. Frozen `XSR-HSI / HSL v1` Release Gate
+
+Every future release (`v2.1.0`, `v3.0.0`, ...) is verified against `benchmarks/hsi_history.jsonl` (`spec_version: "hsi/v1"`, `spec_sha256: "0f2932a9fb6c8002"`):
+
+```bash
+PYTHONPATH=python/xsr python3 scripts/score_human_speech_kpi.py \
+  --label v2.1.0 --xsr-bin ./target/release/xsr --model /path/to/bundle \
+  --voice cori --manifest-test /path/to/manifest_test.jsonl \
+  --ref-wav-dir /path/to/human_ref --whisper --utmos \
+  --out-dir /tmp/eval_v21 --record-version --require-beat v2.0.0
 ```
-
-`stream --raw-pcm` emits mono signed 16-bit little-endian samples at the model's native sample rate. Read the rate from `arch.json` under `vocos.sample_rate`, using 16,000 Hz for a legacy bundle that omits the field. `--stdin` treats each line as space-separated text. `--stdin-deltas` accepts one JSON string per line and preserves exact whitespace and split tokens. `--telemetry-stderr` adds a summary with sample rate, time to first committed text, time to first nonempty PCM, and energy-defined onset.
-
-A signed-off v2 release can be installed with `install-release.sh --tag v2.0.0 --with-bin`. The v2 install goes to `~/.local/share/xsr/model-v2`. An unqualified install still selects the published v1.1 release.
-
-## Pilot and measurement
-
-Use the same prompt manifest, seed, corpus selection, chunk schedule, speed, and opening-silence cap across each ablation. Supply the same UID list to cache preparation, acoustic training, vocoder training, and end-to-end training. For native training, run `scripts/audit_studio_24k.py` first and use matching native forced alignments for the selected IDs. Use the training split to compute CMVN. The audit reports SHA-256, decoded duration, transcript availability, exact audio duplicates, and sampled high-frequency energy for local LibriTTS-R shards. Audit the Hi-Fi TTS data and verify cross-corpus overlap before adding it to the training pool.
-
-Use `scripts/freeze_v2_pilot.py` to pin decoded audio hashes, transcripts and split membership. `scripts/prep_v2_pilot_16k.py` resamples just the frozen train IDs, preserves the seed's speaker mapping and computes CMVN from the converted train audio. With `--stage-mfa`, it also emits WAV and LAB pairs for the independent aligner. Pack the resulting MFA JSON with `scripts/check_v2_alignment.py pack-mfa`. Attach the alignment, CMVN, train IDs and conversion receipt to the frozen inventory before launching.
-
-`scripts/run_v2_pilot.py` prepares the three 16 kHz trials from the same named training checkpoint with the released audio geometry. All three preserve punctuation, use voiced F0 supervision and replay the same crop draws. One deterministic prefetch worker preserves batch order. The 48-frame crop and 48-frame history also fit the shortest one-second pilot recordings. The retrained control uses the original vocoder input convolution. The other variants add three conditioning channels, with free-running training enabled for the third. The conditioned models default to reference conditioning for the first 20% of updates, mixed conditioning in the middle, and predicted conditioning in the final 20%. Free-running training uses the production `4,8,16` schedule and 30 ms opening-silence cap for waveform adversarial and content losses. Reconstruction, feature matching, and the optional WavLM loss use aligned crops.
-
-The pilot launcher enables QAT and exports verified Rust INT8 bundles at updates 2,000 and 10,000. Use `--dry-run` to validate the pinned input hashes and show the three commands. The archived dry run passed on the frozen shards, seed checkpoint, and prepared alignment and CMVN files. Start the pilot on the allocated device. Select finalists on held-out development data and reserve the locked prompts and blinded listening panel for release measurements. [Verified launch commands](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/pilot-16k/commands.cuda.dry-run.json)
-
-The optional `--ripple-weight` and `--naturalness-weight` losses use the research snapshot at `491381dfeba207b4fc62cc86bb65d703758e08d4` in `feat/naturalness-exposure` as their starting point. The source `models/acoustic.py` SHA-256 was `9b9a474962cae4732cb51790663cf1fc63ddf1c4295559eec9c748a004efacb0`. The integrated losses measure voiced high-band curvature at the same frequency for both profiles and supervise the relative F0 contour and quiet internal frames.
-
-Build the CPU aligner from `tools/jsr-bridge`. Use `scripts/check_v2_alignment.py stage` to freeze the 200-clip native panel, align it with JSR and independent MFA, then run the `compare` command on both results. On a failure, use the independent phone boundaries for training. The optional JSR target projection requires a passing and reviewed report. It interpolates the frozen encoder targets at native acoustic pack centers using timestamps in seconds and stays in the trainer.
-
-`scripts/diagnose_quality_matrix.py --matched-manifest` reads the exact natural audio, transcripts and speaker rows for the 192-utterance study. Supply `--mfa` for aligned durations, `--hop-strata` for voiced and F0-stratified artifact measurements, and `--rust-bin` with `--rust-bundle` for the actual export. Its report carries all three native and fixed 100/200/300 Hz hop harmonics by stratum. `--out-wavs` saves listening samples for each rendering.
-
-Use `scripts/bench_v2.py` with the locked latency prompts and ten pairs for each whole-text and paced mode. It interleaves the two bundles on the instrumented runtime and optionally invokes the published v1.1 `stream` command at the same opening-silence cap. The legacy stream receipt reports rounded compute timing and throughput. The released protocol uses a 30 ms cap. Pass `--max-lead-sil-ms 0` to reproduce the uncapped shape diagnostics. Use `--profile --playback-rate 48000` in a separate run for first-chunk acoustic and vocoder work, spectral projection, iSTFT, and resampling. The JSON wall-onset estimate assumes continuous playback from the first PCM chunk. Device onset requires a timed loopback measurement on the selected route.
-
-Use `scripts/diagnose_delivery.py` to compare whole-text and paced input on a development panel and record phone durations, phrase-final pitch, pauses, and pitch resets. It uses the 30 ms cap by default and saves both renderings with `--out-wavs`. Use `scripts/prepare_v2_listening.py` for randomized, loudness-matched pairs, then `scripts/score_v2_listening.py` for the screened listener votes, separate ratings, and crossed listener/prompt confidence interval. Render the neutral WER inputs with `scripts/bench_tts_competitors.py --xsr-max-lead-sil-ms 30`. Use `scripts/score_competitor_wer.py --require-complete --primary-revision` with the pinned Whisper Turbo revision. Supply `--primary-checkpoint` to save transcripts by WAV digest and judge configuration, then use the same checkpoint to resume an interrupted scoring run.
-
-## Baseline provenance
-
-The published v1.1 archive matches the local `xsr_s_mr_v1_1_0_int8` reference. The source anchor is `491381d`. The published archives were verified against `SHA256SUMS.txt`. The PCM check used speaker 0, speed 1, schedule `4,8,16`, an uncapped opening-silence setting, and “Wait, really? I thought you said forty-two.” It produced WAV SHA-256 `ea4ff4d39c23879448d5a484edd521e6804ca62d221a0b1d219500252669dacb` on Zen 2 and M3 Ultra using both the release binary and the rebuilt runtime. [Published v1.1 assets](https://github.com/neverhuman/xsr/releases/expanded_assets/v1.1.0)
-
-Re-exporting `e2e_v11_soup.pt` produced acoustic and vocoder INT8 SHA-256 values starting `218ffdd55cb465c4` and `37f2413aa8c4774e`. The published tensors start `3f2159cd41753c05` and `b70c079c8180e7b`. Use the official INT8 bundle as the release reference. Identify experiments with the soup checkpoint by its actual name.
-
-The 320-wide profiling fixture has untrained native spectral weights. Its PCM hash matched across AVX2, scalar, and NEON for the fixed prompt. Use the fixture for runtime checks and profiling only. The training, listening, M4 Max, and device-loopback gates require a trained candidate and the corresponding test resources.
-
-The small matched-identity diagnostic on three recordings from speaker 374 measured a 7.13 dB mean worst-hop line on the recordings and 16.39 dB on the official INT8 synthesis. Copy synthesis from the named soup checkpoint scored 13.97 dB in FP32 and 14.00 dB in simulated INT8. The recordings came from one training chapter.
-
-On xbabe0, the instrumented runtime ran two paired trials per published latency prompt. The 320-wide profiling fixture delivered 34.93× pooled throughput on short turns versus 30.24× for the incumbent bundle. Short-turn p95 compute TTFB moved from 8.01 ms to 8.26 ms. Long-form pooled throughput moved from 26.73× to 30.97×. The short-turn result leaves the onset gate open.
-
-The M3 Ultra experiment kept the runtime's existing `sdot` path. An experimental `smmla` path with in-kernel repacking produced identical PCM for the fixed prompt and took more median CPU time for both test widths across short replies, questions, and paragraphs.
-
-## Integration receipts
-
-- The three release archives passed the published checksums. The rebuilt Linux and M3 Ultra runtimes reproduced the v1.1 golden WAV byte for byte. The 320-wide native fixture produced the same WAV hash on scalar, AVX2, and NEON. The separately identified `e2e_v11_soup.pt` development seed has SHA-256 `7c1badf904a4179583dfe6b2f3c69800625108805fc025f593452b6898e17222`.
-- With the release's 30 ms cap and speaker 0, the published Linux binary produced PCM identical to the archived M4 Max waveforms for all 100 clean and 25 hard-text prompts. Faster Whisper 1.2.1 with `mobiuslabsgmbh/faster-whisper-large-v3-turbo` at `0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf` measured 2.22% clean and 9.70% hard-text WER on those waveforms. The published release gates are 2.48% and 10.82%. [WER waveform parity](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/v11-capped/m4max-parity.json) · [Neutral WER report](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/v11-capped/neutral.json)
-- On the seven-prompt delivery panel, the rebuilt runtime with the published bundle produced identical PCM for all whole-text and paced pairs, and for the paired statement and question “You got the message.” and “You got the message?” [Delivery receipt](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/v11-capped/delivery.json)
-- The 16 kHz pilot contains 12,391 clips from 1,086 speakers and 72,000.4 seconds of source audio. The original audit's ID lists were applied to the replica on xbabe4 after the original storage copy returned a different shard hash. The replica receipt records its shard hashes and the decoded audio hash of every selected clip. Training, held-out chapters, and held-out speakers are disjoint by the audited split rules. The converted data has train-only CMVN and independently forced phone alignments for all 12,391 clips. MFA 3.4.5 used the English US ARPA dictionary and acoustic model, with a wider-beam retry for 11 utterances. [Frozen manifest](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/pilot-16k/training-manifest.json)
-- On xbabe0, the Rust aligner produced output for all 200 native clips. MFA produced 200 independent alignments. Only 34 clips had the same phone sequence. Their median boundary disagreement was 2.38 native frames and p95 was 8.40. Inspection of the five largest differences found several JSR phone ends inside sustained vowels or frication. The pilot uses MFA alignments and the JSR encoder target ablation remains gated. [Alignment receipt](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/native-alignment-xbabe0-mfa.json) · [Boundary plots](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/native-alignment-largest-boundaries.png)
-- In the 192-utterance matched ablation, mean worst-hop prominence was 8.32 dB for natural speech, 15.21 dB for soup FP32 with reference-mel copy synthesis, 19.90 dB for soup FP32 with reference durations, 20.61 dB for free-running soup FP32, and 17.90 dB for the published Rust INT8 bundle. Reference mel recovered part of the deficit and the copy synthesis still had prominent hop lines. The recipe therefore prioritizes the vocoder in the first matched pilot. [Matched diagnostic](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/matched-summary.json)
-- Raw streaming reuses its PCM serialization buffer and measures onset with a bounded PCM buffer. On the 24 kHz fixture, the 213-second run with raw output and telemetry used 73,576 KiB peak RSS, down from 84,840 KiB. Streaming WAV export now spools PCM to disk and opens the destination when synthesis completes. On Zen 2, the same WAV export dropped from 95,468 KiB to 72,940 KiB and produced identical bytes. It used 82,672 KiB on M3 Ultra. [Raw streaming receipt](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/raw-telemetry-rss.json) · [WAV streaming receipt](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/wav-streaming-rss.json)
-- Ten uncapped paired trials on each locked short turn on xbabe3 measured pooled throughput of 31.10× for v1.1 and 36.39× for the native fixture with whole-text input, and 30.94× and 36.02× with 50 ms paced words. The paired p95 compute TTFB intervals spanned zero in both modes. [Short-turn timing receipt](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/latency-short-xbabe3.json)
-- With the 30 ms cap on xbabe3, ten paired trials per locked short turn measured pooled throughput of 31.28× versus 36.74× for whole text and 31.12× versus 36.42× for paced words. Median compute TTFB moved from 7.60 to 7.34 ms and from 6.69 to 6.40 ms respectively. The p95 paired intervals still spanned zero. [Capped short-turn timing](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/latency-short-capped-xbabe3.json)
-- The xbabe0 repeats captured host contention. The capped short-turn run's one-minute load average rose from 10.9 to 72.1, and the uncapped full sweep began at 911.9. Use these receipts to diagnose contention and rerun release timing on a quiet host. [Capped short turns under load](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/latency-short-capped-xbabe0.json) · [Uncapped full sweep under load](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/integration-latency-loaded.json)
-- Three profiled pairs per locked short turn on xbabe3 used the release silence cap and 48 kHz resampling. With whole-text input, the native fixture's median first-chunk acoustic work took 2.88 ms, text work took 2.40 ms, and vocoder work took 1.86 ms. The median spectral projection took 0.41 ms versus 0.24 ms for the incumbent. Median vocoder input packing was below 0.004 ms for both. [First-chunk profile](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/first-chunk-capped-xbabe3.json)
-- A balanced 24-speaker native dev panel gave the 2,000-update harmonic-source copy synthesis 0.610 high-band mel ripple versus 0.676 for the reference. Mean worst-hop prominence was 8.00 versus 6.15 dB. The experiment used reference mel and F0. The LibriTTS-R-only run resumed from update 4,000 after a loader failure and reached update 4,800 before stopping again. The clean checkpoints at updates 2,000, 3,000 and 4,000 are preserved on xbabe4. The subsequent xbabe4 experiments include Expresso and are outside the pilot and release lineage. [Copy-synthesis receipt](/mnt/xbabe3-external/xsr/v2-work/integration-20261205/receipts/hns-copy-summary.json)

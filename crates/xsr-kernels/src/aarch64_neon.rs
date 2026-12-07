@@ -289,7 +289,78 @@ fn gemm_f32_neon(w: &PackedF32, x: &[f32], rows: usize, out: &mut [f32]) {
                 vld1q_f32(bp.add(12)),
             )
         };
-        for r in 0..rows {
+        let mut r = 0usize;
+        // 4x16 register-blocked NEON microkernel (16 Q accumulators, 4x lower weight bandwidth,
+        // 0-ULP bit-identical to 1-row loop because every (r, col) runs the exact same k=0..K FMAs).
+        while r + 4 <= rows {
+            let (mut a00, mut a01, mut a02, mut a03) = (b0, b1, b2, b3);
+            let (mut a10, mut a11, mut a12, mut a13) = (b0, b1, b2, b3);
+            let (mut a20, mut a21, mut a22, mut a23) = (b0, b1, b2, b3);
+            let (mut a30, mut a31, mut a32, mut a33) = (b0, b1, b2, b3);
+            let x0 = &x[r * k..(r + 1) * k];
+            let x1 = &x[(r + 1) * k..(r + 2) * k];
+            let x2 = &x[(r + 2) * k..(r + 3) * k];
+            let x3 = &x[(r + 3) * k..(r + 4) * k];
+            for kk in 0..k {
+                let (w0, w1, w2, w3) = unsafe {
+                    let wp = panel.as_ptr().add(kk * NR);
+                    (
+                        vld1q_f32(wp),
+                        vld1q_f32(wp.add(4)),
+                        vld1q_f32(wp.add(8)),
+                        vld1q_f32(wp.add(12)),
+                    )
+                };
+                let v0 = vdupq_n_f32(x0[kk]);
+                a00 = vfmaq_f32(a00, v0, w0);
+                a01 = vfmaq_f32(a01, v0, w1);
+                a02 = vfmaq_f32(a02, v0, w2);
+                a03 = vfmaq_f32(a03, v0, w3);
+                let v1 = vdupq_n_f32(x1[kk]);
+                a10 = vfmaq_f32(a10, v1, w0);
+                a11 = vfmaq_f32(a11, v1, w1);
+                a12 = vfmaq_f32(a12, v1, w2);
+                a13 = vfmaq_f32(a13, v1, w3);
+                let v2 = vdupq_n_f32(x2[kk]);
+                a20 = vfmaq_f32(a20, v2, w0);
+                a21 = vfmaq_f32(a21, v2, w1);
+                a22 = vfmaq_f32(a22, v2, w2);
+                a23 = vfmaq_f32(a23, v2, w3);
+                let v3 = vdupq_n_f32(x3[kk]);
+                a30 = vfmaq_f32(a30, v3, w0);
+                a31 = vfmaq_f32(a31, v3, w1);
+                a32 = vfmaq_f32(a32, v3, w2);
+                a33 = vfmaq_f32(a33, v3, w3);
+            }
+            let accs = [
+                (a00, a01, a02, a03),
+                (a10, a11, a12, a13),
+                (a20, a21, a22, a23),
+                (a30, a31, a32, a33),
+            ];
+            for (dr, &(c0, c1, c2, c3)) in accs.iter().enumerate() {
+                let dst = &mut out[(r + dr) * n + p * NR..(r + dr) * n + p * NR + ncols];
+                if ncols == NR {
+                    unsafe {
+                        vst1q_f32(dst.as_mut_ptr(), c0);
+                        vst1q_f32(dst.as_mut_ptr().add(4), c1);
+                        vst1q_f32(dst.as_mut_ptr().add(8), c2);
+                        vst1q_f32(dst.as_mut_ptr().add(12), c3);
+                    }
+                } else {
+                    let mut tmp = [0.0f32; NR];
+                    unsafe {
+                        vst1q_f32(tmp.as_mut_ptr(), c0);
+                        vst1q_f32(tmp.as_mut_ptr().add(4), c1);
+                        vst1q_f32(tmp.as_mut_ptr().add(8), c2);
+                        vst1q_f32(tmp.as_mut_ptr().add(12), c3);
+                    }
+                    dst.copy_from_slice(&tmp[..ncols]);
+                }
+            }
+            r += 4;
+        }
+        while r < rows {
             let xr = &x[r * k..(r + 1) * k];
             let (mut a0, mut a1, mut a2, mut a3) = (b0, b1, b2, b3);
             for (kk, &xv) in xr.iter().enumerate() {
@@ -329,6 +400,7 @@ fn gemm_f32_neon(w: &PackedF32, x: &[f32], rows: usize, out: &mut [f32]) {
                 }
                 dst.copy_from_slice(&tmp[..ncols]);
             }
+            r += 1;
         }
     }
 }

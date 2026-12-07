@@ -18,8 +18,9 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn.utils.parametrizations import weight_norm
 
-from xsr.audio_profile import LEGACY, NATIVE_V2
+from xsr.audio_profile import LEGACY, NATIVE_V2, V2_24K, V2_48K
 from xsr.features import N_BINS, N_MELS, GlobalCMVN, istft_configurable, make_logmel, mel_filterbank
+from xsr.hns import CausalHarmonicSourceTorch
 from xsr.models.conformer import activation_balancer_loss
 
 
@@ -31,7 +32,7 @@ class VocosConfig:
     n_blocks: int = 8
     conv_kernel: int = 7
     layer_scale_init: float = 0.1
-    n_bins: int = N_BINS  # 257 (512-pt RFFT) or 513 (1024-pt RFFT)
+    n_bins: int = N_BINS  # 257 (512-pt), 513 (1024-pt), or 1025 (2048-pt)
     lookahead: int = 0  # Future mel frames seen by in_conv (0 = strict causal; 2 = 20 ms)
     sample_rate: int = 16000
     hop_samples: int = 160
@@ -40,9 +41,22 @@ class VocosConfig:
     periodic_hann: bool = False
     soft_cubic_head: bool = False
     prosody_conditioning: bool = False
+    use_hns: bool = False
+    hns_harmonics: int = 48
+    hns_spectral_residual: bool = False
+    zero_dc_bin: bool = False
+    fp32_weights: bool = False
 
     @property
     def feature_profile(self):
+        if (self.sample_rate, self.hop_samples, self.fft_size, self.n_mels) == (
+            V2_48K.sample_rate, V2_48K.hop_samples, V2_48K.fft_size, V2_48K.n_mels
+        ):
+            return V2_48K
+        if (self.sample_rate, self.hop_samples, self.fft_size, self.n_mels) == (
+            V2_24K.sample_rate, V2_24K.hop_samples, V2_24K.fft_size, V2_24K.n_mels
+        ):
+            return V2_24K
         if self.sample_rate == NATIVE_V2.sample_rate:
             expected = (NATIVE_V2.hop_samples, NATIVE_V2.fft_size, NATIVE_V2.n_mels)
             if (self.hop_samples, self.fft_size, self.n_mels) != expected:
@@ -54,6 +68,14 @@ class VocosConfig:
         out = asdict(self)
         if not self.prosody_conditioning:
             del out["prosody_conditioning"]
+        if not self.use_hns:
+            del out["use_hns"]
+            del out["hns_harmonics"]
+            del out["hns_spectral_residual"]
+        if not self.zero_dc_bin:
+            del out["zero_dc_bin"]
+        if not self.fp32_weights:
+            del out["fp32_weights"]
         return out
 
 
@@ -62,6 +84,22 @@ _NATIVE_V2_VOCOS = dict(
     win_samples=NATIVE_V2.synthesis_window, fft_size=NATIVE_V2.fft_size,
     n_bins=NATIVE_V2.fft_size // 2 + 1, n_mels=NATIVE_V2.n_mels,
     periodic_hann=NATIVE_V2.periodic_hann, soft_cubic_head=True,
+)
+_STUDIO_24K_VOCOS = dict(
+    sample_rate=V2_24K.sample_rate, hop_samples=V2_24K.hop_samples,
+    win_samples=V2_24K.synthesis_window, fft_size=V2_24K.fft_size,
+    n_bins=V2_24K.fft_size // 2 + 1, n_mels=V2_24K.n_mels,
+    periodic_hann=V2_24K.periodic_hann, soft_cubic_head=True,
+    prosody_conditioning=True, use_hns=True, hns_harmonics=48,
+    hns_spectral_residual=True, zero_dc_bin=True, fp32_weights=True,
+)
+_STUDIO_48K_VOCOS = dict(
+    sample_rate=V2_48K.sample_rate, hop_samples=V2_48K.hop_samples,
+    win_samples=V2_48K.synthesis_window, fft_size=V2_48K.fft_size,
+    n_bins=V2_48K.fft_size // 2 + 1, n_mels=V2_48K.n_mels,
+    periodic_hann=V2_48K.periodic_hann, soft_cubic_head=True,
+    prosody_conditioning=True, use_hns=True, hns_harmonics=48,
+    hns_spectral_residual=True, zero_dc_bin=True, fp32_weights=True,
 )
 
 
@@ -87,6 +125,9 @@ VOCOS_PRESETS: dict[str, VocosConfig] = {
     "VOCOS_V2_24K": VocosConfig(
         d_model=320, lookahead=1, prosody_conditioning=True, **_NATIVE_V2_VOCOS
     ),
+    "NSF_VOCOS_24K_STUDIO": VocosConfig(d_model=320, lookahead=2, **_STUDIO_24K_VOCOS),
+    "NSF_VOCOS_48K_FAST": VocosConfig(d_model=256, lookahead=2, **_STUDIO_48K_VOCOS),
+    "NSF_VOCOS_48K_STUDIO": VocosConfig(d_model=320, lookahead=2, **_STUDIO_48K_VOCOS),
 }
 
 
@@ -116,22 +157,48 @@ class XsrVocos(nn.Module):
         self.lookahead = max(0, min(int(cfg.lookahead), cfg.conv_kernel - 1))
         self.in_conv = nn.Conv1d(cfg.n_mels + 3 * cfg.prosody_conditioning, cfg.d_model, cfg.conv_kernel)
         self.in_norm = nn.LayerNorm(cfg.d_model)
+        self.use_hns = bool(cfg.use_hns)
+        self.hns_spectral_residual = bool(cfg.use_hns and cfg.hns_spectral_residual)
+        self.exc_mid_idx = cfg.n_blocks // 2
+        if self.use_hns:
+            self.hns = CausalHarmonicSourceTorch(
+                sample_rate=cfg.sample_rate,
+                hop_samples=cfg.hop_samples,
+                win_samples=cfg.win_samples,
+                fft_size=cfg.fft_size,
+                n_harmonics=cfg.hns_harmonics,
+                periodic_hann=cfg.periodic_hann,
+            )
+            self.exc_in = nn.Linear(cfg.hop_samples, cfg.d_model)
+            self.exc_mid = nn.Linear(cfg.hop_samples, cfg.d_model)
+        else:
+            self.hns = None
+            self.exc_in = None
+            self.exc_mid = None
         self.blocks = nn.ModuleList(
             CausalConvNeXtBlock(cfg.d_model, cfg.ffn_mult, cfg.conv_kernel, cfg.layer_scale_init)
             for _ in range(cfg.n_blocks)
         )
         self.final_norm = nn.LayerNorm(cfg.d_model)
-        self.head = nn.Linear(cfg.d_model, 2 * cfg.n_bins)
+        head_out = 4 * cfg.n_bins if self.hns_spectral_residual else 2 * cfg.n_bins
+        self.head = nn.Linear(cfg.d_model, head_out)
 
     def set_cmvn(self, mean: torch.Tensor, istd: torch.Tensor) -> None:
         self.cmvn.mean.copy_(mean.float())
         self.cmvn.istd.copy_(istd.float())
 
     def forward_spec(
-        self, mel: torch.Tensor, already_normalized: bool = False, return_balancer: bool = False,
-        *, prosody: torch.Tensor | None = None,
+        self,
+        mel: torch.Tensor,
+        already_normalized: bool = False,
+        return_balancer: bool = False,
+        *,
+        prosody: torch.Tensor | None = None,
+        f0_hz: torch.Tensor | None = None,
+        vuv: torch.Tensor | None = None,
+        exc: torch.Tensor | None = None,
     ):
-        """mel: (B, T, 80) -> (re, im) each (B, T, 257), plus optional balancer loss."""
+        """mel: (B, T, n_mels) -> (re, im) each (B, T, n_bins), plus optional balancer loss."""
         x = mel if already_normalized else self.cmvn(mel)
         if self.cfg.prosody_conditioning:
             if prosody is None or prosody.shape != (*mel.shape[:-1], 3):
@@ -140,10 +207,34 @@ class XsrVocos(nn.Module):
         pad_l = self.k_in - 1 - self.lookahead
         pad_r = self.lookahead
         x = self.in_conv(F.pad(x.transpose(1, 2), (pad_l, pad_r))).transpose(1, 2)
+        exc_t: torch.Tensor | None = None
+        if self.use_hns:
+            if exc is not None:
+                exc_t = exc.to(device=x.device, dtype=torch.float32)
+            else:
+                B, T, _ = x.shape
+                if f0_hz is None:
+                    if prosody is not None:
+                        # Convert normalized log_f0 back to Hz: exp(log_f0 * 0.5 + 5.0)
+                        f0_hz = torch.exp((prosody[..., 0].float() * 0.5 + 5.0).clamp(3.8, 6.6))
+                    else:
+                        f0_hz = x.new_zeros((B, T), dtype=torch.float32)
+                if vuv is None:
+                    if prosody is not None:
+                        vuv = prosody[..., 1].float().clamp(0.0, 1.0)
+                    else:
+                        vuv = x.new_zeros((B, T), dtype=torch.float32)
+                assert self.hns is not None
+                exc_t = self.hns(f0_hz, vuv, deterministic_noise=not self.training)
+            assert self.exc_in is not None
+            x = x + self.exc_in(exc_t.to(x.dtype))
         x = self.in_norm(x)
         bal = x.new_zeros(())
-        for blk in self.blocks:
+        for idx, blk in enumerate(self.blocks):
             x = blk(x)
+            if self.use_hns and exc_t is not None and (idx + 1) == self.exc_mid_idx:
+                assert self.exc_mid is not None
+                x = x + self.exc_mid(exc_t.to(x.dtype))
             if return_balancer:
                 bal = bal + activation_balancer_loss(x)
         if return_balancer and len(self.blocks) > 0:
@@ -152,7 +243,19 @@ class XsrVocos(nn.Module):
         # CRITICAL: escape torch.autocast(bfloat16) so head + phase/complex synthesis run in exact FP32!
         with torch.autocast(device_type=x.device.type, enabled=False):
             out = self.head(x.float())
-            if self.cfg.soft_cubic_head:
+            if self.hns_spectral_residual:
+                assert self.hns is not None and exc_t is not None
+                a, b, m_re_raw, m_im_raw = out.chunk(4, dim=-1)
+                gain = a * a + b * b + 1e-3
+                re_res = gain * a
+                im_res = gain * b
+                # Bounded complex vocal-tract harmonic filter mask H = m_re + j*m_im
+                m_re = 4.0 * torch.tanh(0.25 * m_re_raw)
+                m_im = 4.0 * torch.tanh(0.25 * m_im_raw)
+                e_re, e_im = self.hns.exc_causal_stft(exc_t)
+                re = (m_re * e_re - m_im * e_im) + re_res
+                im = (m_re * e_im + m_im * e_re) + im_res
+            elif self.cfg.soft_cubic_head:
                 a, b = out.chunk(2, dim=-1)
                 gain = a * a + b * b + 1e-3
                 re = gain * a
@@ -167,12 +270,22 @@ class XsrVocos(nn.Module):
         return re, im
 
     def forward(
-        self, mel: torch.Tensor, already_normalized: bool = False, return_balancer: bool = False,
-        *, prosody: torch.Tensor | None = None,
+        self,
+        mel: torch.Tensor,
+        already_normalized: bool = False,
+        return_balancer: bool = False,
+        *,
+        prosody: torch.Tensor | None = None,
+        f0_hz: torch.Tensor | None = None,
+        vuv: torch.Tensor | None = None,
+        exc: torch.Tensor | None = None,
     ):
         """mel: (B, T, n_mels) -> wav (B, win_samples + (T - 1) * hop_samples)."""
         if return_balancer:
-            re, im, bal = self.forward_spec(mel, already_normalized, return_balancer=True, prosody=prosody)
+            re, im, bal = self.forward_spec(
+                mel, already_normalized, return_balancer=True,
+                prosody=prosody, f0_hz=f0_hz, vuv=vuv, exc=exc,
+            )
             wav = istft_configurable(
                 re,
                 im,
@@ -180,9 +293,13 @@ class XsrVocos(nn.Module):
                 win_length=self.cfg.win_samples,
                 hop_length=self.cfg.hop_samples,
                 periodic_hann=self.cfg.periodic_hann,
+                zero_dc_bin=self.cfg.zero_dc_bin,
             )
             return wav, bal
-        re, im = self.forward_spec(mel, already_normalized, return_balancer=False, prosody=prosody)
+        re, im = self.forward_spec(
+            mel, already_normalized, return_balancer=False,
+            prosody=prosody, f0_hz=f0_hz, vuv=vuv, exc=exc,
+        )
         return istft_configurable(
             re,
             im,
@@ -190,6 +307,7 @@ class XsrVocos(nn.Module):
             win_length=self.cfg.win_samples,
             hop_length=self.cfg.hop_samples,
             periodic_hann=self.cfg.periodic_hann,
+            zero_dc_bin=self.cfg.zero_dc_bin,
         )
 
     def num_params(self) -> int:
@@ -310,17 +428,30 @@ class MultiResolutionDiscriminator(nn.Module):
 
 
 class MultiScaleMelLoss(nn.Module):
-    """Multi-resolution mel L1 loss anchored to JSR's exact 80-bin LogMel + broader STFT scales."""
+    """Multi-resolution mel L1 loss anchored to profile LogMel + broader STFT scales."""
 
     def __init__(self, profile=LEGACY):
         super().__init__()
         self.jsr_mel = make_logmel(profile, differentiable=True)
-        fmin, fmax = (20.0, 7600.0) if profile == LEGACY else (0.0, profile.sample_rate / 2)
-        self.scales = ((512, 128, 512, 80), (1024, 256, 1024, 80), (2048, 512, 2048, 128))
+        fmin = 20.0
+        fmax = 7600.0 if profile == LEGACY else float(profile.sample_rate) / 2.0
+        if profile.sample_rate >= 44_000:
+            # 48 kHz studio multi-scale mel: short 256 (5.3 ms) for crisp plosives up to 4096 (85 ms) for harmonics
+            self.scales = (
+                (256, 64, 256, 32),
+                (512, 128, 512, 64),
+                (1024, 256, 1024, 96),
+                (2048, 512, 2048, 128),
+                (4096, 1024, 4096, 128),
+            )
+        else:
+            self.scales = ((512, 128, 512, 80), (1024, 256, 1024, 80), (2048, 512, 2048, 128))
         for i, (n_fft, _, win, n_mels) in enumerate(self.scales):
             self.register_buffer(f"win_{i}", torch.hann_window(win), persistent=False)
             self.register_buffer(
-                f"fb_{i}", mel_filterbank(n_mels=n_mels, n_fft=n_fft, sr=profile.sample_rate, fmin=fmin, fmax=fmax), persistent=False
+                f"fb_{i}",
+                mel_filterbank(n_mels=n_mels, n_fft=n_fft, sr=profile.sample_rate, fmin=fmin, fmax=fmax),
+                persistent=False,
             )
 
     def forward(self, y: torch.Tensor, y_hat: torch.Tensor) -> torch.Tensor:
@@ -335,6 +466,26 @@ class MultiScaleMelLoss(nn.Module):
             mg = torch.log(sg.transpose(1, 2) @ fb + 1e-6)
             loss = loss + F.l1_loss(mg, mr)
         return loss / (1 + len(self.scales))
+
+
+class SubSonicEnergyLoss(nn.Module):
+    """Differentiable sub-50 Hz spectral energy penalty (training-only, crushes F1 infrasonic wander)."""
+
+    def __init__(self, sample_rate: int = 48_000, cutoff_hz: float = 50.0, n_fft: int = 4096):
+        super().__init__()
+        self.n_fft = n_fft
+        self.hop = n_fft // 4
+        self.max_bin = max(2, int(round(cutoff_hz * n_fft / float(sample_rate))))
+        self.register_buffer("window", torch.hann_window(n_fft), persistent=False)
+
+    def forward(self, y_hat: torch.Tensor) -> torch.Tensor:
+        with torch.autocast(device_type=y_hat.device.type, enabled=False):
+            yh = y_hat.float()
+            if yh.shape[-1] < self.n_fft:
+                yh = F.pad(yh, (0, self.n_fft - yh.shape[-1]))
+            z = torch.stft(yh, self.n_fft, self.hop, self.n_fft, window=self.window, return_complex=True)
+            sub_mag = z[:, : self.max_bin, :].abs()
+            return sub_mag.mean()
 
 
 class MultiResolutionSTFTLoss(nn.Module):

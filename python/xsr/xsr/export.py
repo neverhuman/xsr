@@ -87,17 +87,19 @@ def export_bundle(
     lexicon_path: str | None = None,
     voice_catalog: dict | None = None,
     provenance: dict | None = None,
+    post: dict | None = None,
 ) -> dict:
     if acoustic.cfg.n_mels != vocos.cfg.n_mels:
         raise ValueError("acoustic and vocoder mel dimensions must match")
     schema = SCHEMA_V2 if voice_catalog is not None else SCHEMA
     if voice_catalog is not None:
-        from xsr.audio_profile import NATIVE_V2
+        from xsr.audio_profile import NATIVE_V2, V2_24K, V2_48K
 
         cfg = vocos.cfg
-        if (cfg.feature_profile != NATIVE_V2 or cfg.win_samples != NATIVE_V2.synthesis_window
-                or not cfg.periodic_hann or not cfg.prosody_conditioning or not cfg.soft_cubic_head):
-            raise ValueError("a v2 voice catalog requires the native v2 audio profile")
+        prof = cfg.feature_profile
+        if (prof not in (NATIVE_V2, V2_24K, V2_48K) or cfg.win_samples != prof.synthesis_window
+                or not cfg.periodic_hann or not cfg.soft_cubic_head):
+            raise ValueError("a v2 voice catalog requires a native v2 audio profile")
         voices = voice_catalog["voices"]
         ids = [v["id"] for v in voices]
         speakers = [v["speaker"] for v in voices]
@@ -124,6 +126,8 @@ def export_bundle(
     }
     if voice_catalog is not None:
         arch["voice_catalog"] = voice_catalog
+    if post is not None:
+        arch["post"] = post
     arch_file = os.path.join(out_dir, "arch.json")
     with open(arch_file, "w", encoding="utf-8") as fh:
         json.dump(arch, fh, indent=2, sort_keys=True)
@@ -162,6 +166,7 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--provenance", help="JSON training provenance")
     ap.add_argument("--voice-catalog", help="JSON catalog for a native xsr.bundle/v2 export")
+    ap.add_argument("--post-json", help="JSON Tier-0 broadcast post-processing config")
     a = ap.parse_args()
 
     if a.e2e_ckpt:
@@ -186,7 +191,7 @@ def main() -> None:
         ack = torch.load(a.acoustic_ckpt, map_location="cpu", weights_only=False)
         vck = torch.load(a.vocoder_ckpt, map_location="cpu", weights_only=False)
         ac = XsrAcousticModel(AcousticConfig.from_dict(ack["cfg"])).eval()
-        ac.load_state_dict(ack.get("ema", ack["model"]))
+        ac.load_state_dict(ack.get("acoustic", ack.get("ema", ack.get("model"))))
         voc = XsrVocos(VocosConfig(**vck["cfg"])).eval()
         voc.load_state_dict(vck.get("gen_ema", vck.get("gen", vck.get("ema", vck.get("model")))))
 
@@ -198,8 +203,12 @@ def main() -> None:
     if a.provenance:
         with open(a.provenance, encoding="utf-8") as fh:
             provenance = json.load(fh)
+    post = None
+    if a.post_json:
+        with open(a.post_json, encoding="utf-8") as fh:
+            post = json.load(fh)
     manifest = export_bundle(ac, voc, a.out, lexicon_path=a.lexicon or None,
-                             voice_catalog=catalog, provenance=provenance)
+                             voice_catalog=catalog, provenance=provenance, post=post)
     print(f"[export] Wrote {manifest['schema']} bundle -> {a.out}")
     for fn, meta in manifest["files"].items():
         print(f"  {fn:30s} {meta['bytes']:10d} B  sha256={meta['sha256'][:16]}...")

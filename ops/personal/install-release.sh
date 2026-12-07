@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Download & verify the released XSR v1.1.0 INT8 TTS bundle (and optionally the pre-built
+# Download & verify the released XSR v2.0.0 48 kHz hybrid TTS bundle (and optionally the pre-built
 # macOS Apple Silicon or Linux x86_64 release binary) from GitHub Releases (`neverhuman/xsr`).
 #
 # Usage:
-#   ./ops/personal/install-release.sh              # downloads INT8 model bundle -> ~/.local/share/xsr/model
+#   ./ops/personal/install-release.sh              # downloads v2.0.0 bundle -> ~/.local/share/xsr/model-v2
 #   ./ops/personal/install-release.sh --with-bin   # also installs pre-built `xsr` binary -> ~/.local/bin/xsr
-#   XSR_RELEASE_TAG=v1.1.0 ./ops/personal/install-release.sh
+#   XSR_RELEASE_TAG=v2.0.0 ./ops/personal/install-release.sh
 set -euo pipefail
 
 REPO="${XSR_REPO:-neverhuman/xsr}"
-TAG="${XSR_RELEASE_TAG:-v1.1.0}"
+TAG="${XSR_RELEASE_TAG:-v2.0.0}"
 MODEL_DIR="${XSR_INSTALL_MODEL_DIR:-}"
 BIN_DIR="${XSR_INSTALL_BIN_DIR:-${HOME}/.local/bin}"
 WITH_BIN=0

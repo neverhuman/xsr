@@ -40,8 +40,20 @@ pub struct StreamWorkspace {
     pub post_a: Vec<f32>,
     pub post_b: Vec<f32>,
 
-    // Vocos & iSTFT scratch
+    // FlowMelRefiner scratch (zero alloc per chunk)
+    pub flow_cond: Vec<f32>,
+    pub flow_in: Vec<f32>,
+    pub flow_x: Vec<f32>,
+    pub flow_dw: Vec<f32>,
+    pub flow_ln: Vec<f32>,
+    pub flow_h: Vec<f32>,
+    pub flow_y: Vec<f32>,
+    pub flow_vel: Vec<f32>,
+
+    // Vocos, HNS & Post-Processor scratch
     pub voc_in: Vec<f32>,
+    pub exc_batch: Vec<f32>,
+    pub exc_proj: Vec<f32>,
     pub vx_raw: Vec<f32>,
     pub vx: Vec<f32>,
     pub v_dw: Vec<f32>,
@@ -51,6 +63,7 @@ pub struct StreamWorkspace {
     pub v_fin: Vec<f32>,
     pub spec: Vec<f32>,
     pub pcm_f32: Vec<f32>,
+    pub post_f32: Vec<f32>,
 }
 
 #[inline]

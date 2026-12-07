@@ -165,10 +165,12 @@ class LogMelConfigurable(nn.Module):
 def make_logmel(profile: AudioProfile, differentiable: bool = False) -> nn.Module:
     if profile == LEGACY:
         return LogMel(differentiable=differentiable)
+    # Use fmin=20.0 Hz for studio v2_24k/v2_48k (prevents DC/infrasonic energy from polluting mel bin 0)
+    fmin = 20.0 if profile.hop_samples in (240, 480) else 0.0
     return LogMelConfigurable(
         sample_rate=profile.sample_rate, n_fft=profile.fft_size,
         win_length=profile.analysis_window, hop_length=profile.hop_samples,
-        n_mels=profile.n_mels, fmin=0.0, fmax=profile.sample_rate / 2,
+        n_mels=profile.n_mels, fmin=fmin, fmax=profile.sample_rate / 2,
         periodic_hann=profile.periodic_hann, differentiable=differentiable,
     )
 
@@ -234,13 +236,16 @@ def istft_configurable(
     hop_length: int = HOP,
     periodic_hann: bool = False,
     ola_eps: float | None = None,
+    zero_dc_bin: bool = False,
 ) -> torch.Tensor:
     """Exact differentiable IRFFT + Hann OLA matching `crates/xsr-audio::PortableIstft` bit-for-algorithm.
 
     Supports:
-      - v1.0.0 legacy:  fft=512,  win=400,  hop=160, periodic=False, eps=1e-4
-      - v1.1 16k COLA:  fft=512,  win=480,  hop=160, periodic=True,  eps=0.25 (sum w^2 = 1.125 exact)
-      - v2.0 24k COLA:  fft=1024, win=1024, hop=256, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
+      - v1.0.0 legacy:   fft=512,  win=400,  hop=160, periodic=False, eps=1e-4
+      - v1.1 16k COLA:   fft=512,  win=480,  hop=160, periodic=True,  eps=0.25 (sum w^2 = 1.125 exact)
+      - v2.0 24k 256h:   fft=1024, win=1024, hop=256, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
+      - v2.0 24k 100Hz:  fft=1024, win=960,  hop=240, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
+      - v2.0 48k 100Hz:  fft=2048, win=1920, hop=480, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
     """
     squeeze = re.ndim == 2
     if squeeze:
@@ -255,7 +260,17 @@ def istft_configurable(
         win = torch.hann_window(
             win_length, periodic=periodic_hann, device=re.device, dtype=torch.float32
         )
-        z = torch.complex(re.float(), im.float())
+        re_f = re.float()
+        im_f = im.float()
+        if zero_dc_bin:
+            # Structural DC + sub-30 Hz limit-cycle suppression (matches Rust PortableIstft::zero_dc_bin)
+            mask = torch.ones_like(re_f[0, 0])
+            mask[0] = 0.0
+            if mask.numel() > 1:
+                mask[1] = 0.25
+            re_f = re_f * mask
+            im_f = im_f * mask
+        z = torch.complex(re_f, im_f)
         frames = torch.fft.irfft(z, n=fft_size, dim=-1)[..., :win_length] * win
         out_len = win_length + (T - 1) * hop_length
         y = F.fold(

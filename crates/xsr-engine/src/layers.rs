@@ -103,6 +103,25 @@ pub struct PostNetW {
 }
 
 #[derive(Debug, Clone)]
+pub struct FlowBlockW {
+    pub dw: DwConv1d,
+    pub norm: Norm,
+    pub pw1: Linear,
+    pub pw2: Linear,
+}
+
+#[derive(Debug, Clone)]
+pub struct FlowRefinerW {
+    pub flow_steps: usize,
+    pub d_flow: usize,
+    pub cond_proj: Linear,
+    pub in_proj: Linear,
+    pub blocks: Vec<FlowBlockW>,
+    pub final_norm: Norm,
+    pub out_proj: Linear,
+}
+
+#[derive(Debug, Clone)]
 pub struct ConvNeXtBlockW {
     pub dw: DwConv1d,
     pub norm: Norm,
@@ -115,10 +134,12 @@ pub struct VocosW {
     pub cmvn_mean: Vec<f32>,
     pub cmvn_istd: Vec<f32>,
     pub in_conv: Conv1d,
+    pub exc_in: Option<Linear>,
+    pub exc_mid: Option<Linear>,
     pub in_norm: Norm,
     pub blocks: Vec<ConvNeXtBlockW>,
     pub final_norm: Norm,
-    pub head: Linear, // FP32 (2 * 257, d_voc)
+    pub head: Linear, // FP32 (2 * n_bins or 4 * n_bins, d_voc)
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +156,7 @@ pub struct XsrModel {
     pub prosody_proj: Linear,
     pub decoder: ConformerTrunkW,
     pub up_stem: UpsamplingStemW,
+    pub flow_refiner: Option<FlowRefinerW>,
     pub postnet: Option<PostNetW>,
     pub vocos: VocosW,
 }
@@ -379,12 +401,14 @@ impl XsrModel {
                 "v2 INT8 bundle has no FP32 weights".into(),
             ));
         }
+        let voc_fp32_forced = arch.vocos.fp32_weights || dir.join("vocos.fp32.safetensors").exists() && !dir.join("vocos.int8.safetensors").exists();
+        let voc_prec = if voc_fp32_forced { Precision::F32 } else { prec };
         let ac_path = if use_prepared && prec == Precision::Int8 {
             dir.join("acoustic.int8.safetensors")
         } else {
             dir.join("acoustic.fp32.safetensors")
         };
-        let voc_path = if use_prepared && prec == Precision::Int8 {
+        let voc_path = if use_prepared && voc_prec == Precision::Int8 {
             dir.join("vocos.int8.safetensors")
         } else {
             dir.join("vocos.fp32.safetensors")
@@ -430,7 +454,44 @@ impl XsrModel {
             n2: load_norm(&ac_st, "up_stem.n2", ac.d_up, true)?,
             mel_proj: load_linear(&ac_st, "up_stem.mel_proj", ac.n_mels, ac.d_up, prec, false)?,
         };
-        let postnet = if ac.postnet_layers > 0 {
+        let flow_refiner = if ac.use_flow_refiner && ac.flow_dim > 0 && ac.flow_layers > 0 {
+            let df = ac.flow_dim;
+            let mut fblocks = Vec::with_capacity(ac.flow_layers);
+            for i in 0..ac.flow_layers {
+                fblocks.push(FlowBlockW {
+                    dw: load_dw(&ac_st, &format!("flow_refiner.blocks.{i}.dw"), df, 5)?,
+                    norm: load_norm(&ac_st, &format!("flow_refiner.blocks.{i}.norm"), df, true)?,
+                    pw1: load_linear(
+                        &ac_st,
+                        &format!("flow_refiner.blocks.{i}.pw1"),
+                        2 * df,
+                        df,
+                        prec,
+                        true,
+                    )?,
+                    pw2: load_linear(
+                        &ac_st,
+                        &format!("flow_refiner.blocks.{i}.pw2"),
+                        df,
+                        2 * df,
+                        prec,
+                        true,
+                    )?,
+                });
+            }
+            Some(FlowRefinerW {
+                flow_steps: ac.flow_steps.max(1),
+                d_flow: df,
+                cond_proj: load_linear(&ac_st, "flow_refiner.cond_proj", df, ac.d_up, prec, true)?,
+                in_proj: load_linear(&ac_st, "flow_refiner.in_proj", df, ac.n_mels + 2, prec, true)?,
+                blocks: fblocks,
+                final_norm: load_norm(&ac_st, "flow_refiner.final_norm", df, true)?,
+                out_proj: load_linear(&ac_st, "flow_refiner.out_proj", ac.n_mels, df, prec, false)?,
+            })
+        } else {
+            None
+        };
+        let postnet = if ac.postnet_layers > 0 && flow_refiner.is_none() {
             let mut convs = Vec::with_capacity(ac.postnet_layers);
             let mut norms = Vec::with_capacity(ac.postnet_layers);
             for i in 0..ac.postnet_layers {
@@ -467,6 +528,17 @@ impl XsrModel {
         };
 
         let vc = &arch.vocos;
+        let hop = vc.effective_hop_samples();
+        let exc_in = if vc.use_hns {
+            Some(load_linear(&voc_st, "exc_in", vc.d_model, hop, voc_prec, false)?)
+        } else {
+            None
+        };
+        let exc_mid = if vc.use_hns {
+            Some(load_linear(&voc_st, "exc_mid", vc.d_model, hop, voc_prec, false)?)
+        } else {
+            None
+        };
         let mut vblocks = Vec::with_capacity(vc.n_blocks);
         for i in 0..vc.n_blocks {
             vblocks.push(ConvNeXtBlockW {
@@ -482,19 +554,24 @@ impl XsrModel {
                     &format!("blocks.{i}.pw1"),
                     vc.d_model * vc.ffn_mult,
                     vc.d_model,
-                    prec,
-                    true,
+                    voc_prec,
+                    !voc_fp32_forced,
                 )?,
                 pw2: load_linear(
                     &voc_st,
                     &format!("blocks.{i}.pw2"),
                     vc.d_model,
                     vc.d_model * vc.ffn_mult,
-                    prec,
-                    true,
+                    voc_prec,
+                    !voc_fp32_forced,
                 )?,
             });
         }
+        let head_out = if vc.use_hns && vc.hns_spectral_residual {
+            4 * vc.n_bins
+        } else {
+            2 * vc.n_bins
+        };
         let vocos = VocosW {
             cmvn_mean: voc_st.f32("cmvn.mean", &[vc.n_mels])?,
             cmvn_istd: voc_st.f32("cmvn.istd", &[vc.n_mels])?,
@@ -504,13 +581,15 @@ impl XsrModel {
                 vc.d_model,
                 vc.input_channels(),
                 vc.conv_kernel,
-                prec,
-                true,
+                voc_prec,
+                !voc_fp32_forced,
             )?,
+            exc_in,
+            exc_mid,
             in_norm: load_norm(&voc_st, "in_norm", vc.d_model, true)?,
             blocks: vblocks,
             final_norm: load_norm(&voc_st, "final_norm", vc.d_model, true)?,
-            head: load_linear(&voc_st, "head", 2 * vc.n_bins, vc.d_model, prec, false)?,
+            head: load_linear(&voc_st, "head", head_out, vc.d_model, voc_prec, false)?,
         };
 
         Ok(Self {
@@ -526,6 +605,7 @@ impl XsrModel {
             prosody_proj,
             decoder,
             up_stem,
+            flow_refiner,
             postnet,
             vocos,
         })
@@ -534,13 +614,14 @@ impl XsrModel {
 
 fn should_quantize_key(prefix: &str, is_vocos: bool, postnet_layers: usize) -> bool {
     if is_vocos {
-        return prefix != "head";
+        return prefix != "head" && prefix != "exc_in" && prefix != "exc_mid";
     }
     if prefix.ends_with(".spk_film")
         || prefix == "dur_pred.out"
         || prefix == "prosody_pred.out"
         || prefix == "prosody_proj"
         || prefix == "up_stem.mel_proj"
+        || prefix == "flow_refiner.out_proj"
     {
         return false;
     }
@@ -628,17 +709,26 @@ pub fn prepare_int8_bundle(in_dir: &Path, out_dir: &Path) -> Result<BundleManife
         false,
         arch.acoustic.postnet_layers,
     )?;
-    pack_file_to_int8(
-        &in_dir.join("vocos.fp32.safetensors"),
-        &out_dir.join("vocos.int8.safetensors"),
-        true,
-        0,
-    )?;
+    let voc_file_name = if arch.vocos.fp32_weights {
+        std::fs::copy(
+            in_dir.join("vocos.fp32.safetensors"),
+            out_dir.join("vocos.fp32.safetensors"),
+        )?;
+        "vocos.fp32.safetensors".to_string()
+    } else {
+        pack_file_to_int8(
+            &in_dir.join("vocos.fp32.safetensors"),
+            &out_dir.join("vocos.int8.safetensors"),
+            true,
+            0,
+        )?;
+        "vocos.int8.safetensors".to_string()
+    };
 
     let mut file_names = vec![
         "arch.json".to_string(),
         "acoustic.int8.safetensors".to_string(),
-        "vocos.int8.safetensors".to_string(),
+        voc_file_name,
     ];
     for name in ["lexicon.tsv", "provenance.json"] {
         if source.files.contains_key(name) || (name == "lexicon.tsv" && in_dir.join(name).exists())

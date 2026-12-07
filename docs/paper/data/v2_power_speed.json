@@ -1,0 +1,11 @@
+{
+  "apple_1core_xrt": 34.4,
+  "apple_ttfa_ms": 6.09,
+  "v2_m3_rtfx": 34.4,
+  "v2_m3_ttfa_ms": 6.09,
+  "v2_m3_rss_mb": 103.3,
+  "v1_m4_rtfx": 77.4,
+  "zen2_1core_xrt": 21.1,
+  "zen2_ttfa_ms": 9.58,
+  "cross_isa_sha256": "3dffbbd9e94049fc84293a2134354dbf74193dea27dcb8421dbacb441d4e2f10"
+}

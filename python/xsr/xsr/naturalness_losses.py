@@ -9,13 +9,30 @@ from xsr.features import F_MAX, F_MIN
 
 
 def ripple_bin_start(profile):
-    lo, hi = (F_MIN, F_MAX) if profile == LEGACY else (0.0, profile.sample_rate / 2)
+    if profile == LEGACY:
+        lo, hi = F_MIN, F_MAX
+    else:
+        lo = 20.0 if profile.hop_samples in (240, 480) else 0.0
+        hi = profile.sample_rate / 2
     m0, m1 = math.log1p(lo / 700), math.log1p(hi / 700)
     centers = [
         700 * math.expm1(m0 + (m1 - m0) * (i + 1) / (profile.n_mels + 1))
         for i in range(profile.n_mels)
     ]
     return max(0, min(range(profile.n_mels), key=lambda i: abs(centers[i] - 1708)) - 1)
+
+
+def formant_contrast_shortfall(predicted, target, voiced, bin_lo: int = 8, bin_hi: int = 72):
+    """Prevent acoustic mel flattening in vocal-tract formant bands (300-4000 Hz, F6)."""
+    p_band = predicted[..., bin_lo:bin_hi]
+    t_band = target.detach()[..., bin_lo:bin_hi]
+    p_std = p_band.std(dim=-1)
+    t_std = t_band.std(dim=-1)
+    shortfall = F.relu(t_std - p_std)
+    counts = voiced.sum(dim=1).clamp_min(1)
+    per_clip = (shortfall.square() * voiced).sum(dim=1) / counts
+    eligible = voiced.sum(dim=1) >= 6
+    return (per_clip * eligible).sum() / eligible.sum().clamp_min(1)
 
 
 def high_mel_ripple_shortfall(predicted, target, voiced, bin_start):

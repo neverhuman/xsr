@@ -143,3 +143,16 @@ pub fn exp_portable(x: f32) -> f32 {
     let e = ((fx as i32 + 127).clamp(0, 255) as u32) << 23;
     y * f32::from_bits(e)
 }
+
+/// Portable 0-ULP deterministic `tanh(x)` built on `exp_portable` (zero libm).
+#[inline]
+pub fn tanh_portable(x: f32) -> f32 {
+    if x >= 10.0 {
+        return 1.0;
+    }
+    if x <= -10.0 {
+        return -1.0;
+    }
+    let e2 = exp_portable(2.0 * x);
+    (e2 - 1.0) / (e2 + 1.0)
+}

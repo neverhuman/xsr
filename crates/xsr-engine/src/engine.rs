@@ -10,7 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use xsr_audio::{PortableIstft, PortableIstft512};
+use xsr_audio::portable_math::exp_portable;
+use xsr_audio::{BroadcastPostProcessor, CausalHarmonicSource, PortableIstft, PortableIstft512};
 use xsr_core::XsrError;
 use xsr_kernels::{
     add_scaled, depthwise_conv_frame, layer_norm, silu_inplace, Isa, Precision, QuantScratch,
@@ -276,11 +277,16 @@ pub struct XsrStream {
     pros_h2: Vec<f32>,
     up_h1: Vec<f32>,
     up_h2: Vec<f32>,
+    flow_dw_h: Vec<Vec<Vec<f32>>>,
     post_h: Vec<Vec<f32>>,
     voc_in_h: Vec<f32>,
     voc_la_primed: usize,
     voc_dw_h: Vec<Vec<f32>>,
+    hns: Option<CausalHarmonicSource>,
+    exc_queue: VecDeque<Vec<f32>>,
+    exc_win_ring: Vec<f32>,
     istft: PortableIstft,
+    post_proc: Option<BroadcastPostProcessor>,
     ws: StreamWorkspace,
     pub text_ms: f64,
     vocoder_profile: Option<VocoderProfile>,
@@ -639,7 +645,12 @@ impl XsrStream {
             let vc = &m.arch.vocos;
             let voc_channels = vc.input_channels();
             let d_voc = vc.d_model;
-            let spec_stride = 2 * vc.n_bins;
+            let hop = vc.effective_hop_samples();
+            let spec_stride = if vc.use_hns && vc.hns_spectral_residual {
+                4 * vc.n_bins
+            } else {
+                2 * vc.n_bins
+            };
             let isa = self.engine.isa;
             mel_out.clear();
             pcm_out.clear();
@@ -659,12 +670,34 @@ impl XsrStream {
                     vx_raw,
                     &mut self.ws.conf.q,
                 );
+                if vc.use_hns {
+                    let exc_b = grow_f32(&mut self.ws.exc_batch, emit_100 * hop);
+                    for t in 0..emit_100 {
+                        if let Some(patch) = self.exc_queue.pop_front() {
+                            exc_b[t * hop..(t + 1) * hop].copy_from_slice(&patch);
+                        } else {
+                            exc_b[t * hop..(t + 1) * hop].fill(0.0);
+                        }
+                    }
+                    if let Some(exc_in) = &m.vocos.exc_in {
+                        let ep = grow_f32(&mut self.ws.exc_proj, emit_100 * d_voc);
+                        self.ws.conf.q.run_linear(
+                            isa,
+                            exc_in,
+                            &self.ws.exc_batch[..emit_100 * hop],
+                            emit_100,
+                            ep,
+                        );
+                        add_scaled(isa, &mut self.ws.vx_raw[..emit_100 * d_voc], ep, 1.0);
+                    }
+                }
                 let vx = grow_f32(&mut self.ws.vx, emit_100 * d_voc);
-                apply_norm(isa, &m.vocos.in_norm, vx_raw, d_voc, vx);
+                apply_norm(isa, &m.vocos.in_norm, &self.ws.vx_raw[..emit_100 * d_voc], d_voc, vx);
                 let v_dw = grow_f32(&mut self.ws.v_dw, emit_100 * d_voc);
                 let v_ln = grow_f32(&mut self.ws.v_ln, emit_100 * d_voc);
                 let v_h = grow_f32(&mut self.ws.v_h, emit_100 * d_voc * vc.ffn_mult);
                 let v_y = grow_f32(&mut self.ws.v_y, emit_100 * d_voc);
+                let exc_mid_idx = m.vocos.blocks.len() / 2;
                 for (bi, blk) in m.vocos.blocks.iter().enumerate() {
                     run_dw_causal_stream(isa, &blk.dw, vx, emit_100, &mut self.voc_dw_h[bi], v_dw);
                     apply_norm(isa, &blk.norm, v_dw, d_voc, v_ln);
@@ -675,6 +708,19 @@ impl XsrStream {
                     silu_inplace(isa, v_h);
                     self.ws.conf.q.run_linear(isa, &blk.pw2, v_h, emit_100, v_y);
                     add_scaled(isa, vx, v_y, 1.0);
+                    if vc.use_hns && (bi + 1) == exc_mid_idx {
+                        if let Some(exc_mid) = &m.vocos.exc_mid {
+                            let ep = grow_f32(&mut self.ws.exc_proj, emit_100 * d_voc);
+                            self.ws.conf.q.run_linear(
+                                isa,
+                                exc_mid,
+                                &self.ws.exc_batch[..emit_100 * hop],
+                                emit_100,
+                                ep,
+                            );
+                            add_scaled(isa, vx, ep, 1.0);
+                        }
+                    }
                 }
                 let v_fin = grow_f32(&mut self.ws.v_fin, emit_100 * d_voc);
                 apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
@@ -692,15 +738,34 @@ impl XsrStream {
             let voc_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
             let t0_is = Instant::now();
             self.ws.pcm_f32.clear();
+            let win_len = vc.effective_win_samples();
             for t in 0..emit_100 {
-                self.istft.push_head_f32(
-                    &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
-                    &mut self.ws.pcm_f32,
-                );
+                if vc.use_hns && vc.hns_spectral_residual {
+                    self.exc_win_ring.copy_within(hop..win_len, 0);
+                    self.exc_win_ring[win_len - hop..win_len]
+                        .copy_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
+                    self.istft.push_hns_residual_head_f32(
+                        &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                        &self.exc_win_ring,
+                        &mut self.ws.pcm_f32,
+                    );
+                } else {
+                    self.istft.push_head_f32(
+                        &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                        &mut self.ws.pcm_f32,
+                    );
+                }
             }
             self.istft.flush_f32(&mut self.ws.pcm_f32);
             self.audio_finished = true;
-            PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
+            if let Some(pp) = &mut self.post_proc {
+                self.ws.post_f32.clear();
+                pp.process_chunk_f32(&self.ws.pcm_f32, &mut self.ws.post_f32);
+                pp.flush_f32(&mut self.ws.post_f32);
+                pp.f32_to_pcm16(&self.ws.post_f32, pcm_out);
+            } else {
+                PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
+            }
             let is_ms = t0_is.elapsed().as_secs_f64() * 1000.0;
             if pcm_out.is_empty() {
                 return None;
@@ -822,8 +887,70 @@ impl XsrStream {
             .q
             .run_linear(isa, &m.up_stem.mel_proj, u2_n, n100_chunk, mel_norm);
 
-        // 4. Causal PostNet (ping-pong buffers post_a / post_b, zero allocs)
-        if let Some(pn) = &m.postnet {
+        // 4. Causal FlowMelRefiner (2-step rectified bridge) OR Causal PostNet (zero allocs)
+        if let Some(fr) = &m.flow_refiner {
+            let df = fr.d_flow;
+            let f_cond = grow_f32(&mut self.ws.flow_cond, n100_chunk * df);
+            self.ws.conf.q.run_linear(
+                isa,
+                &fr.cond_proj,
+                &self.ws.up2_n[..n100_chunk * d_up],
+                n100_chunk,
+                f_cond,
+            );
+            let dt = 1.0f32 / (fr.flow_steps as f32);
+            let in_dim = n_mels + 2;
+            for step_idx in 0..fr.flow_steps {
+                let t_val = (step_idx as f32) * dt;
+                let omt = 1.0 - t_val;
+                let f_in = grow_f32(&mut self.ws.flow_in, n100_chunk * in_dim);
+                for t in 0..n100_chunk {
+                    let dst = &mut f_in[t * in_dim..(t + 1) * in_dim];
+                    dst[..n_mels]
+                        .copy_from_slice(&self.ws.mel_norm[t * n_mels..(t + 1) * n_mels]);
+                    dst[n_mels] = t_val;
+                    dst[n_mels + 1] = omt;
+                }
+                let fx = grow_f32(&mut self.ws.flow_x, n100_chunk * df);
+                self.ws
+                    .conf
+                    .q
+                    .run_linear(isa, &fr.in_proj, &self.ws.flow_in[..n100_chunk * in_dim], n100_chunk, fx);
+                add_scaled(isa, fx, &self.ws.flow_cond[..n100_chunk * df], 1.0);
+                let f_dw = grow_f32(&mut self.ws.flow_dw, n100_chunk * df);
+                let f_ln = grow_f32(&mut self.ws.flow_ln, n100_chunk * df);
+                let f_h = grow_f32(&mut self.ws.flow_h, n100_chunk * 2 * df);
+                let f_y = grow_f32(&mut self.ws.flow_y, n100_chunk * df);
+                for (bi, blk) in fr.blocks.iter().enumerate() {
+                    run_dw_causal_stream(
+                        isa,
+                        &blk.dw,
+                        fx,
+                        n100_chunk,
+                        &mut self.flow_dw_h[step_idx][bi],
+                        f_dw,
+                    );
+                    apply_norm(isa, &blk.norm, f_dw, df, f_ln);
+                    self.ws.conf.q.run_linear(isa, &blk.pw1, f_ln, n100_chunk, f_h);
+                    silu_inplace(isa, f_h);
+                    self.ws.conf.q.run_linear(isa, &blk.pw2, f_h, n100_chunk, f_y);
+                    add_scaled(isa, fx, f_y, 1.0);
+                }
+                let f_ln2 = grow_f32(&mut self.ws.flow_ln, n100_chunk * df);
+                apply_norm(isa, &fr.final_norm, fx, df, f_ln2);
+                let f_vel = grow_f32(&mut self.ws.flow_vel, n100_chunk * n_mels);
+                self.ws
+                    .conf
+                    .q
+                    .run_linear(isa, &fr.out_proj, f_ln2, n100_chunk, f_vel);
+                add_scaled(
+                    isa,
+                    &mut self.ws.mel_norm[..n100_chunk * n_mels],
+                    f_vel,
+                    dt,
+                );
+            }
+        } else if let Some(pn) = &m.postnet {
             let max_c = ac.d_post.max(n_mels);
             let pa_buf = grow_f32(&mut self.ws.post_a, n100_chunk * max_c);
             pa_buf[..n100_chunk * n_mels].copy_from_slice(&self.ws.mel_norm[..n100_chunk * n_mels]);
@@ -902,10 +1029,12 @@ impl XsrStream {
         mel_out.extend_from_slice(&mel_raw[..valid_100 * n_mels]);
         let acoustic_ms = t0_ac.elapsed().as_secs_f64() * 1000.0;
 
-        // 6. Causal (or bounded lookahead) 100 Hz XsrVocos -> 257x2 STFT (zero-alloc)
+        // 6. Causal (or bounded lookahead) 100 Hz XsrVocos / NSF-Vocos-48H -> STFT (zero-alloc)
         let t0_voc = Instant::now();
         let vc = &m.arch.vocos;
         let d_voc = vc.d_model;
+        let hop = vc.effective_hop_samples();
+        let win_len = vc.effective_win_samples();
         let la = vc.lookahead.min(m.vocos.in_conv.k.saturating_sub(1));
         self.x25_head += n25;
         let done_now = self.text_finished && self.ready_frames_25() == 0;
@@ -921,11 +1050,20 @@ impl XsrStream {
                 row[b] =
                     (self.ws.mel_raw[t * n_mels + b] - m.vocos.cmvn_mean[b]) * m.vocos.cmvn_istd[b];
             }
+            let base = (t / 4) * 12 + t % 4;
+            let log_f0_t = self.ws.pros12[base];
+            let vuv_t = self.ws.pros12[base + 4];
+            let log_e_t = self.ws.pros12[base + 8];
             if vc.prosody_conditioning {
-                let base = (t / 4) * 12 + t % 4;
-                row[n_mels] = self.ws.pros12[base];
-                row[n_mels + 1] = self.ws.pros12[base + 4];
-                row[n_mels + 2] = self.ws.pros12[base + 8];
+                row[n_mels] = log_f0_t;
+                row[n_mels + 1] = vuv_t;
+                row[n_mels + 2] = log_e_t;
+            }
+            if let Some(hns) = &mut self.hns {
+                let f0_hz = exp_portable((log_f0_t * 0.5 + 5.0).clamp(3.8, 6.6));
+                let mut patch = vec![0.0f32; hop];
+                hns.push_frame(f0_hz, vuv_t, &mut patch);
+                self.exc_queue.push_back(patch);
             }
         }
         // Shift first `la` frames of the utterance into `voc_in_h` without emitting yet;
@@ -958,7 +1096,11 @@ impl XsrStream {
         if let Some(profile) = &mut self.vocoder_profile {
             profile.input_pack_ms += t0_voc.elapsed().as_secs_f64() * 1000.0;
         }
-        let spec_stride = 2 * vc.n_bins;
+        let spec_stride = if vc.use_hns && vc.hns_spectral_residual {
+            4 * vc.n_bins
+        } else {
+            2 * vc.n_bins
+        };
         if emit_100 > 0 {
             let vx_raw = grow_f32(&mut self.ws.vx_raw, emit_100 * d_voc);
             run_conv1d_causal_stream(
@@ -971,13 +1113,35 @@ impl XsrStream {
                 vx_raw,
                 &mut self.ws.conf.q,
             );
+            if vc.use_hns {
+                let exc_b = grow_f32(&mut self.ws.exc_batch, emit_100 * hop);
+                for t in 0..emit_100 {
+                    if let Some(patch) = self.exc_queue.pop_front() {
+                        exc_b[t * hop..(t + 1) * hop].copy_from_slice(&patch);
+                    } else {
+                        exc_b[t * hop..(t + 1) * hop].fill(0.0);
+                    }
+                }
+                if let Some(exc_in) = &m.vocos.exc_in {
+                    let ep = grow_f32(&mut self.ws.exc_proj, emit_100 * d_voc);
+                    self.ws.conf.q.run_linear(
+                        isa,
+                        exc_in,
+                        &self.ws.exc_batch[..emit_100 * hop],
+                        emit_100,
+                        ep,
+                    );
+                    add_scaled(isa, &mut self.ws.vx_raw[..emit_100 * d_voc], ep, 1.0);
+                }
+            }
             let vx = grow_f32(&mut self.ws.vx, emit_100 * d_voc);
-            apply_norm(isa, &m.vocos.in_norm, vx_raw, d_voc, vx);
+            apply_norm(isa, &m.vocos.in_norm, &self.ws.vx_raw[..emit_100 * d_voc], d_voc, vx);
 
             let v_dw = grow_f32(&mut self.ws.v_dw, emit_100 * d_voc);
             let v_ln = grow_f32(&mut self.ws.v_ln, emit_100 * d_voc);
             let v_h = grow_f32(&mut self.ws.v_h, emit_100 * d_voc * vc.ffn_mult);
             let v_y = grow_f32(&mut self.ws.v_y, emit_100 * d_voc);
+            let exc_mid_idx = m.vocos.blocks.len() / 2;
             for (bi, blk) in m.vocos.blocks.iter().enumerate() {
                 run_dw_causal_stream(isa, &blk.dw, vx, emit_100, &mut self.voc_dw_h[bi], v_dw);
                 apply_norm(isa, &blk.norm, v_dw, d_voc, v_ln);
@@ -988,6 +1152,19 @@ impl XsrStream {
                 silu_inplace(isa, v_h);
                 self.ws.conf.q.run_linear(isa, &blk.pw2, v_h, emit_100, v_y);
                 add_scaled(isa, vx, v_y, 1.0);
+                if vc.use_hns && (bi + 1) == exc_mid_idx {
+                    if let Some(exc_mid) = &m.vocos.exc_mid {
+                        let ep = grow_f32(&mut self.ws.exc_proj, emit_100 * d_voc);
+                        self.ws.conf.q.run_linear(
+                            isa,
+                            exc_mid,
+                            &self.ws.exc_batch[..emit_100 * hop],
+                            emit_100,
+                            ep,
+                        );
+                        add_scaled(isa, vx, ep, 1.0);
+                    }
+                }
             }
             let v_fin = grow_f32(&mut self.ws.v_fin, emit_100 * d_voc);
             apply_norm(isa, &m.vocos.final_norm, vx, d_voc, v_fin);
@@ -1003,21 +1180,41 @@ impl XsrStream {
         }
         let vocos_ms = t0_voc.elapsed().as_secs_f64() * 1000.0;
 
-        // 7. Portable 0-ULP IRFFT + exact Hann OLA (512-pt 16 kHz or 1024-pt 24 kHz)
+        // 7. Portable 0-ULP IRFFT + exact Hann OLA + optional Tier-0 Broadcast Post-Processor
         let t0_istft = Instant::now();
         self.ws.pcm_f32.clear();
         for t in 0..emit_100 {
-            self.istft.push_head_f32(
-                &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
-                &mut self.ws.pcm_f32,
-            );
+            if vc.use_hns && vc.hns_spectral_residual {
+                self.exc_win_ring.copy_within(hop..win_len, 0);
+                self.exc_win_ring[win_len - hop..win_len]
+                    .copy_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
+                self.istft.push_hns_residual_head_f32(
+                    &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                    &self.exc_win_ring,
+                    &mut self.ws.pcm_f32,
+                );
+            } else {
+                self.istft.push_head_f32(
+                    &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                    &mut self.ws.pcm_f32,
+                );
+            }
         }
         if done_now {
             self.istft.flush_f32(&mut self.ws.pcm_f32);
             self.audio_finished = true;
         }
         pcm_out.clear();
-        PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
+        if let Some(pp) = &mut self.post_proc {
+            self.ws.post_f32.clear();
+            pp.process_chunk_f32(&self.ws.pcm_f32, &mut self.ws.post_f32);
+            if done_now {
+                pp.flush_f32(&mut self.ws.post_f32);
+            }
+            pp.f32_to_pcm16(&self.ws.post_f32, pcm_out);
+        } else {
+            PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
+        }
         let istft_ms = t0_istft.elapsed().as_secs_f64() * 1000.0;
 
         // Compact x25_queue periodically so long conversations stay bounded in RAM.
@@ -1136,6 +1333,20 @@ impl XsrEngine {
         let txt_state = TrunkState::new(&m.text_enc, self.isa, Some(spk), text_chunk.max(16));
         let dec_state =
             TrunkState::new(&m.decoder, self.isa, Some(spk), schedule.max_step().max(16));
+        let flow_dw_h = m
+            .flow_refiner
+            .as_ref()
+            .map(|fr| {
+                (0..fr.flow_steps)
+                    .map(|_| {
+                        fr.blocks
+                            .iter()
+                            .map(|b| vec![0.0f32; (b.dw.k - 1) * b.dw.d])
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let post_h = m
             .postnet
             .as_ref()
@@ -1160,6 +1371,40 @@ impl XsrEngine {
         let max_n100 = max_n25 * 4;
         ws.pcm_f32
             .reserve(max_n100 * vc.effective_hop_samples() + vc.effective_win_samples());
+        let hns = if vc.use_hns {
+            let nh = if vc.hns_harmonics == 0 {
+                48
+            } else {
+                vc.hns_harmonics
+            };
+            Some(CausalHarmonicSource::new(
+                vc.effective_sample_rate(),
+                vc.effective_hop_samples(),
+                nh,
+            ))
+        } else {
+            None
+        };
+        let exc_win_ring = if vc.use_hns && vc.hns_spectral_residual {
+            vec![0.0f32; vc.effective_win_samples()]
+        } else {
+            Vec::new()
+        };
+        let post_proc = m.arch.post.as_ref().and_then(|p| {
+            if p.hpf_hz > 0.0 || p.voice_gain_db != 0.0 || p.tpdf_dither {
+                Some(BroadcastPostProcessor::new(
+                    vc.effective_sample_rate(),
+                    p.hpf_hz,
+                    p.voice_gain_db,
+                    p.limiter_ceiling_dbtp,
+                    p.fade_in_ms,
+                    p.fade_out_ms,
+                    p.tpdf_dither,
+                ))
+            } else {
+                None
+            }
+        });
 
         Ok(XsrStream {
             engine: self.clone(),
@@ -1189,17 +1434,23 @@ impl XsrEngine {
             pros_h2: vec![0.0; (m.prosody_pred.c2.k - 1) * d_dec],
             up_h1: vec![0.0; (m.up_stem.dw1.k - 1) * ac.d_up],
             up_h2: vec![0.0; (m.up_stem.dw2.k - 1) * ac.d_up],
+            flow_dw_h,
             post_h,
             voc_in_h: vec![0.0; (m.vocos.in_conv.k - 1) * m.vocos.in_conv.c_in],
             voc_la_primed: 0,
             voc_dw_h,
+            hns,
+            exc_queue: VecDeque::with_capacity(8),
+            exc_win_ring,
             istft: PortableIstft::new(
                 vc.effective_fft_size(),
                 vc.effective_win_samples(),
                 vc.effective_hop_samples(),
                 vc.periodic_hann,
                 vc.soft_cubic_head,
-            ),
+            )
+            .with_zero_dc_bin(vc.zero_dc_bin),
+            post_proc,
             ws,
             text_ms: 0.0,
             vocoder_profile: None,

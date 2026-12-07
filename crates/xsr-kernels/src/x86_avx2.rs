@@ -226,7 +226,82 @@ fn gemm_f32_avx2(w: &PackedF32, x: &[f32], rows: usize, out: &mut [f32]) {
                 _mm256_loadu_ps(w.bias.as_ptr().add(p * NR + 8)),
             )
         };
-        for r in 0..rows {
+        let mut r = 0usize;
+        // 6x16 register-blocked AVX2+FMA microkernel (12 accumulators, 6x lower weight bandwidth,
+        // 0-ULP bit-identical to 1-row loop because every (r, col) runs the exact same k=0..K FMAs).
+        while r + 6 <= rows {
+            let mut a00 = b0;
+            let mut a01 = b1;
+            let mut a10 = b0;
+            let mut a11 = b1;
+            let mut a20 = b0;
+            let mut a21 = b1;
+            let mut a30 = b0;
+            let mut a31 = b1;
+            let mut a40 = b0;
+            let mut a41 = b1;
+            let mut a50 = b0;
+            let mut a51 = b1;
+            let x0 = &x[r * k..(r + 1) * k];
+            let x1 = &x[(r + 1) * k..(r + 2) * k];
+            let x2 = &x[(r + 2) * k..(r + 3) * k];
+            let x3 = &x[(r + 3) * k..(r + 4) * k];
+            let x4 = &x[(r + 4) * k..(r + 5) * k];
+            let x5 = &x[(r + 5) * k..(r + 6) * k];
+            for kk in 0..k {
+                // SAFETY: kk * 16 + 16 <= panel.len().
+                let (w0, w1) = unsafe {
+                    (
+                        _mm256_loadu_ps(panel.as_ptr().add(kk * NR)),
+                        _mm256_loadu_ps(panel.as_ptr().add(kk * NR + 8)),
+                    )
+                };
+                let v0 = _mm256_set1_ps(x0[kk]);
+                a00 = _mm256_fmadd_ps(v0, w0, a00);
+                a01 = _mm256_fmadd_ps(v0, w1, a01);
+                let v1 = _mm256_set1_ps(x1[kk]);
+                a10 = _mm256_fmadd_ps(v1, w0, a10);
+                a11 = _mm256_fmadd_ps(v1, w1, a11);
+                let v2 = _mm256_set1_ps(x2[kk]);
+                a20 = _mm256_fmadd_ps(v2, w0, a20);
+                a21 = _mm256_fmadd_ps(v2, w1, a21);
+                let v3 = _mm256_set1_ps(x3[kk]);
+                a30 = _mm256_fmadd_ps(v3, w0, a30);
+                a31 = _mm256_fmadd_ps(v3, w1, a31);
+                let v4 = _mm256_set1_ps(x4[kk]);
+                a40 = _mm256_fmadd_ps(v4, w0, a40);
+                a41 = _mm256_fmadd_ps(v4, w1, a41);
+                let v5 = _mm256_set1_ps(x5[kk]);
+                a50 = _mm256_fmadd_ps(v5, w0, a50);
+                a51 = _mm256_fmadd_ps(v5, w1, a51);
+            }
+            let accs = [
+                (a00, a01),
+                (a10, a11),
+                (a20, a21),
+                (a30, a31),
+                (a40, a41),
+                (a50, a51),
+            ];
+            for (dr, &(c0, c1)) in accs.iter().enumerate() {
+                let dst = &mut out[(r + dr) * n + p * NR..(r + dr) * n + p * NR + ncols];
+                if ncols == NR {
+                    unsafe {
+                        _mm256_storeu_ps(dst.as_mut_ptr(), c0);
+                        _mm256_storeu_ps(dst.as_mut_ptr().add(8), c1);
+                    }
+                } else {
+                    let mut tmp = [0.0f32; NR];
+                    unsafe {
+                        _mm256_storeu_ps(tmp.as_mut_ptr(), c0);
+                        _mm256_storeu_ps(tmp.as_mut_ptr().add(8), c1);
+                    }
+                    dst.copy_from_slice(&tmp[..ncols]);
+                }
+            }
+            r += 6;
+        }
+        while r < rows {
             let xr = &x[r * k..(r + 1) * k];
             let (mut a0, mut a1) = (b0, b1);
             for (kk, &xv) in xr.iter().enumerate() {
@@ -257,6 +332,7 @@ fn gemm_f32_avx2(w: &PackedF32, x: &[f32], rows: usize, out: &mut [f32]) {
                 }
                 dst.copy_from_slice(&tmp[..ncols]);
             }
+            r += 1;
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::portable_math::{
     build_portable_fft_bitrev, build_portable_fft_twiddles, exp_portable,
-    fft_in_place_portable_with_bitrev, sin_cos_portable,
+    fft_in_place_portable_with_bitrev, sin_cos_portable, tanh_portable,
 };
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -176,6 +176,16 @@ fn run_portable_fft_slice(
                 fft_in_place_portable_with_bitrev(r, i, tr, ti, bitrev);
             }
         }
+        2048 => {
+            if let (Ok(r), Ok(i), Ok(tr), Ok(ti)) = (
+                <&mut [f64; 2048]>::try_from(re),
+                <&mut [f64; 2048]>::try_from(im),
+                <&[f64; 2048]>::try_from(tw_re),
+                <&[f64; 2048]>::try_from(tw_im),
+            ) {
+                fft_in_place_portable_with_bitrev(r, i, tr, ti, bitrev);
+            }
+        }
         other => panic!("unsupported FFT size {other}"),
     }
 }
@@ -192,6 +202,7 @@ pub struct PortableIstft {
     pub hop_samples: usize,
     pub periodic_hann: bool,
     pub soft_cubic_head: bool,
+    pub zero_dc_bin: bool,
     win: Vec<f64>,
     win2: Vec<f64>,
     tw_re: Vec<f64>,
@@ -213,8 +224,8 @@ impl PortableIstft {
         soft_cubic_head: bool,
     ) -> Self {
         assert!(
-            fft_size == 512 || fft_size == 1024,
-            "PortableIstft supports fft_size 512 or 1024, got {fft_size}"
+            matches!(fft_size, 512 | 1024 | 2048),
+            "PortableIstft supports fft_size 512, 1024, or 2048, got {fft_size}"
         );
         assert!(win_samples <= fft_size && hop_samples > 0 && hop_samples < win_samples);
         let n_bins = fft_size / 2 + 1;
@@ -232,16 +243,28 @@ impl PortableIstft {
             win[n] = w;
             win2[n] = w * w;
         }
-        let (tw_re, tw_im, bitrev) = if fft_size == 512 {
-            let (tr, ti) = build_portable_fft_twiddles::<512>();
-            (tr.to_vec(), ti.to_vec(), build_portable_fft_bitrev::<512>())
-        } else {
-            let (tr, ti) = build_portable_fft_twiddles::<1024>();
-            (
-                tr.to_vec(),
-                ti.to_vec(),
-                build_portable_fft_bitrev::<1024>(),
-            )
+        let (tw_re, tw_im, bitrev) = match fft_size {
+            512 => {
+                let (tr, ti) = build_portable_fft_twiddles::<512>();
+                (tr.to_vec(), ti.to_vec(), build_portable_fft_bitrev::<512>())
+            }
+            1024 => {
+                let (tr, ti) = build_portable_fft_twiddles::<1024>();
+                (
+                    tr.to_vec(),
+                    ti.to_vec(),
+                    build_portable_fft_bitrev::<1024>(),
+                )
+            }
+            2048 => {
+                let (tr, ti) = build_portable_fft_twiddles::<2048>();
+                (
+                    tr.to_vec(),
+                    ti.to_vec(),
+                    build_portable_fft_bitrev::<2048>(),
+                )
+            }
+            _ => unreachable!(),
         };
         Self {
             fft_size,
@@ -250,6 +273,7 @@ impl PortableIstft {
             hop_samples,
             periodic_hann,
             soft_cubic_head,
+            zero_dc_bin: false,
             win,
             win2,
             tw_re,
@@ -261,6 +285,11 @@ impl PortableIstft {
             im_buf: vec![0.0; fft_size],
             frames_pushed: 0,
         }
+    }
+
+    pub fn with_zero_dc_bin(mut self, enabled: bool) -> Self {
+        self.zero_dc_bin = enabled;
+        self
     }
 
     pub fn reset(&mut self) {
@@ -294,6 +323,50 @@ impl PortableIstft {
         self.run_irfft_and_ola(out_f32);
     }
 
+    /// Push one Dual-Domain HNS Spectral Residual head frame (`4 * n_bins` floats) + causal STFT
+    /// of the excitation ring buffer (`exc_win` of length `win_samples`), computing:
+    /// `Z = (4*tanh(0.25*m_re) + j*4*tanh(0.25*m_im)) * RFFT(exc_win * win) + (a^2+b^2+1e-3)(a+jb)`
+    pub fn push_hns_residual_head_f32(
+        &mut self,
+        spec4: &[f32],
+        exc_win: &[f32],
+        out_f32: &mut Vec<f32>,
+    ) {
+        let nb = self.n_bins;
+        assert_eq!(spec4.len(), 4 * nb);
+        assert_eq!(exc_win.len(), self.win_samples);
+
+        // 1. Forward causal RFFT of windowed excitation using internal scratch buffers (0 alloc!)
+        self.re_buf.fill(0.0);
+        self.im_buf.fill(0.0);
+        for i in 0..self.win_samples {
+            self.re_buf[i] = f64::from(exc_win[i]) * self.win[i];
+        }
+        run_portable_fft_slice(
+            &mut self.re_buf,
+            &mut self.im_buf,
+            &self.tw_re,
+            &self.tw_im,
+            &self.bitrev,
+        );
+
+        // 2. Combine complex harmonic filter H * E + soft-cubic aperiodic residual Z_res
+        for k in 0..nb {
+            let e_re = self.re_buf[k];
+            let e_im = self.im_buf[k];
+            let a = f64::from(spec4[k]);
+            let b = f64::from(spec4[nb + k]);
+            let gain = a * a + b * b + 1e-3;
+            let re_res = gain * a;
+            let im_res = gain * b;
+            let m_re = 4.0 * f64::from(tanh_portable(0.25 * spec4[2 * nb + k]));
+            let m_im = 4.0 * f64::from(tanh_portable(0.25 * spec4[3 * nb + k]));
+            self.re_buf[k] = (m_re * e_re - m_im * e_im) + re_res;
+            self.im_buf[k] = (m_re * e_im + m_im * e_re) + im_res;
+        }
+        self.run_irfft_and_ola(out_f32);
+    }
+
     /// Push one raw half-complex STFT frame (`re[0..n_bins], im[0..n_bins]`).
     pub fn push_complex_f32(&mut self, re_in: &[f32], im_in: &[f32], out_f32: &mut Vec<f32>) {
         assert_eq!(re_in.len(), self.n_bins);
@@ -310,6 +383,14 @@ impl PortableIstft {
     fn run_irfft_and_ola(&mut self, out_f32: &mut Vec<f32>) {
         let n = self.fft_size;
         let nb = self.n_bins;
+        if self.zero_dc_bin {
+            self.re_buf[0] = 0.0;
+            self.im_buf[0] = 0.0;
+            if nb > 1 {
+                self.re_buf[1] *= 0.25;
+                self.im_buf[1] *= 0.25;
+            }
+        }
         self.im_buf[0] = 0.0;
         self.im_buf[nb - 1] = 0.0;
         for k in 1..(nb - 1) {
@@ -367,10 +448,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_cola_16k_480_and_24k_1024_lossless_and_zero_ripple() {
-        for (fft, win, hop, expected_env) in [
-            (512usize, 480usize, 160usize, 1.125f64),
-            (1024, 1024, 256, 1.5),
+    fn exact_cola_16k_24k_48k_lossless_and_zero_ripple() {
+        for (fft, win, hop, sr, expected_env) in [
+            (512usize, 480usize, 160usize, 16_000.0f64, 1.125f64),
+            (1024, 1024, 256, 24_000.0, 1.5),
+            (1024, 960, 240, 24_000.0, 1.5),
+            (2048, 1920, 480, 48_000.0, 1.5),
         ] {
             let mut istft = PortableIstft::new(fft, win, hop, true, false);
             // Verify steady-state COLA envelope is exact constant (0.000% hop-rate ripple!)
@@ -390,7 +473,6 @@ mod tests {
 
             // Isolate the overlap-add path from the learned spectrum. Run at the
             // profile's own sample rate so each probe crosses its real hop harmonics.
-            let sr = if fft == 512 { 16_000.0 } else { 24_000.0 };
             let n = win + 64 * hop;
             let tone = |f: f64, t: f64| (std::f64::consts::TAU * f * t).sin();
             for (name, wav) in [

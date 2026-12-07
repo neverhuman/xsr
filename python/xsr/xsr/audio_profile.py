@@ -33,4 +33,11 @@ class AudioProfile:
 
 LEGACY = AudioProfile(16_000, 160, 400, 400, 512, 80, False)
 NATIVE_V2 = AudioProfile(24_000, 256, 1024, 1024, 1024, 100, True)
-AUDIO_PROFILES = {"v1": LEGACY, "v2": NATIVE_V2}
+V2_24K = AudioProfile(24_000, 240, 960, 960, 1024, 100, True)
+V2_48K = AudioProfile(48_000, 480, 1920, 1920, 2048, 128, True)
+AUDIO_PROFILES = {
+    "v1": LEGACY,
+    "v2": NATIVE_V2,
+    "v2_24k": V2_24K,
+    "v2_48k": V2_48K,
+}

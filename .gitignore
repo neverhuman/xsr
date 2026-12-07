@@ -4,6 +4,7 @@
 *.pt
 *.ckpt
 *.safetensors
+!models/**/*.safetensors
 *.onnx
 *.bin
 *.npz

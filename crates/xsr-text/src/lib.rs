@@ -361,7 +361,17 @@ fn normalize(text: &str, punctuation_prosody: bool) -> Vec<String> {
                 .iter()
                 .collect::<String>()
                 .to_ascii_uppercase();
-            if let Some(exp) = expand_abbrev(&word) {
+            // v2 studio: handle version tags like "v2" / "v2.0" cleanly ("VEE TWO ...")
+            if punctuation_prosody
+                && word == "V"
+                && i < n
+                && chars[i].is_ascii_digit()
+            {
+                if out.last().is_some_and(|prev| is_known_acronym(prev)) {
+                    out.push(",".to_string());
+                }
+                out.push("VEE".to_string());
+            } else if let Some(exp) = expand_abbrev(&word) {
                 for p in exp.split_whitespace() {
                     out.push(p.to_string());
                 }

@@ -66,6 +66,16 @@ pub struct AcousticArch {
     pub causal_dur_pred: bool,
     #[serde(default)]
     pub punctuation_prosody: bool,
+    #[serde(default)]
+    pub use_flow_refiner: bool,
+    #[serde(default)]
+    pub flow_steps: usize,
+    #[serde(default)]
+    pub flow_dim: usize,
+    #[serde(default)]
+    pub flow_layers: usize,
+    #[serde(default)]
+    pub d_style: usize,
     pub text_enc: ConformerArch,
     pub decoder: ConformerArch,
 }
@@ -81,16 +91,16 @@ pub struct VocosArch {
     pub n_bins: usize,
     #[serde(default)]
     pub lookahead: usize,
-    /// Output sample rate in Hz (`0` -> legacy default `16_000`; `24_000` for studio v2.0).
+    /// Output sample rate in Hz (`0` -> legacy default `16_000`; `24_000` or `48_000` for studio v2.0).
     #[serde(default)]
     pub sample_rate: u32,
-    /// STFT hop in samples (`0` -> legacy default `160`; `256` for 24 kHz 93.75 fps).
+    /// STFT hop in samples (`0` -> legacy `160`; `240`/`256` @ 24k; `480` @ 48k).
     #[serde(default)]
     pub hop_samples: usize,
-    /// STFT window length in samples (`0` -> legacy default `400`; `480` for 16k COLA; `1024` for 24k COLA).
+    /// STFT window length in samples (`0` -> legacy `400`; `480` @ 16k; `960`/`1024` @ 24k; `1920` @ 48k).
     #[serde(default)]
     pub win_samples: usize,
-    /// FFT size (`0` -> derived from `(n_bins - 1) * 2`, e.g. `512` or `1024`).
+    /// FFT size (`0` -> derived from `(n_bins - 1) * 2`, e.g. `512`, `1024`, or `2048`).
     #[serde(default)]
     pub fft_size: usize,
     /// Use exact-COLA periodic Hann window (`false` for legacy v1.0.0; `true` for v1.1/v2.0).
@@ -102,6 +112,69 @@ pub struct VocosArch {
     /// Append log-F0, voiced probability and log-energy to each normalized mel frame.
     #[serde(default)]
     pub prosody_conditioning: bool,
+    /// Enable Chebyshev Nyquist-capped Causal Harmonic-Plus-Noise Source (NSF-Vocos).
+    #[serde(default)]
+    pub use_hns: bool,
+    /// Maximum harmonics synthesized by HNS (48 for v2.0 studio; 8 for legacy preview).
+    #[serde(default)]
+    pub hns_harmonics: usize,
+    /// Inject STFT(exc) via learned complex harmonic spectral mask before iSTFT.
+    #[serde(default)]
+    pub hns_spectral_residual: bool,
+    /// Hard-zero STFT DC bin 0 and taper bin 1 (0.25x) before IRFFT to prevent infrasonic wander.
+    #[serde(default)]
+    pub zero_dc_bin: bool,
+    /// Keep vocoder weights in FP32 even when acoustic backbone is INT8 (recommended for studio v2.0).
+    #[serde(default)]
+    pub fp32_weights: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostArch {
+    /// 4th-order Butterworth HPF cutoff in Hz (`0.0` disables; `68.0` for studio v2.0).
+    #[serde(default)]
+    pub hpf_hz: f32,
+    /// Offline-calibrated static voice gain in dB to hit `-16.0 LUFS` without per-chunk AGC.
+    #[serde(default)]
+    pub voice_gain_db: f32,
+    /// 4x oversampled true-peak lookahead limiter ceiling in dBTP (`-1.5` for studio v2.0).
+    #[serde(default = "default_limiter_ceiling")]
+    pub limiter_ceiling_dbtp: f32,
+    /// Raised-cosine fade-in duration in ms (`6.0` default).
+    #[serde(default = "default_fade_in_ms")]
+    pub fade_in_ms: f32,
+    /// Raised-cosine fade-out duration in ms (`25.0` default).
+    #[serde(default = "default_fade_out_ms")]
+    pub fade_out_ms: f32,
+    /// Deterministic TPDF dither on PCM16 conversion.
+    #[serde(default = "default_true")]
+    pub tpdf_dither: bool,
+}
+
+fn default_limiter_ceiling() -> f32 {
+    -1.5
+}
+fn default_fade_in_ms() -> f32 {
+    6.0
+}
+fn default_fade_out_ms() -> f32 {
+    25.0
+}
+fn default_true() -> bool {
+    true
+}
+
+impl Default for PostArch {
+    fn default() -> Self {
+        Self {
+            hpf_hz: 0.0,
+            voice_gain_db: 0.0,
+            limiter_ceiling_dbtp: -1.5,
+            fade_in_ms: 0.0,
+            fade_out_ms: 0.0,
+            tpdf_dither: false,
+        }
+    }
 }
 
 impl VocosArch {
@@ -164,6 +237,9 @@ pub struct ArchConfig {
     /// The catalog shares the manifest checksum of arch.json.
     #[serde(default)]
     pub voice_catalog: Option<VoiceCatalog>,
+    /// Optional Tier-0 broadcast post-processing parameters (studio v2.0).
+    #[serde(default)]
+    pub post: Option<PostArch>,
 }
 
 impl ArchConfig {
@@ -174,7 +250,7 @@ impl ArchConfig {
         let hop = v.effective_hop_samples();
         if self.acoustic.n_mels != v.n_mels
             || v.n_mels == 0
-            || !matches!(fft, 512 | 1024)
+            || !matches!(fft, 512 | 1024 | 2048)
             || v.n_bins != fft / 2 + 1
             || !(1..win).contains(&hop)
             || win > fft
@@ -185,15 +261,21 @@ impl ArchConfig {
             ));
         }
         if self.schema == BUNDLE_SCHEMA_V2 {
-            if (
+            let geom = (
                 v.sample_rate,
                 v.hop_samples,
                 v.fft_size,
                 v.win_samples,
                 v.n_mels,
-            ) != (24_000, 256, 1024, 1024, 100)
+            );
+            let valid_v2_geom = matches!(
+                geom,
+                (24_000, 256, 1024, 1024, 100)
+                    | (24_000, 240, 1024, 960, 100)
+                    | (48_000, 480, 2048, 1920, 128)
+            );
+            if !valid_v2_geom
                 || !v.periodic_hann
-                || !v.prosody_conditioning
                 || !v.soft_cubic_head
                 || !self.folded_layerscale
             {
@@ -287,11 +369,16 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
         for name in [
             "arch.json".to_owned(),
             format!("acoustic.{}.safetensors", manifest.precision),
-            format!("vocos.{}.safetensors", manifest.precision),
         ] {
             if !manifest.files.contains_key(&name) {
                 return Err(XsrError::Format(format!("manifest lacks {name}")));
             }
+        }
+        let voc_exact = format!("vocos.{}.safetensors", manifest.precision);
+        if !manifest.files.contains_key(&voc_exact)
+            && !(manifest.precision == "int8" && manifest.files.contains_key("vocos.fp32.safetensors"))
+        {
+            return Err(XsrError::Format(format!("manifest lacks {voc_exact}")));
         }
         if dir.join("lexicon.tsv").exists() && !manifest.files.contains_key("lexicon.tsv") {
             return Err(XsrError::Format("manifest lacks lexicon.tsv".into()));

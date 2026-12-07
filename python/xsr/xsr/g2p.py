@@ -339,7 +339,12 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False) -> list[
                     i += 1
             raw_word = s[start:i]
             u = raw_word.upper()
-            if u in _ABBREV:
+            # v2 studio: handle version tags like "v2" / "v2.0" cleanly ("VEE TWO ...")
+            if punctuation_prosody and u == "V" and i < n and s[i].isdigit():
+                if out and out[-1] in _KNOWN_ACRONYMS:
+                    out.append(",")
+                out.append("VEE")
+            elif u in _ABBREV:
                 out.extend(_ABBREV[u].split())
                 # Consume title period (e.g. "Dr. Smith") so it doesn't emit a sentence pause!
                 if i < n and s[i] == "." and u != "ETC":
