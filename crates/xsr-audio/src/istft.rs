@@ -367,6 +367,131 @@ impl PortableIstft {
         self.run_irfft_and_ola(out_f32);
     }
 
+    /// Build sparse 2-tap ERB-to-bin interpolation table `[(lo_erb, hi_erb, w_hi); n_bins]`
+    /// matching PyTorch `build_erb_to_bin_matrix` with 2 FMAs/bin and zero heap allocs at runtime.
+    pub fn build_erb_to_bin_table(n_erb: usize, n_bins: usize, sr: u32) -> Vec<(usize, usize, f32)> {
+        let nyq = 0.5 * f64::from(sr);
+        let max_erb = 21.4 * (1.0 + 0.00437 * nyq).log10();
+        let mut centers = Vec::with_capacity(n_erb);
+        for e in 0..n_erb {
+            let frac = if n_erb > 1 {
+                (e as f64) / ((n_erb - 1) as f64)
+            } else {
+                0.0
+            };
+            centers.push(frac * max_erb);
+        }
+        let mut table = Vec::with_capacity(n_bins);
+        for b in 0..n_bins {
+            let f = nyq * (b as f64) / ((n_bins - 1).max(1) as f64);
+            let ef = 21.4 * (1.0 + 0.00437 * f).log10();
+            let idx = centers.partition_point(|&c| c < ef);
+            if idx == 0 {
+                table.push((0, 0, 0.0));
+            } else if idx >= n_erb {
+                table.push((n_erb - 1, n_erb - 1, 0.0));
+            } else {
+                let c0 = centers[idx - 1];
+                let c1 = centers[idx];
+                let w = ((ef - c0) / (c1 - c0).max(1e-6)) as f32;
+                table.push((idx - 1, idx, w));
+            }
+        }
+        table
+    }
+
+    /// XSR v3.0.0 3-Component Causal Vocoder Synthesis (`Z = H_h*E_harm + G_n(80-ERB)*E_noise + T`).
+    ///
+    /// Uses 2 portable RFFTs (or 1 dual-channel real-FFT packing: `RFFT(exc_harm + j * exc_noise)`
+    /// in a SINGLE FFT call — **2× faster than 2 separate FFTs!**).
+    pub fn push_three_comp_v3_f32(
+        &mut self,
+        head_out: &[f32],
+        exc_harm_win: &[f32],
+        exc_noise_win: &[f32],
+        harm_bins: usize,
+        erb_table: &[(usize, usize, f32)],
+        out_f32: &mut Vec<f32>,
+    ) {
+        let nb = self.n_bins;
+        let n = self.fft_size;
+        let hb = harm_bins.min(nb);
+        let n_erb = head_out.len() - 4 * hb;
+        assert_eq!(exc_harm_win.len(), self.win_samples);
+        assert_eq!(exc_noise_win.len(), self.win_samples);
+        assert_eq!(erb_table.len(), nb);
+
+        // Single-FFT dual real-signal trick: FFT(h + j*n) gives BOTH RFFT(h) and RFFT(n) in 1 FFT!
+        self.re_buf.fill(0.0);
+        self.im_buf.fill(0.0);
+        for i in 0..self.win_samples {
+            let w = self.win[i];
+            self.re_buf[i] = f64::from(exc_harm_win[i]) * w;
+            self.im_buf[i] = f64::from(exc_noise_win[i]) * w;
+        }
+        run_portable_fft_slice(
+            &mut self.re_buf,
+            &mut self.im_buf,
+            &self.tw_re,
+            &self.tw_im,
+            &self.bitrev,
+        );
+
+        // Precompute softplus(g_raw - 3.5) * 0.25 for the 80 ERB noise bands on the stack!
+        let mut g_erb = [0.0f64; 128];
+        let g_slice = &head_out[4 * hb..4 * hb + n_erb];
+        for (e, &raw) in g_slice.iter().enumerate() {
+            let x = raw - 3.5;
+            let sp = if x > 20.0 {
+                f64::from(x)
+            } else if x < -20.0 {
+                f64::from(exp_portable(x))
+            } else {
+                (1.0 + f64::from(exp_portable(x))).ln()
+            };
+            g_erb[e] = 0.25 * sp;
+        }
+
+        // Unpack RFFT(harm) and RFFT(noise) from conjugate symmetry of Z = FFT(harm + j*noise)
+        // Z_h[k] = 0.5 * (Z[k] + conj(Z[N-k])), Z_n[k] = -0.5j * (Z[k] - conj(Z[N-k]))
+        let mut out_re = [0.0f64; 1025];
+        let mut out_im = [0.0f64; 1025];
+        for k in 0..nb {
+            let nk = if k == 0 { 0 } else { n - k };
+            let zr = self.re_buf[k];
+            let zi = self.im_buf[k];
+            let c_zr = self.re_buf[nk];
+            let c_zi = -self.im_buf[nk];
+
+            let eh_re = 0.5 * (zr + c_zr);
+            let eh_im = 0.5 * (zi + c_zi);
+            let en_re = 0.5 * (zi - c_zi);
+            let en_im = -0.5 * (zr - c_zr);
+
+            let (e0, e1, wh) = erb_table[k];
+            let g_k = g_erb[e0] * f64::from(1.0 - wh) + g_erb[e1] * f64::from(wh);
+            let mut z_re = g_k * en_re;
+            let mut z_im = g_k * en_im;
+
+            if k < hb {
+                let a = f64::from(head_out[k]);
+                let b = f64::from(head_out[hb + k]);
+                let tg = a * a + b * b + 1e-3;
+                let m_re = 4.0 * f64::from(tanh_portable(0.25 * head_out[2 * hb + k]));
+                let m_im = 4.0 * f64::from(tanh_portable(0.25 * head_out[3 * hb + k]));
+                z_re += (m_re * eh_re - m_im * eh_im) + tg * a;
+                z_im += (m_re * eh_im + m_im * eh_re) + tg * b;
+            }
+            out_re[k] = z_re;
+            out_im[k] = z_im;
+        }
+        for k in 0..nb {
+            self.re_buf[k] = out_re[k];
+            self.im_buf[k] = out_im[k];
+        }
+        self.run_irfft_and_ola(out_f32);
+    }
+
     /// Push one raw half-complex STFT frame (`re[0..n_bins], im[0..n_bins]`).
     pub fn push_complex_f32(&mut self, re_in: &[f32], im_in: &[f32], out_f32: &mut Vec<f32>) {
         assert_eq!(re_in.len(), self.n_bins);

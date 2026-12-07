@@ -1,0 +1,6 @@
+{
+  "corpus": "Lossless 48 kHz Studio Jenny (20,521 utts, 26.52 h, MFA 3.3.8 aligned)",
+  "loss": "SuperAuthenticSpeechLoss v3 (3-Route: 6-Scale Mel+MRSTFT+Consistency+Phase+SymPer/HIR+HopCoh+TriDisc+WavLM + STE Closed-Loop ProsodyFlow+MelDeltaPatchGAN+ProsodyD+SLM-Adv + MCR-TTS)",
+  "release": "v3.0.0",
+  "training": "Stage 1 NSF_VOCOS_48K_V3 (65k) + Stage 2 XSR_V3_48K_STUDIO (46k eq) + Multi-Node Stage 3 E2E DiLoCo EMA Soup (0.65 CUDA + 0.35 MPS)"
+}

@@ -12,9 +12,10 @@ use crate::XsrError;
 
 pub const BUNDLE_SCHEMA: &str = "xsr.bundle/v1";
 pub const BUNDLE_SCHEMA_V2: &str = "xsr.bundle/v2";
+pub const BUNDLE_SCHEMA_V3: &str = "xsr.bundle/v3";
 
 fn supported_schema(schema: &str) -> bool {
-    matches!(schema, BUNDLE_SCHEMA | BUNDLE_SCHEMA_V2)
+    matches!(schema, BUNDLE_SCHEMA | BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -75,6 +76,20 @@ pub struct AcousticArch {
     #[serde(default)]
     pub flow_layers: usize,
     #[serde(default)]
+    pub v3_textplan: bool,
+    #[serde(default)]
+    pub anti_checkerboard: bool,
+    #[serde(default)]
+    pub use_prosody_flow: bool,
+    #[serde(default)]
+    pub prosody_flow_steps: usize,
+    #[serde(default)]
+    pub prosody_flow_dim: usize,
+    #[serde(default)]
+    pub predict_ap_4band: bool,
+    #[serde(default)]
+    pub stochastic_flow_sigma: f32,
+    #[serde(default)]
     pub d_style: usize,
     pub text_enc: ConformerArch,
     pub decoder: ConformerArch,
@@ -121,6 +136,18 @@ pub struct VocosArch {
     /// Inject STFT(exc) via learned complex harmonic spectral mask before iSTFT.
     #[serde(default)]
     pub hns_spectral_residual: bool,
+    /// Enable XSR v3.0.0 3-component causal vocoder (H_h * E_harm + G_n(80-ERB) * E_noise + T).
+    #[serde(default)]
+    pub three_comp_v3: bool,
+    /// Number of harmonic/transient FFT bins in v3 3-component head (`683` = 0..16 kHz at 48 kHz).
+    #[serde(default)]
+    pub harm_bins: usize,
+    /// Number of ERB noise-gain bands in v3 3-component head (`80` default).
+    #[serde(default)]
+    pub n_erb_noise: usize,
+    /// Append 4-band aperiodicity features to each vocoder input frame.
+    #[serde(default)]
+    pub ap_conditioning: bool,
     /// Hard-zero STFT DC bin 0 and taper bin 1 (0.25x) before IRFFT to prevent infrasonic wander.
     #[serde(default)]
     pub zero_dc_bin: bool,
@@ -179,7 +206,25 @@ impl Default for PostArch {
 
 impl VocosArch {
     pub fn input_channels(&self) -> usize {
-        self.n_mels + if self.prosody_conditioning { 3 } else { 0 }
+        self.n_mels
+            + if self.prosody_conditioning { 3 } else { 0 }
+            + if self.ap_conditioning { 4 } else { 0 }
+    }
+
+    pub fn effective_harm_bins(&self) -> usize {
+        if self.harm_bins == 0 {
+            self.n_bins.min(683)
+        } else {
+            self.harm_bins.min(self.n_bins)
+        }
+    }
+
+    pub fn effective_n_erb_noise(&self) -> usize {
+        if self.n_erb_noise == 0 {
+            80
+        } else {
+            self.n_erb_noise
+        }
     }
 
     pub fn effective_sample_rate(&self) -> u32 {
@@ -260,7 +305,7 @@ impl ArchConfig {
                 "incompatible acoustic/vocoder geometry".into(),
             ));
         }
-        if self.schema == BUNDLE_SCHEMA_V2 {
+        if matches!(self.schema.as_str(), BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3) {
             let geom = (
                 v.sample_rate,
                 v.hop_samples,
@@ -362,7 +407,7 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
             manifest.schema
         )));
     }
-    if manifest.schema == BUNDLE_SCHEMA_V2 {
+    if matches!(manifest.schema.as_str(), BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3) {
         if !matches!(manifest.precision.as_str(), "fp32" | "int8") {
             return Err(XsrError::Format("invalid v2 bundle precision".into()));
         }

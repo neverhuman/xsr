@@ -16,7 +16,10 @@ use xsr_core::XsrError;
 use xsr_kernels::{
     add_scaled, depthwise_conv_frame, layer_norm, silu_inplace, Isa, Precision, QuantScratch,
 };
-use xsr_text::{IncrementalTextBuffer, LexiconG2P, EOS_ID, PROSODY_VOCAB_SIZE, SIL_ID, VOCAB_SIZE};
+use xsr_text::{
+    IncrementalTextBuffer, LexiconG2P, EOS_ID, PROSODY_VOCAB_SIZE, PT_DECL_ID, PT_UNK_ID, SIL_ID,
+    V3_VOCAB_SIZE, VOCAB_SIZE,
+};
 
 /// Minimum allowed intuitive speaking speed multiplier (`0.50` = half speed / 2× slower).
 pub const MIN_SPEED: f32 = 0.50;
@@ -243,6 +246,42 @@ fn run_dw_causal_stream(
     }
 }
 
+fn next_flow_gaussian(rng: &mut u32) -> f32 {
+    const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let mut sum = 0.0f32;
+    for _ in 0..6 {
+        let mut x = *rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        *rng = x;
+        sum += (x as i32 as f32) * (1.0 / 2_147_483_648.0);
+    }
+    sum * INV_SQRT2
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_flow_block_stream(
+    isa: Isa,
+    blk: &crate::layers::FlowBlockW,
+    x: &mut [f32],
+    rows: usize,
+    hist: &mut [f32],
+    q: &mut QuantScratch,
+) {
+    let df = blk.dw.d;
+    let mut dw_out = vec![0.0f32; rows * df];
+    let mut ln_out = vec![0.0f32; rows * df];
+    let mut h_out = vec![0.0f32; rows * 2 * df];
+    let mut y_out = vec![0.0f32; rows * df];
+    run_dw_causal_stream(isa, &blk.dw, x, rows, hist, &mut dw_out);
+    apply_norm(isa, &blk.norm, &dw_out, df, &mut ln_out);
+    q.run_linear(isa, &blk.pw1, &ln_out, rows, &mut h_out);
+    silu_inplace(isa, &mut h_out);
+    q.run_linear(isa, &blk.pw2, &h_out, rows, &mut y_out);
+    add_scaled(isa, x, &y_out, 1.0);
+}
+
 /// Dual-streaming synthesis state (`push_text` -> incremental TextEnc/Dur/LR -> zero-alloc
 /// adaptive-chunk AcousticDecoder -> CausalUpStem -> PostNet -> XsrVocos -> PortableIstft512).
 pub struct XsrStream {
@@ -255,6 +294,10 @@ pub struct XsrStream {
     schedule: ChunkSchedule,
     chunk_idx: usize,
     text_chunk: usize,
+    prosody_temp: f32,
+    flow_rng_dur: u32,
+    flow_rng_pros: u32,
+    flow_rng_mel: u32,
 
     // Incremental text & length-regulator state
     text_buf: IncrementalTextBuffer,
@@ -263,6 +306,7 @@ pub struct XsrStream {
     txt_state: TrunkState,
     dur_h1: Vec<f32>,
     dur_h2: Vec<f32>,
+    dur_flow_h: Vec<[Vec<f32>; 2]>,
     lr_carry_100: Vec<f32>, // 0..3 leftover 100 Hz slots of width (d_txt + 2)
     x25_queue: Vec<f32>,    // packed 25 Hz frames awaiting acoustic decode
     x25_head: usize,        // frame index already consumed from x25_queue
@@ -275,6 +319,7 @@ pub struct XsrStream {
     dec_state: TrunkState,
     pros_h1: Vec<f32>,
     pros_h2: Vec<f32>,
+    pros_flow_h: Vec<Vec<Vec<f32>>>,
     up_h1: Vec<f32>,
     up_h2: Vec<f32>,
     flow_dw_h: Vec<Vec<Vec<f32>>>,
@@ -284,7 +329,12 @@ pub struct XsrStream {
     voc_dw_h: Vec<Vec<f32>>,
     hns: Option<CausalHarmonicSource>,
     exc_queue: VecDeque<Vec<f32>>,
+    exc_noise_queue: VecDeque<Vec<f32>>,
     exc_win_ring: Vec<f32>,
+    erb_table: Vec<(usize, usize, f32)>,
+    v3_pending_specs_flat: Vec<f32>,
+    v3_exc_harm_hist: Vec<f32>,
+    v3_exc_noise_hist: Vec<f32>,
     istft: PortableIstft,
     post_proc: Option<BroadcastPostProcessor>,
     ws: StreamWorkspace,
@@ -314,6 +364,59 @@ impl XsrStream {
 
     pub fn duration_trace(&self) -> Option<&[(usize, usize)]> {
         self.duration_trace.as_deref()
+    }
+
+    pub fn set_seed(&mut self, seed: u32) {
+        let s = if seed == 0 { 0x5853_5233 } else { seed };
+        self.flow_rng_dur = s;
+        self.flow_rng_pros = s.wrapping_add(0x9E37_79B9);
+        self.flow_rng_mel = s.wrapping_add(0x7F4A_7C15);
+        if let Some(hns) = &mut self.hns {
+            hns.reset_with_seed(s.wrapping_add(0x517C_C1B7));
+        }
+    }
+
+    pub fn set_prosody_temp(&mut self, temp: f32) {
+        if temp.is_finite() {
+            self.prosody_temp = temp.clamp(0.0, 1.5);
+        }
+    }
+
+    /// Push one v3 centered-STFT 3-component frame (zero-alloc ring cursor, pad_l = 720, pad_r = 720).
+    fn drain_v3_three_comp_frames(&mut self, flush: bool) {
+        let vc = &self.engine.model.arch.vocos;
+        let hop = vc.effective_hop_samples();
+        let win_len = vc.effective_win_samples();
+        let pad_r = (win_len - hop) - (win_len - hop) / 2;
+        let hb = vc.effective_harm_bins();
+        let spec_stride = 4 * hb + vc.effective_n_erb_noise();
+        if flush {
+            self.v3_exc_harm_hist.resize(self.v3_exc_harm_hist.len() + pad_r, 0.0);
+            self.v3_exc_noise_hist.resize(self.v3_exc_noise_hist.len() + pad_r, 0.0);
+        }
+        let mut h_off = 0usize;
+        let mut s_off = 0usize;
+        let total_specs = self.v3_pending_specs_flat.len() / spec_stride;
+        while s_off < total_specs && (self.v3_exc_harm_hist.len() - h_off) >= win_len {
+            let spec_row = &self.v3_pending_specs_flat[s_off * spec_stride..(s_off + 1) * spec_stride];
+            self.istft.push_three_comp_v3_f32(
+                spec_row,
+                &self.v3_exc_harm_hist[h_off..h_off + win_len],
+                &self.v3_exc_noise_hist[h_off..h_off + win_len],
+                hb,
+                &self.erb_table,
+                &mut self.ws.pcm_f32,
+            );
+            h_off += hop;
+            s_off += 1;
+        }
+        if h_off > 0 {
+            self.v3_exc_harm_hist.drain(..h_off);
+            self.v3_exc_noise_hist.drain(..h_off);
+        }
+        if s_off > 0 {
+            self.v3_pending_specs_flat.drain(..s_off * spec_stride);
+        }
     }
 
     /// Cap leading `<SIL>` duration in milliseconds (`0` = uncapped exact `v1.0.0` parity).
@@ -463,63 +566,103 @@ impl XsrStream {
             );
         }
 
-        // Duration Predictor (causal streaming or full-utterance centered).
-        let b1 = grow_f32(&mut self.ws.dur_b1, u * d_txt);
-        let b2 = grow_f32(&mut self.ws.dur_b2, u * d_txt);
-        if ac.causal_dur_pred {
-            run_conv1d_causal_stream(
-                isa,
-                &m.dur_pred.c1,
-                &self.ws.txt_h[..u * d_txt],
-                u,
-                &mut self.dur_h1,
-                &mut self.ws.col,
-                b1,
-                &mut self.ws.conf.q,
-            );
-            apply_norm(isa, &m.dur_pred.n1, b1, d_txt, b2);
-            silu_inplace(isa, b2);
-            run_conv1d_causal_stream(
-                isa,
-                &m.dur_pred.c2,
-                b2,
-                u,
-                &mut self.dur_h2,
-                &mut self.ws.col,
-                b1,
-                &mut self.ws.conf.q,
-            );
-            apply_norm(isa, &m.dur_pred.n2, b1, d_txt, b2);
-            silu_inplace(isa, b2);
-        } else {
-            run_conv1d_centered(
-                isa,
-                &m.dur_pred.c1,
-                &self.ws.txt_h[..u * d_txt],
-                u,
-                &mut self.ws.col,
-                b1,
-                &mut self.ws.conf.q,
-            );
-            apply_norm(isa, &m.dur_pred.n1, b1, d_txt, b2);
-            silu_inplace(isa, b2);
-            run_conv1d_centered(
-                isa,
-                &m.dur_pred.c2,
-                b2,
-                u,
-                &mut self.ws.col,
-                b1,
-                &mut self.ws.conf.q,
-            );
-            apply_norm(isa, &m.dur_pred.n2, b1, d_txt, b2);
-            silu_inplace(isa, b2);
-        }
+        // Duration Predictor: v3 Seeded OT-CFM TokenDurationFlow (4 Euler steps, <0.25 ms) OR legacy MLP.
         let log_dur = grow_f32(&mut self.ws.log_dur, u);
-        self.ws
-            .conf
-            .q
-            .run_linear(isa, &m.dur_pred.out, b2, u, log_dur);
+        if let Some(df) = &m.dur_flow {
+            let d_f = df.d_flow;
+            let mut cond_h = vec![0.0f32; u * d_f];
+            self.ws.conf.q.run_linear(
+                isa,
+                &df.cond_proj,
+                &self.ws.txt_h[..u * d_txt],
+                u,
+                &mut cond_h,
+            );
+            let mut x_d = vec![0.0f32; u];
+            for v in x_d.iter_mut() {
+                *v = next_flow_gaussian(&mut self.flow_rng_dur) * self.prosody_temp;
+            }
+            let dt = 1.0f32 / (df.steps as f32);
+            let mut f_in = vec![0.0f32; u * 3];
+            let mut h = vec![0.0f32; u * d_f];
+            let mut ln = vec![0.0f32; u * d_f];
+            let mut vel = vec![0.0f32; u];
+            for s in 0..df.steps {
+                let tv = (s as f32) * dt;
+                let omt = 1.0 - tv;
+                for i in 0..u {
+                    f_in[i * 3] = x_d[i];
+                    f_in[i * 3 + 1] = tv;
+                    f_in[i * 3 + 2] = omt;
+                }
+                self.ws.conf.q.run_linear(isa, &df.in_proj, &f_in, u, &mut h);
+                add_scaled(isa, &mut h, &cond_h, 1.0);
+                run_flow_block_stream(isa, &df.blk1, &mut h, u, &mut self.dur_flow_h[s][0], &mut self.ws.conf.q);
+                run_flow_block_stream(isa, &df.blk2, &mut h, u, &mut self.dur_flow_h[s][1], &mut self.ws.conf.q);
+                apply_norm(isa, &df.norm, &h, d_f, &mut ln);
+                self.ws.conf.q.run_linear(isa, &df.out_proj, &ln, u, &mut vel);
+                for i in 0..u {
+                    x_d[i] += dt * vel[i];
+                }
+            }
+            log_dur.copy_from_slice(&x_d);
+        } else {
+            let b1 = grow_f32(&mut self.ws.dur_b1, u * d_txt);
+            let b2 = grow_f32(&mut self.ws.dur_b2, u * d_txt);
+            if ac.causal_dur_pred {
+                run_conv1d_causal_stream(
+                    isa,
+                    &m.dur_pred.c1,
+                    &self.ws.txt_h[..u * d_txt],
+                    u,
+                    &mut self.dur_h1,
+                    &mut self.ws.col,
+                    b1,
+                    &mut self.ws.conf.q,
+                );
+                apply_norm(isa, &m.dur_pred.n1, b1, d_txt, b2);
+                silu_inplace(isa, b2);
+                run_conv1d_causal_stream(
+                    isa,
+                    &m.dur_pred.c2,
+                    b2,
+                    u,
+                    &mut self.dur_h2,
+                    &mut self.ws.col,
+                    b1,
+                    &mut self.ws.conf.q,
+                );
+                apply_norm(isa, &m.dur_pred.n2, b1, d_txt, b2);
+                silu_inplace(isa, b2);
+            } else {
+                run_conv1d_centered(
+                    isa,
+                    &m.dur_pred.c1,
+                    &self.ws.txt_h[..u * d_txt],
+                    u,
+                    &mut self.ws.col,
+                    b1,
+                    &mut self.ws.conf.q,
+                );
+                apply_norm(isa, &m.dur_pred.n1, b1, d_txt, b2);
+                silu_inplace(isa, b2);
+                run_conv1d_centered(
+                    isa,
+                    &m.dur_pred.c2,
+                    b2,
+                    u,
+                    &mut self.ws.col,
+                    b1,
+                    &mut self.ws.conf.q,
+                );
+                apply_norm(isa, &m.dur_pred.n2, b1, d_txt, b2);
+                silu_inplace(isa, b2);
+            }
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &m.dur_pred.out, b2, u, log_dur);
+        }
 
         let slot_dim = d_txt + 2;
         let carry_slots = self.lr_carry_100.len() / slot_dim;
@@ -528,17 +671,20 @@ impl XsrStream {
         durs.clear();
         let exact_unit = (self.dur_scale - 1.0).abs() < 1e-6;
         for (&pid, &ld) in phones.iter().zip(log_dur.iter()) {
+            // v3 phrase-type prefix tokens (<pt_decl>..<pt_unk>) carry 0 acoustic frames!
+            if ac.v3_textplan && (PT_DECL_ID..=PT_UNK_ID).contains(&pid) {
+                durs.push(0);
+                continue;
+            }
             let spoken = pid > EOS_ID && (!ac.punctuation_prosody || pid < VOCAB_SIZE);
-            let raw_d = (xsr_kernels::scalar::exp_approx(ld) - 1.0).max(0.0);
+            let raw_d = (xsr_kernels::scalar::exp_approx(ld.clamp(-2.0, 4.8)) - 1.0).max(0.0);
+            let min_d = if ac.v3_textplan && !spoken { 0.0 } else { 1.0 };
             let mut d = if exact_unit {
-                // Exact v1.0.0 0-ULP bit-identical path at default speed == 1.0.
-                (raw_d * self.dur_scale).round().max(1.0) as usize
+                (raw_d * self.dur_scale).round().max(min_d) as usize
             } else if !spoken {
-                // Reset fractional carry on silence/pause/boundary tokens.
                 self.dur_err_carry = 0.0;
-                (raw_d * self.dur_scale).round().max(1.0) as usize
+                (raw_d * self.dur_scale).round().max(min_d) as usize
             } else {
-                // Error-diffused rounding keeps fast/slow speech duration tracking 1/speed smoothly.
                 let target = raw_d * self.dur_scale + self.dur_err_carry;
                 let q = target.round().max(1.0);
                 self.dur_err_carry = (target - q).clamp(-0.5, 0.5);
@@ -646,7 +792,9 @@ impl XsrStream {
             let voc_channels = vc.input_channels();
             let d_voc = vc.d_model;
             let hop = vc.effective_hop_samples();
-            let spec_stride = if vc.use_hns && vc.hns_spectral_residual {
+            let spec_stride = if vc.use_hns && vc.three_comp_v3 {
+                4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
+            } else if vc.use_hns && vc.hns_spectral_residual {
                 4 * vc.n_bins
             } else {
                 2 * vc.n_bins
@@ -740,7 +888,18 @@ impl XsrStream {
             self.ws.pcm_f32.clear();
             let win_len = vc.effective_win_samples();
             for t in 0..emit_100 {
-                if vc.use_hns && vc.hns_spectral_residual {
+                if vc.use_hns && vc.three_comp_v3 {
+                    self.v3_exc_harm_hist
+                        .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
+                    if let Some(np) = self.exc_noise_queue.pop_front() {
+                        self.v3_exc_noise_hist.extend_from_slice(&np);
+                    } else {
+                        self.v3_exc_noise_hist.resize(self.v3_exc_noise_hist.len() + hop, 0.0);
+                    }
+                    self.v3_pending_specs_flat.extend_from_slice(
+                        &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                    );
+                } else if vc.use_hns && vc.hns_spectral_residual {
                     self.exc_win_ring.copy_within(hop..win_len, 0);
                     self.exc_win_ring[win_len - hop..win_len]
                         .copy_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
@@ -755,6 +914,9 @@ impl XsrStream {
                         &mut self.ws.pcm_f32,
                     );
                 }
+            }
+            if vc.use_hns && vc.three_comp_v3 {
+                self.drain_v3_three_comp_frames(true);
             }
             self.istft.flush_f32(&mut self.ws.pcm_f32);
             self.audio_finished = true;
@@ -794,48 +956,118 @@ impl XsrStream {
         let x25_off = self.x25_head * d_dec;
         let x25_chunk = &self.x25_queue[x25_off..x25_off + n25 * d_dec];
 
-        // 1. Causal 25 Hz Prosody Predictor (zero-alloc via StreamWorkspace)
-        let pa = grow_f32(&mut self.ws.pros_a, n25 * d_dec);
-        let pb = grow_f32(&mut self.ws.pros_b, n25 * d_dec);
-        run_dw_causal_stream(
-            isa,
-            &m.prosody_pred.c1,
-            x25_chunk,
-            n25,
-            &mut self.pros_h1,
-            pa,
-        );
-        self.ws
-            .conf
-            .q
-            .run_linear(isa, &m.prosody_pred.pw1, pa, n25, pb);
-        apply_norm(isa, &m.prosody_pred.n1, pb, d_dec, pa);
-        silu_inplace(isa, pa);
+        // 1. Causal 25 Hz Prosody Predictor: v3 Seeded OT-CFM PackProsodyFlow (4 Euler steps, 0 alloc!) OR v2 MLP
+        let pros_dim = if ac.predict_ap_4band { 28 } else { 12 };
+        let pros12 = grow_f32(&mut self.ws.pros12, n25 * pros_dim);
+        if let Some(pf) = &m.prosody_flow {
+            let df = pf.d_flow;
+            let f_cond = grow_f32(&mut self.ws.flow_cond, n25 * df);
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &pf.cond_proj, x25_chunk, n25, f_cond);
+            for v in &mut self.ws.pros12[..n25 * pros_dim] {
+                *v = next_flow_gaussian(&mut self.flow_rng_pros) * self.prosody_temp;
+            }
+            let dt = 1.0f32 / (pf.steps as f32);
+            let in_dim = pf.out_dim + 2;
+            for s in 0..pf.steps {
+                let tv = (s as f32) * dt;
+                let omt = 1.0 - tv;
+                let f_in = grow_f32(&mut self.ws.flow_in, n25 * in_dim);
+                for r in 0..n25 {
+                    let dst = &mut f_in[r * in_dim..(r + 1) * in_dim];
+                    dst[..pf.out_dim]
+                        .copy_from_slice(&self.ws.pros12[r * pf.out_dim..(r + 1) * pf.out_dim]);
+                    dst[pf.out_dim] = tv;
+                    dst[pf.out_dim + 1] = omt;
+                }
+                let fx = grow_f32(&mut self.ws.flow_x, n25 * df);
+                self.ws.conf.q.run_linear(
+                    isa,
+                    &pf.in_proj,
+                    &self.ws.flow_in[..n25 * in_dim],
+                    n25,
+                    fx,
+                );
+                add_scaled(isa, fx, &self.ws.flow_cond[..n25 * df], 1.0);
+                let f_dw = grow_f32(&mut self.ws.flow_dw, n25 * df);
+                let f_ln = grow_f32(&mut self.ws.flow_ln, n25 * df);
+                let f_h = grow_f32(&mut self.ws.flow_h, n25 * 2 * df);
+                let f_y = grow_f32(&mut self.ws.flow_y, n25 * df);
+                for (bi, blk) in pf.blocks.iter().enumerate() {
+                    run_dw_causal_stream(isa, &blk.dw, fx, n25, &mut self.pros_flow_h[s][bi], f_dw);
+                    apply_norm(isa, &blk.norm, f_dw, df, f_ln);
+                    self.ws.conf.q.run_linear(isa, &blk.pw1, f_ln, n25, f_h);
+                    silu_inplace(isa, f_h);
+                    self.ws.conf.q.run_linear(isa, &blk.pw2, f_h, n25, f_y);
+                    add_scaled(isa, fx, f_y, 1.0);
+                }
+                let f_ln2 = grow_f32(&mut self.ws.flow_ln, n25 * df);
+                apply_norm(isa, &pf.norm, fx, df, f_ln2);
+                let f_vel = grow_f32(&mut self.ws.flow_vel, n25 * pf.out_dim);
+                self.ws
+                    .conf
+                    .q
+                    .run_linear(isa, &pf.out_proj, f_ln2, n25, f_vel);
+                add_scaled(isa, &mut self.ws.pros12[..n25 * pros_dim], f_vel, dt);
+            }
+            let p_slice = &mut self.ws.pros12[..n25 * pros_dim];
+            for r in 0..n25 {
+                for c in 4..8 {
+                    let v = p_slice[r * pros_dim + c];
+                    p_slice[r * pros_dim + c] = 1.0 / (1.0 + xsr_kernels::scalar::exp_approx(-v));
+                }
+                if ac.predict_ap_4band {
+                    for c in 12..28 {
+                        let v = p_slice[r * pros_dim + c];
+                        p_slice[r * pros_dim + c] =
+                            1.0 / (1.0 + xsr_kernels::scalar::exp_approx(-v));
+                    }
+                }
+            }
+        } else {
+            let pa = grow_f32(&mut self.ws.pros_a, n25 * d_dec);
+            let pb = grow_f32(&mut self.ws.pros_b, n25 * d_dec);
+            run_dw_causal_stream(
+                isa,
+                &m.prosody_pred.c1,
+                x25_chunk,
+                n25,
+                &mut self.pros_h1,
+                pa,
+            );
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &m.prosody_pred.pw1, pa, n25, pb);
+            apply_norm(isa, &m.prosody_pred.n1, pb, d_dec, pa);
+            silu_inplace(isa, pa);
 
-        run_dw_causal_stream(isa, &m.prosody_pred.c2, pa, n25, &mut self.pros_h2, pb);
-        self.ws
-            .conf
-            .q
-            .run_linear(isa, &m.prosody_pred.pw2, pb, n25, pa);
-        apply_norm(isa, &m.prosody_pred.n2, pa, d_dec, pb);
-        silu_inplace(isa, pb);
+            run_dw_causal_stream(isa, &m.prosody_pred.c2, pa, n25, &mut self.pros_h2, pb);
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &m.prosody_pred.pw2, pb, n25, pa);
+            apply_norm(isa, &m.prosody_pred.n2, pa, d_dec, pb);
+            silu_inplace(isa, pb);
 
-        let pros12 = grow_f32(&mut self.ws.pros12, n25 * 12);
-        self.ws
-            .conf
-            .q
-            .run_linear(isa, &m.prosody_pred.out, pb, n25, pros12);
-        for r in 0..n25 {
-            for c in 4..8 {
-                let v = pros12[r * 12 + c];
-                pros12[r * 12 + c] = 1.0 / (1.0 + xsr_kernels::scalar::exp_approx(-v));
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &m.prosody_pred.out, pb, n25, pros12);
+            for r in 0..n25 {
+                for c in 4..8 {
+                    let v = pros12[r * 12 + c];
+                    pros12[r * 12 + c] = 1.0 / (1.0 + xsr_kernels::scalar::exp_approx(-v));
+                }
             }
         }
         let pros_emb = grow_f32(&mut self.ws.pros_emb, n25 * d_dec);
         self.ws
             .conf
             .q
-            .run_linear(isa, &m.prosody_proj, pros12, n25, pros_emb);
+            .run_linear(isa, &m.prosody_proj, &self.ws.pros12[..n25 * pros_dim], n25, pros_emb);
 
         let dec_in = grow_f32(&mut self.ws.dec_in, n25 * d_dec);
         dec_in.copy_from_slice(x25_chunk);
@@ -853,30 +1085,59 @@ impl XsrStream {
             dec_out,
         );
 
-        // 3. Causal Upsampling Stem (25 Hz -> 50 Hz -> 100 Hz)
+        // 3. Causal Upsampling Stem (25 Hz -> 50 Hz -> 100 Hz; anti-checkerboard in v3!)
         let n50 = n25 * 2;
         let n100_chunk = n25 * 4;
         let u1 = grow_f32(&mut self.ws.up1, n50 * d_up);
-        self.ws.conf.q.run_linear(
-            isa,
-            &m.up_stem.up1,
-            &self.ws.dec_out[..n25 * d_dec],
-            n25,
-            u1,
-        );
+        if ac.anti_checkerboard {
+            let tmp25 = grow_f32(&mut self.ws.pros_a, n25 * d_up);
+            self.ws.conf.q.run_linear(
+                isa,
+                &m.up_stem.up1,
+                &self.ws.dec_out[..n25 * d_dec],
+                n25,
+                tmp25,
+            );
+            for t in 0..n25 {
+                let src = &self.ws.pros_a[t * d_up..(t + 1) * d_up];
+                self.ws.up1[(2 * t) * d_up..(2 * t + 1) * d_up].copy_from_slice(src);
+                self.ws.up1[(2 * t + 1) * d_up..(2 * t + 2) * d_up].copy_from_slice(src);
+            }
+        } else {
+            self.ws.conf.q.run_linear(
+                isa,
+                &m.up_stem.up1,
+                &self.ws.dec_out[..n25 * d_dec],
+                n25,
+                u1,
+            );
+        }
         let u1_dw = grow_f32(&mut self.ws.up1_dw, n50 * d_up);
-        run_dw_causal_stream(isa, &m.up_stem.dw1, u1, n50, &mut self.up_h1, u1_dw);
+        run_dw_causal_stream(isa, &m.up_stem.dw1, &self.ws.up1[..n50 * d_up], n50, &mut self.up_h1, u1_dw);
         let u1_n = grow_f32(&mut self.ws.up1_n, n50 * d_up);
         apply_norm(isa, &m.up_stem.n1, u1_dw, d_up, u1_n);
         silu_inplace(isa, u1_n);
 
         let u2 = grow_f32(&mut self.ws.up2, n100_chunk * d_up);
-        self.ws
-            .conf
-            .q
-            .run_linear(isa, &m.up_stem.up2, u1_n, n50, u2);
+        if ac.anti_checkerboard {
+            let tmp50 = grow_f32(&mut self.ws.pros_a, n50 * d_up);
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &m.up_stem.up2, &self.ws.up1_n[..n50 * d_up], n50, tmp50);
+            for t in 0..n50 {
+                let src = &self.ws.pros_a[t * d_up..(t + 1) * d_up];
+                self.ws.up2[(2 * t) * d_up..(2 * t + 1) * d_up].copy_from_slice(src);
+                self.ws.up2[(2 * t + 1) * d_up..(2 * t + 2) * d_up].copy_from_slice(src);
+            }
+        } else {
+            self.ws
+                .conf
+                .q
+                .run_linear(isa, &m.up_stem.up2, u1_n, n50, u2);
+        }
         let u2_dw = grow_f32(&mut self.ws.up2_dw, n100_chunk * d_up);
-        run_dw_causal_stream(isa, &m.up_stem.dw2, u2, n100_chunk, &mut self.up_h2, u2_dw);
+        run_dw_causal_stream(isa, &m.up_stem.dw2, &self.ws.up2[..n100_chunk * d_up], n100_chunk, &mut self.up_h2, u2_dw);
         let u2_n = grow_f32(&mut self.ws.up2_n, n100_chunk * d_up);
         apply_norm(isa, &m.up_stem.n2, u2_dw, d_up, u2_n);
         silu_inplace(isa, u2_n);
@@ -887,8 +1148,14 @@ impl XsrStream {
             .q
             .run_linear(isa, &m.up_stem.mel_proj, u2_n, n100_chunk, mel_norm);
 
-        // 4. Causal FlowMelRefiner (2-step rectified bridge) OR Causal PostNet (zero allocs)
+        // 4. Causal FlowMelRefiner (stochastic OT-CFM in v3 with 0 extra FLOPs!) OR PostNet
         if let Some(fr) = &m.flow_refiner {
+            if ac.stochastic_flow_sigma > 0.0 {
+                let scale = ac.stochastic_flow_sigma * self.prosody_temp;
+                for v in &mut self.ws.mel_norm[..n100_chunk * n_mels] {
+                    *v += scale * next_flow_gaussian(&mut self.flow_rng_mel);
+                }
+            }
             let df = fr.d_flow;
             let f_cond = grow_f32(&mut self.ws.flow_cond, n100_chunk * df);
             self.ws.conf.q.run_linear(
@@ -1050,20 +1317,40 @@ impl XsrStream {
                 row[b] =
                     (self.ws.mel_raw[t * n_mels + b] - m.vocos.cmvn_mean[b]) * m.vocos.cmvn_istd[b];
             }
-            let base = (t / 4) * 12 + t % 4;
+            let p_pack = t / 4;
+            let p_slot = t % 4;
+            let base = p_pack * pros_dim + p_slot;
             let log_f0_t = self.ws.pros12[base];
             let vuv_t = self.ws.pros12[base + 4];
             let log_e_t = self.ws.pros12[base + 8];
+            let mut ap4 = [0.0f32; 4];
+            if ac.predict_ap_4band {
+                let ap_off = p_pack * pros_dim + 12 + p_slot * 4;
+                ap4.copy_from_slice(&self.ws.pros12[ap_off..ap_off + 4]);
+            }
+            let mut ch_cur = n_mels;
             if vc.prosody_conditioning {
-                row[n_mels] = log_f0_t;
-                row[n_mels + 1] = vuv_t;
-                row[n_mels + 2] = log_e_t;
+                row[ch_cur] = log_f0_t;
+                row[ch_cur + 1] = vuv_t;
+                row[ch_cur + 2] = log_e_t;
+                ch_cur += 3;
+            }
+            if vc.ap_conditioning {
+                row[ch_cur..ch_cur + 4].copy_from_slice(&ap4);
             }
             if let Some(hns) = &mut self.hns {
                 let f0_hz = exp_portable((log_f0_t * 0.5 + 5.0).clamp(3.8, 6.6));
-                let mut patch = vec![0.0f32; hop];
-                hns.push_frame(f0_hz, vuv_t, &mut patch);
-                self.exc_queue.push_back(patch);
+                if vc.three_comp_v3 {
+                    let mut p_harm = vec![0.0f32; hop];
+                    let mut p_noise = vec![0.0f32; hop];
+                    hns.push_frame_v3(f0_hz, vuv_t, &ap4, &mut p_harm, &mut p_noise);
+                    self.exc_queue.push_back(p_harm);
+                    self.exc_noise_queue.push_back(p_noise);
+                } else {
+                    let mut patch = vec![0.0f32; hop];
+                    hns.push_frame(f0_hz, vuv_t, &mut patch);
+                    self.exc_queue.push_back(patch);
+                }
             }
         }
         // Shift first `la` frames of the utterance into `voc_in_h` without emitting yet;
@@ -1096,7 +1383,9 @@ impl XsrStream {
         if let Some(profile) = &mut self.vocoder_profile {
             profile.input_pack_ms += t0_voc.elapsed().as_secs_f64() * 1000.0;
         }
-        let spec_stride = if vc.use_hns && vc.hns_spectral_residual {
+        let spec_stride = if vc.use_hns && vc.three_comp_v3 {
+            4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
+        } else if vc.use_hns && vc.hns_spectral_residual {
             4 * vc.n_bins
         } else {
             2 * vc.n_bins
@@ -1184,7 +1473,18 @@ impl XsrStream {
         let t0_istft = Instant::now();
         self.ws.pcm_f32.clear();
         for t in 0..emit_100 {
-            if vc.use_hns && vc.hns_spectral_residual {
+            if vc.use_hns && vc.three_comp_v3 {
+                self.v3_exc_harm_hist
+                    .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
+                if let Some(np) = self.exc_noise_queue.pop_front() {
+                    self.v3_exc_noise_hist.extend_from_slice(&np);
+                } else {
+                    self.v3_exc_noise_hist.resize(self.v3_exc_noise_hist.len() + hop, 0.0);
+                }
+                self.v3_pending_specs_flat.extend_from_slice(
+                    &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                );
+            } else if vc.use_hns && vc.hns_spectral_residual {
                 self.exc_win_ring.copy_within(hop..win_len, 0);
                 self.exc_win_ring[win_len - hop..win_len]
                     .copy_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
@@ -1199,6 +1499,9 @@ impl XsrStream {
                     &mut self.ws.pcm_f32,
                 );
             }
+        }
+        if vc.use_hns && vc.three_comp_v3 {
+            self.drain_v3_three_comp_frames(done_now);
         }
         if done_now {
             self.istft.flush_f32(&mut self.ws.pcm_f32);
@@ -1269,14 +1572,21 @@ impl XsrEngine {
         }
         let model = Arc::new(XsrModel::load(dir, prec, verify)?);
         let ac = &model.arch.acoustic;
-        if ac.punctuation_prosody && ac.vocab_size != PROSODY_VOCAB_SIZE {
+        if ac.v3_textplan {
+            if ac.vocab_size != V3_VOCAB_SIZE {
+                return Err(XsrError::Format(
+                    "incompatible v3 textplan vocabulary".into(),
+                ));
+            }
+        } else if ac.punctuation_prosody && ac.vocab_size != PROSODY_VOCAB_SIZE {
             return Err(XsrError::Format(
                 "incompatible punctuation vocabulary".into(),
             ));
         }
         let g2p = Arc::new(
             LexiconG2P::from_tsv(&dir.join("lexicon.tsv"))?
-                .with_punctuation_prosody(ac.punctuation_prosody),
+                .with_punctuation_prosody(ac.punctuation_prosody)
+                .with_v3_textplan(ac.v3_textplan),
         );
         Ok(Self {
             model,
@@ -1385,6 +1695,48 @@ impl XsrEngine {
         } else {
             None
         };
+        let dur_flow_h = m
+            .dur_flow
+            .as_ref()
+            .map(|df| {
+                (0..df.steps)
+                    .map(|_| {
+                        [
+                            vec![0.0f32; (df.blk1.dw.k - 1) * df.blk1.dw.d],
+                            vec![0.0f32; (df.blk2.dw.k - 1) * df.blk2.dw.d],
+                        ]
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pros_flow_h = m
+            .prosody_flow
+            .as_ref()
+            .map(|pf| {
+                (0..pf.steps)
+                    .map(|_| {
+                        pf.blocks
+                            .iter()
+                            .map(|b| vec![0.0f32; (b.dw.k - 1) * b.dw.d])
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let erb_table = if vc.use_hns && vc.three_comp_v3 {
+            PortableIstft::build_erb_to_bin_table(
+                vc.effective_n_erb_noise(),
+                vc.n_bins,
+                vc.effective_sample_rate(),
+            )
+        } else {
+            Vec::new()
+        };
+        let pad_l_v3 = if vc.use_hns && vc.three_comp_v3 {
+            (vc.effective_win_samples() - vc.effective_hop_samples()) / 2
+        } else {
+            0
+        };
         let exc_win_ring = if vc.use_hns && vc.hns_spectral_residual {
             vec![0.0f32; vc.effective_win_samples()]
         } else {
@@ -1416,12 +1768,17 @@ impl XsrEngine {
             schedule,
             chunk_idx: 0,
             text_chunk,
+            prosody_temp: 0.78,
+            flow_rng_dur: 0x5853_5233,
+            flow_rng_pros: 0xF68A_CCEC,
+            flow_rng_mel: 0xD79D_CE48,
             text_buf: IncrementalTextBuffer::new(),
             first_commit_at: None,
             phone_queue: VecDeque::with_capacity(64),
             txt_state,
             dur_h1: vec![0.0; (m.dur_pred.c1.k - 1) * d_txt],
             dur_h2: vec![0.0; (m.dur_pred.c2.k - 1) * d_txt],
+            dur_flow_h,
             lr_carry_100: Vec::with_capacity(4 * (d_txt + 2)),
             x25_queue: Vec::with_capacity(256 * d_dec),
             x25_head: 0,
@@ -1432,6 +1789,7 @@ impl XsrEngine {
             dec_state,
             pros_h1: vec![0.0; (m.prosody_pred.c1.k - 1) * d_dec],
             pros_h2: vec![0.0; (m.prosody_pred.c2.k - 1) * d_dec],
+            pros_flow_h,
             up_h1: vec![0.0; (m.up_stem.dw1.k - 1) * ac.d_up],
             up_h2: vec![0.0; (m.up_stem.dw2.k - 1) * ac.d_up],
             flow_dw_h,
@@ -1441,7 +1799,12 @@ impl XsrEngine {
             voc_dw_h,
             hns,
             exc_queue: VecDeque::with_capacity(8),
+            exc_noise_queue: VecDeque::with_capacity(8),
             exc_win_ring,
+            erb_table,
+            v3_pending_specs_flat: Vec::with_capacity(16 * 3000),
+            v3_exc_harm_hist: vec![0.0f32; pad_l_v3],
+            v3_exc_noise_hist: vec![0.0f32; pad_l_v3],
             istft: PortableIstft::new(
                 vc.effective_fft_size(),
                 vc.effective_win_samples(),

@@ -157,7 +157,8 @@ class ChunkAttention(nn.Module):
             k = k.repeat_interleave(rep, dim=1)
             v = v.repeat_interleave(rep, dim=1)
         y = F.scaled_dot_product_attention(
-            q, k, v, attn_mask=mask, dropout_p=self.p if self.training else 0.0
+            q, k, v, attn_mask=mask,
+            dropout_p=(self.p if (self.training and q.device.type != "mps") else 0.0),
         )
         return self.drop(self.out(y.transpose(1, 2).reshape(b, t, d)))
 

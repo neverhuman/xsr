@@ -27,6 +27,7 @@ from xsr.models.vocos import VocosConfig, XsrVocos
 
 SCHEMA = "xsr.bundle/v1"
 SCHEMA_V2 = "xsr.bundle/v2"
+SCHEMA_V3 = "xsr.bundle/v3"
 
 
 def sha256_file(path: str) -> str:
@@ -91,7 +92,8 @@ def export_bundle(
 ) -> dict:
     if acoustic.cfg.n_mels != vocos.cfg.n_mels:
         raise ValueError("acoustic and vocoder mel dimensions must match")
-    schema = SCHEMA_V2 if voice_catalog is not None else SCHEMA
+    is_v3 = bool(acoustic.cfg.v3_textplan or vocos.cfg.three_comp_v3)
+    schema = SCHEMA_V3 if is_v3 else (SCHEMA_V2 if voice_catalog is not None else SCHEMA)
     if voice_catalog is not None:
         from xsr.audio_profile import NATIVE_V2, V2_24K, V2_48K
 
