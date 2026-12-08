@@ -329,6 +329,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--warmstart-ckpt", default="", help="Surgical v4->v5 warm-start init checkpoint (weights only, diff-LR)")
     ap.add_argument("--init-ckpt", default="", help="DiLoCo round init checkpoint (loads model/ema weights, fresh optimizer)")
+    ap.add_argument("--init-disc", default="", help="Optional warm-start TriDiscriminatorV4 checkpoint across DiLoCo rounds")
     ap.add_argument("--backbone-lr-mult", type=float, default=0.5)
     ap.add_argument("--warmup-new-steps", type=int, default=500)
     ap.add_argument("--exclude-uids", default="", help="Optional newline file of panel UIDs to exclude from training")
@@ -380,6 +381,12 @@ def main() -> None:
         p.requires_grad_(False)
 
     disc = TriDiscriminatorV4(sr=cfg.sample_rate).to(device)
+    if args.init_disc and os.path.exists(args.init_disc) and not args.resume:
+        dck = torch.load(args.init_disc, map_location="cpu", weights_only=False)
+        dsd = dck.get("disc", dck.get("wav_disc"))
+        if isinstance(dsd, dict):
+            dm, du = disc.load_state_dict(dsd, strict=False)
+            print(f"[Stage1-v5] Warm-started TriDiscriminatorV4 from {args.init_disc} (missing={len(dm)}, unexp={len(du)})", flush=True)
     lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=cfg.win_samples).to(device)
     ms_mel_anchor = MultiScaleMelLoss(V2_48K).to(device)
     hpl_v5 = HplV5ProductionLoss(
@@ -663,11 +670,11 @@ def main() -> None:
                 )
                 # Inject exact combined gradient through wav_syn_s plus small head-side balancer & sparse burst term!
                 g_comb = (g_speech_w + g_aux_proj).detach() / float(args.grad_accum)
-                # Plosive burst sparsity: real speech has plosive releases on ~2-4% of frames (prevents 100 Hz envelope clock!)
+                # Plosive burst sparsity ceiling: allow natural ~1.5-2.5% plosive bursts (zero penalty below 0.03; HPL-v5 guards 100 Hz clock!)
                 aux_direct = (0.05 * l_bal) / float(args.grad_accum)
                 if voc._last_v3_aux is not None and "b_depth" in voc._last_v3_aux:
                     bd = voc._last_v3_aux["b_depth"]
-                    l_bd_sparse = F.relu(bd.mean() - 0.03) * 8.0 + bd.mean() * 0.5
+                    l_bd_sparse = F.relu(bd.mean() - 0.03) * 8.0
                     aux_direct = aux_direct + l_bd_sparse / float(args.grad_accum)
                 if wav_syn_2s is not None:
                     (g_draw2,) = torch.autograd.grad(l_hpl, wav_syn_2s, retain_graph=True, allow_unused=True)

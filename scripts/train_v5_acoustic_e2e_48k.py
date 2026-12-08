@@ -824,6 +824,7 @@ def main() -> None:
     )
     ap.add_argument("--init-acoustic", default="")
     ap.add_argument("--init-vocoder", default="")
+    ap.add_argument("--init-disc", default="", help="Optional warm-start discriminator/critic state across Stage 2/3 DiLoCo rounds")
     ap.add_argument("--warmstart-ckpt", default="", help="Warm-start acoustic checkpoint (enables 2-phase diff-LR)")
     ap.add_argument("--backbone-lr-mult", type=float, default=0.5)
     ap.add_argument("--warmup-new-steps", type=int, default=2_000)
@@ -1010,6 +1011,25 @@ def main() -> None:
     pros_disc = MultiScaleProsodyDiscriminatorV4(in_ch=8).to(device)
     mel_disc = MultiScaleMelDeltaPatchGAN().to(device)
     art_loss = ArticulationRhythmLossV4().to(device)
+
+    if args.init_disc and os.path.exists(args.init_disc) and not args.resume:
+        dck = torch.load(args.init_disc, map_location="cpu", weights_only=False)
+        loaded_d = []
+        for k, mod in (
+            ("pros_disc", pros_disc),
+            ("mel_disc", mel_disc),
+            ("cond_pros_critics", cond_pros_critics),
+        ):
+            if k in dck and isinstance(dck[k], dict):
+                mod.load_state_dict(dck[k], strict=False)
+                loaded_d.append(k)
+        if wav_disc is not None:
+            wsd = dck.get("wav_disc", dck.get("disc"))
+            if isinstance(wsd, dict):
+                wav_disc.load_state_dict(wsd, strict=False)
+                loaded_d.append("wav_disc")
+        if loaded_d:
+            print(f"[S{args.stage}-v5] Warm-started critics {loaded_d} from {args.init_disc}", flush=True)
 
     # Unified Anti-Goodhart TrustDecayController across HPL-v5 families + tract_nasal
     trust_families = tuple(HplV5ProductionLoss.FAMILY_WEIGHTS.keys()) + ("tract_nasal",)
@@ -1588,7 +1608,7 @@ def main() -> None:
             l_bd_sparse = mel_gt.new_zeros(())
             if voc is not None and getattr(voc, "_last_v3_aux", None) is not None and "b_depth" in voc._last_v3_aux:
                 bd = voc._last_v3_aux["b_depth"]
-                l_bd_sparse = F.relu(bd.mean() - 0.03) * 8.0 + bd.mean() * 0.5
+                l_bd_sparse = F.relu(bd.mean() - 0.03) * 8.0
             loss_g = (
                 mel_pre_w * l_mel_pre
                 + 1.0 * l_seam
