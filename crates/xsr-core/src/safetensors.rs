@@ -20,12 +20,45 @@ struct Entry {
     data_offsets: [usize; 2],
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum DType {
+    F32,
+    F16,
+    I8,
+}
+
 #[derive(Debug, Clone)]
 struct Span {
-    i8: bool,
+    dtype: DType,
     shape: Vec<usize>,
     begin: usize,
     end: usize,
+}
+
+/// Exact zero-unsafe IEEE-754 binary16 -> binary32 conversion (0-ULP identical across all ISAs).
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+    let f_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            // Subnormal half -> normalized f32
+            let mut m = mant;
+            let mut e = 127u32 - 14u32;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | (e << 23) | ((m & 0x03FF) << 13)
+        }
+    } else if exp == 31 {
+        sign | (0xFFu32 << 23) | (mant << 13)
+    } else {
+        sign | ((exp + (127 - 15)) << 23) | (mant << 13)
+    };
+    f32::from_bits(f_bits)
 }
 
 fn fmt(m: String) -> XsrError {
@@ -58,9 +91,10 @@ fn parse_index(header: &[u8], data_len: usize) -> Result<(SpanIndex, MetadataMap
         }
         let e: Entry =
             serde_json::from_value(val).map_err(|e| fmt(format!("entry {name}: {e}")))?;
-        let width = match e.dtype.as_str() {
-            "F32" => 4usize,
-            "I8" => 1usize,
+        let (dtype, width) = match e.dtype.as_str() {
+            "F32" => (DType::F32, 4usize),
+            "F16" => (DType::F16, 2usize),
+            "I8" => (DType::I8, 1usize),
             d => return Err(fmt(format!("{name}: unsupported dtype {d}"))),
         };
         let [b, end] = e.data_offsets;
@@ -81,7 +115,7 @@ fn parse_index(header: &[u8], data_len: usize) -> Result<(SpanIndex, MetadataMap
         spans.insert(
             name,
             Span {
-                i8: width == 1,
+                dtype,
                 shape: e.shape,
                 begin: b,
                 end,
@@ -135,7 +169,7 @@ impl LazyTensors {
     }
 
     pub fn is_i8(&self, name: &str) -> bool {
-        self.spans.get(name).is_some_and(|s| s.i8)
+        self.spans.get(name).is_some_and(|s| s.dtype == DType::I8)
     }
 
     pub fn shape(&self, name: &str) -> Option<&[usize]> {
@@ -150,26 +184,32 @@ impl LazyTensors {
         &self,
         name: &str,
         shape: &[usize],
-        i8: bool,
-    ) -> Result<(usize, usize), XsrError> {
+        want_i8: bool,
+    ) -> Result<(DType, usize, usize), XsrError> {
         let sp = self
             .spans
             .get(name)
             .ok_or_else(|| XsrError::Format(format!("missing tensor {name}")))?;
-        if sp.i8 != i8 || sp.shape != shape {
+        let dtype_ok = if want_i8 {
+            sp.dtype == DType::I8
+        } else {
+            matches!(sp.dtype, DType::F32 | DType::F16)
+        };
+        if !dtype_ok || sp.shape != shape {
             return Err(XsrError::Shape(format!(
-                "{name}: got {:?} ({}), expected {shape:?} ({})",
+                "{name}: got {:?} ({:?}), expected {shape:?} ({})",
                 sp.shape,
-                if sp.i8 { "I8" } else { "F32" },
-                if i8 { "I8" } else { "F32" }
+                sp.dtype,
+                if want_i8 { "I8" } else { "F32/F16" }
             )));
         }
-        Ok((sp.begin, sp.end - sp.begin))
+        Ok((sp.dtype, sp.begin, sp.end - sp.begin))
     }
 
     pub fn f32(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, XsrError> {
-        let (begin, nbytes) = self.seek_checked(name, shape, false)?;
-        let mut out = Vec::with_capacity(nbytes / 4);
+        let (dtype, begin, nbytes) = self.seek_checked(name, shape, false)?;
+        let elem_bytes = if dtype == DType::F16 { 2 } else { 4 };
+        let mut out = Vec::with_capacity(nbytes / elem_bytes);
         let mut f = self.file.borrow_mut();
         f.seek(SeekFrom::Start(self.data_start + begin as u64))?;
         let mut buf = [0u8; 65_536];
@@ -177,8 +217,14 @@ impl LazyTensors {
         while rem > 0 {
             let take = rem.min(buf.len());
             f.read_exact(&mut buf[..take])?;
-            for c in buf[..take].chunks_exact(4) {
-                out.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            if dtype == DType::F16 {
+                for c in buf[..take].chunks_exact(2) {
+                    out.push(f16_to_f32(u16::from_le_bytes([c[0], c[1]])));
+                }
+            } else {
+                for c in buf[..take].chunks_exact(4) {
+                    out.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+                }
             }
             rem -= take;
         }
@@ -195,7 +241,7 @@ impl LazyTensors {
     }
 
     pub fn i8(&self, name: &str, shape: &[usize]) -> Result<Vec<i8>, XsrError> {
-        let (begin, nbytes) = self.seek_checked(name, shape, true)?;
+        let (_dt, begin, nbytes) = self.seek_checked(name, shape, true)?;
         let mut out = Vec::with_capacity(nbytes);
         let mut f = self.file.borrow_mut();
         f.seek(SeekFrom::Start(self.data_start + begin as u64))?;

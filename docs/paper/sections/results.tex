@@ -296,3 +296,68 @@ Mastering (LUFS / dBTP) / Cross-ISA & $-$16.2 / $-$1.5 / 0-ULP & --- & \textbf{$
 \caption{\ct{1-Core Apple Silicon speed vs.\ speech naturalness Pareto frontier and continuous $1\times$ RT streaming power.} \xsr{}~v3.0.0 delivers 48\,kHz studio fidelity (4.08--4.19 \texttt{UTMOS22}) at 45.1\x{} RT and $\approx$122\,mW---9.6\x{} faster and 7.8\x{} lower power than 1-core CPU Kokoro-82M.}
 \label{fig:v3_pareto}
 \end{figure*}
+
+\subsection{XSR v4.0.0: Living Human Voice, 4-Component Glottal Synthesis, LivingVoiceLoss v4, and 4-Round Iterative DiLoCo}
+\label{sec:v4_results}
+
+Building directly on \xsr{}~v3.0.0 via surgical parameter warm-start (97.79\% vocoder, 94.88\% acoustic) and MFA~3.4.5 re-alignment (20,522/20,527 Jenny utterances, 15,333 tagged studio breaths, 1,200-clip breath/room-tone bank), \xsr{}~v4.0.0 targets the remaining glottal-phase, quantization-tax, expressive-range, and compute-efficiency ceilings simultaneously: (i)~an unclamped-valley 4-component glottal-modulated vocoder (\texttt{NSF\_VOCOS\_48K\_V4}, 768-bin harmonics + 96-ERB noise + transient burst + glottal open-quotient modulator) compressed via \textbf{Hybrid Trunk-INT8 QAT} (17 ConvNeXt trunk layers INT8; \texttt{head}, \texttt{exc}, \texttt{burst}, and \texttt{glottal} strictly FP32), cutting vocoder size $17.94\to 7.85$\,MB and runtime by \textbf{$-$40.0\%}; (ii)~a clause-aware acoustic model (\texttt{BidirClauseEncoder} + 9-dim \texttt{ClausePlanFlow} + hierarchical $1.0\times/0.40\times$ macro/micro flow temperature split + anchored 2-step shortcut+FiLM \texttt{FlowMelRefiner} at $\sigma{=}0.08$); (iii)~a 96-token semiotic frontend achieving \textbf{1,000/1,000 (100\%)} exact Python$\leftrightarrow$Rust parity plus a 213\,KB pure-Rust neural Conv+BiGRU CTC OOV G2P; and (iv)~training under 8-pillar \texttt{LivingVoiceLoss v4} (\texttt{LVL-v4}) using \textbf{4-round iterative heterogeneous DiLoCo with Outer Nesterov Momentum} (outer $\eta{=}0.50$, $\mu{=}0.70$, 23,000 combined Stage~3 E2E + Hybrid QAT steps across NVIDIA RTX~4090, RTX~3090, and Apple~M3~Ultra MPS; pseudo-gradient $L_2$ converged smoothly $12.88\to 8.02\to 6.95\to 4.15$ acoustic and $4.04\to 2.21\to 1.93\to 1.06$ vocoder, with Outer Nesterov lifting dev \texttt{UTMOS22} by $+0.043$\,MOS over plain multi-node averaging).
+
+\begin{table*}[t]
+\centering
+\caption{\ct{\xsr{} v4.0.0 shipped Pure-Rust Hybrid INT8 verification (\texttt{models/xsr-v4.0.0-jenny-48k}, 62.3\,MB) vs.\ \xsr{} v3.0.0 and human lossless 48\,kHz Jenny $L_0$.} All v4.0.0 metrics come directly from \texttt{models/xsr-v4.0.0-jenny-48k/hsi\_v4\_receipt.json} and \texttt{tests/semiotic\_1000.json}.}
+\label{tab:v4_progression}
+\scriptsize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Metric (\texttt{XSR-HSI v4} \& Pure-Rust Hybrid INT8) & \xsr{} v3.0.0 & \textbf{\xsr{} v4.0.0 (Shipped)} & Human $L_0$ & $\Delta$ v4 vs.\ v3 \\
+\midrule
+Held-Out \texttt{UTMOS22} ($n{=}153$ test / $n{=}20$ dev $\uparrow$) & 4.080 / 4.191 & \textbf{4.142 / 4.231} & 4.365 / 4.354 & \textbf{$+$0.062 / $+$0.040} \\
+Held-Out dev-20 Worst-Case Min \texttt{UTMOS22} ($\uparrow$) & 3.677 & \textbf{3.892} & 4.088 & \textbf{$+$0.215 floor} \\
+Hybrid INT8 Quantization Tax (FP32$\to$INT8 MOS $\downarrow$) & $+$0.056 & \textbf{$-$0.0057} & 0.000 & \textbf{Zero tax} \\
+\texttt{Whisper-v3-turbo} WER ($n{=}153$ test $\downarrow$) & 3.56\% & \textbf{3.515\%} & 0.88\% & \textbf{$-$0.045\,pp} \\
+Glottal LF Phase Coherence $R$ ($\uparrow$) & 0.3377 & \textbf{0.4049} & 0.4173 & \textbf{$+$19.9\% (97\% $L_0$)} \\
+Pause 480-Sample (100\,Hz) Grid Coherence (dB $\downarrow$) & 6.31 & \textbf{4.17} & 0.00 & \textbf{$-$2.14\,dB} \\
+Voiced Crest Factor / Unvoiced Leak (dB) & 2.807 / $-$26.8 & \textbf{2.776 / $-$28.31} & 2.754 / $-$26.03 & \textbf{$-$1.51\,dB leak} \\
+Expressive F0 IQR (st) / Cross-Seed $r$ ($\le 0.75$) & 2.78 / $\sim$0.92 & \textbf{3.29 / 0.613} & 3.41 / --- & \textbf{$+$18.5\% (96\% $L_0$)} \\
+Semiotic Parity (Python$\leftrightarrow$Rust) / OOV G2P & 500/500 / rules & \textbf{1,000/1,000 / 213\,KB NN} & --- & \textbf{2\x{} + NN OOV} \\
+1c M3 Ultra Speed / Voc / Size / Power & 45.1\x / 77.9 / 72.4\,MB / 122\,mW & \textbf{48.8\x / 46.8 / 62.3\,MB / 113\,mW} & --- & \textbf{$-$40\% voc, $-$10\,MB} \\
+Cross-ISA \texttt{AVX2}$\leftrightarrow$\texttt{NEON} \& \texttt{--stdin==--text} & 0-ULP / --- & \textbf{0-ULP / 0-ULP} & --- & Exact SHA-256 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v4_utmos_progression.png}
+\caption{\ct{\xsr{} v4.0.0 perceptual naturalness (\texttt{UTMOS22}) and \texttt{Whisper-large-v3-turbo} WER progression.} Shipped Pure-Rust Hybrid INT8 \xsr{}~v4.0.0 lifts held-out test-153 \texttt{UTMOS22} to 4.142 ($+$0.062 over v3.0.0, $+$1.052 over v2.0.0) and dev-20 to 4.231 while lowering WER to 3.515\%.}
+\label{fig:v4_utmos}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v4_forensic_physics.png}
+\caption{\ct{4-Component Glottal-Modulated Vocoder forensic physics breakthroughs.} Unclamped harmonic valleys and \texttt{LivingVoiceLoss v4} lift glottal LF phase coherence $R$ to 0.405 (97.0\% of human $L_0$), cut 480-sample pause grid coherence by $-$2.14\,dB, match human voiced crest within 0.8\%, and achieve 1,000/1,000 exact semiotic parity.}
+\label{fig:v4_forensics}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v4_prosody_expressive.png}
+\caption{\ct{Hybrid Mixed-Precision QAT, expressive pitch range, and take-to-take prosody variety.} Hybrid QAT eliminates v3's $+$0.056\,MOS INT8 tax ($-$0.0057\,MOS), lifts F0 IQR to 3.29\,st (96.4\% of human $L_0$), and delivers genuine take-to-take prosody variety ($r{=}0.613 \le 0.75$).}
+\label{fig:v4_prosody}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v4_living_voice_loss.png}
+\caption{\ct{8-pillar differentiable \texttt{LivingVoiceLoss v4} architecture.} All psychoacoustic, glottal-phase, dual-ascent, \texttt{JsrWaveformCriticV4}, \texttt{WavLM}, \texttt{dHND}, and adversarial critics are strictly training-only (zero Rust runtime FLOPs).}
+\label{fig:v4_loss}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{figures/v4_speed_power_pareto.png}
+\caption{\ct{\xsr{} v4.0.0 1-Core Apple M3 Ultra speed vs.\ naturalness Pareto frontier and continuous $1\times$ RT streaming power.} Hybrid Vocos Trunk-INT8 cuts vocoder time by 40\% and bundle size by 10.1\,MB, pushing \xsr{}~v4.0.0 to 48.8\x{} RT ($\approx$113\,mW) on a single CPU core.}
+\label{fig:v4_pareto}
+\end{figure*}

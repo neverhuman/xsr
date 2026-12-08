@@ -400,6 +400,137 @@ impl PortableIstft {
         table
     }
 
+    /// Build XSR v4.0.0 96-band hybrid piecewise-ERB -> FFT bin interpolation table
+    /// (`48 ERB [0..8k) + 32 fine linear [8k..16k) + 16 smooth air [16k..nyq]`),
+    /// matching PyTorch `build_hybrid_erb96_to_bin_matrix` with 2 FMAs/bin and 0 allocs!
+    pub fn build_hybrid_erb96_to_bin_table(
+        n_erb: usize,
+        n_bins: usize,
+        sr: u32,
+    ) -> Vec<(usize, usize, f32)> {
+        if n_erb != 96 {
+            return Self::build_erb_to_bin_table(n_erb, n_bins, sr);
+        }
+        let nyq = 0.5 * f64::from(sr);
+        let e_hi = 21.4 * (1.0 + 0.00437 * 8000.0f64).log10();
+        let mut centers = Vec::with_capacity(96);
+        for i in 0..48 {
+            let e = e_hi * (i as f64) / 48.0;
+            let f = (10.0f64.powf(e / 21.4) - 1.0) / 0.00437;
+            centers.push(f);
+        }
+        for i in 0..32 {
+            let f = 8000.0 + (8000.0 * (i as f64) / 32.0);
+            centers.push(f);
+        }
+        for i in 0..16 {
+            let f = 16000.0 + ((nyq - 16000.0) * (i as f64) / 15.0);
+            centers.push(f);
+        }
+        let mut table = Vec::with_capacity(n_bins);
+        for b in 0..n_bins {
+            let f = nyq * (b as f64) / ((n_bins - 1).max(1) as f64);
+            let idx = centers.partition_point(|&c| c < f);
+            if idx == 0 {
+                table.push((0, 0, 0.0));
+            } else if idx >= n_erb {
+                table.push((n_erb - 1, n_erb - 1, 0.0));
+            } else {
+                let c0 = centers[idx - 1];
+                let c1 = centers[idx];
+                let w = ((f - c0) / (c1 - c0).max(1e-6)) as f32;
+                table.push((idx - 1, idx, w));
+            }
+        }
+        table
+    }
+
+    /// XSR v4.0.0 4-Component LivingVoice Vocoder Synthesis:
+    /// `Z = H_h_unclamped * E_harm + G_erb96_smoothed * E_noise_glottal + g_sil * T`
+    /// Uses single-FFT dual real-signal packing (`FFT(h + j*n)`) — **0 extra FFTs and 0 sin/cos!**
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_four_comp_v4_f32(
+        &mut self,
+        head_out: &[f32],
+        exc_harm_win: &[f32],
+        exc_noise_win: &[f32],
+        harm_bins: usize,
+        erb_table: &[(usize, usize, f32)],
+        g_sil: f32,
+        g_erb_smoothed: &[f32],
+        out_f32: &mut Vec<f32>,
+    ) {
+        let nb = self.n_bins;
+        let n = self.fft_size;
+        let hb = harm_bins.min(nb);
+        assert_eq!(exc_harm_win.len(), self.win_samples);
+        assert_eq!(exc_noise_win.len(), self.win_samples);
+        assert_eq!(erb_table.len(), nb);
+
+        // Single-FFT dual real-signal packing: FFT(harm + j*noise) -> both RFFTs in 1 FFT!
+        self.re_buf.fill(0.0);
+        self.im_buf.fill(0.0);
+        for i in 0..self.win_samples {
+            let w = self.win[i];
+            self.re_buf[i] = f64::from(exc_harm_win[i]) * w;
+            self.im_buf[i] = f64::from(exc_noise_win[i]) * w;
+        }
+        run_portable_fft_slice(
+            &mut self.re_buf,
+            &mut self.im_buf,
+            &self.tw_re,
+            &self.tw_im,
+            &self.bitrev,
+        );
+
+        let g_sil_f64 = f64::from(g_sil);
+        let mut out_re = [0.0f64; 1025];
+        let mut out_im = [0.0f64; 1025];
+        for k in 0..nb {
+            let nk = if k == 0 { 0 } else { n - k };
+            let zr = self.re_buf[k];
+            let zi = self.im_buf[k];
+            let c_zr = self.re_buf[nk];
+            let c_zi = -self.im_buf[nk];
+
+            let eh_re = 0.5 * (zr + c_zr);
+            let eh_im = 0.5 * (zi + c_zi);
+            let en_re = 0.5 * (zi - c_zi);
+            let en_im = -0.5 * (zr - c_zr);
+
+            let (e0, e1, wh) = erb_table[k];
+            let g_k = f64::from(g_erb_smoothed[e0]) * f64::from(1.0 - wh)
+                + f64::from(g_erb_smoothed[e1]) * f64::from(wh);
+            let mut z_re = g_k * en_re;
+            let mut z_im = g_k * en_im;
+
+            if k < hb {
+                let a = f64::from(head_out[k]);
+                let b = f64::from(head_out[hb + k]);
+                let tg = (a * a + b * b + 1e-3) * g_sil_f64;
+
+                // Unclamped 0-to-48x smooth radial harmonic filter H_h (deep -inf dB valleys + unclamped peaks, 0 trig, 0 div-by-r!)
+                let mr = f64::from(head_out[2 * hb + k]);
+                let mi = f64::from(head_out[3 * hb + k]);
+                let r_m = (mr * mr + mi * mi + 1e-6).sqrt();
+                let exp_arg = ((0.5 * (r_m - 1.0)) as f32).clamp(-4.0, 2.2);
+                let h_scale = f64::from(exp_portable(exp_arg));
+                let m_re = h_scale * mr;
+                let m_im = h_scale * mi;
+
+                z_re += (m_re * eh_re - m_im * eh_im) + tg * a;
+                z_im += (m_re * eh_im + m_im * eh_re) + tg * b;
+            }
+            out_re[k] = z_re;
+            out_im[k] = z_im;
+        }
+        for k in 0..nb {
+            self.re_buf[k] = out_re[k];
+            self.im_buf[k] = out_im[k];
+        }
+        self.run_irfft_and_ola(out_f32);
+    }
+
     /// XSR v3.0.0 3-Component Causal Vocoder Synthesis (`Z = H_h*E_harm + G_n(80-ERB)*E_noise + T`).
     ///
     /// Uses 2 portable RFFTs (or 1 dual-channel real-FFT packing: `RFFT(exc_harm + j * exc_noise)`

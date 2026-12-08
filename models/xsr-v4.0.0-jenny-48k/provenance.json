@@ -1,0 +1,24 @@
+{
+  "architecture": {
+    "acoustic": "XSR_V4_48K_STUDIO (41.7M params: BidirClauseEncoder + 9-dim ClausePlanFlow + TokenDurationFlow + Variance-Whitened 28-dim PackProsodyFlow + 2-step Anchored Shortcut+FiLM FlowMelRefiner + Hierarchical Macro/Micro Flow Temp Split)",
+    "frontend": "Pure-Rust v4 Semiotic Normalizer + 134k Audited Lexicon + 213 KB Neural Conv+BiGRU CTC OOV G2P (oov_g2p.safetensors)",
+    "vocoder": "NSF_VOCOS_48K_V4 (4.49M params: 4-Component 768-bin Harmonic + 96-ERB Noise + Phase-Aligned Sub-Frame Transient Burst + Glottal Open-Quotient Modulator, Hybrid Trunk-INT8 + FP32 Head/Exc/Burst/Glottal)"
+  },
+  "codename": "Living Human Voice",
+  "post": {
+    "fade_in_ms": 6.0,
+    "fade_out_ms": 25.0,
+    "hpf_hz": 68.0,
+    "limiter_ceiling_dbtp": -1.5,
+    "tpdf_dither": true,
+    "voice_gain_db": 2.2
+  },
+  "release": "xsr-v4.0.0-jenny-48k",
+  "speaker": "Jenny (Single Studio Female, 48 kHz Lossless PCM, 20,522 MFA-3.4.5 Aligned Utterances)",
+  "training": {
+    "distributed": "4-Round Iterative Heterogeneous DiLoCo with Outer Nesterov Momentum (outer_lr=0.50, mu=0.70) across RTX 4090 (xbabe1) + RTX 3090 (xbabe3) + Apple M3 Ultra MPS (xbabe4), 23,000 combined Stage 3 E2E + Hybrid Mixed-Precision QAT steps",
+    "loss": "LivingVoiceLoss v4 (LVL-v4: 8-pillar differentiable psychoacoustic + GCI phase + HNR + Split-Half DHND + JsrWaveformCriticV4 + FrozenWavLMCritic + TriDiscriminatorV4)",
+    "warmstart": "Surgical v3->v4 warm-start (97.79% vocoder, 94.88% acoustic) with 2-phase differential LR"
+  },
+  "version": "4.0.0"
+}

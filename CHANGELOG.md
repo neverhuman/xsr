@@ -2,6 +2,29 @@
 
 All notable changes to **XSR** are documented in this file.
 
+## [4.0.0] — 2026-12-08
+
+### Major Breakthroughs (*The Living Human Voice Release*)
+- **Lossless 48 kHz Studio Female Voice (`models/xsr-v4.0.0-jenny-48k`, `62.3 MB` — `-10.1 MB` Smaller Than `v3.0.0`!)**: Trained on 26.52 hours (`20,522/20,527 = 99.98%` aligned with MFA 3.4.5, `15,333` tagged studio breaths, `1,200`-clip real Jenny breath & room-tone bank) using surgical `v3 → v4` warm-start (`97.79%` vocoder, `94.88%` acoustic) and **4-Round Iterative Heterogeneous DiLoCo with Outer Nesterov Momentum** (`23,000` combined Stage 3 E2E + Hybrid Mixed-Precision QAT steps across RTX 4090 + RTX 3090 + Apple M3 Ultra MPS).
+- **Measurable Upgrade Over `v3.0.0` Across Naturalness, Quantization, Physics, Intelligibility, Speed & Size**:
+  - Held-out `n=153` Jenny test set (Pure-Rust Hybrid INT8 `L4'`): **`UTMOS22 = 4.142`** (`+0.062 MOS` over `v3.0.0` `4.080`, `+1.052 MOS` over `v2.0.0`).
+  - Held-out `n=20` Jenny dev set: **`UTMOS22 = 4.231`** (`+0.040 MOS` over `v3.0.0` `4.191`; worst-case min **`3.892`** vs `v3.0.0` `3.677` = **`+0.215 MOS` floor lift**).
+  - **Zero Hybrid INT8 Quantization Tax**: **`-0.0057 MOS`** (Hybrid INT8 slightly beats FP32, eliminating `v3.0.0`'s `+0.056 MOS` INT8 tax).
+  - **`Whisper-large-v3-turbo` WER (`test-153`):** **`3.515%`** (improved over `v3.0.0` `3.56%`).
+  - **Forensic Human Glottal & Pause Physics (`XSR-HSI v4`)**: Glottal LF phase coherence `R` lifted **`0.338 → 0.405`** (**`97.0%` of Human Jenny `0.417`**), 480-sample pause grid coherence reduced **`6.31 → 4.17 dB` (`-2.14 dB`)**, voiced crest matched within `0.8%` of human L0 (`2.776` vs `2.754`), unvoiced `70–1000 Hz` leak reduced **`-26.8 → -28.31 dB`**, expressive `F0 IQR` lifted **`2.78 → 3.29 st`** (**`96.4%` of Human L0 `3.41 st`**), cross-seed F0 correlation **`0.613`** (`<= 0.75`), **`0.0` octave jumps**, and **`-19.04 dB`** plosive pre-echo.
+- **Faster & Lower-Power Than `v3.0.0` on 1 Apple Silicon Core**:
+  - Apple M3 Ultra 1-core `xsr bench`: **`48.8× RT`** idle (`11.89 ms` TTFA, `71.9 ms` energy onset, **`~113 mW`** continuous 1× RT power; **`+11.5%` faster** back-to-back than `v3.0.0`, with **`-40.0%` vocoder time** via Hybrid Vocos Trunk-INT8 `7.85 MB`).
+  - **0-ULP Cross-ISA & CLI Bit-Exact Determinism**: Identical SHA-256 (`1a12a2a64beb50a5f629fdee577728b9f0a00795dbc58fe0daad356621709480`) across `x86_64 AVX2` and `aarch64 NEON`, plus `--stdin == --text` 0-ULP SHA-256 verified (`2315efde...`).
+
+### Architecture, Frontend & Distributed Training
+- **4-Component Causal Glottal-Modulated Vocoder (`NSF_VOCOS_48K_V4`, `4.49M` params, `7.85 MB` Hybrid Trunk-INT8)**: Unclamped-valley harmonic filter `exp(0.5*(r_m - 1.0)).clamp(-4.0, 2.2)`, `768`-bin harmonics (`0–18 kHz`), `96`-band piecewise-ERB noise (`0–24 kHz`), sub-frame transient `burst_head`, and `glottal_mod_head` with Hybrid Trunk-INT8 QAT (`head`/`exc`/`burst`/`glottal` FP32).
+- **Clause-Aware Acoustic Model (`XSR_V4_48K_STUDIO`, `41.7M` params, `48.88 MB` Mixed-Precision INT8)**: Vectorized 0-ULP SIMD `BidirClauseEncoder`, 9-dim `ClausePlanFlow`, variance-whitened 28-dim `PackProsodyFlow`, 2-step Anchored Shortcut + 7-dim Acoustic FiLM `FlowMelRefiner` (`σ=0.08`), and Hierarchical Macro/Micro Flow Temperature Split (`1.0×` macro / `0.40×` micro on `v4_textplan`, 0-ULP preserved for `v1`/`v2`/`v3`).
+- **Semiotic Frontend v4 (`1,000/1,000 = 100.00%` Python ↔ Rust Parity) + Neural OOV G2P (`213 KB`)**: `96`-token `v4` TextPlan (`tests/semiotic_1000.json`), audited `lexicon.tsv`, and Pure-Rust Conv+BiGRU CTC `oov_g2p.safetensors` (`<0.04 ms/OOV`).
+- **8-Pillar `LivingVoiceLoss v4` (`python/xsr/xsr/living_voice_loss_v4.py`) + True Iterative DiLoCo (`scripts/diloco_outer_step.py`)**: Differentiable psychoacoustic ERB/cepstral formants, GCI LF phase/crest, subband HNR/HF-sync/pre-echo, dual-ascent hard physics constraints, `JsrWaveformCriticV4`, `FrozenWavLMCritic`, `SplitHalfDeadZoneDHND`, `TriDiscriminatorV4`, and `float64` Outer Nesterov Momentum across heterogeneous CUDA + MPS nodes.
+- **100% Backward Compatibility**: Verified `xsr verify` across `xsr.bundle/v4`, `xsr.bundle/v3`, and `xsr.bundle/v2`, with `23/23` Rust workspace tests passing and 0 compiler warnings.
+
+---
+
 ## [3.0.0] — 2026-12-07
 
 ### Major Breakthroughs

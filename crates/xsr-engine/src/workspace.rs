@@ -46,9 +46,11 @@ pub struct StreamWorkspace {
     pub flow_x: Vec<f32>,
     pub flow_dw: Vec<f32>,
     pub flow_ln: Vec<f32>,
+    pub flow_film: Vec<f32>,
     pub flow_h: Vec<f32>,
     pub flow_y: Vec<f32>,
     pub flow_vel: Vec<f32>,
+    pub acoustic_film: Vec<f32>,
 
     // Vocos, HNS & Post-Processor scratch
     pub voc_in: Vec<f32>,
@@ -62,6 +64,11 @@ pub struct StreamWorkspace {
     pub v_y: Vec<f32>,
     pub v_fin: Vec<f32>,
     pub spec: Vec<f32>,
+    pub v4_glottal_mod: Vec<f32>,
+    pub v4_burst_params: Vec<f32>,
+    pub v4_noise_mod_tmp: Vec<f32>,
+    pub v4_burst_tmp: Vec<f32>,
+    pub v4_g_sm_tmp: Vec<f32>,
     pub pcm_f32: Vec<f32>,
     pub post_f32: Vec<f32>,
 }

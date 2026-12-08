@@ -6,6 +6,9 @@ use std::path::Path;
 
 use xsr_core::XsrError;
 
+pub mod neural_g2p;
+use neural_g2p::NeuralOovG2P;
+
 pub const PAD_ID: usize = 0;
 pub const SIL_ID: usize = 1;
 pub const SP_SHORT_ID: usize = 2;
@@ -29,6 +32,15 @@ pub const PT_EXCL_ID: usize = 86;
 pub const PT_CONT_ID: usize = 87;
 pub const PT_UNK_ID: usize = 88;
 pub const V3_VOCAB_SIZE: usize = 89;
+// XSR v4.0.0 structural prosody + breath tokens (89..95 -> V4_VOCAB_SIZE = 96; preserves 0..88!)
+pub const QUOTE_OPEN_ID: usize = 89;
+pub const QUOTE_CLOSE_ID: usize = 90;
+pub const B_COLON_ID: usize = 91;
+pub const LIST_ITEM_ID: usize = 92;
+pub const EMPH_ID: usize = 93;
+pub const CONTRAST_ID: usize = 94;
+pub const BREATH_SOFT_ID: usize = 95;
+pub const V4_VOCAB_SIZE: usize = 96;
 
 pub fn phone_symbol(id: usize) -> Option<&'static str> {
     match id {
@@ -45,6 +57,13 @@ pub fn phone_symbol(id: usize) -> Option<&'static str> {
         PT_EXCL_ID => Some("<pt_excl>"),
         PT_CONT_ID => Some("<pt_cont>"),
         PT_UNK_ID => Some("<pt_unk>"),
+        QUOTE_OPEN_ID => Some("<quote_open>"),
+        QUOTE_CLOSE_ID => Some("<quote_close>"),
+        B_COLON_ID => Some("<b_colon>"),
+        LIST_ITEM_ID => Some("<list_item>"),
+        EMPH_ID => Some("<emph>"),
+        CONTRAST_ID => Some("<contrast>"),
+        BREATH_SOFT_ID => Some("<breath_soft>"),
         _ => SYMBOLS.get(id).copied(),
     }
 }
@@ -309,6 +328,11 @@ fn expand_post_number_unit(raw: &str, plural: bool) -> Option<&'static str> {
         "km" => Some(if plural { "KILOMETERS" } else { "KILOMETER" }),
         "mg" => Some(if plural { "MILLIGRAMS" } else { "MILLIGRAM" }),
         "kg" => Some(if plural { "KILOGRAMS" } else { "KILOGRAM" }),
+        "g" => Some(if plural { "GRAMS" } else { "GRAM" }),
+        "mL" | "ml" => Some(if plural { "MILLILITERS" } else { "MILLILITER" }),
+        "ft" => Some(if plural { "FEET" } else { "FOOT" }),
+        "lb" | "lbs" => Some(if plural { "POUNDS" } else { "POUND" }),
+        "oz" => Some(if plural { "OUNCES" } else { "OUNCE" }),
         "mph" | "MPH" => Some("MILES PER HOUR"),
         "fps" | "FPS" => Some("FRAMES PER SECOND"),
         "xRT" | "XRT" => Some("TIMES REAL TIME"),
@@ -316,7 +340,49 @@ fn expand_post_number_unit(raw: &str, plural: bool) -> Option<&'static str> {
     }
 }
 
-fn try_consume_unit(chars: &[char], i: usize, plural: bool, out: &mut Vec<String>) -> usize {
+fn is_determiner_before_num(tok: &str) -> bool {
+    matches!(
+        tok,
+        "A" | "AN" | "THE" | "THIS" | "THAT" | "EACH" | "EVERY" | "OUR" | "ITS"
+            | "MY" | "YOUR" | "HIS" | "HER" | "ANOTHER" | "ONE"
+    )
+}
+
+fn is_predicative_stopword(w: &str) -> bool {
+    matches!(
+        w,
+        "AND" | "OR" | "OF" | "IN" | "ON" | "AT" | "TO" | "FOR" | "WITH" | "BY" | "FROM"
+            | "IS" | "ARE" | "WAS" | "WERE" | "BE" | "BEEN" | "THAT" | "WHICH" | "WHO"
+            | "AS" | "THAN" | "PER" | "CLEANLY" | "TOTAL" | "ONLY" | "TOO" | "SO"
+            | "BUT" | "YET" | "NOR" | "WHEN" | "WHILE" | "IF" | "THEN" | "HERE" | "THERE"
+            | "NOW" | "ABOVE" | "BELOW" | "OVER" | "UNDER" | "AROUND" | "ABOUT" | "INTO"
+            | "ONTO" | "OFF" | "OUT" | "UP" | "DOWN" | "NOT" | "ACROSS" | "DURING"
+    )
+}
+
+fn peek_next_alpha_word(chars: &[char], mut k: usize) -> Option<String> {
+    let n = chars.len();
+    while k < n && matches!(chars[k], ' ' | '\t' | '-') {
+        k += 1;
+    }
+    let start = k;
+    while k < n && chars[k].is_ascii_alphabetic() {
+        k += 1;
+    }
+    if k > start {
+        Some(chars[start..k].iter().map(|c| c.to_ascii_uppercase()).collect())
+    } else {
+        None
+    }
+}
+
+fn try_consume_unit(
+    chars: &[char],
+    i: usize,
+    plural: bool,
+    preceded_by_det: bool,
+    out: &mut Vec<String>,
+) -> usize {
     let n = chars.len();
     let mut j = i;
     // Skip at most one horizontal space between number and unit (never cross newline)
@@ -361,7 +427,14 @@ fn try_consume_unit(chars: &[char], i: usize, plural: bool, out: &mut Vec<String
         if raw == "Ms" && j < n && chars[j] == '.' {
             return i;
         }
-        if let Some(exp) = expand_post_number_unit(&raw, plural) {
+        // Attributive/prenominal unit singularization: e.g., "a 10 ms analysis hop", "the 1.5 kg parcel"
+        let next_w = peek_next_alpha_word(chars, j);
+        let attributive = preceded_by_det
+            && next_w
+                .as_deref()
+                .is_some_and(|w| !is_predicative_stopword(w));
+        let eff_plural = plural && !attributive;
+        if let Some(exp) = expand_post_number_unit(&raw, eff_plural) {
             for p in exp.split_whitespace() {
                 out.push(p.to_string());
             }
@@ -369,6 +442,194 @@ fn try_consume_unit(chars: &[char], i: usize, plural: bool, out: &mut Vec<String
         }
     }
     i
+}
+
+#[derive(Copy, Clone)]
+struct CurrencySpec {
+    major_sg: &'static str,
+    major_pl: &'static str,
+    minor_sg: Option<&'static str>,
+    minor_pl: Option<&'static str>,
+}
+
+fn currency_from_char(c: char) -> Option<CurrencySpec> {
+    match c {
+        '$' => Some(CurrencySpec {
+            major_sg: "DOLLAR",
+            major_pl: "DOLLARS",
+            minor_sg: Some("CENT"),
+            minor_pl: Some("CENTS"),
+        }),
+        '\u{20AC}' => Some(CurrencySpec {
+            major_sg: "EURO",
+            major_pl: "EUROS",
+            minor_sg: Some("CENT"),
+            minor_pl: Some("CENTS"),
+        }),
+        '\u{00A3}' => Some(CurrencySpec {
+            major_sg: "POUND",
+            major_pl: "POUNDS",
+            minor_sg: Some("PENNY"),
+            minor_pl: Some("PENCE"),
+        }),
+        '\u{00A5}' => Some(CurrencySpec {
+            major_sg: "YEN",
+            major_pl: "YEN",
+            minor_sg: None,
+            minor_pl: None,
+        }),
+        _ => None,
+    }
+}
+
+fn currency_from_iso(code: &str) -> Option<CurrencySpec> {
+    match code {
+        "USD" => currency_from_char('$'),
+        "EUR" => currency_from_char('\u{20AC}'),
+        "GBP" => currency_from_char('\u{00A3}'),
+        "JPY" => currency_from_char('\u{00A5}'),
+        "CHF" => Some(CurrencySpec {
+            major_sg: "SWISS FRANC",
+            major_pl: "SWISS FRANCS",
+            minor_sg: Some("RAPPEN"),
+            minor_pl: Some("RAPPEN"),
+        }),
+        _ => None,
+    }
+}
+
+fn expand_currency_amount(
+    chars: &[char],
+    mut i: usize,
+    spec: CurrencySpec,
+    out: &mut Vec<String>,
+) -> usize {
+    let n = chars.len();
+    let (major, next_i, _) = parse_int_with_commas(chars, i);
+    i = next_i;
+    for p in int_to_words(major).split_whitespace() {
+        out.push(p.to_string());
+    }
+    let maj_w = if major == 1 { spec.major_sg } else { spec.major_pl };
+    for p in maj_w.split_whitespace() {
+        out.push(p.to_string());
+    }
+    if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+        i += 1;
+        let fstart = i;
+        while i < n && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let fstr: String = chars[fstart..i].iter().collect();
+        if let (Some(min_sg), Some(min_pl)) = (spec.minor_sg, spec.minor_pl) {
+            if fstr.len() <= 2 {
+                let padded = if fstr.len() == 1 {
+                    format!("{fstr}0")
+                } else {
+                    fstr
+                };
+                let minor = padded.parse::<u64>().unwrap_or(0);
+                if minor > 0 {
+                    out.push("AND".to_string());
+                    for p in int_to_words(minor).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    out.push(if minor == 1 { min_sg } else { min_pl }.to_string());
+                }
+                return i;
+            }
+        }
+        out.push("POINT".to_string());
+        for dch in fstr.chars() {
+            if let Some(d) = dch.to_digit(10) {
+                out.push(ONES[d as usize].to_string());
+            }
+        }
+    }
+    i
+}
+
+fn is_full_month(w: &str) -> bool {
+    matches!(
+        w,
+        "JANUARY" | "FEBRUARY" | "MARCH" | "APRIL" | "MAY" | "JUNE"
+            | "JULY" | "AUGUST" | "SEPTEMBER" | "OCTOBER" | "NOVEMBER" | "DECEMBER"
+    )
+}
+
+fn expand_month_abbrev(w: &str) -> Option<&'static str> {
+    match w {
+        "JAN" => Some("JANUARY"),
+        "FEB" => Some("FEBRUARY"),
+        "MAR" => Some("MARCH"),
+        "APR" => Some("APRIL"),
+        "JUN" => Some("JUNE"),
+        "JUL" => Some("JULY"),
+        "AUG" => Some("AUGUST"),
+        "SEP" | "SEPT" => Some("SEPTEMBER"),
+        "OCT" => Some("OCTOBER"),
+        "NOV" => Some("NOVEMBER"),
+        "DEC" => Some("DECEMBER"),
+        _ => None,
+    }
+}
+
+fn is_ratio_cue(w: &str) -> bool {
+    matches!(
+        w,
+        "RATIO" | "ASPECT" | "SCALE" | "ODDS" | "SCORE" | "VERSUS"
+            | "PROPORTION" | "CONTRAST" | "MIX" | "GEAR"
+    )
+}
+
+fn peek_day_1_to_31(chars: &[char], mut k: usize) -> bool {
+    let n = chars.len();
+    if k < n && chars[k] == '.' {
+        k += 1;
+    }
+    while k < n && chars[k] == ' ' {
+        k += 1;
+    }
+    let start = k;
+    while k < n && chars[k].is_ascii_digit() {
+        k += 1;
+    }
+    if k == start || k - start > 2 {
+        return false;
+    }
+    // Make sure it's not a decimal, time, or percentage (allow sentence-ending period!)
+    if k < n
+        && (matches!(chars[k], ':' | '%')
+            || (chars[k] == '.' && k + 1 < n && chars[k + 1].is_ascii_digit()))
+    {
+        return false;
+    }
+    let v: u64 = chars[start..k].iter().collect::<String>().parse().unwrap_or(0);
+    (1..=31).contains(&v)
+}
+
+fn peek_of_month(chars: &[char], mut k: usize) -> bool {
+    let n = chars.len();
+    while k < n && chars[k] == ' ' {
+        k += 1;
+    }
+    let s0 = k;
+    while k < n && chars[k].is_ascii_alphabetic() {
+        k += 1;
+    }
+    let w0: String = chars[s0..k].iter().map(|c| c.to_ascii_uppercase()).collect();
+    if w0 != "OF" {
+        return false;
+    }
+    while k < n && chars[k] == ' ' {
+        k += 1;
+    }
+    let s1 = k;
+    while k < n && chars[k].is_ascii_alphabetic() {
+        k += 1;
+    }
+    let w1: String = chars[s1..k].iter().map(|c| c.to_ascii_uppercase()).collect();
+    is_full_month(&w1) || expand_month_abbrev(&w1).is_some()
 }
 
 fn parse_int_with_commas(chars: &[char], mut i: usize) -> (u64, usize, bool) {
@@ -407,7 +668,20 @@ pub fn normalize_text_tokens_v3(text: &str) -> Vec<String> {
     normalize_with_mode(text, true, true)
 }
 
+pub fn normalize_text_tokens_v4(text: &str) -> Vec<String> {
+    normalize_with_mode_ex(text, true, true, true)
+}
+
 fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> Vec<String> {
+    normalize_with_mode_ex(text, punctuation_prosody, v3_mode, false)
+}
+
+fn normalize_with_mode_ex(
+    text: &str,
+    punctuation_prosody: bool,
+    v3_mode: bool,
+    v4_mode: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     let chars: Vec<char> = text
         .chars()
@@ -421,8 +695,33 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
         .collect();
     let n = chars.len();
     let mut i = 0;
+    let mut in_ascii_quote = false;
     while i < n {
         let c = chars[i];
+
+        // Quotes (v4 structural framing)
+        if c == '\u{201C}' {
+            if v4_mode {
+                out.push("<quote_open>".to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if c == '\u{201D}' {
+            if v4_mode {
+                out.push("<quote_close>".to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            if v4_mode {
+                out.push(if in_ascii_quote { "<quote_close>" } else { "<quote_open>" }.to_string());
+                in_ascii_quote = !in_ascii_quote;
+            }
+            i += 1;
+            continue;
+        }
 
         // Paragraph break: blank line (\n[ \t\r]*\n)
         if c == '\n' {
@@ -434,7 +733,7 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                 while j < n && matches!(chars[j], ' ' | '\t' | '\r' | '\n') {
                     j += 1;
                 }
-                if v3_mode && !out.is_empty() {
+                if (v3_mode || v4_mode) && !out.is_empty() {
                     out.push("\n\n".to_string());
                 }
                 i = j;
@@ -455,7 +754,7 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                     i += 1;
                 }
             }
-            out.push(if v3_mode { "..." } else { "," }.to_string());
+            out.push(if v3_mode || v4_mode { "..." } else { "," }.to_string());
             continue;
         }
 
@@ -468,46 +767,12 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
             continue;
         }
 
-        // Currency: $42 or $1,250.50
-        if c == '$' && i + 1 < n && chars[i + 1].is_ascii_digit() {
-            i += 1;
-            let (dollars, next_i, _) = parse_int_with_commas(&chars, i);
-            i = next_i;
-            for p in int_to_words(dollars).split_whitespace() {
-                out.push(p.to_string());
+        // Multi-currency symbols: $, €, £, ¥ followed by digit
+        if let Some(spec) = currency_from_char(c) {
+            if i + 1 < n && chars[i + 1].is_ascii_digit() {
+                i = expand_currency_amount(&chars, i + 1, spec, &mut out);
+                continue;
             }
-            out.push(if dollars == 1 { "DOLLAR" } else { "DOLLARS" }.to_string());
-            if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-                i += 1;
-                let fstart = i;
-                while i < n && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let fstr: String = chars[fstart..i].iter().collect();
-                if fstr.len() <= 2 {
-                    let padded = if fstr.len() == 1 {
-                        format!("{fstr}0")
-                    } else {
-                        fstr
-                    };
-                    let cents = padded.parse::<u64>().unwrap_or(0);
-                    if cents > 0 {
-                        out.push("AND".to_string());
-                        for p in int_to_words(cents).split_whitespace() {
-                            out.push(p.to_string());
-                        }
-                        out.push(if cents == 1 { "CENT" } else { "CENTS" }.to_string());
-                    }
-                } else {
-                    out.push("POINT".to_string());
-                    for dch in fstr.chars() {
-                        if let Some(d) = dch.to_digit(10) {
-                            out.push(ONES[d as usize].to_string());
-                        }
-                    }
-                }
-            }
-            continue;
         }
 
         // Negative / signed number (e.g., -3.5°C, -16 dB): '-' or unicode minus '−' before digit
@@ -535,7 +800,24 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
             }
             let raw_word: String = chars[start..i].iter().collect();
             let word: String = raw_word.to_ascii_uppercase();
-            // v2/v3 studio: handle version tags like "v2" / "v2.0.0" ("VEE TWO POINT ZERO POINT ZERO")
+            let is_all_upper = raw_word.len() >= 2
+                && raw_word.bytes().all(|b| b.is_ascii_uppercase());
+
+            // ISO currency prefix before number: e.g., "EUR 240.50", "GBP 75.25", "USD 42"
+            if is_all_upper {
+                if let Some(spec) = currency_from_iso(&word) {
+                    let mut k = i;
+                    if k < n && chars[k] == ' ' {
+                        k += 1;
+                    }
+                    if k < n && chars[k].is_ascii_digit() {
+                        i = expand_currency_amount(&chars, k, spec, &mut out);
+                        continue;
+                    }
+                }
+            }
+
+            // Version tags: "v2" / "v2.0.0" ("VEE TWO POINT ZERO POINT ZERO")
             // Deduplicate "version v2.0.0" -> "VERSION TWO POINT ZERO POINT ZERO"
             if punctuation_prosody && word == "V" && i < n && chars[i].is_ascii_digit() {
                 if out.last().map(|s| s.as_str()) != Some("VERSION") {
@@ -544,9 +826,33 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                     }
                     out.push("VEE".to_string());
                 }
+            } else if raw_word.len() <= 3
+                && raw_word.bytes().all(|b| b.is_ascii_alphabetic())
+                && i < n
+                && chars[i].is_ascii_digit()
+            {
+                // Alphanumeric IDs: A12 -> LET_A TWELVE (EY1 T W EH1 L V), F3 -> LET_F THREE, H100 -> LET_H ONE HUNDRED
+                for ch in word.chars() {
+                    out.push(format!("LET_{ch}"));
+                }
             } else if word == "MS" && raw_word == "ms" {
                 // Lowercase standalone "ms" is milliseconds, NEVER "MIZ"!
                 out.push("MILLISECONDS".to_string());
+            } else if raw_word == "AM" {
+                out.push("A_M".to_string());
+            } else if raw_word == "PM" {
+                out.push("P_M".to_string());
+            } else if raw_word == "ID" {
+                out.push("I_D".to_string());
+            } else if let Some(full_m) = expand_month_abbrev(&word) {
+                if peek_day_1_to_31(&chars, i) {
+                    out.push(full_m.to_string());
+                    if i < n && chars[i] == '.' {
+                        i += 1;
+                    }
+                } else {
+                    out.push(word);
+                }
             } else if let Some(exp) = expand_abbrev(&word) {
                 for p in exp.split_whitespace() {
                     out.push(p.to_string());
@@ -558,73 +864,90 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                 out.push(word);
             }
         } else if c.is_ascii_digit() {
+            let preceded_by_det = out
+                .last()
+                .map(|s| s.as_str())
+                .is_some_and(is_determiner_before_num);
+            let prev_tok = out.last().cloned();
             let (val, next_i, has_comma) = parse_int_with_commas(&chars, i);
             i = next_i;
-            // Time of day: 3:45 PM, 12:05 AM, 9:00, 14:30 (never turn ':' into ','!)
-            if !has_comma
-                && val <= 24
-                && i + 2 < n
-                && chars[i] == ':'
-                && chars[i + 1].is_ascii_digit()
-                && chars[i + 2].is_ascii_digit()
-                && (i + 3 == n || !chars[i + 3].is_ascii_digit())
-            {
-                let mins: u64 = chars[i + 1..i + 3]
-                    .iter()
-                    .collect::<String>()
-                    .parse()
-                    .unwrap_or(0);
-                i += 3;
-                for p in int_to_words(val).split_whitespace() {
-                    out.push(p.to_string());
+
+            // Colon after integer: Ratio/Aspect (3:2, 16:9, ratio 12:10) vs Time of Day (3:45 PM, 12:05 AM)
+            if !has_comma && i + 1 < n && chars[i] == ':' && chars[i + 1].is_ascii_digit() {
+                let rstart = i + 1;
+                let mut rend = rstart;
+                while rend < n && chars[rend].is_ascii_digit() {
+                    rend += 1;
                 }
-                if mins == 0 {
-                    // Check if followed by AM/PM -> omit O'CLOCK; else say O'CLOCK
+                let rstr: String = chars[rstart..rend].iter().collect();
+                let rval: u64 = rstr.parse().unwrap_or(0);
+                let is_ratio = prev_tok.as_deref().is_some_and(is_ratio_cue)
+                    || rstr.len() != 2
+                    || val > 24
+                    || rval >= 60;
+                if is_ratio {
+                    i = rend;
+                    for p in int_to_words(val).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    out.push("TO".to_string());
+                    for p in int_to_words(rval).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    continue;
+                } else {
+                    // Time of day: 3:45 PM, 12:05 AM, 9:00, 14:30
+                    i = rend;
+                    for p in int_to_words(val).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    if rval == 0 {
+                        let mut k = i;
+                        if k < n && chars[k] == ' ' {
+                            k += 1;
+                        }
+                        let has_ampm = k + 1 < n
+                            && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P')
+                            && (chars[k + 1].to_ascii_uppercase() == 'M'
+                                || (k + 2 < n
+                                    && chars[k + 1] == '.'
+                                    && chars[k + 2].to_ascii_uppercase() == 'M'));
+                        if !has_ampm {
+                            out.push("O'CLOCK".to_string());
+                        }
+                    } else if rval < 10 {
+                        out.push("OH".to_string());
+                        out.push(ONES[rval as usize].to_string());
+                    } else {
+                        for p in int_to_words(rval).split_whitespace() {
+                            out.push(p.to_string());
+                        }
+                    }
+                    // Consume optional AM / PM / A.M. / P.M. -> emit explicit A_M / P_M!
                     let mut k = i;
                     if k < n && chars[k] == ' ' {
                         k += 1;
                     }
-                    let has_ampm = k + 1 < n
-                        && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P')
-                        && (chars[k + 1].to_ascii_uppercase() == 'M'
-                            || (k + 2 < n
-                                && chars[k + 1] == '.'
-                                && chars[k + 2].to_ascii_uppercase() == 'M'));
-                    if !has_ampm {
-                        out.push("O'CLOCK".to_string());
-                    }
-                } else if mins < 10 {
-                    out.push("OH".to_string());
-                    out.push(ONES[mins as usize].to_string());
-                } else {
-                    for p in int_to_words(mins).split_whitespace() {
-                        out.push(p.to_string());
-                    }
-                }
-                // Consume optional AM / PM / A.M. / P.M.
-                let mut k = i;
-                if k < n && chars[k] == ' ' {
-                    k += 1;
-                }
-                if k + 1 < n && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P') {
-                    let ap = chars[k].to_ascii_uppercase();
-                    if chars[k + 1].to_ascii_uppercase() == 'M'
-                        && (k + 2 == n || !chars[k + 2].is_ascii_alphabetic())
-                    {
-                        out.push(if ap == 'A' { "AM" } else { "PM" }.to_string());
-                        i = k + 2;
-                    } else if k + 2 < n
-                        && chars[k + 1] == '.'
-                        && chars[k + 2].to_ascii_uppercase() == 'M'
-                    {
-                        out.push(if ap == 'A' { "AM" } else { "PM" }.to_string());
-                        i = k + 3;
-                        if i < n && chars[i] == '.' {
-                            i += 1;
+                    if k + 1 < n && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P') {
+                        let ap = chars[k].to_ascii_uppercase();
+                        if chars[k + 1].to_ascii_uppercase() == 'M'
+                            && (k + 2 == n || !chars[k + 2].is_ascii_alphabetic())
+                        {
+                            out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
+                            i = k + 2;
+                        } else if k + 2 < n
+                            && chars[k + 1] == '.'
+                            && chars[k + 2].to_ascii_uppercase() == 'M'
+                        {
+                            out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
+                            i = k + 3;
+                            if i < n && chars[i] == '.' {
+                                i += 1;
+                            }
                         }
                     }
+                    continue;
                 }
-                continue;
             }
 
             let mut is_plural = val != 1;
@@ -633,10 +956,8 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                 for p in int_to_words(val).split_whitespace() {
                     out.push(p.to_string());
                 }
-                let mut dot_groups = 0usize;
                 while i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
                     i += 1;
-                    dot_groups += 1;
                     let fstart = i;
                     while i < n && chars[i].is_ascii_digit() {
                         i += 1;
@@ -649,7 +970,6 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                     }
                 }
                 is_plural = true;
-                let _ = dot_groups;
             } else if i + 2 <= n
                 && matches!(
                     (
@@ -661,6 +981,16 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                 && (i + 2 == n || !chars[i + 2].is_ascii_alphabetic())
             {
                 i += 2;
+                for p in ordinal_to_words(val).split_whitespace() {
+                    out.push(p.to_string());
+                }
+                is_plural = false;
+            } else if !has_comma
+                && (1..=31).contains(&val)
+                && (prev_tok.as_deref().is_some_and(is_full_month)
+                    || (prev_tok.as_deref() == Some("THE") && peek_of_month(&chars, i)))
+            {
+                // Calendar Date Ordinals: "December 7, 2026" -> "DECEMBER SEVENTH ...", "the 7 of December"
                 for p in ordinal_to_words(val).split_whitespace() {
                     out.push(p.to_string());
                 }
@@ -678,13 +1008,13 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
                 i += 1;
                 out.push("PERCENT".to_string());
             } else {
-                i = try_consume_unit(&chars, i, is_plural, &mut out);
+                i = try_consume_unit(&chars, i, is_plural, preceded_by_det, &mut out);
             }
         } else if c == '-' {
             let prev_alpha = i > 0 && chars[i - 1].is_ascii_alphabetic();
             let next_alpha = i + 1 < n && chars[i + 1].is_ascii_alphabetic();
             if i + 1 < n && chars[i + 1] == '-' {
-                out.push(if v3_mode { ";" } else { "," }.to_string());
+                out.push(if v3_mode || v4_mode { ";" } else { "," }.to_string());
                 i += 2;
                 continue;
             }
@@ -695,8 +1025,11 @@ fn normalize_with_mode(text: &str, punctuation_prosody: bool, v3_mode: bool) -> 
         } else if matches!(c, '.' | '!' | '?') {
             out.push(if punctuation_prosody { c } else { '.' }.to_string());
             i += 1;
-        } else if matches!(c, ';' | ':' | '\u{2014}' | '\u{2013}') {
-            out.push(if v3_mode { ";" } else { "," }.to_string());
+        } else if c == ':' {
+            out.push(if v4_mode { ":" } else if v3_mode { ";" } else { "," }.to_string());
+            i += 1;
+        } else if matches!(c, ';' | '\u{2014}' | '\u{2013}') {
+            out.push(if v3_mode || v4_mode { ";" } else { "," }.to_string());
             i += 1;
         } else if c == ',' {
             out.push(",".to_string());
@@ -776,17 +1109,17 @@ fn letter_phones(c: u8) -> &'static [&'static str] {
 fn is_known_acronym(w: &str) -> bool {
     matches!(
         w,
-        "AM" | "PM" | "OK" | "TV" | "CEO" | "CTO" | "CFO" | "PDF" | "USB" | "LED" | "LCD"
-            | "GPS" | "DNA" | "RNA" | "FAQ" | "SLA" | "KPI" | "MOS" | "WER" | "RTF" | "HND"
-            | "HSI" | "FFT" | "STFT" | "HPF" | "LPF" | "DSP" | "PCM" | "FLAC" | "WAV" | "MP3"
+        "A_M" | "P_M" | "U_S" | "I_D" | "TV" | "CEO" | "CTO" | "CFO" | "PDF" | "USB" | "LED"
+            | "LCD" | "GPS" | "DNA" | "RNA" | "FAQ" | "SLA" | "KPI" | "MOS" | "WER" | "RTF"
+            | "HND" | "HSI" | "FFT" | "STFT" | "HPF" | "LPF" | "DSP" | "PCM" | "FLAC" | "MP3"
             | "CPU" | "GPU" | "TPU" | "NPU" | "API" | "TTS" | "ASR" | "XSR" | "JSR" | "SSH"
-            | "TCP" | "UDP" | "DNS" | "TLS" | "SSL" | "VPN" | "HTTP" | "HTTPS" | "JSON" | "YAML"
-            | "HTML" | "CSS" | "XML" | "SDK" | "IDE" | "RAM" | "ROM" | "VRAM" | "SSD" | "HDD"
-            | "NVME" | "SQL" | "URL" | "CLI" | "TUI" | "GUI" | "LLM" | "MFA" | "ISA" | "SIMD"
-            | "AVX" | "NEON" | "ULP" | "IEEE" | "ITU" | "EBU" | "UI" | "UX" | "OS" | "IO"
-            | "AI" | "ML" | "NLP" | "RL" | "PR" | "CI" | "CD" | "QA" | "ID" | "IP" | "VIP"
-            | "USA" | "UK" | "US" | "EU" | "UN" | "BBC" | "CNN" | "NASA" | "FBI" | "CIA"
-            | "DIY" | "ETA" | "ASAP" | "FYI" | "TBD" | "TBA" | "PTO" | "HR"
+            | "TCP" | "UDP" | "DNS" | "TLS" | "SSL" | "VPN" | "HTTP" | "HTTPS" | "HTML"
+            | "CSS" | "XML" | "SDK" | "IDE" | "VRAM" | "SSD" | "HDD" | "NVME" | "SQL" | "URL"
+            | "CLI" | "TUI" | "GUI" | "LLM" | "MFA" | "ISA" | "AVX" | "ULP" | "IEEE" | "ITU"
+            | "EBU" | "UI" | "UX" | "OS" | "IO" | "AI" | "ML" | "NLP" | "RL" | "PR" | "CI"
+            | "CD" | "QA" | "IP" | "VIP" | "USA" | "UK" | "EU" | "UN" | "BBC" | "CNN" | "FBI"
+            | "CIA" | "DIY" | "ETA" | "ASAP" | "FYI" | "TBD" | "TBA" | "PTO" | "HR" | "BMW"
+            | "RGB"
     )
 }
 
@@ -794,9 +1127,65 @@ fn is_vowel_sym(s: &str) -> bool {
     matches!(s.as_bytes().last(), Some(b'0' | b'1' | b'2'))
 }
 
-/// Built-in high-frequency modern/tech pronunciation table (eliminates the 47% modern OOV gap!).
+/// Built-in high-frequency modern/tech, currency, letter-name & lexicon-override pronunciation table.
 fn builtin_modern_phones(w: &str) -> Option<&'static [&'static str]> {
+    if let Some(rest) = w.strip_prefix("LET_") {
+        if rest.len() == 1 {
+            let ps = letter_phones(rest.as_bytes()[0]);
+            if !ps.is_empty() {
+                return Some(ps);
+            }
+        }
+    }
     match w {
+        "A_M" => Some(&["EY1", "EH1", "M"]),
+        "P_M" => Some(&["P", "IY1", "EH1", "M"]),
+        "U_S" => Some(&["Y", "UW1", "EH1", "S"]),
+        "I_D" => Some(&["AY1", "D", "IY1"]),
+        "AS" => Some(&["AE1", "Z"]),
+        "API" => Some(&["EY1", "P", "IY1", "AY1"]),
+        "WAV" => Some(&["W", "EY1", "V"]),
+        "JSON" => Some(&["JH", "EY1", "S", "AA2", "N"]),
+        "SIMD" => Some(&["S", "IH1", "M", "D"]),
+        "CUDA" => Some(&["K", "UW1", "D", "AH0"]),
+        "NEON" => Some(&["N", "IY1", "AA0", "N"]),
+        "YAML" => Some(&["Y", "AE1", "M", "AH0", "L"]),
+        "NASA" => Some(&["N", "AE1", "S", "AH0"]),
+        "NATO" => Some(&["N", "EY1", "T", "OW0"]),
+        "OK" => Some(&["OW1", "K", "EY1"]),
+        "EURO" => Some(&["Y", "UH1", "R", "OW0"]),
+        "EUROS" => Some(&["Y", "UH1", "R", "OW0", "Z"]),
+        "PENCE" => Some(&["P", "EH1", "N", "S"]),
+        "FRANC" => Some(&["F", "R", "AE1", "NG", "K"]),
+        "FRANCS" => Some(&["F", "R", "AE1", "NG", "K", "S"]),
+        "YEN" => Some(&["Y", "EH1", "N"]),
+        "RAPPEN" => Some(&["R", "AE1", "P", "AH0", "N"]),
+        "ARCHIVE" => Some(&["AA1", "R", "K", "AY2", "V"]),
+        "ARCHIVED" => Some(&["AA1", "R", "K", "AY2", "V", "D"]),
+        "IDENTIFIER" => Some(&["AY0", "D", "EH1", "N", "T", "AH0", "F", "AY2", "ER0"]),
+        "IDENTIFIERS" => Some(&["AY0", "D", "EH1", "N", "T", "AH0", "F", "AY2", "ER0", "Z"]),
+        "CHECKSUM" => Some(&["CH", "EH1", "K", "S", "AH2", "M"]),
+        "CHECKSUMS" => Some(&["CH", "EH1", "K", "S", "AH2", "M", "Z"]),
+        "LOOKAHEAD" => Some(&["L", "UH1", "K", "AH0", "HH", "EH2", "D"]),
+        "SUBFRAME" => Some(&["S", "AH1", "B", "F", "R", "EY2", "M"]),
+        "SUBFRAMES" => Some(&["S", "AH1", "B", "F", "R", "EY2", "M", "Z"]),
+        "VOCODER" => Some(&["V", "OW0", "K", "OW1", "D", "ER0"]),
+        "VOCODERS" => Some(&["V", "OW0", "K", "OW1", "D", "ER0", "Z"]),
+        "CONFORMER" => Some(&["K", "AH0", "N", "F", "AO1", "R", "M", "ER0"]),
+        "KILOGRAM" => Some(&["K", "IH1", "L", "AH0", "G", "R", "AE2", "M"]),
+        "KILOGRAMS" => Some(&["K", "IH1", "L", "AH0", "G", "R", "AE2", "M", "Z"]),
+        "MILLIGRAM" => Some(&["M", "IH1", "L", "IH0", "G", "R", "AE2", "M"]),
+        "MILLIGRAMS" => Some(&["M", "IH1", "L", "IH0", "G", "R", "AE2", "M", "Z"]),
+        "GRAM" => Some(&["G", "R", "AE1", "M"]),
+        "GRAMS" => Some(&["G", "R", "AE1", "M", "Z"]),
+        "MILLIMETER" => Some(&["M", "IH1", "L", "IH0", "M", "IY2", "T", "ER0"]),
+        "MILLIMETERS" => Some(&["M", "IH1", "L", "IH0", "M", "IY2", "T", "ER0", "Z"]),
+        "CENTIMETER" => Some(&["S", "EH1", "N", "T", "AH0", "M", "IY2", "T", "ER0"]),
+        "CENTIMETERS" => Some(&["S", "EH1", "N", "T", "AH0", "M", "IY2", "T", "ER0", "Z"]),
+        "KILOMETER" => Some(&["K", "IH0", "L", "AA1", "M", "AH0", "T", "ER0"]),
+        "KILOMETERS" => Some(&["K", "IH0", "L", "AA1", "M", "AH0", "T", "ER0", "Z"]),
+        "MILLILITER" => Some(&["M", "IH1", "L", "IH0", "L", "IY2", "T", "ER0"]),
+        "MILLILITERS" => Some(&["M", "IH1", "L", "IH0", "L", "IY2", "T", "ER0", "Z"]),
         "SOFTWARE" => Some(&["S", "AO1", "F", "T", "W", "EH2", "R"]),
         "HARDWARE" => Some(&["HH", "AA1", "R", "D", "W", "EH2", "R"]),
         "INTERNET" => Some(&["IH1", "N", "T", "ER0", "N", "EH2", "T"]),
@@ -865,7 +1254,6 @@ fn builtin_modern_phones(w: &str) -> Option<&'static [&'static str]> {
         "RUNTIME" => Some(&["R", "AH1", "N", "T", "AY2", "M"]),
         "VEE" => Some(&["V", "IY1"]),
         "LUFS" => Some(&["L", "AH1", "F", "S"]),
-        "JSON" => Some(&["JH", "EY1", "S", "AA2", "N"]),
         "WIFI'S" => Some(&["W", "AY1", "F", "AY2", "Z"]),
         "O'CLOCK" => Some(&["AH0", "K", "L", "AA1", "K"]),
         _ => None,
@@ -905,10 +1293,13 @@ fn char_phones(c: u8) -> &'static [&'static str] {
 }
 
 pub fn fallback_g2p_word(word: &str) -> Vec<usize> {
-    let clean: String = word
+    let up = word.to_ascii_uppercase();
+    if let Some(ps) = builtin_modern_phones(&up) {
+        return ps.iter().copied().filter_map(sym_id).collect();
+    }
+    let clean: String = up
         .chars()
         .filter(|c| c.is_ascii_alphabetic())
-        .map(|c| c.to_ascii_uppercase())
         .collect();
     if clean.is_empty() {
         return Vec::new();
@@ -1000,11 +1391,27 @@ pub fn fallback_g2p_word(word: &str) -> Vec<usize> {
     phones.into_iter().filter_map(sym_id).collect()
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct LexiconG2P {
     punctuation_prosody: bool,
     v3_textplan: bool,
+    v4_textplan: bool,
+    breath_rate: f32,
     lex: HashMap<String, Vec<usize>>,
+    oov_model: Option<NeuralOovG2P>,
+}
+
+impl Default for LexiconG2P {
+    fn default() -> Self {
+        Self {
+            punctuation_prosody: false,
+            v3_textplan: false,
+            v4_textplan: false,
+            breath_rate: 1.0,
+            lex: HashMap::new(),
+            oov_model: None,
+        }
+    }
 }
 
 /// Deterministic context-aware heteronym & pre-vocalic `THE` pronunciation selector.
@@ -1045,8 +1452,10 @@ fn disambiguate_context_word(
         "RECORD" => {
             if matches!(p, "A" | "THE" | "NEW" | "WORLD" | "TRACK" | "THIS" | "THAT" | "MY" | "HIS" | "HER") {
                 Some(&["R", "EH1", "K", "ER0", "D"])
-            } else if matches!(p, "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "PLEASE" | "WE" | "I" | "THEY") {
-                Some(&["R", "AH0", "K", "AO1", "R", "D"])
+            } else if matches!(p, "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "PLEASE" | "WE" | "I" | "THEY" | "AND" | "THEN")
+                || (p.is_empty() && matches!(nx, "THE" | "A" | "AN" | "THIS" | "THAT" | "EVERY" | "ALL" | "EACH" | "YOUR" | "OUR" | "ITS" | "MY"))
+            {
+                Some(&["R", "IH0", "K", "AO1", "R", "D"])
             } else {
                 None
             }
@@ -1098,6 +1507,42 @@ fn disambiguate_context_word(
                 Some(&["L", "EH1", "D"])
             } else {
                 Some(&["L", "IY1", "D"])
+            }
+        }
+        "WIND" => {
+            if matches!(p, "TO" | "WILL" | "CAN" | "MUST" | "PLEASE")
+                || matches!(nx, "UP" | "DOWN" | "AROUND" | "THE")
+            {
+                Some(&["W", "AY1", "N", "D"])
+            } else {
+                Some(&["W", "IH1", "N", "D"])
+            }
+        }
+        "OBJECT" => {
+            if matches!(p, "TO" | "WILL" | "CAN" | "WE" | "I" | "THEY" | "DON'T") {
+                Some(&["AH0", "B", "JH", "EH1", "K", "T"])
+            } else if matches!(p, "THE" | "A" | "AN" | "THIS" | "THAT" | "EACH" | "EVERY") {
+                Some(&["AA1", "B", "JH", "EH0", "K", "T"])
+            } else {
+                None
+            }
+        }
+        "PRODUCE" => {
+            if matches!(p, "FRESH" | "LOCAL" | "ORGANIC" | "FARM") {
+                Some(&["P", "R", "OW1", "D", "UW0", "S"])
+            } else if matches!(p, "TO" | "WILL" | "CAN" | "MAY" | "WE" | "THEY") {
+                Some(&["P", "R", "AH0", "D", "UW1", "S"])
+            } else {
+                None
+            }
+        }
+        "CONTRACT" => {
+            if matches!(p, "THE" | "A" | "THIS" | "THAT" | "OUR" | "NEW" | "SIGNED") {
+                Some(&["K", "AA1", "N", "T", "R", "AE0", "K", "T"])
+            } else if matches!(p, "TO" | "WILL" | "CAN" | "MAY") {
+                Some(&["K", "AH0", "N", "T", "R", "AE1", "K", "T"])
+            } else {
+                None
             }
         }
         "MINUTE" => {
@@ -1191,6 +1636,16 @@ fn is_td_phone(id: usize) -> bool {
     matches!(SYMBOLS.get(id).copied(), Some("T" | "D"))
 }
 
+fn is_forbidden_compound_part(w: &str) -> bool {
+    matches!(
+        w,
+        "OF" | "IN" | "AT" | "OR" | "TO" | "BY" | "AN" | "AS" | "IS" | "IT"
+            | "ON" | "UP" | "BE" | "DO" | "GO" | "NO" | "SO" | "WE" | "HE"
+            | "ME" | "MY" | "US" | "AM" | "IF" | "ED" | "ER" | "ING" | "THE"
+            | "AND" | "FOR" | "NOT" | "ARE" | "BUT" | "HAS" | "HAD" | "WAS"
+    )
+}
+
 impl LexiconG2P {
     pub fn from_tsv(path: &Path) -> Result<Self, XsrError> {
         let mut lex = HashMap::new();
@@ -1209,11 +1664,24 @@ impl LexiconG2P {
                 }
             }
         }
+        let oov_model = path
+            .parent()
+            .map(|p| p.join("oov_g2p.safetensors"))
+            .filter(|p| p.exists())
+            .and_then(|p| NeuralOovG2P::load(&p).ok());
         Ok(Self {
             lex,
             punctuation_prosody: false,
             v3_textplan: false,
+            v4_textplan: false,
+            breath_rate: 1.0,
+            oov_model,
         })
+    }
+
+    pub fn with_oov_model(mut self, path: &Path) -> Result<Self, XsrError> {
+        self.oov_model = Some(NeuralOovG2P::load(path)?);
+        Ok(self)
     }
 
     pub fn with_punctuation_prosody(mut self, enabled: bool) -> Self {
@@ -1229,9 +1697,32 @@ impl LexiconG2P {
         self
     }
 
+    pub fn with_v4_textplan(mut self, enabled: bool) -> Self {
+        self.v4_textplan = enabled;
+        if enabled {
+            self.v3_textplan = true;
+            self.punctuation_prosody = true;
+        }
+        self
+    }
+
+    pub fn with_breath_rate(mut self, rate: f32) -> Self {
+        self.breath_rate = rate.clamp(0.0, 2.5);
+        self
+    }
+
     pub fn lookup_with_morphology(&self, tok: &str) -> Option<Vec<usize>> {
+        // 0. Built-in modern/currency/letter overrides AND known spelling acronyms run BEFORE self.lex
+        // so corrupted lexicon entries (e.g., API -> "appy", AS -> "EH1 Z") can never win!
         if let Some(ps) = builtin_modern_phones(tok) {
             return Some(ps.iter().copied().filter_map(sym_id).collect());
+        }
+        if is_known_acronym(tok) {
+            let mut ps: Vec<&str> = Vec::new();
+            for &ch in tok.as_bytes() {
+                ps.extend_from_slice(letter_phones(ch));
+            }
+            return Some(ps.into_iter().filter_map(sym_id).collect());
         }
         if let Some(ids) = self.lex.get(tok) {
             return Some(ids.clone());
@@ -1263,8 +1754,19 @@ impl LexiconG2P {
             }
         }
         if tok.len() > 4 && tok.ends_with("ED") {
-            for st in [&tok[..tok.len() - 2], &tok[..tok.len() - 1]] {
-                if let Some(stem) = self.lex.get(st) {
+            // Longest-stem-first: ARCHIVE before ARCHIV, plus -IED -> -Y and doubled consonant (SHIPPED -> SHIP)
+            let mut cands: Vec<String> = Vec::with_capacity(4);
+            cands.push(tok[..tok.len() - 1].to_string());
+            cands.push(tok[..tok.len() - 2].to_string());
+            if tok.ends_with("IED") && tok.len() > 4 {
+                cands.push(format!("{}Y", &tok[..tok.len() - 3]));
+            }
+            let b = tok.as_bytes();
+            if tok.len() > 5 && b[tok.len() - 3] == b[tok.len() - 4] {
+                cands.push(tok[..tok.len() - 3].to_string());
+            }
+            for st in &cands {
+                if let Some(stem) = self.lex.get(st.as_str()) {
                     let mut out = stem.clone();
                     if let Some(&last) = stem.last() {
                         if is_td_phone(last) {
@@ -1280,28 +1782,57 @@ impl LexiconG2P {
                 }
             }
         }
-        if tok.len() > 3 && tok.ends_with('S') {
-            if let Some(stem) = self.lex.get(&tok[..tok.len() - 1]) {
+        if tok.len() > 4 && tok.ends_with("IES") {
+            let y_stem = format!("{}Y", &tok[..tok.len() - 3]);
+            if let Some(stem) = self.lex.get(y_stem.as_str()) {
                 let mut out = stem.clone();
-                if let Some(&last) = stem.last() {
-                    if is_sibilant_phone(last) {
-                        out.extend(sym_id("IH0"));
-                        out.extend(sym_id("Z"));
-                    } else if is_voiceless_phone(last) {
-                        out.extend(sym_id("S"));
-                    } else {
-                        out.extend(sym_id("Z"));
-                    }
-                }
+                out.extend(sym_id("Z"));
                 return Some(out);
             }
         }
-        // 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY, IDEALISATION -> IDEAL + IZATION)
+        if tok.len() > 4 && tok.ends_with("IER") {
+            let y_stem = format!("{}Y", &tok[..tok.len() - 3]);
+            if let Some(stem) = self.lex.get(y_stem.as_str()) {
+                let mut out = stem.clone();
+                out.extend(sym_id("ER0"));
+                return Some(out);
+            }
+        }
+        if tok.len() > 3 && tok.ends_with('S') {
+            let s1 = &tok[..tok.len() - 1];
+            let s2 = if tok.ends_with("ES") && tok.len() > 4 {
+                Some(&tok[..tok.len() - 2])
+            } else {
+                None
+            };
+            for st in [Some(s1), s2].into_iter().flatten() {
+                if let Some(stem) = self.lex.get(st) {
+                    let mut out = stem.clone();
+                    if let Some(&last) = stem.last() {
+                        if is_sibilant_phone(last) {
+                            out.extend(sym_id("IH0"));
+                            out.extend(sym_id("Z"));
+                        } else if is_voiceless_phone(last) {
+                            out.extend(sym_id("S"));
+                        } else {
+                            out.extend(sym_id("Z"));
+                        }
+                    }
+                    return Some(out);
+                }
+            }
+        }
+        // 3. Productive derivational suffixes (including doubled consonant for -ING/-ER, e.g., SHIPPING -> SHIP)
         for &(suf, phs) in &MORPH_SUFFIXES {
             if tok.len() > suf.len() + 2 && tok.ends_with(suf) {
                 let base = &tok[..tok.len() - suf.len()];
                 let base_e = format!("{base}E");
-                for cand in [base, base_e.as_str()] {
+                let mut cands: Vec<&str> = vec![base, base_e.as_str()];
+                let bb = base.as_bytes();
+                if bb.len() >= 3 && bb[bb.len() - 1] == bb[bb.len() - 2] {
+                    cands.push(&base[..base.len() - 1]);
+                }
+                for cand in cands {
                     if let Some(stem) = self.lex.get(cand) {
                         let mut out = stem.clone();
                         for &p in phs {
@@ -1314,10 +1845,15 @@ impl LexiconG2P {
                 }
             }
         }
-        // 4. Compound-word lexicon split (e.g. HOMECOMING -> HOME + COMING, BREAKTHROUGH -> BREAK + THROUGH)
-        if tok.len() >= 7 && tok.bytes().all(|b| b.is_ascii_alphabetic()) {
-            for k in (3..=tok.len() - 3).rev() {
-                if let (Some(l), Some(r)) = (self.lex.get(&tok[..k]), self.lex.get(&tok[k..])) {
+        // 4. Compound-word lexicon split with strict guardrails: both halves >= 4 chars, no function words!
+        if tok.len() >= 8 && tok.bytes().all(|b| b.is_ascii_alphabetic()) {
+            for k in (4..=tok.len() - 4).rev() {
+                let l_str = &tok[..k];
+                let r_str = &tok[k..];
+                if is_forbidden_compound_part(l_str) || is_forbidden_compound_part(r_str) {
+                    continue;
+                }
+                if let (Some(l), Some(r)) = (self.lex.get(l_str), self.lex.get(r_str)) {
                     let mut out = Vec::with_capacity(l.len() + r.len());
                     out.extend_from_slice(l);
                     out.extend_from_slice(r);
@@ -1337,11 +1873,15 @@ impl LexiconG2P {
     }
 
     fn is_pause_tok(tok: &str) -> bool {
-        matches!(tok, "," | ";" | "." | "?" | "!" | "..." | "\n\n")
+        matches!(tok, "," | ";" | ":" | "." | "?" | "!" | "..." | "\n\n")
+    }
+
+    fn is_meta_tok(tok: &str) -> bool {
+        matches!(tok, "<quote_open>" | "<quote_close>")
     }
 
     fn first_phone_is_vowel(&self, tok: &str) -> bool {
-        if Self::is_pause_tok(tok) {
+        if Self::is_pause_tok(tok) || Self::is_meta_tok(tok) {
             return false;
         }
         let ids = self
@@ -1353,23 +1893,64 @@ impl LexiconG2P {
     }
 
     pub fn encode(&self, text: &str, add_edge_sil: bool) -> Vec<usize> {
+        self.encode_with_breath_rate(text, add_edge_sil, self.breath_rate)
+    }
+
+    pub fn encode_with_breath_rate(
+        &self,
+        text: &str,
+        add_edge_sil: bool,
+        breath_rate: f32,
+    ) -> Vec<usize> {
         let mut out = Vec::new();
         let mut last = None;
         if add_edge_sil {
             out.push(SIL_ID);
             last = Some(SIL_ID);
         }
-        let toks = normalize_with_mode(text, self.punctuation_prosody, self.v3_textplan);
-        if self.v3_textplan {
+        let toks = normalize_with_mode_ex(
+            text,
+            self.punctuation_prosody,
+            self.v3_textplan,
+            self.v4_textplan,
+        );
+        if self.v3_textplan || self.v4_textplan {
             // Group tokens into clauses so each clause gets its deterministic phrase-type prefix!
             let mut idx = 0usize;
+            let mut words_since_breath = 0usize;
+            let br = breath_rate.clamp(0.0, 2.5);
+            let breath_thresh: usize = if br > 0.05 {
+                (18.0 / br).round().clamp(8.0, 48.0) as usize
+            } else {
+                usize::MAX
+            };
             while idx < toks.len() {
+                // Emit quote open/close tags cleanly
+                if toks[idx] == "<quote_open>" {
+                    if self.v4_textplan {
+                        out.push(QUOTE_OPEN_ID);
+                        last = Some(QUOTE_OPEN_ID);
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if toks[idx] == "<quote_close>" {
+                    if self.v4_textplan {
+                        out.push(QUOTE_CLOSE_ID);
+                        last = Some(QUOTE_CLOSE_ID);
+                    }
+                    idx += 1;
+                    continue;
+                }
                 let start = idx;
-                while idx < toks.len() && !Self::is_pause_tok(&toks[idx]) {
+                while idx < toks.len()
+                    && !Self::is_pause_tok(&toks[idx])
+                    && !Self::is_meta_tok(&toks[idx])
+                {
                     idx += 1;
                 }
                 let words: Vec<&str> = toks[start..idx].iter().map(|s| s.as_str()).collect();
-                let end_punct = if idx < toks.len() {
+                let end_punct = if idx < toks.len() && Self::is_pause_tok(&toks[idx]) {
                     Some(toks[idx].as_str())
                 } else {
                     None
@@ -1384,14 +1965,50 @@ impl LexiconG2P {
                         let next_v = next.is_some_and(|nw| self.first_phone_is_vowel(nw));
                         self.encode_token_ctx(words[wi], prev, next, next_v, &mut out, &mut last);
                     }
+                    words_since_breath += words.len();
                 }
                 if let Some(ep) = end_punct {
-                    self.encode_token(ep, &mut out, &mut last);
+                    // Detect short list-item continuation comma in v4_textplan (e.g. "CPU, GPU, USB, ...")
+                    let is_list_comma = self.v4_textplan
+                        && ep == ","
+                        && words.len() <= 3
+                        && idx + 2 < toks.len()
+                        && (toks.get(idx + 2).map(|s| s.as_str()) == Some(",")
+                            || toks.get(idx + 3).map(|s| s.as_str()) == Some(",")
+                            || toks.get(idx + 1).map(|s| s.as_str()) == Some("AND")
+                            || toks.get(idx + 1).map(|s| s.as_str()) == Some("OR"));
+                    if is_list_comma {
+                        out.push(LIST_ITEM_ID);
+                        last = Some(LIST_ITEM_ID);
+                    } else {
+                        self.encode_token(ep, &mut out, &mut last);
+                    }
+                    // Seeded natural breath insertion in v4_textplan at sentence/paragraph/long-clause boundaries
+                    let has_more_words = toks[idx + 1..]
+                        .iter()
+                        .any(|t| !Self::is_pause_tok(t) && !Self::is_meta_tok(t));
+                    if self.v4_textplan
+                        && has_more_words
+                        && words_since_breath >= breath_thresh
+                        && matches!(ep, "." | "?" | "!" | "\n\n" | ";" | ":")
+                    {
+                        let btok = if matches!(ep, "\n\n" | "." | "?" | "!") {
+                            BREATH_ID
+                        } else {
+                            BREATH_SOFT_ID
+                        };
+                        out.push(btok);
+                        last = Some(btok);
+                        words_since_breath = 0;
+                    }
                     idx += 1;
                 }
             }
         } else {
             for (ti, tok) in toks.iter().enumerate() {
+                if Self::is_meta_tok(tok) {
+                    continue;
+                }
                 let prev = if ti > 0 && !Self::is_pause_tok(&toks[ti - 1]) {
                     Some(toks[ti - 1].as_str())
                 } else {
@@ -1417,7 +2034,7 @@ impl LexiconG2P {
         out: &mut Vec<usize>,
         last: &mut Option<usize>,
     ) {
-        if !Self::is_pause_tok(tok) {
+        if !Self::is_pause_tok(tok) && !Self::is_meta_tok(tok) {
             if let Some(ps) = disambiguate_context_word(prev, tok, next, next_first_is_vowel) {
                 let ids: Vec<usize> = ps.iter().copied().filter_map(sym_id).collect();
                 if !ids.is_empty() {
@@ -1431,10 +2048,22 @@ impl LexiconG2P {
     }
 
     pub fn encode_token(&self, tok: &str, out: &mut Vec<usize>, last: &mut Option<usize>) {
-        let pause = if self.v3_textplan {
+        let pause = if self.v4_textplan {
             match tok {
                 "," => Some(B_COMMA_ID),
                 ";" => Some(B_SEMI_ID),
+                ":" => Some(B_COLON_ID),
+                "..." => Some(B_ELLIPSIS_ID),
+                "\n\n" => Some(B_PARAGRAPH_ID),
+                "." => Some(SP_LONG_ID),
+                "?" => Some(QUESTION_ID),
+                "!" => Some(EXCLAMATION_ID),
+                _ => None,
+            }
+        } else if self.v3_textplan {
+            match tok {
+                "," => Some(B_COMMA_ID),
+                ";" | ":" => Some(B_SEMI_ID),
                 "..." => Some(B_ELLIPSIS_ID),
                 "\n\n" => Some(B_PARAGRAPH_ID),
                 "." => Some(SP_LONG_ID),
@@ -1444,7 +2073,7 @@ impl LexiconG2P {
             }
         } else {
             match tok {
-                "," | ";" | "..." => Some(SP_SHORT_ID),
+                "," | ";" | ":" | "..." => Some(SP_SHORT_ID),
                 "." | "\n\n" => Some(SP_LONG_ID),
                 "?" => Some(QUESTION_ID),
                 "!" => Some(EXCLAMATION_ID),
@@ -1462,8 +2091,10 @@ impl LexiconG2P {
                         | EXCLAMATION_ID
                         | B_COMMA_ID
                         | B_SEMI_ID
+                        | B_COLON_ID
                         | B_ELLIPSIS_ID
                         | B_PARAGRAPH_ID
+                        | LIST_ITEM_ID
                 )
             );
             // Allow paragraph break to upgrade a preceding period!
@@ -1480,7 +2111,16 @@ impl LexiconG2P {
                 *last = Some(l);
             }
         } else {
-            let ids = fallback_g2p_word(tok);
+            let ids = self
+                .oov_model
+                .as_ref()
+                .map(|m| m.predict_word(tok))
+                .filter(|v| {
+                    !v.is_empty()
+                        && v.iter()
+                            .any(|&id| SYMBOLS.get(id).copied().is_some_and(is_vowel_sym))
+                })
+                .unwrap_or_else(|| fallback_g2p_word(tok));
             out.extend_from_slice(&ids);
             if let Some(&l) = ids.last() {
                 *last = Some(l);
@@ -1501,11 +2141,18 @@ pub struct IncrementalTextBuffer {
     emitted_open_sil: bool,
     last_emitted: Option<usize>,
     finished: bool,
+    breath_rate_override: Option<f32>,
 }
 
 impl IncrementalTextBuffer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_breath_rate(&mut self, rate: f32) {
+        if rate.is_finite() {
+            self.breath_rate_override = Some(rate.clamp(0.0, 2.5));
+        }
     }
 
     /// Append a streaming text delta and return newly committed phoneme token IDs.
@@ -1545,59 +2192,76 @@ impl IncrementalTextBuffer {
     }
 
     fn drain_complete_clauses(&mut self, g2p: &LexiconG2P) -> Vec<usize> {
-        // Look for sentence/clause terminal followed by whitespace so ellipses (`...`) stay intact.
-        let bytes = self.pending.as_bytes();
-        let mut commit_end = 0usize;
-        let mut i = 0usize;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if matches!(b, b',' | b';' | b'?' | b'!' | b'.') {
-                // Skip repeated dots (e.g. "...") and avoid splitting inside "3.14" or "Dr."
-                let mut j = i;
-                while j < bytes.len() && bytes[j] == b'.' {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    // Check not a title abbreviation like "Dr." / "Mr." / "Mrs." (UTF-8 safe!)
-                    let prev_word_start = self.pending[..i]
-                        .char_indices()
-                        .rev()
-                        .find(|&(_, ch)| !ch.is_ascii_alphabetic())
-                        .map_or(0, |(p, ch)| p + ch.len_utf8());
-                    let w_up = self.pending[prev_word_start..i].to_ascii_uppercase();
-                    if b == b'.' && expand_abbrev(&w_up).is_some() {
-                        i = j;
-                        continue;
-                    }
-                    // Also check for trailing paragraph break "\n\n"
-                    let mut k = j;
-                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if k < bytes.len() {
-                        commit_end = k;
-                    }
-                }
-                i = j.max(i + 1);
-            } else {
-                i += 1;
-            }
-        }
-        if commit_end == 0 {
-            return Vec::new();
-        }
-        let committed: String = self.pending.drain(..commit_end).collect();
+        // Commit ONE complete sentence/clause at a time (exempting abbreviations, months, a.m./p.m.,
+        // open quotes, and unresolved comma lists) so `--text`, `--stdin`, and `--stdin-deltas`
+        // emit the EXACT same clause sequence and preserve `\n\n` paragraph breaks bit-identically!
         let mut out = Vec::new();
-        if !self.emitted_open_sil {
-            out.push(SIL_ID);
-            self.emitted_open_sil = true;
-            self.last_emitted = Some(SIL_ID);
-        }
-        let encoded = g2p.encode(&committed, false);
-        for id in encoded {
-            // Avoid double pause tokens across clause commits
-            out.push(id);
-            self.last_emitted = Some(id);
+        loop {
+            let bytes = self.pending.as_bytes();
+            let mut commit_end = 0usize;
+            let mut in_quote = false;
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b == b'"' {
+                    in_quote = !in_quote;
+                    i += 1;
+                    continue;
+                }
+                if !in_quote && matches!(b, b';' | b'?' | b'!' | b'.') {
+                    // Skip repeated dots (e.g. "...") and avoid splitting inside "3.14", "Dr.", "Dec. 7", "a.m."/"p.m."
+                    let mut j = i;
+                    while j < bytes.len() && bytes[j] == b'.' {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        if b == b'.' && j == i + 1 {
+                            let prev_word_start = self.pending[..i]
+                                .char_indices()
+                                .rev()
+                                .find(|&(_, ch)| !ch.is_ascii_alphabetic())
+                                .map_or(0, |(p, ch)| p + ch.len_utf8());
+                            let w_up = self.pending[prev_word_start..i].to_ascii_uppercase();
+                            // Exempt titles (Dr./Mr.), months (Dec./Jan.), and single-letter abbrevs (a.m./p.m./U.S.)
+                            if expand_abbrev(&w_up).is_some()
+                                || expand_month_abbrev(&w_up).is_some()
+                                || w_up.len() == 1
+                            {
+                                i = j;
+                                continue;
+                            }
+                        }
+                        let mut k = j;
+                        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        if k < bytes.len() {
+                            commit_end = k;
+                            break;
+                        }
+                    }
+                    i = j.max(i + 1);
+                } else {
+                    i += 1;
+                }
+            }
+            if commit_end == 0 {
+                break;
+            }
+            let committed: String = self.pending.drain(..commit_end).collect();
+            if !self.emitted_open_sil {
+                out.push(SIL_ID);
+                self.emitted_open_sil = true;
+                self.last_emitted = Some(SIL_ID);
+            }
+            let encoded = match self.breath_rate_override {
+                Some(br) => g2p.encode_with_breath_rate(&committed, false, br),
+                None => g2p.encode(&committed, false),
+            };
+            for id in encoded {
+                out.push(id);
+                self.last_emitted = Some(id);
+            }
         }
         out
     }
@@ -1641,8 +2305,11 @@ impl IncrementalTextBuffer {
         }
         if !self.pending.is_empty() {
             let rem = std::mem::take(&mut self.pending);
-            if g2p.v3_textplan {
-                let encoded = g2p.encode(&rem, false);
+            if g2p.v3_textplan || g2p.v4_textplan {
+                let encoded = match self.breath_rate_override {
+                    Some(br) => g2p.encode_with_breath_rate(&rem, false, br),
+                    None => g2p.encode(&rem, false),
+                };
                 for id in encoded {
                     out.push(id);
                     self.last_emitted = Some(id);
@@ -1724,14 +2391,17 @@ mod tests {
 
     #[test]
     fn v3_semiotic_fixes_time_semver_units_temp_ellipsis_paragraph_and_no_vowel_guard() {
-        // 1. Time: 3:45 PM & 12:05 AM (no comma from ':', PM/AM spelled with vowels!)
+        // 1. Time: 3:45 PM & 12:05 AM (explicit A_M / P_M -> EY1 EH1 M / P IY1 EH1 M, never verb "am"!)
         assert_eq!(
             normalize_text_tokens_v3("Meet at 3:45 PM or 12:05 AM."),
-            vec!["MEET", "AT", "THREE", "FORTY", "FIVE", "PM", "OR", "TWELVE", "OH", "FIVE", "AM", "."]
+            vec!["MEET", "AT", "THREE", "FORTY", "FIVE", "P_M", "OR", "TWELVE", "OH", "FIVE", "A_M", "."]
         );
-        let pm = fallback_g2p_word("PM");
+        let pm = fallback_g2p_word("P_M");
         let pm_syms: Vec<&str> = pm.iter().map(|&i| SYMBOLS[i]).collect();
         assert_eq!(pm_syms, vec!["P", "IY1", "EH1", "M"]);
+        let am = fallback_g2p_word("A_M");
+        let am_syms: Vec<&str> = am.iter().map(|&i| SYMBOLS[i]).collect();
+        assert_eq!(am_syms, vec!["EY1", "EH1", "M"]);
 
         // 2. Semver & version deduplication: no SP_LONG on internal dots, no "version vee"
         assert_eq!(
@@ -1781,5 +2451,74 @@ mod tests {
             got.extend(buf.finish(&g2p));
             assert_eq!(got, expected, "v3 streaming split mismatch at step={step}");
         }
+    }
+
+    #[test]
+    fn v4_semiotic_fixes_all_10_classes() {
+        // 1. Multi-currency: €, £, ¥, ISO EUR/GBP
+        assert_eq!(
+            normalize_text_tokens_v4("Paid €240.50 and £75.25 plus ¥500."),
+            vec![
+                "PAID", "TWO", "HUNDRED", "FORTY", "EUROS", "AND", "FIFTY", "CENTS",
+                "AND", "SEVENTY", "FIVE", "POUNDS", "AND", "TWENTY", "FIVE", "PENCE",
+                "PLUS", "FIVE", "HUNDRED", "YEN", "."
+            ]
+        );
+        // 2. Ratio vs time
+        assert_eq!(
+            normalize_text_tokens_v4("Ratio 3:2 and 16:9 at 12:05 AM."),
+            vec!["RATIO", "THREE", "TO", "TWO", "AND", "SIXTEEN", "TO", "NINE", "AT", "TWELVE", "OH", "FIVE", "A_M", "."]
+        );
+        // 3. Calendar date ordinals
+        assert_eq!(
+            normalize_text_tokens_v4("December 7, 2026 and Dec 3."),
+            vec!["DECEMBER", "SEVENTH", ",", "TWENTY", "TWENTY", "SIX", "AND", "DECEMBER", "THIRD", "."]
+        );
+        // 4. Alphanumeric IDs -> stressed letter names (LET_A -> EY1)
+        assert_eq!(
+            normalize_text_tokens_v4("Identifier A12 and M3."),
+            vec!["IDENTIFIER", "LET_A", "TWELVE", "AND", "LET_M", "THREE", "."]
+        );
+        // 5. Attributive/prenominal unit singularization vs predicative plural
+        assert_eq!(
+            normalize_text_tokens_v4("Use a 10 ms analysis hop and the 1.5 kg parcel; latency is 10 ms."),
+            vec![
+                "USE", "A", "TEN", "MILLISECOND", "ANALYSIS", "HOP", "AND", "THE",
+                "ONE", "POINT", "FIVE", "KILOGRAM", "PARCEL", ";", "LATENCY", "IS",
+                "TEN", "MILLISECONDS", "."
+            ]
+        );
+        // 6. Acronym & lexicon overrides beat corrupted lexicon entries!
+        let mut lex = HashMap::new();
+        lex.insert("API".into(), vec![sym_id("AE1").unwrap(), sym_id("P").unwrap(), sym_id("IY0").unwrap()]);
+        lex.insert("AS".into(), vec![sym_id("EH1").unwrap(), sym_id("Z").unwrap()]);
+        lex.insert("AM".into(), vec![sym_id("AE1").unwrap(), sym_id("M").unwrap()]);
+        let g2p = LexiconG2P {
+            lex,
+            punctuation_prosody: true,
+            v3_textplan: true,
+            v4_textplan: true,
+            breath_rate: 1.0,
+            oov_model: None,
+        };
+        let api_ids = g2p.lookup_with_morphology("API").unwrap();
+        let api_syms: Vec<&str> = api_ids.iter().map(|&i| SYMBOLS[i]).collect();
+        assert_eq!(api_syms, vec!["EY1", "P", "IY1", "AY1"]);
+        let as_ids = g2p.lookup_with_morphology("AS").unwrap();
+        let as_syms: Vec<&str> = as_ids.iter().map(|&i| SYMBOLS[i]).collect();
+        assert_eq!(as_syms, vec!["AE1", "Z"]);
+        let wav_ids = g2p.lookup_with_morphology("WAV").unwrap();
+        let wav_syms: Vec<&str> = wav_ids.iter().map(|&i| SYMBOLS[i]).collect();
+        assert_eq!(wav_syms, vec!["W", "EY1", "V"]);
+        let arch_ids = g2p.lookup_with_morphology("ARCHIVED").unwrap();
+        let arch_syms: Vec<&str> = arch_ids.iter().map(|&i| SYMBOLS[i]).collect();
+        assert_eq!(arch_syms, vec!["AA1", "R", "K", "AY2", "V", "D"]);
+
+        // 7. Clause-initial RECORD imperative verb + v4 structural tokens (quote, colon, list_item)
+        let enc = g2p.encode("Note: \"Record the seed, CPU, GPU, and WAV.\"", true);
+        assert!(enc.contains(&B_COLON_ID), "expected <b_colon>");
+        assert!(enc.contains(&QUOTE_OPEN_ID), "expected <quote_open>");
+        assert!(enc.contains(&QUOTE_CLOSE_ID), "expected <quote_close>");
+        assert!(enc.contains(&LIST_ITEM_ID), "expected <list_item>");
     }
 }

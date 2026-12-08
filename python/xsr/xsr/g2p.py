@@ -60,11 +60,31 @@ PT_EXCL_ID = 86
 PT_CONT_ID = 87
 PT_UNK_ID = 88
 V3_VOCAB_SIZE = 89
+# XSR v4.0.0 structural prosody + breath tokens (89..95 -> V4_VOCAB_SIZE = 96; preserves 0..88!)
+QUOTE_OPEN_ID = 89
+QUOTE_CLOSE_ID = 90
+B_COLON_ID = 91
+LIST_ITEM_ID = 92
+EMPH_ID = 93
+CONTRAST_ID = 94
+BREATH_SOFT_ID = 95
+V4_VOCAB_SIZE = 96
 
 PAUSE_TOKENS = {",": SP_SHORT_ID, ".": SP_LONG_ID, "?": QUESTION_ID, "!": EXCLAMATION_ID}
 V3_PAUSE_TOKENS = {
     ",": B_COMMA_ID,
     ";": B_SEMI_ID,
+    ":": B_SEMI_ID,
+    "...": B_ELLIPSIS_ID,
+    "\n\n": B_PARAGRAPH_ID,
+    ".": SP_LONG_ID,
+    "?": QUESTION_ID,
+    "!": EXCLAMATION_ID,
+}
+V4_PAUSE_TOKENS = {
+    ",": B_COMMA_ID,
+    ";": B_SEMI_ID,
+    ":": B_COLON_ID,
     "...": B_ELLIPSIS_ID,
     "\n\n": B_PARAGRAPH_ID,
     ".": SP_LONG_ID,
@@ -86,6 +106,13 @@ ID_TO_SYM = [
     "<pt_excl>",
     "<pt_cont>",
     "<pt_unk>",
+    "<quote_open>",
+    "<quote_close>",
+    "<b_colon>",
+    "<list_item>",
+    "<emph>",
+    "<contrast>",
+    "<breath_soft>",
 ]
 
 # Inter-phone gap thresholds (100 Hz frames = 10 ms units).
@@ -266,20 +293,69 @@ _LETTER_PHONES: dict[str, tuple[str, ...]] = {
     "X": ("EH1", "K", "S"), "Y": ("W", "AY1"), "Z": ("Z", "IY1"),
 }
 _KNOWN_ACRONYMS = {
-    "AM", "PM", "OK", "TV", "CEO", "CTO", "CFO", "PDF", "USB", "LED", "LCD",
-    "GPS", "DNA", "RNA", "FAQ", "SLA", "KPI", "MOS", "WER", "RTF", "HND",
-    "HSI", "FFT", "STFT", "HPF", "LPF", "DSP", "PCM", "FLAC", "WAV", "MP3",
+    "A_M", "P_M", "U_S", "I_D", "TV", "CEO", "CTO", "CFO", "PDF", "USB", "LED",
+    "LCD", "GPS", "DNA", "RNA", "FAQ", "SLA", "KPI", "MOS", "WER", "RTF",
+    "HND", "HSI", "FFT", "STFT", "HPF", "LPF", "DSP", "PCM", "FLAC", "MP3",
     "CPU", "GPU", "TPU", "NPU", "API", "TTS", "ASR", "XSR", "JSR", "SSH",
-    "TCP", "UDP", "DNS", "TLS", "SSL", "VPN", "HTTP", "HTTPS", "JSON", "YAML",
-    "HTML", "CSS", "XML", "SDK", "IDE", "RAM", "ROM", "VRAM", "SSD", "HDD",
-    "NVME", "SQL", "URL", "CLI", "TUI", "GUI", "LLM", "MFA", "ISA", "SIMD",
-    "AVX", "NEON", "ULP", "IEEE", "ITU", "EBU", "UI", "UX", "OS", "IO",
-    "AI", "ML", "NLP", "RL", "PR", "CI", "CD", "QA", "ID", "IP", "VIP",
-    "USA", "UK", "US", "EU", "UN", "BBC", "CNN", "NASA", "FBI", "CIA",
-    "DIY", "ETA", "ASAP", "FYI", "TBD", "TBA", "PTO", "HR",
+    "TCP", "UDP", "DNS", "TLS", "SSL", "VPN", "HTTP", "HTTPS", "HTML",
+    "CSS", "XML", "SDK", "IDE", "VRAM", "SSD", "HDD", "NVME", "SQL", "URL",
+    "CLI", "TUI", "GUI", "LLM", "MFA", "ISA", "AVX", "ULP", "IEEE", "ITU",
+    "EBU", "UI", "UX", "OS", "IO", "AI", "ML", "NLP", "RL", "PR", "CI",
+    "CD", "QA", "IP", "VIP", "USA", "UK", "EU", "UN", "BBC", "CNN", "FBI",
+    "CIA", "DIY", "ETA", "ASAP", "FYI", "TBD", "TBA", "PTO", "HR", "BMW",
+    "RGB",
 }
 
 _BUILTIN_MODERN: dict[str, tuple[str, ...]] = {
+    **{f"LET_{ch}": ps for ch, ps in _LETTER_PHONES.items()},
+    "A_M": ("EY1", "EH1", "M"),
+    "P_M": ("P", "IY1", "EH1", "M"),
+    "U_S": ("Y", "UW1", "EH1", "S"),
+    "I_D": ("AY1", "D", "IY1"),
+    "AS": ("AE1", "Z"),
+    "API": ("EY1", "P", "IY1", "AY1"),
+    "WAV": ("W", "EY1", "V"),
+    "JSON": ("JH", "EY1", "S", "AA2", "N"),
+    "SIMD": ("S", "IH1", "M", "D"),
+    "CUDA": ("K", "UW1", "D", "AH0"),
+    "NEON": ("N", "IY1", "AA0", "N"),
+    "YAML": ("Y", "AE1", "M", "AH0", "L"),
+    "NASA": ("N", "AE1", "S", "AH0"),
+    "NATO": ("N", "EY1", "T", "OW0"),
+    "OK": ("OW1", "K", "EY1"),
+    "EURO": ("Y", "UH1", "R", "OW0"),
+    "EUROS": ("Y", "UH1", "R", "OW0", "Z"),
+    "PENCE": ("P", "EH1", "N", "S"),
+    "FRANC": ("F", "R", "AE1", "NG", "K"),
+    "FRANCS": ("F", "R", "AE1", "NG", "K", "S"),
+    "YEN": ("Y", "EH1", "N"),
+    "RAPPEN": ("R", "AE1", "P", "AH0", "N"),
+    "ARCHIVE": ("AA1", "R", "K", "AY2", "V"),
+    "ARCHIVED": ("AA1", "R", "K", "AY2", "V", "D"),
+    "IDENTIFIER": ("AY0", "D", "EH1", "N", "T", "AH0", "F", "AY2", "ER0"),
+    "IDENTIFIERS": ("AY0", "D", "EH1", "N", "T", "AH0", "F", "AY2", "ER0", "Z"),
+    "CHECKSUM": ("CH", "EH1", "K", "S", "AH2", "M"),
+    "CHECKSUMS": ("CH", "EH1", "K", "S", "AH2", "M", "Z"),
+    "LOOKAHEAD": ("L", "UH1", "K", "AH0", "HH", "EH2", "D"),
+    "SUBFRAME": ("S", "AH1", "B", "F", "R", "EY2", "M"),
+    "SUBFRAMES": ("S", "AH1", "B", "F", "R", "EY2", "M", "Z"),
+    "VOCODER": ("V", "OW0", "K", "OW1", "D", "ER0"),
+    "VOCODERS": ("V", "OW0", "K", "OW1", "D", "ER0", "Z"),
+    "CONFORMER": ("K", "AH0", "N", "F", "AO1", "R", "M", "ER0"),
+    "KILOGRAM": ("K", "IH1", "L", "AH0", "G", "R", "AE2", "M"),
+    "KILOGRAMS": ("K", "IH1", "L", "AH0", "G", "R", "AE2", "M", "Z"),
+    "MILLIGRAM": ("M", "IH1", "L", "IH0", "G", "R", "AE2", "M"),
+    "MILLIGRAMS": ("M", "IH1", "L", "IH0", "G", "R", "AE2", "M", "Z"),
+    "GRAM": ("G", "R", "AE1", "M"),
+    "GRAMS": ("G", "R", "AE1", "M", "Z"),
+    "MILLIMETER": ("M", "IH1", "L", "IH0", "M", "IY2", "T", "ER0"),
+    "MILLIMETERS": ("M", "IH1", "L", "IH0", "M", "IY2", "T", "ER0", "Z"),
+    "CENTIMETER": ("S", "EH1", "N", "T", "AH0", "M", "IY2", "T", "ER0"),
+    "CENTIMETERS": ("S", "EH1", "N", "T", "AH0", "M", "IY2", "T", "ER0", "Z"),
+    "KILOMETER": ("K", "IH0", "L", "AA1", "M", "AH0", "T", "ER0"),
+    "KILOMETERS": ("K", "IH0", "L", "AA1", "M", "AH0", "T", "ER0", "Z"),
+    "MILLILITER": ("M", "IH1", "L", "IH0", "L", "IY2", "T", "ER0"),
+    "MILLILITERS": ("M", "IH1", "L", "IH0", "L", "IY2", "T", "ER0", "Z"),
     "SOFTWARE": ("S", "AO1", "F", "T", "W", "EH2", "R"),
     "HARDWARE": ("HH", "AA1", "R", "D", "W", "EH2", "R"),
     "INTERNET": ("IH1", "N", "T", "ER0", "N", "EH2", "T"),
@@ -348,7 +424,6 @@ _BUILTIN_MODERN: dict[str, tuple[str, ...]] = {
     "RUNTIME": ("R", "AH1", "N", "T", "AY2", "M"),
     "VEE": ("V", "IY1"),
     "LUFS": ("L", "AH1", "F", "S"),
-    "JSON": ("JH", "EY1", "S", "AA2", "N"),
     "WIFI'S": ("W", "AY1", "F", "AY2", "Z"),
     "O'CLOCK": ("AH0", "K", "L", "AA1", "K"),
 }
@@ -370,10 +445,57 @@ _POST_NUM_UNITS: dict[str, tuple[str, str]] = {
     "KB": ("KILOBYTE", "KILOBYTES"), "kB": ("KILOBYTE", "KILOBYTES"),
     "MB": ("MEGABYTE", "MEGABYTES"), "GB": ("GIGABYTE", "GIGABYTES"), "TB": ("TERABYTE", "TERABYTES"),
     "mm": ("MILLIMETER", "MILLIMETERS"), "cm": ("CENTIMETER", "CENTIMETERS"), "km": ("KILOMETER", "KILOMETERS"),
-    "mg": ("MILLIGRAM", "MILLIGRAMS"), "kg": ("KILOGRAM", "KILOGRAMS"),
+    "mg": ("MILLIGRAM", "MILLIGRAMS"), "kg": ("KILOGRAM", "KILOGRAMS"), "g": ("GRAM", "GRAMS"),
+    "mL": ("MILLILITER", "MILLILITERS"), "ml": ("MILLILITER", "MILLILITERS"),
+    "ft": ("FOOT", "FEET"), "lb": ("POUND", "POUNDS"), "lbs": ("POUND", "POUNDS"), "oz": ("OUNCE", "OUNCES"),
     "mph": ("MILES PER HOUR", "MILES PER HOUR"), "MPH": ("MILES PER HOUR", "MILES PER HOUR"),
     "fps": ("FRAMES PER SECOND", "FRAMES PER SECOND"), "FPS": ("FRAMES PER SECOND", "FRAMES PER SECOND"),
     "xRT": ("TIMES REAL TIME", "TIMES REAL TIME"), "XRT": ("TIMES REAL TIME", "TIMES REAL TIME"),
+}
+
+_DET_BEFORE_NUM = {
+    "A", "AN", "THE", "THIS", "THAT", "EACH", "EVERY", "OUR", "ITS",
+    "MY", "YOUR", "HIS", "HER", "ANOTHER", "ONE",
+}
+_PREDICATIVE_STOPWORDS = {
+    "AND", "OR", "OF", "IN", "ON", "AT", "TO", "FOR", "WITH", "BY", "FROM",
+    "IS", "ARE", "WAS", "WERE", "BE", "BEEN", "THAT", "WHICH", "WHO",
+    "AS", "THAN", "PER", "CLEANLY", "TOTAL", "ONLY", "TOO", "SO",
+    "BUT", "YET", "NOR", "WHEN", "WHILE", "IF", "THEN", "HERE", "THERE",
+    "NOW", "ABOVE", "BELOW", "OVER", "UNDER", "AROUND", "ABOUT", "INTO",
+    "ONTO", "OFF", "OUT", "UP", "DOWN", "NOT", "ACROSS", "DURING",
+}
+_CURRENCIES: dict[str, tuple[str, str, str | None, str | None]] = {
+    "$": ("DOLLAR", "DOLLARS", "CENT", "CENTS"),
+    "\u20ac": ("EURO", "EUROS", "CENT", "CENTS"),
+    "\u00a3": ("POUND", "POUNDS", "PENNY", "PENCE"),
+    "\u00a5": ("YEN", "YEN", None, None),
+}
+_ISO_CURRENCIES: dict[str, tuple[str, str, str | None, str | None]] = {
+    "USD": _CURRENCIES["$"],
+    "EUR": _CURRENCIES["\u20ac"],
+    "GBP": _CURRENCIES["\u00a3"],
+    "JPY": _CURRENCIES["\u00a5"],
+    "CHF": ("SWISS FRANC", "SWISS FRANCS", "RAPPEN", "RAPPEN"),
+}
+_FULL_MONTHS = {
+    "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
+    "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
+}
+_MONTH_ABBREV = {
+    "JAN": "JANUARY", "FEB": "FEBRUARY", "MAR": "MARCH", "APR": "APRIL",
+    "JUN": "JUNE", "JUL": "JULY", "AUG": "AUGUST", "SEP": "SEPTEMBER",
+    "SEPT": "SEPTEMBER", "OCT": "OCTOBER", "NOV": "NOVEMBER", "DEC": "DECEMBER",
+}
+_RATIO_CUES = {
+    "RATIO", "ASPECT", "SCALE", "ODDS", "SCORE", "VERSUS",
+    "PROPORTION", "CONTRAST", "MIX", "GEAR",
+}
+_FORBIDDEN_COMPOUND_PARTS = {
+    "OF", "IN", "AT", "OR", "TO", "BY", "AN", "AS", "IS", "IT",
+    "ON", "UP", "BE", "DO", "GO", "NO", "SO", "WE", "HE", "ME",
+    "MY", "US", "AM", "IF", "ED", "ER", "ING", "THE", "AND", "FOR",
+    "NOT", "ARE", "BUT", "HAS", "HAD", "WAS",
 }
 
 _WH_WORDS = {"WHO", "WHAT", "WHERE", "WHEN", "WHY", "HOW", "WHICH", "WHOSE", "WHOM"}
@@ -461,7 +583,17 @@ def _parse_int_with_commas(chars: str, i: int) -> tuple[int, int, bool]:
     return int("".join(digits)), i, has_comma
 
 
-def _try_consume_unit(s: str, i: int, plural: bool, out: list[str]) -> int:
+def _peek_next_alpha_word(s: str, k: int) -> str | None:
+    n = len(s)
+    while k < n and s[k] in (" ", "\t", "-"):
+        k += 1
+    start = k
+    while k < n and s[k].isascii() and s[k].isalpha():
+        k += 1
+    return s[start:k].upper() if k > start else None
+
+
+def _try_consume_unit(s: str, i: int, plural: bool, preceded_by_det: bool, out: list[str]) -> int:
     n = len(s)
     j = i
     if j < n and s[j] == " ":
@@ -485,25 +617,113 @@ def _try_consume_unit(s: str, i: int, plural: bool, out: list[str]) -> int:
         raw = s[ustart:j]
         if raw == "Ms" and j < n and s[j] == ".":
             return i
+        nxt_w = _peek_next_alpha_word(s, j)
+        attributive = preceded_by_det and (nxt_w is not None) and (nxt_w not in _PREDICATIVE_STOPWORDS)
+        eff_plural = plural and not attributive
         if raw in _POST_NUM_UNITS:
             sg, pl = _POST_NUM_UNITS[raw]
-            out.extend((pl if plural else sg).split())
+            out.extend((pl if eff_plural else sg).split())
             return j
     return i
 
 
-def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mode: bool = False) -> list[str]:
+def _expand_currency_amount(
+    s: str, i: int, spec: tuple[str, str, str | None, str | None], out: list[str]
+) -> int:
+    n = len(s)
+    maj_sg, maj_pl, min_sg, min_pl = spec
+    major, i, _ = _parse_int_with_commas(s, i)
+    out.extend(int_to_words(major).split())
+    out.extend((maj_sg if major == 1 else maj_pl).split())
+    if i + 1 < n and s[i] == "." and s[i + 1].isdigit():
+        i += 1
+        fstart = i
+        while i < n and s[i].isdigit():
+            i += 1
+        fstr = s[fstart:i]
+        if min_sg is not None and min_pl is not None and len(fstr) <= 2:
+            minor = int(fstr.ljust(2, "0"))
+            if minor > 0:
+                out.append("AND")
+                out.extend(int_to_words(minor).split())
+                out.append(min_sg if minor == 1 else min_pl)
+            return i
+        out.append("POINT")
+        for dch in fstr:
+            out.append(_ONES[int(dch)])
+    return i
+
+
+def _peek_day_1_to_31(s: str, k: int) -> bool:
+    n = len(s)
+    if k < n and s[k] == ".":
+        k += 1
+    while k < n and s[k] == " ":
+        k += 1
+    start = k
+    while k < n and s[k].isdigit():
+        k += 1
+    if k == start or (k - start) > 2:
+        return False
+    if k < n and (s[k] in (":", "%") or (s[k] == "." and k + 1 < n and s[k + 1].isdigit())):
+        return False
+    v = int(s[start:k])
+    return 1 <= v <= 31
+
+
+def _peek_of_month(s: str, k: int) -> bool:
+    n = len(s)
+    while k < n and s[k] == " ":
+        k += 1
+    s0 = k
+    while k < n and s[k].isascii() and s[k].isalpha():
+        k += 1
+    if s[s0:k].upper() != "OF":
+        return False
+    while k < n and s[k] == " ":
+        k += 1
+    s1 = k
+    while k < n and s[k].isascii() and s[k].isalpha():
+        k += 1
+    w1 = s[s1:k].upper()
+    return w1 in _FULL_MONTHS or w1 in _MONTH_ABBREV
+
+
+def normalize_text_tokens(
+    text: str, punctuation_prosody: bool = False, *, v3_mode: bool = False, v4_mode: bool = False
+) -> list[str]:
     """Normalize English text into uppercase words and canonical pause markers.
     100% mirrored in `crates/xsr-text/src/lib.rs`.
     """
+    if v4_mode:
+        v3_mode = True
     if v3_mode:
         punctuation_prosody = True
     s = text.replace("\u2019", "'").replace("\u2018", "'")
     n = len(s)
     out: list[str] = []
     i = 0
+    in_ascii_quote = False
     while i < n:
         c = s[i]
+        # Quotes (v4 structural framing)
+        if c == "\u201c":
+            if v4_mode:
+                out.append("<quote_open>")
+            i += 1
+            continue
+        if c == "\u201d":
+            if v4_mode:
+                out.append("<quote_close>")
+            i += 1
+            continue
+        if c == '"':
+            if v4_mode:
+                out.append("<quote_close>" if in_ascii_quote else "<quote_open>")
+                in_ascii_quote = not in_ascii_quote
+            i += 1
+            continue
+
         # Paragraph break: blank line
         if c == "\n":
             j = i + 1
@@ -512,7 +732,7 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
             if j < n and s[j] == "\n":
                 while j < n and s[j] in (" ", "\t", "\r", "\n"):
                     j += 1
-                if v3_mode and out:
+                if (v3_mode or v4_mode) and out:
                     out.append("\n\n")
                 i = j
                 continue
@@ -526,7 +746,7 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
             else:
                 while i < n and s[i] == ".":
                     i += 1
-            out.append("..." if v3_mode else ",")
+            out.append("..." if (v3_mode or v4_mode) else ",")
             continue
 
         if c == "\u00b1":
@@ -534,28 +754,9 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
             i += 1
             continue
 
-        # Currency: $42 or $1,250.50
-        if c == "$" and i + 1 < n and s[i + 1].isdigit():
-            i += 1
-            dollars, i, _ = _parse_int_with_commas(s, i)
-            out.extend(int_to_words(dollars).split())
-            out.append("DOLLAR" if dollars == 1 else "DOLLARS")
-            if i + 1 < n and s[i] == "." and s[i + 1].isdigit():
-                i += 1
-                fstart = i
-                while i < n and s[i].isdigit():
-                    i += 1
-                fstr = s[fstart:i]
-                if len(fstr) <= 2:
-                    cents = int(fstr.ljust(2, "0"))
-                    if cents > 0:
-                        out.append("AND")
-                        out.extend(int_to_words(cents).split())
-                        out.append("CENT" if cents == 1 else "CENTS")
-                else:
-                    out.append("POINT")
-                    for dch in fstr:
-                        out.append(_ONES[int(dch)])
+        # Multi-currency symbols: $, €, £, ¥ followed by digit
+        if c in _CURRENCIES and i + 1 < n and s[i + 1].isdigit():
+            i = _expand_currency_amount(s, i + 1, _CURRENCIES[c], out)
             continue
 
         # Signed negative number: -3.5°C, -16 dB
@@ -576,13 +777,35 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
                     i += 1
             raw_word = s[start:i]
             u = raw_word.upper()
+            is_all_upper = len(raw_word) >= 2 and raw_word.isascii() and raw_word.isupper()
+
+            # ISO currency prefix before digit
+            if is_all_upper and u in _ISO_CURRENCIES:
+                k = i + (1 if i < n and s[i] == " " else 0)
+                if k < n and s[k].isdigit():
+                    i = _expand_currency_amount(s, k, _ISO_CURRENCIES[u], out)
+                    continue
+
             if punctuation_prosody and u == "V" and i < n and s[i].isdigit():
                 if not out or out[-1] != "VERSION":
                     if out and out[-1] in _KNOWN_ACRONYMS:
                         out.append(",")
                     out.append("VEE")
+            elif len(raw_word) <= 3 and raw_word.isascii() and raw_word.isalpha() and i < n and s[i].isdigit():
+                for ch in u:
+                    out.append(f"LET_{ch}")
             elif raw_word == "ms":
                 out.append("MILLISECONDS")
+            elif raw_word == "AM":
+                out.append("A_M")
+            elif raw_word == "PM":
+                out.append("P_M")
+            elif raw_word == "ID":
+                out.append("I_D")
+            elif u in _MONTH_ABBREV and _peek_day_1_to_31(s, i):
+                out.append(_MONTH_ABBREV[u])
+                if i < n and s[i] == ".":
+                    i += 1
             elif u in _ABBREV:
                 out.extend(_ABBREV[u].split())
                 if i < n and s[i] == "." and u != "ETC":
@@ -591,22 +814,32 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
                 out.append(u)
             continue
 
-        # Numbers, times, semver, decimals, ordinals, years, percentages, units
+        # Numbers, ratios, times, semver, decimals, ordinals, dates, years, percentages, units
         if c.isdigit():
+            prev_tok = out[-1] if out else None
+            preceded_by_det = prev_tok in _DET_BEFORE_NUM if prev_tok else False
             val, i, has_comma = _parse_int_with_commas(s, i)
-            if (
-                not has_comma
-                and val <= 24
-                and i + 2 < n
-                and s[i] == ":"
-                and s[i + 1].isdigit()
-                and s[i + 2].isdigit()
-                and (i + 3 == n or not s[i + 3].isdigit())
-            ):
-                mins = int(s[i + 1 : i + 3])
-                i += 3
+            if not has_comma and i + 1 < n and s[i] == ":" and s[i + 1].isdigit():
+                rstart = i + 1
+                rend = rstart
+                while rend < n and s[rend].isdigit():
+                    rend += 1
+                rstr = s[rstart:rend]
+                rval = int(rstr)
+                is_ratio = (
+                    (prev_tok in _RATIO_CUES)
+                    or len(rstr) != 2
+                    or val > 24
+                    or rval >= 60
+                )
+                i = rend
+                if is_ratio:
+                    out.extend(int_to_words(val).split())
+                    out.append("TO")
+                    out.extend(int_to_words(rval).split())
+                    continue
                 out.extend(int_to_words(val).split())
-                if mins == 0:
+                if rval == 0:
                     k = i + (1 if i < n and s[i] == " " else 0)
                     has_ampm = (
                         k + 1 < n
@@ -615,18 +848,18 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
                     )
                     if not has_ampm:
                         out.append("O'CLOCK")
-                elif mins < 10:
-                    out.extend(["OH", _ONES[mins]])
+                elif rval < 10:
+                    out.extend(["OH", _ONES[rval]])
                 else:
-                    out.extend(int_to_words(mins).split())
+                    out.extend(int_to_words(rval).split())
                 k = i + (1 if i < n and s[i] == " " else 0)
                 if k + 1 < n and s[k].upper() in ("A", "P"):
                     ap = s[k].upper()
                     if s[k + 1].upper() == "M" and (k + 2 == n or not (s[k + 2].isascii() and s[k + 2].isalpha())):
-                        out.append("AM" if ap == "A" else "PM")
+                        out.append("A_M" if ap == "A" else "P_M")
                         i = k + 2
                     elif k + 2 < n and s[k + 1] == "." and s[k + 2].upper() == "M":
-                        out.append("AM" if ap == "A" else "PM")
+                        out.append("A_M" if ap == "A" else "P_M")
                         i = k + 3
                         if i < n and s[i] == ".":
                             i += 1
@@ -652,6 +885,13 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
                 i += 2
                 out.extend(ordinal_to_words(val).split())
                 is_plural = False
+            elif (
+                not has_comma
+                and 1 <= val <= 31
+                and ((prev_tok in _FULL_MONTHS) or (prev_tok == "THE" and _peek_of_month(s, i)))
+            ):
+                out.extend(ordinal_to_words(val).split())
+                is_plural = False
             elif not has_comma and 1900 <= val <= 2099:
                 out.extend(year_to_words(val).split())
             else:
@@ -660,12 +900,12 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
                 i += 1
                 out.append("PERCENT")
             else:
-                i = _try_consume_unit(s, i, is_plural, out)
+                i = _try_consume_unit(s, i, is_plural, preceded_by_det, out)
             continue
 
         if c == "-":
             if i + 1 < n and s[i + 1] == "-":
-                out.append(";" if v3_mode else ",")
+                out.append(";" if (v3_mode or v4_mode) else ",")
                 i += 2
                 continue
             prev_alpha = i > 0 and s[i - 1].isascii() and s[i - 1].isalpha()
@@ -678,8 +918,11 @@ def normalize_text_tokens(text: str, punctuation_prosody: bool = False, *, v3_mo
         if c in (".", "!", "?"):
             out.append(c if punctuation_prosody else ".")
             i += 1
-        elif c in (";", ":", "\u2014", "\u2013"):
-            out.append(";" if v3_mode else ",")
+        elif c == ":":
+            out.append(":" if v4_mode else (";" if v3_mode else ","))
+            i += 1
+        elif c in (";", "\u2014", "\u2013"):
+            out.append(";" if (v3_mode or v4_mode) else ",")
             i += 1
         elif c == ",":
             out.append(",")
@@ -736,7 +979,10 @@ _CHAR_RULES: dict[str, tuple[str, ...]] = {
 
 def fallback_g2p_word(word: str) -> list[int]:
     """Context-sensitive deterministic rule-based OOV G2P (exact mirror in Rust)."""
-    w = re.sub(r"[^A-Z]", "", word.upper())
+    up = word.upper()
+    if up in _BUILTIN_MODERN:
+        return [SYM_TO_ID[p] for p in _BUILTIN_MODERN[up] if p in SYM_TO_ID]
+    w = re.sub(r"[^A-Z]", "", up)
     if not w:
         return []
     if w in _BUILTIN_MODERN:
@@ -842,10 +1088,96 @@ _MORPH_SUFFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+def disambiguate_context_word(
+    prev: str | None, tok: str, nxt: str | None, next_first_is_vowel: bool
+) -> tuple[str, ...] | None:
+    """Exact mirror of Rust `disambiguate_context_word`."""
+    p = prev or ""
+    nx = nxt or ""
+    if tok == "THE":
+        return ("DH", "IY0") if next_first_is_vowel else ("DH", "AH0")
+    if tok == "READ":
+        if p in {"HAD", "HAVE", "HAS", "WAS", "WERE", "BEEN", "ALREADY", "JUST", "YESTERDAY"} or nx in {"YESTERDAY", "LAST", "BEFORE"}:
+            return ("R", "EH1", "D")
+        return ("R", "IY1", "D")
+    if tok == "LIVE":
+        if p in {"A", "THE", "IS", "ARE", "WAS", "WERE", "GOING", "WENT", "STREAM", "STREAMING"} or nx in {"STREAM", "AUDIO", "VIDEO", "BROADCAST", "SHOW", "DEMO", "EVENT", "WIRE"}:
+            return ("L", "AY1", "V")
+        return ("L", "IH1", "V")
+    if tok == "RECORD":
+        if p in {"A", "THE", "NEW", "WORLD", "TRACK", "THIS", "THAT", "MY", "HIS", "HER"}:
+            return ("R", "EH1", "K", "ER0", "D")
+        if p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "PLEASE", "WE", "I", "THEY", "AND", "THEN"} or (
+            p == "" and nx in {"THE", "A", "AN", "THIS", "THAT", "EVERY", "ALL", "EACH", "YOUR", "OUR", "ITS", "MY"}
+        ):
+            return ("R", "IH0", "K", "AO1", "R", "D")
+        return None
+    if tok == "CLOSE":
+        if p in {"TO", "WILL", "CAN", "PLEASE", "DON'T", "DIDN'T"} and nx not in {"TO", "BY", "ENOUGH"}:
+            return ("K", "L", "OW1", "Z")
+        if p in {"VERY", "SO", "TOO", "QUITE", "STAY", "STAND", "IS", "ARE", "WAS"} or nx in {"TO", "BY", "ENOUGH", "FRIEND", "CALL"}:
+            return ("K", "L", "OW1", "S")
+        return None
+    if tok == "USE":
+        if p in {"THE", "A", "IN", "OF", "NO", "GOOD", "REAL", "FOR"}:
+            return ("Y", "UW1", "S")
+        if p in {"TO", "CAN", "WILL", "WE", "YOU", "I", "THEY", "DON'T"}:
+            return ("Y", "UW1", "Z")
+        return None
+    if tok == "PRESENT":
+        if p in {"TO", "WILL", "CAN", "WE", "I", "THEY"}:
+            return ("P", "R", "IY0", "Z", "EH1", "N", "T")
+        if p in {"THE", "A", "AT", "IS", "WAS", "ARE", "WERE", "BIRTHDAY"}:
+            return ("P", "R", "EH1", "Z", "AH0", "N", "T")
+        return None
+    if tok == "PROJECT":
+        if p in {"TO", "WILL", "CAN"}:
+            return ("P", "R", "AH0", "JH", "EH1", "K", "T")
+        if p in {"THE", "A", "THIS", "THAT", "OUR", "MY", "NEW"}:
+            return ("P", "R", "AA1", "JH", "EH0", "K", "T")
+        return None
+    if tok == "LEAD":
+        if nx in {"PIPE", "PAINT", "POISONING", "WEIGHT", "BATTERY", "ACID"} or p in {"HEAVY", "SOLID", "PURE"}:
+            return ("L", "EH1", "D")
+        return ("L", "IY1", "D")
+    if tok == "WIND":
+        if p in {"TO", "WILL", "CAN", "MUST", "PLEASE"} or nx in {"UP", "DOWN", "AROUND", "THE"}:
+            return ("W", "AY1", "N", "D")
+        return ("W", "IH1", "N", "D")
+    if tok == "OBJECT":
+        if p in {"TO", "WILL", "CAN", "WE", "I", "THEY", "DON'T"}:
+            return ("AH0", "B", "JH", "EH1", "K", "T")
+        if p in {"THE", "A", "AN", "THIS", "THAT", "EACH", "EVERY"}:
+            return ("AA1", "B", "JH", "EH0", "K", "T")
+        return None
+    if tok == "PRODUCE":
+        if p in {"FRESH", "LOCAL", "ORGANIC", "FARM"}:
+            return ("P", "R", "OW1", "D", "UW0", "S")
+        if p in {"TO", "WILL", "CAN", "MAY", "WE", "THEY"}:
+            return ("P", "R", "AH0", "D", "UW1", "S")
+        return None
+    if tok == "CONTRACT":
+        if p in {"THE", "A", "THIS", "THAT", "OUR", "NEW", "SIGNED"}:
+            return ("K", "AA1", "N", "T", "R", "AE0", "K", "T")
+        if p in {"TO", "WILL", "CAN", "MAY"}:
+            return ("K", "AH0", "N", "T", "R", "AE1", "K", "T")
+        return None
+    if tok == "MINUTE":
+        if p in {"VERY", "SO", "EXTREMELY"} or nx in {"DETAIL", "DETAILS", "AMOUNT", "PARTICLES"}:
+            return ("M", "AY0", "N", "UW1", "T")
+        return ("M", "IH1", "N", "AH0", "T")
+    return None
+
+
 def _lookup_with_morphology(lex: dict[str, list[int]], tok: str) -> list[int] | None:
-    """Resolve OOV words via builtin modern dict, British->US spelling, suffix composition, & compound split."""
+    """Resolve words with acronym/modern precedence BEFORE lex, fixed morphology, & guarded compounds."""
     if tok in _BUILTIN_MODERN:
         return [SYM_TO_ID[p] for p in _BUILTIN_MODERN[tok] if p in SYM_TO_ID]
+    if tok in _KNOWN_ACRONYMS:
+        ps_acr: list[str] = []
+        for ch in tok:
+            ps_acr.extend(_LETTER_PHONES.get(ch, ()))
+        return [SYM_TO_ID[p] for p in ps_acr if p in SYM_TO_ID]
     if tok in lex:
         return lex[tok]
     # 1. British -> American spelling variant
@@ -854,7 +1186,7 @@ def _lookup_with_morphology(lex: dict[str, list[int]], tok: str) -> list[int] | 
             cand = tok[: -len(brit)] + us
             if cand in lex:
                 return lex[cand]
-    # 2. Possessive / plural / past-tense inflections
+    # 2. Possessive / past-tense / plural inflections
     if tok.endswith("'S") and len(tok) > 3 and tok[:-2] in lex:
         stem = lex[tok[:-2]]
         last = stem[-1]
@@ -864,7 +1196,12 @@ def _lookup_with_morphology(lex: dict[str, list[int]], tok: str) -> list[int] | 
             return stem + [SYM_TO_ID["S"]]
         return stem + [SYM_TO_ID["Z"]]
     if tok.endswith("ED") and len(tok) > 4:
-        for st in (tok[:-2], tok[:-1]):
+        cands = [tok[:-1], tok[:-2]]
+        if tok.endswith("IED") and len(tok) > 4:
+            cands.append(tok[:-3] + "Y")
+        if len(tok) > 5 and tok[-3] == tok[-4]:
+            cands.append(tok[:-3])
+        for st in cands:
             if st in lex:
                 stem = lex[st]
                 last = stem[-1]
@@ -873,25 +1210,41 @@ def _lookup_with_morphology(lex: dict[str, list[int]], tok: str) -> list[int] | 
                 if last in _VOICELESS_END:
                     return stem + [SYM_TO_ID["T"]]
                 return stem + [SYM_TO_ID["D"]]
-    if tok.endswith("S") and len(tok) > 3 and tok[:-1] in lex:
-        stem = lex[tok[:-1]]
-        last = stem[-1]
-        if last in _SIBILANT_END:
-            return stem + [SYM_TO_ID["IH0"], SYM_TO_ID["Z"]]
-        if last in _VOICELESS_END:
-            return stem + [SYM_TO_ID["S"]]
-        return stem + [SYM_TO_ID["Z"]]
-    # 3. Productive derivational suffixes (e.g. INSISTENCY -> INSIST + ENCY, IDEALISATION -> IDEAL + IZATION!)
+    if tok.endswith("IES") and len(tok) > 4:
+        yst = tok[:-3] + "Y"
+        if yst in lex:
+            return lex[yst] + [SYM_TO_ID["Z"]]
+    if tok.endswith("IER") and len(tok) > 4:
+        yst = tok[:-3] + "Y"
+        if yst in lex:
+            return lex[yst] + [SYM_TO_ID["ER0"]]
+    if tok.endswith("S") and len(tok) > 3:
+        cands_s = [tok[:-1]] + ([tok[:-2]] if tok.endswith("ES") and len(tok) > 4 else [])
+        for st in cands_s:
+            if st in lex:
+                stem = lex[st]
+                last = stem[-1]
+                if last in _SIBILANT_END:
+                    return stem + [SYM_TO_ID["IH0"], SYM_TO_ID["Z"]]
+                if last in _VOICELESS_END:
+                    return stem + [SYM_TO_ID["S"]]
+                return stem + [SYM_TO_ID["Z"]]
+    # 3. Productive derivational suffixes
     for suf, phs in _MORPH_SUFFIXES:
         if len(tok) > len(suf) + 2 and tok.endswith(suf):
             base = tok[: -len(suf)]
-            for cand in (base, base + "E"):
+            cands_m = [base, base + "E"]
+            if len(base) >= 3 and base[-1] == base[-2]:
+                cands_m.append(base[:-1])
+            for cand in cands_m:
                 if cand in lex:
                     return lex[cand] + [SYM_TO_ID[p] for p in phs]
-    # 4. Compound-word lexicon split (e.g. HOMECOMING -> HOME + COMING, BREAKTHROUGH -> BREAK + THROUGH!)
-    if len(tok) >= 7 and tok.isalpha():
-        for k in range(len(tok) - 3, 2, -1):
+    # 4. Compound-word lexicon split with strict guardrails (both halves >= 4 chars, no function words!)
+    if len(tok) >= 8 and tok.isalpha():
+        for k in range(len(tok) - 4, 3, -1):
             left, right = tok[:k], tok[k:]
+            if left in _FORBIDDEN_COMPOUND_PARTS or right in _FORBIDDEN_COMPOUND_PARTS:
+                continue
             if left in lex and right in lex:
                 return lex[left] + lex[right]
     return None
@@ -931,10 +1284,13 @@ class LexiconG2P:
         os.replace(tmp, path)
 
     def _is_pause_tok(self, tok: str) -> bool:
-        return tok in V3_PAUSE_TOKENS
+        return tok in V4_PAUSE_TOKENS
+
+    def _is_meta_tok(self, tok: str) -> bool:
+        return tok in ("<quote_open>", "<quote_close>")
 
     def _first_phone_is_vowel(self, tok: str) -> bool:
-        if self._is_pause_tok(tok):
+        if self._is_pause_tok(tok) or self._is_meta_tok(tok):
             return False
         ids = _lookup_with_morphology(self.lexicon, tok) or fallback_g2p_word(tok)
         return bool(ids) and ID_TO_SYM[ids[0]][-1] in "012"
@@ -946,52 +1302,99 @@ class LexiconG2P:
         *,
         punctuation_prosody: bool = False,
         v3_textplan: bool = False,
+        v4_textplan: bool = False,
+        breath_rate: float = 1.0,
     ) -> list[int]:
-        toks = normalize_text_tokens(text, punctuation_prosody=(punctuation_prosody or v3_textplan), v3_mode=v3_textplan)
-        pmap = V3_PAUSE_TOKENS if v3_textplan else PAUSE_TOKENS
-        all_pauses = {SIL_ID, *V3_PAUSE_TOKENS.values()}
+        if v4_textplan:
+            v3_textplan = True
+        toks = normalize_text_tokens(
+            text,
+            punctuation_prosody=(punctuation_prosody or v3_textplan or v4_textplan),
+            v3_mode=v3_textplan,
+            v4_mode=v4_textplan,
+        )
+        pmap = V4_PAUSE_TOKENS if v4_textplan else (V3_PAUSE_TOKENS if v3_textplan else PAUSE_TOKENS)
+        all_pauses = {SIL_ID, *V4_PAUSE_TOKENS.values(), LIST_ITEM_ID}
         out: list[int] = [SIL_ID] if add_edge_sil else []
 
-        def _emit_word(tok: str, next_tok: str | None) -> None:
-            if tok == "THE" and next_tok is not None:
-                out.extend([SYM_TO_ID["DH"], SYM_TO_ID["IY0" if self._first_phone_is_vowel(next_tok) else "AH0"]])
+        def _emit_word(tok: str, prev_tok: str | None, next_tok: str | None) -> None:
+            next_v = self._first_phone_is_vowel(next_tok) if next_tok is not None else False
+            ctx = disambiguate_context_word(prev_tok, tok, next_tok, next_v)
+            if ctx is not None:
+                out.extend(SYM_TO_ID[p] for p in ctx if p in SYM_TO_ID)
                 return
             ids = _lookup_with_morphology(self.lexicon, tok)
             if ids is None:
                 ids = fallback_g2p_word(tok)
             out.extend(ids)
 
-        if v3_textplan:
+        if v3_textplan or v4_textplan:
             idx = 0
+            words_since_breath = 0
+            breath_thresh = int(max(8, min(48, round(18.0 / breath_rate)))) if breath_rate > 0.05 else 10**9
             while idx < len(toks):
+                if toks[idx] == "<quote_open>":
+                    if v4_textplan:
+                        out.append(QUOTE_OPEN_ID)
+                    idx += 1
+                    continue
+                if toks[idx] == "<quote_close>":
+                    if v4_textplan:
+                        out.append(QUOTE_CLOSE_ID)
+                    idx += 1
+                    continue
                 start = idx
-                while idx < len(toks) and not self._is_pause_tok(toks[idx]):
+                while idx < len(toks) and not self._is_pause_tok(toks[idx]) and not self._is_meta_tok(toks[idx]):
                     idx += 1
                 words = toks[start:idx]
-                end_p = toks[idx] if idx < len(toks) else None
+                end_p = toks[idx] if (idx < len(toks) and self._is_pause_tok(toks[idx])) else None
                 if words:
                     out.append(classify_clause_phrase_type(words, end_p))
                     for wi, w in enumerate(words):
-                        _emit_word(w, words[wi + 1] if wi + 1 < len(words) else None)
+                        prev_w = words[wi - 1] if wi > 0 else None
+                        next_w = words[wi + 1] if wi + 1 < len(words) else None
+                        _emit_word(w, prev_w, next_w)
+                    words_since_breath += len(words)
                 if end_p is not None:
-                    pid = pmap[end_p]
-                    if pid == B_PARAGRAPH_ID and out and out[-1] in (SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID):
-                        out.append(pid)
-                    elif out and out[-1] not in all_pauses:
-                        out.append(pid)
+                    is_list_comma = (
+                        v4_textplan
+                        and end_p == ","
+                        and len(words) <= 3
+                        and idx + 2 < len(toks)
+                        and (
+                            (idx + 2 < len(toks) and toks[idx + 2] == ",")
+                            or (idx + 3 < len(toks) and toks[idx + 3] == ",")
+                            or (idx + 1 < len(toks) and toks[idx + 1] in ("AND", "OR"))
+                        )
+                    )
+                    if is_list_comma:
+                        out.append(LIST_ITEM_ID)
+                    else:
+                        pid = pmap[end_p]
+                        if pid == B_PARAGRAPH_ID and out and out[-1] in (SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID):
+                            out.append(pid)
+                        elif out and out[-1] not in all_pauses:
+                            out.append(pid)
+                    has_more = any(not self._is_pause_tok(t) and not self._is_meta_tok(t) for t in toks[idx + 1 :])
+                    if v4_textplan and has_more and words_since_breath >= breath_thresh and end_p in (".", "?", "!", "\n\n", ";", ":"):
+                        out.append(BREATH_ID if end_p in ("\n\n", ".", "?", "!") else BREATH_SOFT_ID)
+                        words_since_breath = 0
                     idx += 1
         else:
             for ti, tok in enumerate(toks):
+                if self._is_meta_tok(tok):
+                    continue
                 if tok in pmap:
                     if out and out[-1] not in (SIL_ID, *pmap.values()):
                         out.append(pmap[tok])
-                elif tok in V3_PAUSE_TOKENS:
+                elif tok in V4_PAUSE_TOKENS:
                     pid = SP_LONG_ID if tok == "\n\n" else SP_SHORT_ID
                     if out and out[-1] not in (SIL_ID, *pmap.values()):
                         out.append(pid)
                 else:
+                    prv = toks[ti - 1] if ti > 0 and not self._is_pause_tok(toks[ti - 1]) else None
                     nxt = toks[ti + 1] if ti + 1 < len(toks) and not self._is_pause_tok(toks[ti + 1]) else None
-                    _emit_word(tok, nxt)
+                    _emit_word(tok, prv, nxt)
         if add_edge_sil and (not out or out[-1] != SIL_ID):
             out.append(SIL_ID)
         return out
