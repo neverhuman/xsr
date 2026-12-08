@@ -46,7 +46,7 @@ def test_noise_floor_shrinks_with_sample_size(bank: ReferenceBank) -> None:
     assert np.all(np.diff(t) < 0), t
     # n-sample to population distance falls roughly as n^-1/2
     assert 1.6 < t[1] / t[3] < 2.6, (t[1], t[3])
-    assert np.isclose(noise_floor_at(8, t), t[1]) and np.isclose(noise_floor_at(10**6, t), t[-1])
+    assert np.isclose(noise_floor_at(8, t), t[1]) and np.isclose(noise_floor_at(4 * 4096, t), t[-1] / 2)
 
 
 def test_null_human_against_human(bank: ReferenceBank) -> None:
@@ -211,4 +211,4 @@ def test_small_contexts_are_dropped_not_silently_kept() -> None:
     assert b.keys() == ["x"] and b.meta["dropped"] == {"x@rare": 30}
     assert np.array_equal(b.values("x@rare"), b.values("x"))          # fallback, not the 30 values
     assert w1_to_reference_np(b.values("x"), b.values("x")) < 0.02
-    assert noise_floor_table(b.values("x")).shape == (9,)
+    assert noise_floor_table(b.values("x")).shape == (11,)

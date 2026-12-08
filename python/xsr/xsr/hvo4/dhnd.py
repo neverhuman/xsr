@@ -34,7 +34,7 @@ import numpy as np
 import torch
 from torch import nn
 
-SH_SIZES: tuple[int, ...] = (4, 8, 16, 32, 64, 128, 256, 512, 1024)
+SH_SIZES: tuple[int, ...] = (4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
 _EPS = 1e-12
 
 
@@ -60,21 +60,52 @@ def w1_to_reference_np(x: np.ndarray, ref_sorted: np.ndarray) -> float:
     return float(np.mean(np.abs(xs - quantile_fn_np(ref_sorted, u))))
 
 
-def noise_floor_table(ref: np.ndarray, sizes: tuple[int, ...] = SH_SIZES, draws: int = 200, seed: int = 20261208) -> np.ndarray:
-    """s_H(n) for each n in `sizes`: median distance of a human n-sample (drawn with replacement)
-    to the reference it came from."""
-    r = np.sort(np.asarray(ref, dtype=np.float64))
+def noise_floor_table(
+    ref: np.ndarray,
+    sizes: tuple[int, ...] = SH_SIZES,
+    draws: int = 200,
+    seed: int = 20261208,
+    groups: np.ndarray | None = None,
+) -> np.ndarray:
+    """s_H(n) for each n in `sizes`: median distance of a human n-sample to the reference it came
+    from. With `groups` (one id per value, e.g. the utterance), whole groups are drawn, because
+    clauses of one utterance are not independent and a candidate set is clustered the same way."""
+    r = np.asarray(ref, dtype=np.float64)
+    rs = np.sort(r)
     rng = np.random.default_rng(seed)
+    members: list[np.ndarray] | None = None
+    if groups is not None:
+        g = np.asarray(groups)
+        order = np.argsort(g, kind="stable")
+        _, starts = np.unique(g[order], return_index=True)
+        members = np.split(order, starts[1:])
     out = np.empty(len(sizes), dtype=np.float64)
     for j, n in enumerate(sizes):
-        d = [w1_to_reference_np(rng.choice(r, size=n, replace=True), r) for _ in range(draws)]
+        d = []
+        for _ in range(draws):
+            if members is None:
+                x = rng.choice(rs, size=n, replace=True)
+            else:
+                picked: list[np.ndarray] = []
+                got = 0
+                while got < n:
+                    m = members[int(rng.integers(len(members)))]
+                    picked.append(m)
+                    got += len(m)
+                x = r[np.concatenate(picked)[:n]]
+            d.append(w1_to_reference_np(x, rs))
         out[j] = max(float(np.median(d)), 1e-9)
     return out
 
 
-def noise_floor_at(n: int, table: np.ndarray, sizes: tuple[int, ...] = SH_SIZES) -> float:
-    """Interpolate s_H in log n; clamp outside the tabulated range."""
-    return float(np.exp(np.interp(math.log(max(n, 1)), np.log(np.asarray(sizes, dtype=np.float64)), np.log(table))))
+def noise_floor_at(n: int, table: np.ndarray, sizes: tuple[int, ...] = SH_SIZES, n_ref: int | None = None) -> float:
+    """Interpolate s_H in log n; clamp outside the tabulated range. `n_ref` is the size of the
+    reference sample: a finite reference adds its own sampling noise, factor sqrt(1 + n / n_ref)."""
+    sizes = sizes[: len(table)]
+    s = float(np.exp(np.interp(math.log(max(n, 1)), np.log(np.asarray(sizes, dtype=np.float64)), np.log(table))))
+    if n > sizes[-1]:
+        s *= math.sqrt(sizes[-1] / n)
+    return s * math.sqrt(1.0 + n / n_ref) if n_ref else s
 
 
 def exact_dhnd(
@@ -98,7 +129,7 @@ def exact_dhnd(
         if len(r) < min_ref or len(c) < min_cand:
             continue
         table = tables[ref_key] if tables and ref_key in tables else noise_floor_table(r)
-        s_h = noise_floor_at(len(c), table)
+        s_h = noise_floor_at(len(c), table, n_ref=len(r))
         w1 = w1_to_reference_np(c, r)
         d = w1 / s_h
         per[key] = {"n": len(c), "w1": w1, "s_h": s_h, "d": d, "psi": float(psi_np(d)),
@@ -204,7 +235,7 @@ class HumanNormDistance(nn.Module):
         w1_pool = (pool - target).abs().mean()
         w1_batch = (v - target[:b]).abs().mean()
         w1 = w1_pool + (w1_batch - w1_batch.detach())
-        s_h = noise_floor_at(n, self._table[ref_key])
+        s_h = noise_floor_at(n, self._table[ref_key], n_ref=ref.numel())
         return w1 / s_h, s_h, n
 
     def forward(

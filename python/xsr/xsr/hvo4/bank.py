@@ -39,9 +39,11 @@ class ReferenceBank:
         cap: int = 20000,
         seed: int = 20261208,
         extra_meta: dict | None = None,
+        groups: Mapping[str, np.ndarray] | None = None,
     ) -> "ReferenceBank":
         """`samples`: key -> 1-D array. Bare descriptors need `min_count // 4` values, contexts
-        need `min_count`; anything smaller is dropped and reported in the manifest."""
+        need `min_count`; anything smaller is dropped and reported in the manifest.
+        `groups`: key -> one id per value (e.g. utterance index) for a clustered noise floor."""
         rng = np.random.default_rng(seed)
         values: dict[str, np.ndarray] = {}
         tables: dict[str, np.ndarray] = {}
@@ -49,22 +51,30 @@ class ReferenceBank:
         dropped: dict[str, int] = {}
         for key in sorted(samples):
             v = np.asarray(samples[key], dtype=np.float64).reshape(-1)
-            v = v[np.isfinite(v)]
+            g = np.asarray(groups[key]).reshape(-1) if groups and key in groups else None
+            keep = np.isfinite(v)
+            v = v[keep]
+            g = g[keep] if g is not None else None
             need = min_count if "@" in key else max(min_count // 4, 20)
             if len(v) < need:
                 dropped[key] = int(len(v))
                 continue
             if len(v) > cap:
-                v = rng.choice(v, size=cap, replace=False)
-            v = np.sort(v)
+                pick = rng.choice(len(v), size=cap, replace=False)
+                v = v[pick]
+                g = g[pick] if g is not None else None
+            order = np.argsort(v, kind="stable")
+            v = v[order]
+            g = g[order] if g is not None else None
             med = float(np.median(v))
             values[key] = v.astype(np.float32)
-            tables[key] = noise_floor_table(v, seed=seed)
+            tables[key] = noise_floor_table(v, seed=seed, groups=g)
             stats[key] = {"n": int(len(v)), "median": med, "mad": float(np.median(np.abs(v - med))),
                           "p05": float(np.percentile(v, 5)), "p95": float(np.percentile(v, 95)),
                           "mean": float(v.mean()), "sd": float(v.std())}
         meta = {"format": FORMAT, "source": source, "min_count": min_count, "sh_sizes": list(SH_SIZES),
-                "stats": stats, "dropped": dropped, "sha256": _digest(values), **(extra_meta or {})}
+                "stats": stats, "dropped": dropped,
+                "clustered_noise_floor": bool(groups), "sha256": _digest(values), **(extra_meta or {})}
         return cls(values, tables, meta)
 
     # -- io -------------------------------------------------------------------------------------
