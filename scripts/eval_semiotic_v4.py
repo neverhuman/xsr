@@ -519,6 +519,11 @@ def match(seq: list[str], items: list[tuple[list[list[str]], bool]]) -> tuple[bo
     return rec(0, 0), far
 
 
+def cases_sha256(cases: list[dict]) -> str:
+    blob = json.dumps([{k: c[k] for k in ("cat", "text", "spoken") if k in c} for c in cases], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent),
@@ -615,10 +620,9 @@ def main() -> int:
         print(f"Rust == Python (batch encode): {rust['equal']}/{len(cases)}")
 
     if args.out:
-        blob = json.dumps([{k: c[k] for k in ("cat", "text", "spoken") if k in c} for c in cases], sort_keys=True, ensure_ascii=False)
         receipt = {
             "suite": "eval_semiotic_v4", "n": len(cases), "passed": n_ok,
-            "cases_sha256": hashlib.sha256(blob.encode()).hexdigest(),
+            "cases_sha256": cases_sha256(cases),
             "lexicon": args.lexicon, "repo": args.repo, "by_category": {k: {"pass": v[0], "n": v[1]} for k, v in by_cat.items()},
             "oracle_missing_words": dict(oracle.missing), "rust": rust, "results": results,
         }
