@@ -78,7 +78,10 @@ class GradientShareBalancer:
             return None
         anchor = self.anchor_of[name]
         tot = sum(s for k, s in self.shares.items() if self.anchor_of[k] == anchor and self.norm(k) is not None)
-        return self.shares[name] / max(tot, self.eps) * self.ref_norm[anchor] / max(n, self.eps)
+        if tot <= self.eps or self.shares[name] <= 0.0:
+            return 0.0
+        w = self.shares[name] / max(tot, self.eps) * self.ref_norm[anchor] / max(n, 1e-4)
+        return min(w, 50.0)
 
     # -- use ------------------------------------------------------------------------------------
     def combine(

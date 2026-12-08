@@ -1550,8 +1550,15 @@ def main() -> None:
                     bal_losses["fr_jsr_ctc"] = l_jsr_ctc
 
             l_adv_pros_legacy = mel_gt.new_zeros(())
-            ramp = min(1.0, (step - args.disc_start) / 600.0) if use_disc else 0.0
-            if use_disc:
+            # Warm up discriminators for 200 steps BEFORE injecting adversarial gradients into G,
+            # and NEVER multiply losses by ramp before GradientShareBalancer (that cancels ramp and causes 1/ramp explosion!).
+            # Instead, ramp the balancer share itself smoothly from 0.05x -> 1.0x!
+            use_g_adv = step >= (args.disc_start + 200)
+            ramp = min(1.0, max(0.05, (step - (args.disc_start + 200)) / 600.0)) if use_g_adv else 0.0
+            for adv_k in ("mel_adv", "fr_pros_critic", "wav_adv", "fr_wav_adv"):
+                if adv_k in balancer.base_shares:
+                    balancer.shares[adv_k] = balancer.base_shares[adv_k] * (ramp if use_g_adv else 0.0)
+            if use_g_adv:
                 for p in d_params:
                     p.requires_grad_(False)
                 with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
@@ -1561,23 +1568,23 @@ def main() -> None:
                     ml_fg = mel_disc(mel_fake_m)
                     l_mel_adv = sum(F.relu(1.0 - o).mean() for o in ml_fg) / len(ml_fg)
                     if "m_post" in anchors:
-                        bal_losses["mel_adv"] = ramp * l_mel_adv
+                        bal_losses["mel_adv"] = l_mel_adv
 
                     cp_fg = cond_pros_critics(cpros_fake, cpros_fake_cond, cpros_fake_mask)
                     l_cp_g, _ = cond_pros_gen_loss(cp_fg, real=None)
                     if "p_fr" in anchors and l_cp_g.requires_grad:
-                        bal_losses["fr_pros_critic"] = ramp * l_cp_g
+                        bal_losses["fr_pros_critic"] = l_cp_g
 
                     if wav_disc is not None and wav_real_crop is not None and wav_syn_a is not None and "y_tf" in anchors:
                         _, wf_ag, fm_ra, fm_fa = wav_disc(wav_real_crop.detach(), wav_syn_a, no_grad_real=True)
                         lw_adv_a, lw_fm_a = hinge_gen_fm_loss(wf_ag, fm_ra, fm_fa)
-                        bal_losses["wav_adv"] = ramp * (lw_adv_a + 2.5 * lw_fm_a)
+                        bal_losses["wav_adv"] = lw_adv_a + 2.5 * lw_fm_a
 
                     # Unpaired TriDiscriminatorV4 adversarial hinge on Route B free-running audio (ZERO paired FM!)
                     if wav_disc is not None and wav_ref_b is not None and wav_free_b is not None and "y_fr" in anchors:
                         _, wf_bg, _, _ = wav_disc(wav_ref_b.detach(), wav_free_b, no_grad_real=True)
                         lw_adv_b = sum(F.relu(1.0 - o).mean() for o in wf_bg) / len(wf_bg)
-                        bal_losses["fr_wav_adv"] = ramp * lw_adv_b
+                        bal_losses["fr_wav_adv"] = lw_adv_b
 
                     g_adv_val = float((l_mel_adv + l_adv_pros_legacy).detach().item())
 
