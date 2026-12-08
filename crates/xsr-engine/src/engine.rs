@@ -10,17 +10,31 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use xsr_audio::portable_math::{exp_portable, tanh_portable};
+use xsr_audio::portable_math::{exp_portable, sin_cos_portable, tanh_portable};
 use xsr_audio::{BroadcastPostProcessor, CausalHarmonicSource, PortableIstft, PortableIstft512};
 use xsr_core::XsrError;
 use xsr_kernels::{
-    add_scaled, depthwise_conv_frame, dot, layer_norm, silu_inplace, Isa, Precision, QuantScratch,
+    add_scaled, depthwise_conv_dilated_frame, depthwise_conv_frame, dot, layer_norm, silu_inplace,
+    Isa, Precision, QuantScratch,
 };
 use xsr_text::{
     IncrementalTextBuffer, LexiconG2P, CONTRAST_ID, EMPH_ID, EOS_ID, PROSODY_VOCAB_SIZE,
-    PT_DECL_ID, PT_UNK_ID, QUOTE_CLOSE_ID, QUOTE_OPEN_ID, SIL_ID, V3_VOCAB_SIZE, V4_VOCAB_SIZE,
-    VOCAB_SIZE,
+    PT_DECL_ID, PT_UNK_ID, QUOTE_CLOSE_ID, QUOTE_OPEN_ID, SIL_ID, SP_LONG_ID, SP_SHORT_ID,
+    SYMBOLS, V3_VOCAB_SIZE, V4_VOCAB_SIZE, VOCAB_SIZE,
 };
+
+#[inline]
+fn is_elastic_pause(pid: usize) -> bool {
+    pid == SIL_ID || pid == SP_SHORT_ID || pid == SP_LONG_ID || pid >= VOCAB_SIZE
+}
+
+#[inline]
+fn is_elastic_vowel(pid: usize) -> bool {
+    SYMBOLS
+        .get(pid)
+        .and_then(|s| s.as_bytes().last().copied())
+        .is_some_and(|b| matches!(b, b'0' | b'1' | b'2'))
+}
 
 /// Minimum allowed intuitive speaking speed multiplier (`0.50` = half speed / 2× slower).
 pub const MIN_SPEED: f32 = 0.50;
@@ -49,7 +63,7 @@ pub fn dur_scale_to_speed(dur_scale: f32) -> f32 {
 
 use crate::conformer::{run_trunk_chunk, run_trunk_full, TrunkState};
 use crate::layers::{Conv1d, DwConv1d, Norm, XsrModel};
-use crate::workspace::{grow_f32, StreamWorkspace};
+use crate::workspace::{grow_f32, BidirClauseScratch, FlowBlockScratch, StreamWorkspace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkSchedule {
@@ -264,21 +278,18 @@ fn run_dw_dilated_causal_stream(
     let k = dw.k;
     let hist_len = (k - 1) * dilation;
     for i in 0..rows {
-        let dst = &mut out[i * d..(i + 1) * d];
-        dst.copy_from_slice(&dw.b);
-        for tap in 0..k {
-            let pos = i + tap * dilation;
-            let src = if pos < hist_len {
-                &hist[pos * d..(pos + 1) * d]
-            } else {
-                let xi = pos - hist_len;
-                &x[xi * d..(xi + 1) * d]
-            };
-            let wt = &dw.w[tap * d..(tap + 1) * d];
-            for c in 0..d {
-                dst[c] += src[c] * wt[c];
-            }
-        }
+        depthwise_conv_dilated_frame(
+            isa,
+            &mut out[i * d..(i + 1) * d],
+            &dw.b,
+            hist,
+            x,
+            &dw.w,
+            i,
+            k,
+            dilation,
+            d,
+        );
     }
     if rows >= hist_len {
         hist.copy_from_slice(&x[(rows - hist_len) * d..rows * d]);
@@ -293,6 +304,7 @@ fn run_bidir_clause_enc(
     enc: &crate::layers::BidirClauseEncW,
     h_txt: &mut [f32],
     u: usize,
+    ws: &mut BidirClauseScratch,
     q: &mut QuantScratch,
 ) {
     if u == 0 {
@@ -304,19 +316,19 @@ fn run_bidir_clause_enc(
     let hd = dm / nh;
     let scale = 1.0f32 / (hd as f32).sqrt();
 
-    let mut x = vec![0.0f32; u * dm];
-    q.run_linear(isa, &enc.in_proj, h_txt, u, &mut x);
-    let mut xn = vec![0.0f32; u * dm];
-    let mut qkv = vec![0.0f32; u * 3 * dm];
-    let mut ctx = vec![0.0f32; u * dm];
-    let mut ao = vec![0.0f32; u * dm];
-    let mut ff_h = vec![0.0f32; u * 2 * dm];
-    let mut ff_o = vec![0.0f32; u * dm];
-    let mut scores = vec![0.0f32; u];
+    let x = grow_f32(&mut ws.x, u * dm);
+    q.run_linear(isa, &enc.in_proj, h_txt, u, x);
+    let xn = grow_f32(&mut ws.xn, u * dm);
+    let qkv = grow_f32(&mut ws.qkv, u * 3 * dm);
+    let ctx = grow_f32(&mut ws.ctx, u * dm);
+    let ao = grow_f32(&mut ws.ao, u * dm);
+    let ff_h = grow_f32(&mut ws.ff_h, u * 2 * dm);
+    let ff_o = grow_f32(&mut ws.ff_o, u * dm);
+    let scores = grow_f32(&mut ws.scores, u);
 
     for blk in &enc.blocks {
-        apply_norm(isa, &blk.ln1, &x, dm, &mut xn);
-        q.run_linear(isa, &blk.attn_in_proj, &xn, u, &mut qkv);
+        apply_norm(isa, &blk.ln1, x, dm, xn);
+        q.run_linear(isa, &blk.attn_in_proj, xn, u, qkv);
         ctx.fill(0.0);
         for h in 0..nh {
             let h_off = h * hd;
@@ -346,20 +358,20 @@ fn run_bidir_clause_enc(
                 }
             }
         }
-        q.run_linear(isa, &blk.attn_out_proj, &ctx, u, &mut ao);
-        add_scaled(isa, &mut x, &ao, 1.0);
+        q.run_linear(isa, &blk.attn_out_proj, ctx, u, ao);
+        add_scaled(isa, x, ao, 1.0);
 
-        apply_norm(isa, &blk.ln2, &x, dm, &mut xn);
-        q.run_linear(isa, &blk.ff1, &xn, u, &mut ff_h);
-        silu_inplace(isa, &mut ff_h);
-        q.run_linear(isa, &blk.ff2, &ff_h, u, &mut ff_o);
-        add_scaled(isa, &mut x, &ff_o, 1.0);
+        apply_norm(isa, &blk.ln2, x, dm, xn);
+        q.run_linear(isa, &blk.ff1, xn, u, ff_h);
+        silu_inplace(isa, ff_h);
+        q.run_linear(isa, &blk.ff2, ff_h, u, ff_o);
+        add_scaled(isa, x, ff_o, 1.0);
     }
 
-    apply_norm(isa, &enc.out_norm, &x, dm, &mut xn);
-    let mut delta = vec![0.0f32; u * d_in];
-    q.run_linear(isa, &enc.out_proj, &xn, u, &mut delta);
-    add_scaled(isa, h_txt, &delta, 1.0);
+    apply_norm(isa, &enc.out_norm, x, dm, xn);
+    let delta = grow_f32(&mut ws.delta, u * d_in);
+    q.run_linear(isa, &enc.out_proj, xn, u, delta);
+    add_scaled(isa, h_txt, delta, 1.0);
 }
 
 #[inline]
@@ -424,19 +436,20 @@ fn run_flow_block_stream(
     x: &mut [f32],
     rows: usize,
     hist: &mut [f32],
+    ws: &mut FlowBlockScratch,
     q: &mut QuantScratch,
 ) {
     let df = blk.dw.d;
-    let mut dw_out = vec![0.0f32; rows * df];
-    let mut ln_out = vec![0.0f32; rows * df];
-    let mut h_out = vec![0.0f32; rows * 2 * df];
-    let mut y_out = vec![0.0f32; rows * df];
-    run_dw_causal_stream(isa, &blk.dw, x, rows, hist, &mut dw_out);
-    apply_norm(isa, &blk.norm, &dw_out, df, &mut ln_out);
-    q.run_linear(isa, &blk.pw1, &ln_out, rows, &mut h_out);
-    silu_inplace(isa, &mut h_out);
-    q.run_linear(isa, &blk.pw2, &h_out, rows, &mut y_out);
-    add_scaled(isa, x, &y_out, 1.0);
+    let dw_out = grow_f32(&mut ws.dw_out, rows * df);
+    let ln_out = grow_f32(&mut ws.ln_out, rows * df);
+    let h_out = grow_f32(&mut ws.h_out, rows * 2 * df);
+    let y_out = grow_f32(&mut ws.y_out, rows * df);
+    run_dw_causal_stream(isa, &blk.dw, x, rows, hist, dw_out);
+    apply_norm(isa, &blk.norm, dw_out, df, ln_out);
+    q.run_linear(isa, &blk.pw1, ln_out, rows, h_out);
+    silu_inplace(isa, h_out);
+    q.run_linear(isa, &blk.pw2, h_out, rows, y_out);
+    add_scaled(isa, x, y_out, 1.0);
 }
 
 /// Dual-streaming synthesis state (`push_text` -> incremental TextEnc/Dur/LR -> zero-alloc
@@ -511,6 +524,10 @@ pub struct XsrStream {
     v4_prev_g_erb: Vec<f32>,                        // last emitted frame's g_erb (len n_erb)
     v4_has_prev_g_erb: bool,
     v4_burst_ring: VecDeque<f32>,
+    // v5 Source-True precomputed ERB inverse weight sums & causal chunk-0 fade-in state
+    v5_erb_inv_w_sum: Vec<f64>,
+    v5_fade_in_samples: usize,
+    v5_samples_emitted: usize,
     istft: PortableIstft,
     post_proc: Option<BroadcastPostProcessor>,
     ws: StreamWorkspace,
@@ -586,12 +603,13 @@ impl XsrStream {
         }
         while s_off < total_specs && (self.v3_exc_harm_hist.len() - h_off) >= win_len {
             // Wait for 1-frame right neighbor for exact 3-tap quiet-frame smoothing unless flushing
-            if !flush && s_off + 1 >= total_specs {
+            // or disabled via `no_quiet_smooth`.
+            if !vc.no_quiet_smooth && !flush && s_off + 1 >= total_specs {
                 break;
             }
             let cur_g = &self.v4_pending_g_erb[s_off * n_erb..(s_off + 1) * n_erb];
             let (vuv_t, g_sil) = self.v4_pending_meta[s_off];
-            if vuv_t < 0.15 {
+            if !vc.no_quiet_smooth && vuv_t < 0.15 {
                 let prev_g = if s_off > 0 {
                     &self.v4_pending_g_erb[(s_off - 1) * n_erb..s_off * n_erb]
                 } else if self.v4_has_prev_g_erb {
@@ -646,6 +664,69 @@ impl XsrStream {
         if h_off > 0 {
             self.v3_exc_harm_hist.drain(..h_off);
             self.v3_exc_noise_hist.drain(..h_off);
+        }
+    }
+
+    /// Push v5 Source-True frames (`Z = H_h * E_harm + G_erb96_energy_norm * E_noise_shaped`),
+    /// with ZERO quiet-frame smoothing wait, ZERO deterministic T, and ZERO post-iSTFT bursts.
+    fn drain_v5_source_true_frames(&mut self, flush: bool) {
+        let vc = &self.engine.model.arch.vocos;
+        let hop = vc.effective_hop_samples();
+        let win_len = vc.effective_win_samples();
+        let pad_r = (win_len - hop) - (win_len - hop) / 2;
+        let hb = vc.effective_harm_bins();
+        let n_erb = vc.effective_n_erb_noise();
+        let spec_stride = 2 * hb + n_erb;
+        if flush {
+            self.v3_exc_harm_hist
+                .resize(self.v3_exc_harm_hist.len() + pad_r, 0.0);
+            self.v3_exc_noise_hist
+                .resize(self.v3_exc_noise_hist.len() + pad_r, 0.0);
+        }
+        let mut h_off = 0usize;
+        let mut s_off = 0usize;
+        let total_specs = self.v3_pending_specs_flat.len() / spec_stride;
+        let room_floor = &self.engine.model.vocos.room_floor;
+        while s_off < total_specs && (self.v3_exc_harm_hist.len() - h_off) >= win_len {
+            let spec_row =
+                &self.v3_pending_specs_flat[s_off * spec_stride..(s_off + 1) * spec_stride];
+            self.istft.push_source_true_v5_f32(
+                spec_row,
+                &self.v3_exc_harm_hist[h_off..h_off + win_len],
+                &self.v3_exc_noise_hist[h_off..h_off + win_len],
+                hb,
+                &self.erb_table,
+                &self.v5_erb_inv_w_sum,
+                room_floor,
+                &mut self.ws.pcm_f32,
+            );
+            h_off += hop;
+            s_off += 1;
+        }
+        if h_off > 0 {
+            self.v3_exc_harm_hist.drain(..h_off);
+            self.v3_exc_noise_hist.drain(..h_off);
+        }
+        if s_off > 0 {
+            self.v3_pending_specs_flat.drain(..s_off * spec_stride);
+        }
+    }
+
+    /// Causal 8 ms raised-cosine chunk-0 fade-in for `source_true_v5` bundles without `post_proc`.
+    #[inline]
+    fn apply_v5_chunk0_fade_in(&mut self) {
+        if self.v5_fade_in_samples <= 1 || self.v5_samples_emitted >= self.v5_fade_in_samples {
+            self.v5_samples_emitted += self.ws.pcm_f32.len();
+            return;
+        }
+        let denom = (self.v5_fade_in_samples - 1) as f64;
+        for s in self.ws.pcm_f32.iter_mut() {
+            if self.v5_samples_emitted < self.v5_fade_in_samples {
+                let frac = (self.v5_samples_emitted as f64) / denom;
+                let (_, c) = sin_cos_portable(std::f64::consts::PI * frac);
+                *s *= (0.5 * (1.0 - c)) as f32;
+            }
+            self.v5_samples_emitted += 1;
         }
     }
 
@@ -869,6 +950,7 @@ impl XsrStream {
                         bce,
                         &mut self.ws.txt_h[c_start * d_txt..i * d_txt],
                         i - c_start,
+                        &mut self.ws.bidir,
                         &mut self.ws.conf.q,
                     );
                     c_start = i;
@@ -880,8 +962,20 @@ impl XsrStream {
                     bce,
                     &mut self.ws.txt_h[c_start * d_txt..u * d_txt],
                     u - c_start,
+                    &mut self.ws.bidir,
                     &mut self.ws.conf.q,
                 );
+            }
+        }
+
+        // v5 Rate-Aware Elastic text conditioning (bias=False, exact 0.0 identity at speed=1.0!)
+        if let Some(rp) = &m.rate_txt_proj {
+            if (self.dur_scale - 1.0).abs() > 1e-6 {
+                let log_speed = -(self.dur_scale.max(0.25)).ln();
+                let ht = &mut self.ws.txt_h[..u * d_txt];
+                for i in 0..u {
+                    add_scaled(isa, &mut ht[i * d_txt..(i + 1) * d_txt], rp, log_speed);
+                }
             }
         }
 
@@ -889,21 +983,24 @@ impl XsrStream {
         if let Some(cpf) = &m.clause_plan_flow {
             let pd = cpf.plan_dim;
             let df = cpf.d_flow;
-            let mut cond_h = vec![0.0f32; u * df];
-            self.ws
-                .conf
-                .q
-                .run_linear(isa, &cpf.cond_proj, &self.ws.txt_h[..u * d_txt], u, &mut cond_h);
-            let mut z_plan = vec![0.0f32; u * pd];
+            let cond_h = grow_f32(&mut self.ws.txt_flow.cond_h, u * df);
+            self.ws.conf.q.run_linear(
+                isa,
+                &cpf.cond_proj,
+                &self.ws.txt_h[..u * d_txt],
+                u,
+                cond_h,
+            );
+            let z_plan = grow_f32(&mut self.ws.txt_flow.state, u * pd);
             for v in z_plan.iter_mut() {
                 *v = next_flow_gaussian(&mut self.flow_rng_plan) * self.prosody_temp;
             }
             let dt = 1.0f32 / (cpf.steps as f32);
             let in_dim = pd + 2;
-            let mut f_in = vec![0.0f32; u * in_dim];
-            let mut h = vec![0.0f32; u * df];
-            let mut ln = vec![0.0f32; u * df];
-            let mut vel = vec![0.0f32; u * pd];
+            let f_in = grow_f32(&mut self.ws.txt_flow.f_in, u * in_dim);
+            let h = grow_f32(&mut self.ws.txt_flow.h, u * df);
+            let ln = grow_f32(&mut self.ws.txt_flow.ln, u * df);
+            let vel = grow_f32(&mut self.ws.txt_flow.vel, u * pd);
             for s in 0..cpf.steps {
                 let tv = (s as f32) * dt;
                 let omt = 1.0 - tv;
@@ -913,16 +1010,32 @@ impl XsrStream {
                     dst[pd] = tv;
                     dst[pd + 1] = omt;
                 }
-                self.ws.conf.q.run_linear(isa, &cpf.in_proj, &f_in, u, &mut h);
-                add_scaled(isa, &mut h, &cond_h, 1.0);
-                run_flow_block_stream(isa, &cpf.blk1, &mut h, u, &mut self.clause_plan_h[s][0], &mut self.ws.conf.q);
-                run_flow_block_stream(isa, &cpf.blk2, &mut h, u, &mut self.clause_plan_h[s][1], &mut self.ws.conf.q);
-                apply_norm(isa, &cpf.norm, &h, df, &mut ln);
-                self.ws.conf.q.run_linear(isa, &cpf.out_proj, &ln, u, &mut vel);
-                add_scaled(isa, &mut z_plan, &vel, dt);
+                self.ws.conf.q.run_linear(isa, &cpf.in_proj, f_in, u, h);
+                add_scaled(isa, h, cond_h, 1.0);
+                run_flow_block_stream(
+                    isa,
+                    &cpf.blk1,
+                    h,
+                    u,
+                    &mut self.clause_plan_h[s][0],
+                    &mut self.ws.flow_blk,
+                    &mut self.ws.conf.q,
+                );
+                run_flow_block_stream(
+                    isa,
+                    &cpf.blk2,
+                    h,
+                    u,
+                    &mut self.clause_plan_h[s][1],
+                    &mut self.ws.flow_blk,
+                    &mut self.ws.conf.q,
+                );
+                apply_norm(isa, &cpf.norm, h, df, ln);
+                self.ws.conf.q.run_linear(isa, &cpf.out_proj, ln, u, vel);
+                add_scaled(isa, z_plan, vel, dt);
             }
-            let mut gb = vec![0.0f32; u * 2 * d_txt];
-            self.ws.conf.q.run_linear(isa, &cpf.film, &z_plan, u, &mut gb);
+            let gb = grow_f32(&mut self.ws.txt_flow.film_gb, u * 2 * d_txt);
+            self.ws.conf.q.run_linear(isa, &cpf.film, z_plan, u, gb);
             let ht = &mut self.ws.txt_h[..u * d_txt];
             for i in 0..u {
                 let g = &gb[i * 2 * d_txt..i * 2 * d_txt + d_txt];
@@ -938,24 +1051,24 @@ impl XsrStream {
         let log_dur = grow_f32(&mut self.ws.log_dur, u);
         if let Some(df) = &m.dur_flow {
             let d_f = df.d_flow;
-            let mut cond_h = vec![0.0f32; u * d_f];
+            let cond_h = grow_f32(&mut self.ws.txt_flow.cond_h, u * d_f);
             self.ws.conf.q.run_linear(
                 isa,
                 &df.cond_proj,
                 &self.ws.txt_h[..u * d_txt],
                 u,
-                &mut cond_h,
+                cond_h,
             );
-            let mut x_d = vec![0.0f32; u];
+            let x_d = grow_f32(&mut self.ws.txt_flow.state, u);
             let dur_temp = if ac.v4_textplan { 0.40 * self.prosody_temp } else { self.prosody_temp };
             for v in x_d.iter_mut() {
                 *v = next_flow_gaussian(&mut self.flow_rng_dur) * dur_temp;
             }
             let dt = 1.0f32 / (df.steps as f32);
-            let mut f_in = vec![0.0f32; u * 3];
-            let mut h = vec![0.0f32; u * d_f];
-            let mut ln = vec![0.0f32; u * d_f];
-            let mut vel = vec![0.0f32; u];
+            let f_in = grow_f32(&mut self.ws.txt_flow.f_in, u * 3);
+            let h = grow_f32(&mut self.ws.txt_flow.h, u * d_f);
+            let ln = grow_f32(&mut self.ws.txt_flow.ln, u * d_f);
+            let vel = grow_f32(&mut self.ws.txt_flow.vel, u);
             for s in 0..df.steps {
                 let tv = (s as f32) * dt;
                 let omt = 1.0 - tv;
@@ -964,17 +1077,33 @@ impl XsrStream {
                     f_in[i * 3 + 1] = tv;
                     f_in[i * 3 + 2] = omt;
                 }
-                self.ws.conf.q.run_linear(isa, &df.in_proj, &f_in, u, &mut h);
-                add_scaled(isa, &mut h, &cond_h, 1.0);
-                run_flow_block_stream(isa, &df.blk1, &mut h, u, &mut self.dur_flow_h[s][0], &mut self.ws.conf.q);
-                run_flow_block_stream(isa, &df.blk2, &mut h, u, &mut self.dur_flow_h[s][1], &mut self.ws.conf.q);
-                apply_norm(isa, &df.norm, &h, d_f, &mut ln);
-                self.ws.conf.q.run_linear(isa, &df.out_proj, &ln, u, &mut vel);
+                self.ws.conf.q.run_linear(isa, &df.in_proj, f_in, u, h);
+                add_scaled(isa, h, cond_h, 1.0);
+                run_flow_block_stream(
+                    isa,
+                    &df.blk1,
+                    h,
+                    u,
+                    &mut self.dur_flow_h[s][0],
+                    &mut self.ws.flow_blk,
+                    &mut self.ws.conf.q,
+                );
+                run_flow_block_stream(
+                    isa,
+                    &df.blk2,
+                    h,
+                    u,
+                    &mut self.dur_flow_h[s][1],
+                    &mut self.ws.flow_blk,
+                    &mut self.ws.conf.q,
+                );
+                apply_norm(isa, &df.norm, h, d_f, ln);
+                self.ws.conf.q.run_linear(isa, &df.out_proj, ln, u, vel);
                 for i in 0..u {
                     x_d[i] += dt * vel[i];
                 }
             }
-            log_dur.copy_from_slice(&x_d);
+            log_dur.copy_from_slice(x_d);
         } else if let Some(dp) = &m.dur_pred {
             let b1 = grow_f32(&mut self.ws.dur_b1, u * d_txt);
             let b2 = grow_f32(&mut self.ws.dur_b2, u * d_txt);
@@ -1039,43 +1168,91 @@ impl XsrStream {
         let durs = &mut self.ws.phone_durations;
         durs.clear();
         let exact_unit = (self.dur_scale - 1.0).abs() < 1e-6;
-        for (&pid, &ld) in phones.iter().zip(log_dur.iter()) {
-            // v3/v4 zero-duration structural prefix/tag tokens carry 0 acoustic frames!
-            if (ac.v3_textplan || ac.v4_textplan) && (PT_DECL_ID..=PT_UNK_ID).contains(&pid) {
-                durs.push(0);
-                continue;
+        if ac.rate_aware_elastic && !exact_unit {
+            // v5 Phoneme-class elastic duration compression (protect consonants 0.72, compress vowels 1.15 & pauses 1.35)
+            let el_buf = grow_f32(&mut self.ws.txt_flow.vel, u);
+            let mut sum_raw = 0.0f32;
+            let mut sum_el = 0.0f32;
+            for (i, (&pid, &ld)) in phones.iter().zip(log_dur.iter()).enumerate() {
+                let raw_d = (xsr_kernels::scalar::exp_approx(ld.clamp(-2.0, 4.8)) - 1.0).max(0.0);
+                let alpha = if is_elastic_pause(pid) {
+                    1.35f32
+                } else if is_elastic_vowel(pid) {
+                    1.15f32
+                } else {
+                    0.72f32
+                };
+                let d_el = raw_d * self.dur_scale.powf(alpha);
+                el_buf[i] = d_el;
+                sum_raw += raw_d;
+                sum_el += d_el;
             }
-            if ac.v4_textplan
-                && matches!(pid, QUOTE_OPEN_ID | QUOTE_CLOSE_ID | EMPH_ID | CONTRAST_ID)
-            {
-                durs.push(0);
-                continue;
+            let renorm = (sum_raw * self.dur_scale) / sum_el.max(1e-4);
+            for (i, &pid) in phones.iter().enumerate() {
+                if (ac.v3_textplan || ac.v4_textplan) && (PT_DECL_ID..=PT_UNK_ID).contains(&pid) {
+                    durs.push(0);
+                    continue;
+                }
+                if ac.v4_textplan
+                    && matches!(pid, QUOTE_OPEN_ID | QUOTE_CLOSE_ID | EMPH_ID | CONTRAST_ID)
+                {
+                    durs.push(0);
+                    continue;
+                }
+                let spoken = pid > EOS_ID && (!ac.punctuation_prosody || pid < VOCAB_SIZE);
+                let min_d = if (ac.v3_textplan || ac.v4_textplan) && !spoken {
+                    0.0
+                } else {
+                    1.0
+                };
+                let mut d = (el_buf[i] * renorm).round().max(min_d) as usize;
+                if spoken {
+                    self.seen_speech_phone = true;
+                } else if !self.seen_speech_phone && pid == SIL_ID && self.max_lead_sil_frames > 0 {
+                    d = d.min(self.max_lead_sil_frames);
+                }
+                durs.push(d);
+                new_100 += d;
             }
-            let spoken = pid > EOS_ID && (!ac.punctuation_prosody || pid < VOCAB_SIZE);
-            let raw_d = (xsr_kernels::scalar::exp_approx(ld.clamp(-2.0, 4.8)) - 1.0).max(0.0);
-            let min_d = if (ac.v3_textplan || ac.v4_textplan) && !spoken {
-                0.0
-            } else {
-                1.0
-            };
-            let mut d = if exact_unit {
-                (raw_d * self.dur_scale).round().max(min_d) as usize
-            } else if !spoken {
-                self.dur_err_carry = 0.0;
-                (raw_d * self.dur_scale).round().max(min_d) as usize
-            } else {
-                let target = raw_d * self.dur_scale + self.dur_err_carry;
-                let q = target.round().max(1.0);
-                self.dur_err_carry = (target - q).clamp(-0.5, 0.5);
-                q as usize
-            };
-            if spoken {
-                self.seen_speech_phone = true;
-            } else if !self.seen_speech_phone && pid == SIL_ID && self.max_lead_sil_frames > 0 {
-                d = d.min(self.max_lead_sil_frames);
+        } else {
+            for (&pid, &ld) in phones.iter().zip(log_dur.iter()) {
+                // v3/v4 zero-duration structural prefix/tag tokens carry 0 acoustic frames!
+                if (ac.v3_textplan || ac.v4_textplan) && (PT_DECL_ID..=PT_UNK_ID).contains(&pid) {
+                    durs.push(0);
+                    continue;
+                }
+                if ac.v4_textplan
+                    && matches!(pid, QUOTE_OPEN_ID | QUOTE_CLOSE_ID | EMPH_ID | CONTRAST_ID)
+                {
+                    durs.push(0);
+                    continue;
+                }
+                let spoken = pid > EOS_ID && (!ac.punctuation_prosody || pid < VOCAB_SIZE);
+                let raw_d = (xsr_kernels::scalar::exp_approx(ld.clamp(-2.0, 4.8)) - 1.0).max(0.0);
+                let min_d = if (ac.v3_textplan || ac.v4_textplan) && !spoken {
+                    0.0
+                } else {
+                    1.0
+                };
+                let mut d = if exact_unit {
+                    (raw_d * self.dur_scale).round().max(min_d) as usize
+                } else if !spoken {
+                    self.dur_err_carry = 0.0;
+                    (raw_d * self.dur_scale).round().max(min_d) as usize
+                } else {
+                    let target = raw_d * self.dur_scale + self.dur_err_carry;
+                    let q = target.round().max(1.0);
+                    self.dur_err_carry = (target - q).clamp(-0.5, 0.5);
+                    q as usize
+                };
+                if spoken {
+                    self.seen_speech_phone = true;
+                } else if !self.seen_speech_phone && pid == SIL_ID && self.max_lead_sil_frames > 0 {
+                    d = d.min(self.max_lead_sil_frames);
+                }
+                durs.push(d);
+                new_100 += d;
             }
-            durs.push(d);
-            new_100 += d;
         }
         if let Some(trace) = &mut self.duration_trace {
             trace.extend(phones.iter().copied().zip(durs.iter().copied()));
@@ -1171,13 +1348,19 @@ impl XsrStream {
             let voc_channels = vc.input_channels();
             let d_voc = vc.d_model;
             let hop = vc.effective_hop_samples();
-            let spec_stride = if vc.use_hns && (vc.three_comp_v3 || vc.four_comp_v4) {
+            let spec_stride = if vc.is_source_true_v5() {
+                2 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
+            } else if vc.is_three_comp_v3() || vc.is_four_comp_v4() {
                 4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
-            } else if vc.use_hns && vc.hns_spectral_residual {
+            } else if vc.is_hns_spectral_residual() {
                 4 * vc.n_bins
             } else {
                 2 * vc.n_bins
             };
+            let is_v5 = vc.is_source_true_v5();
+            let is_v4 = vc.is_four_comp_v4();
+            let is_v3 = vc.is_three_comp_v3();
+            let is_spec_res = vc.is_hns_spectral_residual();
             let isa = self.engine.isa;
             mel_out.clear();
             pcm_out.clear();
@@ -1200,7 +1383,7 @@ impl XsrStream {
                 if vc.use_hns {
                     let exc_b = grow_f32(&mut self.ws.exc_batch, emit_100 * hop);
                     for t in 0..emit_100 {
-                        if vc.four_comp_v4 {
+                        if is_v4 || is_v5 {
                             if self.v4_exc_harm_head + hop <= self.v4_exc_harm_flat.len() {
                                 exc_b[t * hop..(t + 1) * hop].copy_from_slice(
                                     &self.v4_exc_harm_flat
@@ -1216,7 +1399,7 @@ impl XsrStream {
                             exc_b[t * hop..(t + 1) * hop].fill(0.0);
                         }
                     }
-                    if vc.four_comp_v4 && self.v4_exc_harm_head > 0 {
+                    if (is_v4 || is_v5) && self.v4_exc_harm_head > 0 {
                         if self.v4_exc_harm_head == self.v4_exc_harm_flat.len() {
                             self.v4_exc_harm_flat.clear();
                             self.v4_exc_harm_head = 0;
@@ -1276,7 +1459,18 @@ impl XsrStream {
                     .conf
                     .q
                     .run_linear(isa, &m.vocos.head, v_fin, emit_100, spec);
-                if vc.use_hns && vc.four_comp_v4 {
+                if is_v5 {
+                    if let Some(sch) = &m.vocos.source_ctrl_head {
+                        let sc = grow_f32(&mut self.ws.v5_source_ctrl, emit_100 * 8);
+                        self.ws.conf.q.run_linear(
+                            isa,
+                            sch,
+                            &self.ws.v_fin[..emit_100 * d_voc],
+                            emit_100,
+                            sc,
+                        );
+                    }
+                } else if is_v4 {
                     if let Some(gmh) = &m.vocos.glottal_mod_head {
                         let gm = grow_f32(&mut self.ws.v4_glottal_mod, emit_100 * 2);
                         self.ws.conf.q.run_linear(isa, gmh, &self.ws.v_fin[..emit_100 * d_voc], emit_100, gm);
@@ -1296,18 +1490,68 @@ impl XsrStream {
             self.ws.pcm_f32.clear();
             let win_len = vc.effective_win_samples();
             let sr = vc.effective_sample_rate();
+            let sr_khz = sr as f32 / 1000.0;
             let hb = vc.effective_harm_bins();
             let n_erb = vc.effective_n_erb_noise();
-            if vc.use_hns && vc.four_comp_v4 {
+            if is_v4 || is_v5 {
                 if self.ws.v4_noise_mod_tmp.len() < hop {
                     self.ws.v4_noise_mod_tmp.resize(hop, 0.0);
                 }
-                if self.ws.v4_burst_tmp.len() < hop {
+                if is_v4 && self.ws.v4_burst_tmp.len() < hop {
                     self.ws.v4_burst_tmp.resize(hop, 0.0);
                 }
             }
             for t in 0..emit_100 {
-                if vc.use_hns && vc.four_comp_v4 {
+                if is_v5 {
+                    self.v3_exc_harm_hist
+                        .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
+                    let has_n = self.v4_exc_noise_head + hop <= self.v4_exc_noise_flat.len();
+                    let has_c = self.v4_exc_c1_head + hop <= self.v4_exc_c1_flat.len();
+                    let has_s = self.v4_exc_s1_head + hop <= self.v4_exc_s1_flat.len();
+                    let (gv, _vuv_t, _g_sil) = self
+                        .v4_frame_meta_queue
+                        .pop_front()
+                        .unwrap_or((0.0, 0.0, 0.0));
+                    let sc_r = &self.ws.v5_source_ctrl[t * 8..(t + 1) * 8];
+                    let sig = |x: f32| 1.0 / (1.0 + exp_portable(-x));
+                    let m_g = 0.88 * sig(sc_r[0]);
+                    let theta_g = std::f32::consts::PI * tanh_portable(sc_r[1]);
+                    let b_depth = sig(sc_r[2]);
+                    let b_off = sig(sc_r[3]) * (hop.saturating_sub(24) as f32);
+                    let b_rise = (0.5 + 3.5 * sig(sc_r[4])) * sr_khz;
+                    let b_dec = (1.0 + 9.0 * sig(sc_r[5])) * sr_khz;
+                    if has_n && has_c && has_s {
+                        let nr = &self.v4_exc_noise_flat
+                            [self.v4_exc_noise_head..self.v4_exc_noise_head + hop];
+                        let c1 =
+                            &self.v4_exc_c1_flat[self.v4_exc_c1_head..self.v4_exc_c1_head + hop];
+                        let s1 =
+                            &self.v4_exc_s1_flat[self.v4_exc_s1_head..self.v4_exc_s1_head + hop];
+                        CausalHarmonicSource::apply_v5_noise_shaping(
+                            nr,
+                            c1,
+                            s1,
+                            gv,
+                            m_g,
+                            theta_g,
+                            b_depth,
+                            b_off,
+                            b_rise,
+                            b_dec,
+                            &mut self.ws.v4_noise_mod_tmp[..hop],
+                        );
+                        self.v4_exc_noise_head += hop;
+                        self.v4_exc_c1_head += hop;
+                        self.v4_exc_s1_head += hop;
+                    } else {
+                        self.ws.v4_noise_mod_tmp[..hop].fill(0.0);
+                    }
+                    self.v3_exc_noise_hist
+                        .extend_from_slice(&self.ws.v4_noise_mod_tmp[..hop]);
+                    self.v3_pending_specs_flat.extend_from_slice(
+                        &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                    );
+                } else if is_v4 {
                     self.v3_exc_harm_hist
                         .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
                     let has_n = self.v4_exc_noise_head + hop <= self.v4_exc_noise_flat.len();
@@ -1370,7 +1614,7 @@ impl XsrStream {
                     self.v4_pending_meta.push((vuv_t, g_sil));
                     self.v4_burst_ring
                         .extend(self.ws.v4_burst_tmp[..hop].iter().copied());
-                } else if vc.use_hns && vc.three_comp_v3 {
+                } else if is_v3 {
                     self.v3_exc_harm_hist
                         .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
                     if let Some(np) = self.exc_noise_queue.pop_front() {
@@ -1381,7 +1625,7 @@ impl XsrStream {
                     self.v3_pending_specs_flat.extend_from_slice(
                         &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
                     );
-                } else if vc.use_hns && vc.hns_spectral_residual {
+                } else if is_spec_res {
                     self.exc_win_ring.copy_within(hop..win_len, 0);
                     self.exc_win_ring[win_len - hop..win_len]
                         .copy_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
@@ -1397,9 +1641,9 @@ impl XsrStream {
                     );
                 }
             }
-            let is_v4 = vc.use_hns && vc.four_comp_v4;
-            let is_v3 = vc.use_hns && vc.three_comp_v3;
-            if is_v4 {
+            if is_v5 {
+                self.drain_v5_source_true_frames(true);
+            } else if is_v4 {
                 self.drain_v4_four_comp_frames(true);
             } else if is_v3 {
                 self.drain_v3_three_comp_frames(true);
@@ -1422,6 +1666,9 @@ impl XsrStream {
                 pp.flush_f32(&mut self.ws.post_f32);
                 pp.f32_to_pcm16(&self.ws.post_f32, pcm_out);
             } else {
+                if self.v5_fade_in_samples > 1 {
+                    self.apply_v5_chunk0_fade_in();
+                }
                 PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
             }
             let is_ms = t0_is.elapsed().as_secs_f64() * 1000.0;
@@ -1588,6 +1835,14 @@ impl XsrStream {
         let dec_in = grow_f32(&mut self.ws.dec_in, n25 * d_dec);
         dec_in.copy_from_slice(x25_chunk);
         add_scaled(isa, dec_in, pros_emb, 1.0);
+        if let Some(rp) = &m.rate_dec_proj {
+            if (self.dur_scale - 1.0).abs() > 1e-6 {
+                let log_speed = -(self.dur_scale.max(0.25)).ln();
+                for r in 0..n25 {
+                    add_scaled(isa, &mut dec_in[r * d_dec..(r + 1) * d_dec], rp, log_speed);
+                }
+            }
+        }
 
         // 2. Streaming Chunked/Multirate Conformer Acoustic Decoder
         let dec_out = grow_f32(&mut self.ws.dec_out, n25 * d_dec);
@@ -1867,6 +2122,16 @@ impl XsrStream {
         let d_voc = vc.d_model;
         let hop = vc.effective_hop_samples();
         let win_len = vc.effective_win_samples();
+        let is_v5 = vc.is_source_true_v5();
+        let is_v4 = vc.is_four_comp_v4();
+        let is_v3 = vc.is_three_comp_v3();
+        let is_spec_res = vc.is_hns_spectral_residual();
+        let f_hmax_v5 = if is_v5 {
+            ((vc.effective_harm_bins().saturating_sub(1)) as f32)
+                * (vc.effective_sample_rate() as f32 / vc.effective_fft_size() as f32)
+        } else {
+            0.0
+        };
         let la = vc.lookahead.min(m.vocos.in_conv.k.saturating_sub(1));
         self.x25_head += n25;
         let done_now = self.text_finished && self.ready_frames_25() == 0;
@@ -1910,11 +2175,36 @@ impl XsrStream {
                     .as_ref()
                     .cloned()
                     .unwrap_or_default();
-                let (lo_f0, hi_f0) = if ac.v4_textplan { (4.1, 6.4) } else { (3.8, 6.6) };
+                let (lo_f0, hi_f0) = if ac.v4_textplan || is_v5 {
+                    (4.1, 6.4)
+                } else {
+                    (3.8, 6.6)
+                };
                 let f0_hz = exp_portable(
                     (log_f0_t * wh.log_f0_std + wh.log_f0_mean).clamp(lo_f0, hi_f0),
                 );
-                if vc.four_comp_v4 {
+                if is_v5 {
+                    let h_pos = self.v4_exc_harm_flat.len();
+                    let n_pos = self.v4_exc_noise_flat.len();
+                    let c_pos = self.v4_exc_c1_flat.len();
+                    let s_pos = self.v4_exc_s1_flat.len();
+                    self.v4_exc_harm_flat.resize(h_pos + hop, 0.0);
+                    self.v4_exc_noise_flat.resize(n_pos + hop, 0.0);
+                    self.v4_exc_c1_flat.resize(c_pos + hop, 0.0);
+                    self.v4_exc_s1_flat.resize(s_pos + hop, 0.0);
+                    let gv = hns.push_frame_v5(
+                        f0_hz,
+                        vuv_t,
+                        &ap4,
+                        &m.vocos.ap_alpha,
+                        f_hmax_v5,
+                        &mut self.v4_exc_harm_flat[h_pos..h_pos + hop],
+                        &mut self.v4_exc_noise_flat[n_pos..n_pos + hop],
+                        &mut self.v4_exc_c1_flat[c_pos..c_pos + hop],
+                        &mut self.v4_exc_s1_flat[s_pos..s_pos + hop],
+                    );
+                    self.v4_frame_meta_queue.push_back((gv, vuv_t, 1.0));
+                } else if is_v4 {
                     let h_pos = self.v4_exc_harm_flat.len();
                     let n_pos = self.v4_exc_noise_flat.len();
                     let c_pos = self.v4_exc_c1_flat.len();
@@ -1935,7 +2225,7 @@ impl XsrStream {
                     );
                     let g_sil = 1.0 / (1.0 + exp_portable(-6.0 * (log_e_t - (-2.0))));
                     self.v4_frame_meta_queue.push_back((gv, vuv_t, g_sil));
-                } else if vc.three_comp_v3 {
+                } else if is_v3 {
                     let mut p_harm = vec![0.0f32; hop];
                     let mut p_noise = vec![0.0f32; hop];
                     hns.push_frame_v3(f0_hz, vuv_t, &ap4, &mut p_harm, &mut p_noise);
@@ -1978,9 +2268,11 @@ impl XsrStream {
         if let Some(profile) = &mut self.vocoder_profile {
             profile.input_pack_ms += t0_voc.elapsed().as_secs_f64() * 1000.0;
         }
-        let spec_stride = if vc.use_hns && (vc.three_comp_v3 || vc.four_comp_v4) {
+        let spec_stride = if is_v5 {
+            2 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
+        } else if is_v3 || is_v4 {
             4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
-        } else if vc.use_hns && vc.hns_spectral_residual {
+        } else if is_spec_res {
             4 * vc.n_bins
         } else {
             2 * vc.n_bins
@@ -2000,7 +2292,7 @@ impl XsrStream {
             if vc.use_hns {
                 let exc_b = grow_f32(&mut self.ws.exc_batch, emit_100 * hop);
                 for t in 0..emit_100 {
-                    if vc.four_comp_v4 {
+                    if is_v4 || is_v5 {
                         if self.v4_exc_harm_head + hop <= self.v4_exc_harm_flat.len() {
                             exc_b[t * hop..(t + 1) * hop].copy_from_slice(
                                 &self.v4_exc_harm_flat
@@ -2016,7 +2308,7 @@ impl XsrStream {
                         exc_b[t * hop..(t + 1) * hop].fill(0.0);
                     }
                 }
-                if vc.four_comp_v4 && self.v4_exc_harm_head > 0 {
+                if (is_v4 || is_v5) && self.v4_exc_harm_head > 0 {
                     if self.v4_exc_harm_head == self.v4_exc_harm_flat.len() {
                         self.v4_exc_harm_flat.clear();
                         self.v4_exc_harm_head = 0;
@@ -2077,7 +2369,18 @@ impl XsrStream {
                 .conf
                 .q
                 .run_linear(isa, &m.vocos.head, v_fin, emit_100, spec);
-            if vc.use_hns && vc.four_comp_v4 {
+            if is_v5 {
+                if let Some(sch) = &m.vocos.source_ctrl_head {
+                    let sc = grow_f32(&mut self.ws.v5_source_ctrl, emit_100 * 8);
+                    self.ws.conf.q.run_linear(
+                        isa,
+                        sch,
+                        &self.ws.v_fin[..emit_100 * d_voc],
+                        emit_100,
+                        sc,
+                    );
+                }
+            } else if is_v4 {
                 if let Some(gmh) = &m.vocos.glottal_mod_head {
                     let gm = grow_f32(&mut self.ws.v4_glottal_mod, emit_100 * 2);
                     self.ws.conf.q.run_linear(isa, gmh, &self.ws.v_fin[..emit_100 * d_voc], emit_100, gm);
@@ -2097,18 +2400,68 @@ impl XsrStream {
         let t0_istft = Instant::now();
         self.ws.pcm_f32.clear();
         let sr = vc.effective_sample_rate();
+        let sr_khz = sr as f32 / 1000.0;
         let hb = vc.effective_harm_bins();
         let n_erb = vc.effective_n_erb_noise();
-        if vc.use_hns && vc.four_comp_v4 {
+        if is_v4 || is_v5 {
             if self.ws.v4_noise_mod_tmp.len() < hop {
                 self.ws.v4_noise_mod_tmp.resize(hop, 0.0);
             }
-            if self.ws.v4_burst_tmp.len() < hop {
+            if is_v4 && self.ws.v4_burst_tmp.len() < hop {
                 self.ws.v4_burst_tmp.resize(hop, 0.0);
             }
         }
         for t in 0..emit_100 {
-            if vc.use_hns && vc.four_comp_v4 {
+            if is_v5 {
+                self.v3_exc_harm_hist
+                    .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
+                let has_n = self.v4_exc_noise_head + hop <= self.v4_exc_noise_flat.len();
+                let has_c = self.v4_exc_c1_head + hop <= self.v4_exc_c1_flat.len();
+                let has_s = self.v4_exc_s1_head + hop <= self.v4_exc_s1_flat.len();
+                let (gv, _vuv_t, _g_sil) = self
+                    .v4_frame_meta_queue
+                    .pop_front()
+                    .unwrap_or((0.0, 0.0, 0.0));
+                let sc_r = &self.ws.v5_source_ctrl[t * 8..(t + 1) * 8];
+                let sig = |x: f32| 1.0 / (1.0 + exp_portable(-x));
+                let m_g = 0.88 * sig(sc_r[0]);
+                let theta_g = std::f32::consts::PI * tanh_portable(sc_r[1]);
+                let b_depth = sig(sc_r[2]);
+                let b_off = sig(sc_r[3]) * (hop.saturating_sub(24) as f32);
+                let b_rise = (0.5 + 3.5 * sig(sc_r[4])) * sr_khz;
+                let b_dec = (1.0 + 9.0 * sig(sc_r[5])) * sr_khz;
+                if has_n && has_c && has_s {
+                    let nr = &self.v4_exc_noise_flat
+                        [self.v4_exc_noise_head..self.v4_exc_noise_head + hop];
+                    let c1 =
+                        &self.v4_exc_c1_flat[self.v4_exc_c1_head..self.v4_exc_c1_head + hop];
+                    let s1 =
+                        &self.v4_exc_s1_flat[self.v4_exc_s1_head..self.v4_exc_s1_head + hop];
+                    CausalHarmonicSource::apply_v5_noise_shaping(
+                        nr,
+                        c1,
+                        s1,
+                        gv,
+                        m_g,
+                        theta_g,
+                        b_depth,
+                        b_off,
+                        b_rise,
+                        b_dec,
+                        &mut self.ws.v4_noise_mod_tmp[..hop],
+                    );
+                    self.v4_exc_noise_head += hop;
+                    self.v4_exc_c1_head += hop;
+                    self.v4_exc_s1_head += hop;
+                } else {
+                    self.ws.v4_noise_mod_tmp[..hop].fill(0.0);
+                }
+                self.v3_exc_noise_hist
+                    .extend_from_slice(&self.ws.v4_noise_mod_tmp[..hop]);
+                self.v3_pending_specs_flat.extend_from_slice(
+                    &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
+                );
+            } else if is_v4 {
                 self.v3_exc_harm_hist
                     .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
                 let has_n = self.v4_exc_noise_head + hop <= self.v4_exc_noise_flat.len();
@@ -2171,7 +2524,7 @@ impl XsrStream {
                 self.v4_pending_meta.push((vuv_t, g_sil));
                 self.v4_burst_ring
                     .extend(self.ws.v4_burst_tmp[..hop].iter().copied());
-            } else if vc.use_hns && vc.three_comp_v3 {
+            } else if is_v3 {
                 self.v3_exc_harm_hist
                     .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
                 if let Some(np) = self.exc_noise_queue.pop_front() {
@@ -2182,7 +2535,7 @@ impl XsrStream {
                 self.v3_pending_specs_flat.extend_from_slice(
                     &self.ws.spec[t * spec_stride..(t + 1) * spec_stride],
                 );
-            } else if vc.use_hns && vc.hns_spectral_residual {
+            } else if is_spec_res {
                 self.exc_win_ring.copy_within(hop..win_len, 0);
                 self.exc_win_ring[win_len - hop..win_len]
                     .copy_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
@@ -2198,9 +2551,7 @@ impl XsrStream {
                 );
             }
         }
-        let is_v4 = vc.use_hns && vc.four_comp_v4;
-        let is_v3 = vc.use_hns && vc.three_comp_v3;
-        if is_v4 {
+        if is_v4 || is_v5 {
             if self.v4_exc_noise_head == self.v4_exc_noise_flat.len() {
                 self.v4_exc_noise_flat.clear();
                 self.v4_exc_noise_head = 0;
@@ -2216,7 +2567,11 @@ impl XsrStream {
                 self.v4_exc_s1_flat.drain(..self.v4_exc_s1_head);
                 self.v4_exc_s1_head = 0;
             }
-            self.drain_v4_four_comp_frames(done_now);
+            if is_v5 {
+                self.drain_v5_source_true_frames(done_now);
+            } else {
+                self.drain_v4_four_comp_frames(done_now);
+            }
         } else if is_v3 {
             self.drain_v3_three_comp_frames(done_now);
         }
@@ -2243,6 +2598,9 @@ impl XsrStream {
             }
             pp.f32_to_pcm16(&self.ws.post_f32, pcm_out);
         } else {
+            if self.v5_fade_in_samples > 1 {
+                self.apply_v5_chunk0_fade_in();
+            }
             PortableIstft512::f32_to_pcm16(&self.ws.pcm_f32, pcm_out);
         }
         let istft_ms = t0_istft.elapsed().as_secs_f64() * 1000.0;
@@ -2471,13 +2829,16 @@ impl XsrEngine {
                     .collect()
             })
             .unwrap_or_default();
-        let erb_table = if vc.use_hns && vc.four_comp_v4 {
+        let is_v5 = vc.is_source_true_v5();
+        let is_v4 = vc.is_four_comp_v4();
+        let is_v3 = vc.is_three_comp_v3();
+        let erb_table = if is_v5 || is_v4 {
             PortableIstft::build_hybrid_erb96_to_bin_table(
                 vc.effective_n_erb_noise(),
                 vc.n_bins,
                 vc.effective_sample_rate(),
             )
-        } else if vc.use_hns && vc.three_comp_v3 {
+        } else if is_v3 {
             PortableIstft::build_erb_to_bin_table(
                 vc.effective_n_erb_noise(),
                 vc.n_bins,
@@ -2486,31 +2847,46 @@ impl XsrEngine {
         } else {
             Vec::new()
         };
-        let pad_l_v3 = if vc.use_hns && (vc.three_comp_v3 || vc.four_comp_v4) {
+        let v5_erb_inv_w_sum = if is_v5 {
+            PortableIstft::build_erb_inv_w_sum(vc.effective_n_erb_noise(), &erb_table)
+        } else {
+            Vec::new()
+        };
+        let pad_l_v3 = if is_v5 || is_v4 || is_v3 {
             (vc.effective_win_samples() - vc.effective_hop_samples()) / 2
         } else {
             0
         };
         let mut v4_burst_ring = VecDeque::new();
-        if vc.use_hns && vc.four_comp_v4 {
+        if is_v4 {
             v4_burst_ring.reserve(pad_l_v3 + 16 * vc.effective_hop_samples());
             for _ in 0..pad_l_v3 {
                 v4_burst_ring.push_back(0.0f32);
             }
         }
-        let exc_win_ring = if vc.use_hns && vc.hns_spectral_residual {
+        let exc_win_ring = if vc.is_hns_spectral_residual() {
             vec![0.0f32; vc.effective_win_samples()]
         } else {
             Vec::new()
         };
         let post_proc = m.arch.post.as_ref().and_then(|p| {
             if p.hpf_hz > 0.0 || p.voice_gain_db != 0.0 || p.tpdf_dither {
+                // For `source_true_v5` ONLY, enforce causal >=8 ms chunk-0 fade-in (v1..v4 untouched!).
+                let fade_in_ms = if is_v5 {
+                    if p.fade_in_ms > 0.0 {
+                        p.fade_in_ms.max(8.0)
+                    } else {
+                        8.0
+                    }
+                } else {
+                    p.fade_in_ms
+                };
                 Some(BroadcastPostProcessor::new(
                     vc.effective_sample_rate(),
                     p.hpf_hz,
                     p.voice_gain_db,
                     p.limiter_ceiling_dbtp,
-                    p.fade_in_ms,
+                    fade_in_ms,
                     p.fade_out_ms,
                     p.tpdf_dither,
                 ))
@@ -2518,6 +2894,11 @@ impl XsrEngine {
                 None
             }
         });
+        let v5_fade_in_samples = if is_v5 && post_proc.is_none() {
+            ((f64::from(vc.effective_sample_rate()) * 8.0 / 1000.0).round()) as usize
+        } else {
+            0
+        };
         let dur_h1 = m
             .dur_pred
             .as_ref()
@@ -2604,6 +2985,9 @@ impl XsrEngine {
             v4_prev_g_erb: Vec::new(),
             v4_has_prev_g_erb: false,
             v4_burst_ring,
+            v5_erb_inv_w_sum,
+            v5_fade_in_samples,
+            v5_samples_emitted: 0,
             istft: PortableIstft::new(
                 vc.effective_fft_size(),
                 vc.effective_win_samples(),
@@ -2715,6 +3099,69 @@ impl XsrEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dw_dilated_causal_stream_simd_equals_scalar_bit_exact() {
+        let isa = Isa::detect();
+        for &(d, k, dilation) in &[(192usize, 5usize, 1usize), (192, 5, 2), (192, 5, 4), (133, 5, 2)]
+        {
+            let dw = DwConv1d {
+                w: (0..k * d)
+                    .map(|i| (((i * 37 + 11) % 257) as f32 / 128.0) - 1.0)
+                    .collect(),
+                b: (0..d).map(|i| (i as f32) * 0.003 - 0.2).collect(),
+                d,
+                k,
+            };
+            let hist_len = (k - 1) * dilation;
+            let mut h_s = vec![0.0f32; hist_len * d];
+            let mut h_v = vec![0.0f32; hist_len * d];
+            for &rows in &[3usize, 7, 16, 2, 19] {
+                let x: Vec<f32> = (0..rows * d)
+                    .map(|i| (((i * 61 + rows * 17) % 509) as f32 / 254.0) - 1.0)
+                    .collect();
+                let mut out_s = vec![0.0f32; rows * d];
+                let mut out_v = vec![0.0f32; rows * d];
+                run_dw_dilated_causal_stream(
+                    Isa::Scalar,
+                    &dw,
+                    dilation,
+                    &x,
+                    rows,
+                    &mut h_s,
+                    &mut out_s,
+                );
+                run_dw_dilated_causal_stream(isa, &dw, dilation, &x, rows, &mut h_v, &mut out_v);
+                for i in 0..rows * d {
+                    assert_eq!(
+                        out_s[i].to_bits(),
+                        out_v[i].to_bits(),
+                        "dw_dilated stream mismatch (d={d}, dil={dilation}, rows={rows}, i={i})"
+                    );
+                }
+                for i in 0..hist_len * d {
+                    assert_eq!(h_s[i].to_bits(), h_v[i].to_bits(), "hist mismatch at {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn elastic_phone_classification_matches_python() {
+        assert!(is_elastic_pause(SIL_ID));
+        assert!(is_elastic_pause(SP_SHORT_ID));
+        assert!(is_elastic_pause(SP_LONG_ID));
+        assert!(is_elastic_pause(VOCAB_SIZE));
+        assert!(is_elastic_pause(PT_DECL_ID));
+        assert!(!is_elastic_pause(6)); // AA0
+        assert!(is_elastic_vowel(6)); // AA0
+        assert!(is_elastic_vowel(7)); // AA1
+        assert!(is_elastic_vowel(8)); // AA2
+        // "B" is at index 24 -> consonant (not vowel, not pause)
+        assert_eq!(SYMBOLS[24], "B");
+        assert!(!is_elastic_vowel(24));
+        assert!(!is_elastic_pause(24));
+    }
 
     #[test]
     fn speed_to_dur_scale_validates_bounds() {

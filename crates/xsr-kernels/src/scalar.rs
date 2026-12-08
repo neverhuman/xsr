@@ -304,3 +304,35 @@ pub fn depthwise_conv_frame(
         }
     }
 }
+
+/// Causal dilated depthwise Conv1d for output row `frame_idx` in `cur`, using `hist` of length
+/// `(kernel-1)*dilation*d`. Weight layout: `[kernel][d]` (tap-major).
+/// Uses IEEE-754 unfused multiply-add to stay 0-ULP bit-identical with AVX2/NEON and v4.0.0.
+#[allow(clippy::too_many_arguments)]
+pub fn depthwise_conv_dilated_frame(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    dilation: usize,
+    d: usize,
+) {
+    let hist_len = (kernel - 1) * dilation;
+    out.copy_from_slice(bias);
+    for tap in 0..kernel {
+        let pos = frame_idx + tap * dilation;
+        let src = if pos < hist_len {
+            &hist[pos * d..(pos + 1) * d]
+        } else {
+            let xi = pos - hist_len;
+            &cur[xi * d..(xi + 1) * d]
+        };
+        let wt = &weight[tap * d..(tap + 1) * d];
+        for c in 0..d {
+            out[c] += src[c] * wt[c];
+        }
+    }
+}

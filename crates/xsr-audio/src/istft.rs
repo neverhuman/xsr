@@ -205,6 +205,7 @@ pub struct PortableIstft {
     pub zero_dc_bin: bool,
     win: Vec<f64>,
     win2: Vec<f64>,
+    win_half_pow: f64,
     tw_re: Vec<f64>,
     tw_im: Vec<f64>,
     bitrev: Vec<(u16, u16)>,
@@ -243,6 +244,7 @@ impl PortableIstft {
             win[n] = w;
             win2[n] = w * w;
         }
+        let win_half_pow = (win2.iter().sum::<f64>() * 0.5).max(1e-6);
         let (tw_re, tw_im, bitrev) = match fft_size {
             512 => {
                 let (tr, ti) = build_portable_fft_twiddles::<512>();
@@ -276,6 +278,7 @@ impl PortableIstft {
             zero_dc_bin: false,
             win,
             win2,
+            win_half_pow,
             tw_re,
             tw_im,
             bitrev,
@@ -443,6 +446,134 @@ impl PortableIstft {
             }
         }
         table
+    }
+
+    /// Precompute per-ERB inverse weight sum `1.0 / max(sum_b erb_to_bin[e, b], 1e-6)`
+    /// for O(n_bins) sparse per-band energy normalization in Source-True v5.
+    pub fn build_erb_inv_w_sum(n_erb: usize, erb_table: &[(usize, usize, f32)]) -> Vec<f64> {
+        let mut w_sum = vec![0.0f64; n_erb];
+        for &(e0, e1, wh) in erb_table {
+            w_sum[e0] += f64::from(1.0 - wh);
+            w_sum[e1] += f64::from(wh);
+        }
+        w_sum.into_iter().map(|s| 1.0 / s.max(1e-6)).collect()
+    }
+
+    /// XSR v5.0.0 Source-True Vocoder Synthesis:
+    /// `Z = H_h_unclamped(0..hb) * E_harm + G_erb96_energy_norm * E_noise_shaped`
+    /// ZERO deterministic `T`, ZERO post-iSTFT burst loop, ZERO quiet-frame smoothing!
+    /// Uses single-FFT dual real-signal packing (`FFT(h + j*n)`) + sparse 2-tap `erb_to_bin`
+    /// and per-band energy normalization matching Python `XsrVocos.forward_spec` (`source_true_v5`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_source_true_v5_f32(
+        &mut self,
+        head_out: &[f32],
+        exc_harm_win: &[f32],
+        exc_noise_win: &[f32],
+        harm_bins: usize,
+        erb_table: &[(usize, usize, f32)],
+        erb_inv_w_sum: &[f64],
+        room_floor: &[f32],
+        out_f32: &mut Vec<f32>,
+    ) {
+        let nb = self.n_bins;
+        let n = self.fft_size;
+        let hb = harm_bins.min(nb);
+        let n_erb = erb_inv_w_sum.len();
+        assert_eq!(head_out.len(), 2 * hb + n_erb);
+        assert_eq!(exc_harm_win.len(), self.win_samples);
+        assert_eq!(exc_noise_win.len(), self.win_samples);
+        assert_eq!(erb_table.len(), nb);
+        assert_eq!(room_floor.len(), n_erb);
+        assert!(n_erb <= 128 && nb <= 1025);
+
+        // Single-FFT dual real-signal packing: FFT(harm + j*noise) -> both RFFTs in 1 FFT!
+        self.re_buf.fill(0.0);
+        self.im_buf.fill(0.0);
+        for i in 0..self.win_samples {
+            let w = self.win[i];
+            self.re_buf[i] = f64::from(exc_harm_win[i]) * w;
+            self.im_buf[i] = f64::from(exc_noise_win[i]) * w;
+        }
+        run_portable_fft_slice(
+            &mut self.re_buf,
+            &mut self.im_buf,
+            &self.tw_re,
+            &self.tw_im,
+            &self.bitrev,
+        );
+
+        // Pass 1: Unpack RFFT(harm) [0..hb], RFFT(noise) [0..nb], and accumulate sparse ERB power.
+        let mut eh_re = [0.0f64; 1025];
+        let mut eh_im = [0.0f64; 1025];
+        let mut en_re = [0.0f64; 1025];
+        let mut en_im = [0.0f64; 1025];
+        let mut band_pow = [0.0f64; 128];
+        for k in 0..nb {
+            let nk = if k == 0 { 0 } else { n - k };
+            let zr = self.re_buf[k];
+            let zi = self.im_buf[k];
+            let c_zr = self.re_buf[nk];
+            let c_zi = -self.im_buf[nk];
+
+            if k < hb {
+                eh_re[k] = 0.5 * (zr + c_zr);
+                eh_im[k] = 0.5 * (zi + c_zi);
+            }
+            let nr = 0.5 * (zi - c_zi);
+            let ni = -0.5 * (zr - c_zr);
+            en_re[k] = nr;
+            en_im[k] = ni;
+
+            let en_p = nr * nr + ni * ni;
+            let (e0, e1, wh) = erb_table[k];
+            band_pow[e0] += en_p * f64::from(1.0 - wh);
+            band_pow[e1] += en_p * f64::from(wh);
+        }
+
+        // Pass 2: Per-band energy-normalized effective 96-ERB gains.
+        let mut g_eff_erb = [0.0f64; 128];
+        let g_raw = &head_out[2 * hb..2 * hb + n_erb];
+        let inv_expected = 1.0 / self.win_half_pow;
+        for e in 0..n_erb {
+            let x = g_raw[e] - 1.5;
+            let sp = if x > 20.0 {
+                f64::from(x)
+            } else if x < -20.0 {
+                f64::from(exp_portable(x))
+            } else {
+                (1.0 + f64::from(exp_portable(x))).ln()
+            };
+            let g_erb = 0.35 * sp + f64::from(room_floor[e]);
+            let bp_norm = band_pow[e] * erb_inv_w_sum[e];
+            let ratio = (bp_norm * inv_expected).clamp(0.0625, 16.0);
+            let band_scale = 1.0 / ratio.sqrt();
+            g_eff_erb[e] = g_erb * band_scale;
+        }
+
+        // Pass 3: Combine unclamped harmonic filter H_h (0..hb) + energy-normalized 96-ERB noise N.
+        for k in 0..nb {
+            let (e0, e1, wh) = erb_table[k];
+            let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+            let mut z_re = g_k * en_re[k];
+            let mut z_im = g_k * en_im[k];
+
+            if k < hb {
+                let mr = f64::from(head_out[k]);
+                let mi = f64::from(head_out[hb + k]);
+                let r_m = (mr * mr + mi * mi + 1e-6).sqrt();
+                let exp_arg = ((0.5 * (r_m - 1.0)) as f32).clamp(-4.0, 2.2);
+                let h_scale = f64::from(exp_portable(exp_arg));
+                let m_re = h_scale * mr;
+                let m_im = h_scale * mi;
+
+                z_re += m_re * eh_re[k] - m_im * eh_im[k];
+                z_im += m_re * eh_im[k] + m_im * eh_re[k];
+            }
+            self.re_buf[k] = z_re;
+            self.im_buf[k] = z_im;
+        }
+        self.run_irfft_and_ola(out_f32);
     }
 
     /// XSR v4.0.0 4-Component LivingVoice Vocoder Synthesis:
@@ -832,5 +963,128 @@ mod tests {
         }
         let snr_db = 10.0 * (sig_p / err_p.max(1e-16)).log10();
         assert!(snr_db > 100.0, "expected >100 dB SNR, got {snr_db:.2} dB");
+    }
+
+    #[test]
+    fn source_true_v5_energy_norm_and_zero_t_parity() {
+        let fft = 2048usize;
+        let win = 1920usize;
+        let hop = 480usize;
+        let nb = fft / 2 + 1;
+        let hb = 427usize;
+        let n_erb = 96usize;
+        let sr = 48_000u32;
+
+        let mut istft = PortableIstft::new(fft, win, hop, true, true).with_zero_dc_bin(true);
+        let erb_table = PortableIstft::build_hybrid_erb96_to_bin_table(n_erb, nb, sr);
+        let erb_inv_w_sum = PortableIstft::build_erb_inv_w_sum(n_erb, &erb_table);
+        let room_floor = vec![exp_portable(-6.2); n_erb];
+        let head_out: Vec<f32> = (0..(2 * hb + n_erb))
+            .map(|i| (((i * 37 + 13) % 101) as f32 / 50.0) - 1.0)
+            .collect();
+
+        // 1. Zero excitation -> identically zero output (ZERO deterministic T!)
+        let zeros = vec![0.0f32; win];
+        let mut out_z = Vec::new();
+        istft.push_source_true_v5_f32(
+            &head_out,
+            &zeros,
+            &zeros,
+            hb,
+            &erb_table,
+            &erb_inv_w_sum,
+            &room_floor,
+            &mut out_z,
+        );
+        istft.flush_f32(&mut out_z);
+        assert!(out_z.iter().all(|&v| v == 0.0), "v5 must have zero T");
+
+        // 2. Non-zero excitation: verify packed FFT + sparse 2-tap energy norm matches explicit
+        // separate RFFTs + dense erb_to_bin / erb_energy_norm reference to < 1e-5!
+        let exc_h: Vec<f32> = (0..win)
+            .map(|i| (std::f64::consts::TAU * 220.0 * (i as f64) / f64::from(sr)).sin() as f32 * 0.2)
+            .collect();
+        let exc_n: Vec<f32> = (0..win)
+            .map(|i| (((i * 1103515245 + 12345) & 0xFFFF) as f32 / 32768.0) - 1.0)
+            .collect();
+
+        istft.reset();
+        let mut out_fast = Vec::new();
+        istft.push_source_true_v5_f32(
+            &head_out,
+            &exc_h,
+            &exc_n,
+            hb,
+            &erb_table,
+            &erb_inv_w_sum,
+            &room_floor,
+            &mut out_fast,
+        );
+        istft.flush_f32(&mut out_fast);
+
+        // Build explicit dense matrix reference
+        let mut erb_mat = vec![vec![0.0f64; nb]; n_erb];
+        for (b, &(e0, e1, wh)) in erb_table.iter().enumerate() {
+            erb_mat[e0][b] += f64::from(1.0 - wh);
+            erb_mat[e1][b] += f64::from(wh);
+        }
+        let mut hr = vec![0.0f64; fft];
+        let mut hi = vec![0.0f64; fft];
+        let mut nr = vec![0.0f64; fft];
+        let mut ni = vec![0.0f64; fft];
+        for i in 0..win {
+            hr[i] = f64::from(exc_h[i]) * istft.win[i];
+            nr[i] = f64::from(exc_n[i]) * istft.win[i];
+        }
+        run_portable_fft_slice(&mut hr, &mut hi, &istft.tw_re, &istft.tw_im, &istft.bitrev);
+        run_portable_fft_slice(&mut nr, &mut ni, &istft.tw_re, &istft.tw_im, &istft.bitrev);
+
+        let w_pow = istft.win2.iter().sum::<f64>() * 0.5;
+        let mut g_eff_erb = vec![0.0f64; n_erb];
+        for e in 0..n_erb {
+            let mut w_sum = 0.0f64;
+            let mut bp = 0.0f64;
+            for b in 0..nb {
+                w_sum += erb_mat[e][b];
+                bp += (nr[b] * nr[b] + ni[b] * ni[b]) * erb_mat[e][b];
+            }
+            let x = head_out[2 * hb + e] - 1.5;
+            let sp = (1.0 + f64::from(exp_portable(x))).ln();
+            let g_erb = 0.35 * sp + f64::from(room_floor[e]);
+            let band_scale = 1.0 / ((bp / w_sum.max(1e-6)) / w_pow).clamp(0.0625, 16.0).sqrt();
+            g_eff_erb[e] = g_erb * band_scale;
+        }
+        let mut ref_re = vec![0.0f32; nb];
+        let mut ref_im = vec![0.0f32; nb];
+        for b in 0..nb {
+            let mut g_b = 0.0f64;
+            for e in 0..n_erb {
+                g_b += g_eff_erb[e] * erb_mat[e][b];
+            }
+            let mut zr = g_b * nr[b];
+            let mut zi = g_b * ni[b];
+            if b < hb {
+                let mr = f64::from(head_out[b]);
+                let mi = f64::from(head_out[hb + b]);
+                let r_m = (mr * mr + mi * mi + 1e-6).sqrt();
+                let hs = f64::from(exp_portable(((0.5 * (r_m - 1.0)) as f32).clamp(-4.0, 2.2)));
+                zr += (hs * mr) * hr[b] - (hs * mi) * hi[b];
+                zi += (hs * mr) * hi[b] + (hs * mi) * hr[b];
+            }
+            ref_re[b] = zr as f32;
+            ref_im[b] = zi as f32;
+        }
+        istft.reset();
+        let mut out_ref = Vec::new();
+        istft.push_complex_f32(&ref_re, &ref_im, &mut out_ref);
+        istft.flush_f32(&mut out_ref);
+
+        assert_eq!(out_fast.len(), out_ref.len());
+        let max_diff = out_fast
+            .iter()
+            .zip(&out_ref)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-5, "v5 sparse vs dense ref max_diff={max_diff}");
     }
 }

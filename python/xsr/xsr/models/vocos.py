@@ -46,7 +46,9 @@ class VocosConfig:
     hns_spectral_residual: bool = False
     three_comp_v3: bool = False
     four_comp_v4: bool = False
-    harm_bins: int = 683  # 0..16 kHz at 48 kHz / 2048-pt FFT (-31% head FLOPs vs full-bin!)
+    source_true_v5: bool = False
+    no_quiet_smooth: bool = False
+    harm_bins: int = 683  # 0..16 kHz (v3), 768 (v4), 427 (~10 kHz L0 harmonic cutoff in v5!)
     n_erb_noise: int = 80
     ap_conditioning: bool = False
     zero_dc_bin: bool = False
@@ -77,15 +79,22 @@ class VocosConfig:
             del out["use_hns"]
             del out["hns_harmonics"]
             del out["hns_spectral_residual"]
-        if not self.three_comp_v3 and not self.four_comp_v4:
+        if not self.three_comp_v3 and not self.four_comp_v4 and not self.source_true_v5:
             del out["three_comp_v3"]
             del out["four_comp_v4"]
+            del out["source_true_v5"]
+            del out["no_quiet_smooth"]
             del out["harm_bins"]
             del out["n_erb_noise"]
-        elif not self.three_comp_v3:
-            del out["three_comp_v3"]
-        elif not self.four_comp_v4:
-            del out["four_comp_v4"]
+        else:
+            if not self.three_comp_v3:
+                del out["three_comp_v3"]
+            if not self.four_comp_v4:
+                del out["four_comp_v4"]
+            if not self.source_true_v5:
+                del out["source_true_v5"]
+            if not self.no_quiet_smooth:
+                del out["no_quiet_smooth"]
         if not self.ap_conditioning:
             del out["ap_conditioning"]
         if not self.zero_dc_bin:
@@ -139,6 +148,23 @@ _STUDIO_48K_V4_VOCOS = dict(
     use_hns=True, hns_harmonics=88,
     hns_spectral_residual=False, three_comp_v3=False, four_comp_v4=True,
     harm_bins=768, n_erb_noise=96,
+    zero_dc_bin=True, fp32_weights=False,
+)
+
+# Source-True v5.0.0 Vocoder: ZERO deterministic T, ZERO post-iSTFT burst loop!
+# H capped at L0's true harmonic cutoff (10.0 kHz -> 427 bins, K=48 harmonics: -50% HNS, -70% FP32 head MACs!)
+# + Per-band energy-normalized 96-ERB pre-STFT glottal/sub-frame-burst-shaped stochastic noise N
+# + Cycle-rate seeded AR(1) stochastic glottal source (0-ULP cross-ISA!).
+_STUDIO_48K_V5_VOCOS = dict(
+    sample_rate=V2_48K.sample_rate, hop_samples=V2_48K.hop_samples,
+    win_samples=V2_48K.synthesis_window, fft_size=V2_48K.fft_size,
+    n_bins=V2_48K.fft_size // 2 + 1, n_mels=V2_48K.n_mels,
+    periodic_hann=V2_48K.periodic_hann, soft_cubic_head=True,
+    prosody_conditioning=True, ap_conditioning=True,
+    use_hns=True, hns_harmonics=48,
+    hns_spectral_residual=False, three_comp_v3=False, four_comp_v4=False,
+    source_true_v5=True, no_quiet_smooth=True,
+    harm_bins=427, n_erb_noise=96,
     zero_dc_bin=True, fp32_weights=False,
 )
 
@@ -223,6 +249,8 @@ VOCOS_PRESETS: dict[str, VocosConfig] = {
     "NSF_VOCOS_48K_STUDIO": VocosConfig(d_model=320, lookahead=2, **_STUDIO_48K_VOCOS),
     "NSF_VOCOS_48K_V3": VocosConfig(d_model=256, lookahead=2, **_STUDIO_48K_V3_VOCOS),
     "NSF_VOCOS_48K_V4": VocosConfig(d_model=256, lookahead=2, **_STUDIO_48K_V4_VOCOS),
+    "NSF_VOCOS_48K_V4_NOSMOOTH": VocosConfig(d_model=256, lookahead=2, no_quiet_smooth=True, **_STUDIO_48K_V4_VOCOS),
+    "NSF_VOCOS_48K_V5": VocosConfig(d_model=256, lookahead=2, **_STUDIO_48K_V5_VOCOS),
 }
 
 
@@ -254,11 +282,13 @@ class XsrVocos(nn.Module):
         self.in_conv = nn.Conv1d(in_ch, cfg.d_model, cfg.conv_kernel)
         self.in_norm = nn.LayerNorm(cfg.d_model)
         self.use_hns = bool(cfg.use_hns)
-        self.four_comp_v4 = bool(cfg.use_hns and cfg.four_comp_v4)
-        self.three_comp_v3 = bool(cfg.use_hns and cfg.three_comp_v3 and not self.four_comp_v4)
+        self.source_true_v5 = bool(cfg.use_hns and cfg.source_true_v5)
+        self.four_comp_v4 = bool(cfg.use_hns and cfg.four_comp_v4 and not self.source_true_v5)
+        self.three_comp_v3 = bool(cfg.use_hns and cfg.three_comp_v3 and not self.four_comp_v4 and not self.source_true_v5)
         self.hns_spectral_residual = bool(
-            cfg.use_hns and cfg.hns_spectral_residual and not self.three_comp_v3 and not self.four_comp_v4
+            cfg.use_hns and cfg.hns_spectral_residual and not self.three_comp_v3 and not self.four_comp_v4 and not self.source_true_v5
         )
+        self.no_quiet_smooth = bool(cfg.no_quiet_smooth)
         self.harm_bins = int(min(cfg.harm_bins, cfg.n_bins))
         self.n_erb_noise = int(cfg.n_erb_noise)
         self.exc_mid_idx = cfg.n_blocks // 2
@@ -279,7 +309,23 @@ class XsrVocos(nn.Module):
             self.hns = None
             self.exc_in = None
             self.exc_mid = None
-        if self.four_comp_v4:
+        if self.source_true_v5:
+            erb_mat = build_hybrid_erb96_to_bin_matrix(self.n_erb_noise, cfg.n_bins, cfg.sample_rate)
+            self.register_buffer("erb_to_bin", erb_mat, persistent=False)
+            w_pow = float(torch.hann_window(cfg.win_samples, periodic=True).pow(2).sum().item()) * 0.5
+            erb_w_sum = erb_mat.sum(dim=1).clamp(min=1e-6)  # [96]
+            self.register_buffer("erb_energy_norm", (erb_mat / erb_w_sum.unsqueeze(1)).t().contiguous(), persistent=False)  # [n_bins, 96]
+            self.register_buffer("erb_expected_pow", torch.tensor(w_pow, dtype=torch.float32), persistent=False)
+            self.ap_alpha_raw = nn.Parameter(torch.full((4,), 1.6))
+            self.room_floor_log = nn.Parameter(torch.full((self.n_erb_noise,), -6.2))
+            self.source_ctrl_head = nn.Linear(cfg.d_model, 8)
+            nn.init.zeros_(self.source_ctrl_head.weight)
+            nn.init.zeros_(self.source_ctrl_head.bias)
+            self.source_ctrl_head.bias.data[0] = -0.5
+            self.source_ctrl_head.bias.data[2] = -3.0
+            self.source_ctrl_head.bias.data[6] = -4.0
+            self.source_ctrl_head.bias.data[7] = -4.0
+        elif self.four_comp_v4:
             self.register_buffer(
                 "erb_to_bin",
                 build_hybrid_erb96_to_bin_matrix(self.n_erb_noise, cfg.n_bins, cfg.sample_rate),
@@ -310,7 +356,10 @@ class XsrVocos(nn.Module):
             for _ in range(cfg.n_blocks)
         )
         self.final_norm = nn.LayerNorm(cfg.d_model)
-        if self.three_comp_v3 or self.four_comp_v4:
+        if self.source_true_v5:
+            # Source-True v5: [H_re(hb), H_im(hb), G_erb(n_erb_noise)] -> 2*427 + 96 = 950 (-70% head MACs!)
+            head_out = 2 * self.harm_bins + self.n_erb_noise
+        elif self.three_comp_v3 or self.four_comp_v4:
             # [T_a(hb), T_b(hb), H_a(hb), H_b(hb), G_erb(n_erb_noise)]
             head_out = 4 * self.harm_bins + self.n_erb_noise
         elif self.hns_spectral_residual:
@@ -359,14 +408,13 @@ class XsrVocos(nn.Module):
         f0_used: torch.Tensor | None = None
         vuv_used: torch.Tensor | None = None
         if self.use_hns:
-            if exc is not None and not self.three_comp_v3 and not self.four_comp_v4:
+            if exc is not None and not self.three_comp_v3 and not self.four_comp_v4 and not self.source_true_v5:
                 exc_t = exc.to(device=x.device, dtype=torch.float32)
             else:
                 B, T, _ = x.shape
                 if f0_hz is None:
                     if prosody is not None:
-                        if self.four_comp_v4:
-                            # v4 Jenny per-voice whitening default if caller omitted explicit f0_hz
+                        if self.four_comp_v4 or self.source_true_v5:
                             f0_hz = torch.exp((prosody[..., 0].float() * 0.2405 + 5.2223).clamp(4.1, 6.4))
                         else:
                             f0_hz = torch.exp((prosody[..., 0].float() * 0.5 + 5.0).clamp(3.8, 6.6))
@@ -379,7 +427,20 @@ class XsrVocos(nn.Module):
                         vuv = x.new_zeros((B, T), dtype=torch.float32)
                 f0_used, vuv_used = f0_hz, vuv
                 assert self.hns is not None
-                if self.four_comp_v4:
+                if self.source_true_v5:
+                    ap_alpha = 0.35 + 0.60 * torch.sigmoid(self.ap_alpha_raw)
+                    f_hmax = float(self.harm_bins - 1) * (float(self.cfg.sample_rate) / float(self.cfg.fft_size))
+                    exc_t, exc_noise_raw, hns_phase_v4, hns_gv_v4 = self.hns.forward_v5(
+                        f0_hz,
+                        vuv,
+                        ap_4band=ap_4band,
+                        ap_alpha=ap_alpha,
+                        f_harm_max_hz=f_hmax,
+                        deterministic_noise=not self.training,
+                        seed=seed,
+                        triangular_noise=True,
+                    )
+                elif self.four_comp_v4:
                     ap_alpha = 0.35 + 0.60 * torch.sigmoid(self.ap_alpha_raw)
                     exc_t, _, exc_noise_raw, hns_phase_v4, hns_gv_v4 = self.hns.forward_v4(
                         f0_hz,
@@ -417,7 +478,69 @@ class XsrVocos(nn.Module):
         with torch.autocast(device_type=x.device.type, enabled=False):
             xf = x.float()
             out = self.head(xf)
-            if self.four_comp_v4:
+            if self.source_true_v5:
+                assert self.hns is not None and exc_t is not None and exc_noise_raw is not None
+                assert hns_phase_v4 is not None and hns_gv_v4 is not None
+                hb = self.harm_bins
+                m_re_raw = out[..., 0:hb]
+                m_im_raw = out[..., hb : 2 * hb]
+                g_erb_raw = out[..., 2 * hb : 2 * hb + self.n_erb_noise]
+
+                sc = self.source_ctrl_head(xf)  # [B, T, 8]
+                m_g = 0.88 * torch.sigmoid(sc[..., 0])
+                theta_g = 3.14159265 * torch.tanh(sc[..., 1])
+                b_depth = torch.sigmoid(sc[..., 2])
+                b_off = torch.sigmoid(sc[..., 3]) * float(self.cfg.hop_samples - 24)
+                b_rise = (0.5 + 3.5 * torch.sigmoid(sc[..., 4])) * (float(self.cfg.sample_rate) / 1000.0)
+                b_dec = (1.0 + 9.0 * torch.sigmoid(sc[..., 5])) * (float(self.cfg.sample_rate) / 1000.0)
+
+                exc_noise_shaped = self.hns.apply_v5_noise_shaping(
+                    exc_noise_raw, hns_phase_v4, hns_gv_v4, m_g, theta_g, b_depth, b_off, b_rise, b_dec
+                )
+
+                # Unclamped Smooth Radial Harmonic Filter H_h (0..10 kHz, zero deterministic T!)
+                r_m = torch.sqrt(m_re_raw * m_re_raw + m_im_raw * m_im_raw + 1e-6)
+                h_scale = torch.exp((0.5 * (r_m - 1.0)).clamp(-4.0, 2.2))
+                m_re = h_scale * m_re_raw
+                m_im = h_scale * m_im_raw
+                eh_re, eh_im = self.hns.exc_centered_stft(exc_t)
+                eh_re_h = eh_re[..., :hb]
+                eh_im_h = eh_im[..., :hb]
+                harm_re = m_re * eh_re_h - m_im * eh_im_h
+                harm_im = m_re * eh_im_h + m_im * eh_re_h
+
+                # Per-Band Energy-Normalized 96-ERB Stochastic Noise N (0..24 kHz, ZERO fricative smearing!)
+                room_floor = torch.exp(self.room_floor_log.clamp(-12.0, -3.5)).view(1, 1, self.n_erb_noise)
+                g_erb = F.softplus(g_erb_raw - 1.5) * 0.35 + room_floor  # [B, T, 96]
+                en_re, en_im = self.hns.exc_centered_stft(exc_noise_shaped)
+                en_pow = en_re * en_re + en_im * en_im
+                band_pow = torch.matmul(en_pow, self.erb_energy_norm)
+                band_scale = torch.rsqrt((band_pow / self.erb_expected_pow).clamp(min=0.0625, max=16.0))
+                g_eff_bins = torch.matmul(g_erb * band_scale, self.erb_to_bin)
+                noise_re = g_eff_bins * en_re
+                noise_im = g_eff_bins * en_im
+
+                if hb < self.cfg.n_bins:
+                    pad_bins = self.cfg.n_bins - hb
+                    re = F.pad(harm_re, (0, pad_bins)) + noise_re
+                    im = F.pad(harm_im, (0, pad_bins)) + noise_im
+                else:
+                    re = harm_re + noise_re
+                    im = harm_im + noise_im
+
+                self._last_v3_aux = {
+                    "re": re,
+                    "im": im,
+                    "Z_pred": torch.complex(re, im).transpose(1, 2),
+                    "harm_re": harm_re,
+                    "harm_im": harm_im,
+                    "noise_re": noise_re,
+                    "noise_im": noise_im,
+                    "g_bins": g_eff_bins,
+                    "g_erb": g_erb,
+                    "b_depth": b_depth,
+                }
+            elif self.four_comp_v4:
                 assert self.hns is not None and exc_t is not None and exc_noise_raw is not None
                 assert f0_used is not None and vuv_used is not None
                 hb = self.harm_bins
@@ -458,8 +581,8 @@ class XsrVocos(nn.Module):
                 )
                 room_floor = torch.exp(self.room_floor_log.clamp(-12.0, -3.5)).view(1, 1, self.n_erb_noise)
                 g_erb = F.softplus(g_erb_raw - 2.0) * 0.30 + room_floor  # [B, T, 96]
-                # 3-tap quiet-frame gain smoothing [0.15, 0.70, 0.15] on unvoiced/pause frames
-                if g_erb.shape[1] >= 3:
+                # 3-tap quiet-frame gain smoothing [0.15, 0.70, 0.15] on unvoiced/pause frames (disabled when no_quiet_smooth=True!)
+                if not self.no_quiet_smooth and g_erb.shape[1] >= 3:
                     g_pad = F.pad(g_erb.transpose(1, 2), (1, 1), mode="replicate").transpose(1, 2)
                     g_sm = 0.15 * g_pad[:, :-2] + 0.70 * g_pad[:, 1:-1] + 0.15 * g_pad[:, 2:]
                     quiet_m = (vuv_used < 0.15).float().unsqueeze(-1)

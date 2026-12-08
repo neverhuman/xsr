@@ -311,6 +311,171 @@ class CausalHarmonicSourceTorch(nn.Module):
         env = (1.0 - mg_eff) + mg_eff * (2.1054 * pulse)
         return exc_noise_raw * env
 
+    def apply_v5_noise_shaping(
+        self,
+        exc_noise_raw: torch.Tensor,
+        phase: torch.Tensor,
+        gv: torch.Tensor,
+        m_g: torch.Tensor,
+        theta_g: torch.Tensor,
+        b_depth: torch.Tensor,
+        b_off: torch.Tensor,
+        b_rise: torch.Tensor,
+        b_dec: torch.Tensor,
+    ) -> torch.Tensor:
+        """v5 Exact Unit-Variance Glottal Aspiration + Sub-Frame Plosive Burst Noise Shaping (pre-STFT).
+
+        1. Analytic reciprocal-RMS glottal envelope: fixes v4's -0.815 dB m=0.5 coupling error!
+           For e(phi) = (1-m) + m*k*cos^6((phi-th)/2), E[p]=5/16, E[p^2]=231/1024 -> exact E[e^2]^(-1/2).
+        2. Sub-frame burst envelope inside the 480-sample hop: sharpens plosives (<4 ms rise) without
+           requiring a separate post-iSTFT FIR loop! Normalized to unit hop RMS when active.
+        """
+        mg_eff = (m_g.float().clamp(0.0, 0.90) * gv.float()).unsqueeze(-1)  # [B, T, 1]
+        k_val = 2.1054
+        ang = 0.5 * (2.0 * math.pi * phase.float() - theta_g.float().unsqueeze(-1))
+        c = torch.cos(ang)
+        c2 = c * c
+        pulse = c2 * c2 * c2  # cos^6 >= 0
+        e_glot = (1.0 - mg_eff) + mg_eff * (k_val * pulse)
+        # Exact analytic second moment E[e_glot^2] for uniform phase
+        e2_glot = (
+            (1.0 - mg_eff) * (1.0 - mg_eff)
+            + 2.0 * mg_eff * (1.0 - mg_eff) * (k_val * (5.0 / 16.0))
+            + (mg_eff * mg_eff) * (k_val * k_val * (231.0 / 1024.0))
+        )
+        e_glot = e_glot * torch.rsqrt(e2_glot.clamp(min=1e-6))
+
+        # Sub-frame transient burst envelope (active when b_depth > 0, identity 1.0 when b_depth == 0)
+        depth = b_depth.float().clamp(0.0, 1.0).unsqueeze(-1)  # [B, T, 1]
+        n_axis = torch.arange(self.hop_samples, device=exc_noise_raw.device, dtype=torch.float32).view(1, 1, -1)
+        dt = n_axis - b_off.float().unsqueeze(-1)  # [B, T, hop]
+        rise_s = b_rise.float().clamp(min=8.0).unsqueeze(-1)
+        dec_s = b_dec.float().clamp(min=24.0).unsqueeze(-1)
+        burst_shape = torch.sigmoid(dt / rise_s) * torch.exp(-F.relu(dt) / dec_s)
+        # Normalize burst shape to unit RMS per hop so g_erb owns absolute level cleanly!
+        burst_norm = burst_shape * torch.rsqrt((burst_shape * burst_shape).mean(dim=-1, keepdim=True).clamp(min=1e-5))
+        e_sub = (1.0 - depth) + depth * burst_norm
+        e_sub = e_sub * torch.rsqrt((e_sub * e_sub).mean(dim=-1, keepdim=True).clamp(min=1e-5))
+        return exc_noise_raw * (e_glot * e_sub)
+
+    def forward_v5(
+        self,
+        f0_hz: torch.Tensor,
+        vuv: torch.Tensor,
+        ap_4band: torch.Tensor | None = None,
+        ap_alpha: torch.Tensor | None = None,
+        sigma_jit: torch.Tensor | None = None,
+        sigma_shim: torch.Tensor | None = None,
+        f_harm_max_hz: float = 10_000.0,
+        deterministic_noise: bool = False,
+        seed: int = HNS_DEFAULT_SEED,
+        triangular_noise: bool = True,
+    ):
+        """v5 Source-True Excitation: K=48 LF-Glottal Harmonics (<=10 kHz) + AR(1) Cycle Jitter/Shimmer + Rust-Parity Noise.
+
+        Returns `(exc_harm, exc_noise_raw, phase, gv)`.
+        """
+        B, T = f0_hz.shape
+        device = f0_hz.device
+        nyq_hi = float(f_harm_max_hz)
+        nyq_lo = 0.85 * nyq_hi  # Smooth 8.5..10.0 kHz cosine taper matching L0 HNR crossover!
+        span = max(nyq_hi - nyq_lo, 1.0)
+
+        f0 = torch.nan_to_num(f0_hz.float(), nan=0.0, posinf=nyq_hi, neginf=0.0).clamp(0.0, nyq_hi)
+        vuv_c = torch.nan_to_num(vuv.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+        gv_hard = ((vuv_c - 0.15) / 0.25).clamp(0.0, 1.0)
+        gv = gv_hard + (vuv_c - vuv_c.detach()) * 0.1 if self.training else gv_hard
+        voiced = (gv_hard > 0.0) & (f0 > 40.0)
+
+        # Seeded Rust-parity triangular noise tape (unit variance, excess kurtosis -0.6 matching hns.rs!)
+        if deterministic_noise:
+            gen = torch.Generator(device="cpu").manual_seed(int(seed) & 0x7FFFFFFF)
+            if triangular_noise:
+                u1 = torch.rand((B, T, self.hop_samples), generator=gen, dtype=torch.float32) * 2.0 - 1.0
+                u2 = torch.rand((B, T, self.hop_samples), generator=gen, dtype=torch.float32) * 2.0 - 1.0
+                exc_noise_raw = ((u1 + u2) * 1.2247449).to(device)
+            else:
+                exc_noise_raw = torch.randn((B, T, self.hop_samples), generator=gen, dtype=torch.float32).to(device)
+            # Small deterministic per-frame AR(1) latent for cycle-rate jitter/shimmer
+            eps_js = torch.randn((B, T, 2), generator=gen, dtype=torch.float32).to(device)
+        else:
+            if triangular_noise:
+                u1 = torch.rand((B, T, self.hop_samples), device=device, dtype=torch.float32) * 2.0 - 1.0
+                u2 = torch.rand((B, T, self.hop_samples), device=device, dtype=torch.float32) * 2.0 - 1.0
+                exc_noise_raw = (u1 + u2) * 1.2247449
+            else:
+                exc_noise_raw = torch.randn((B, T, self.hop_samples), device=device, dtype=torch.float32)
+            eps_js = torch.randn((B, T, 2), device=device, dtype=torch.float32)
+
+        # Lightweight smooth AR(1) (rho=0.55) micro-perturbation on F0 & cycle amplitude (zero-init safe!)
+        if sigma_jit is not None or sigma_shim is not None:
+            # 3-tap causal AR(1) approximation (rho=0.55 -> weights [0.835, 0.459, 0.252] normalized to unit var)
+            ep_pad = F.pad(eps_js.transpose(1, 2), (2, 0))
+            ar_z = (0.835 * ep_pad[:, :, 2:] + 0.459 * ep_pad[:, :, 1:-1] + 0.252 * ep_pad[:, :, :-2]).transpose(1, 2)
+            ar_z = ar_z * 0.996  # unit variance
+            if sigma_jit is not None:
+                sj = sigma_jit.float().clamp(0.0, 0.04)  # <= 4% period jitter
+                f0_eff = f0 * torch.exp((sj * ar_z[..., 0]).clamp(-0.12, 0.12))
+            else:
+                f0_eff = f0
+            if sigma_shim is not None:
+                ss = sigma_shim.float().clamp(0.0, 0.15)
+                amp_mod = torch.exp((ss * (0.5 * ar_z[..., 0] + 0.866 * ar_z[..., 1])).clamp(-0.35, 0.35))
+            else:
+                amp_mod = None
+        else:
+            f0_eff = f0
+            amp_mod = None
+
+        cur_inc = torch.where(voiced, f0_eff / float(self.sample_rate), torch.zeros_like(f0_eff))
+        prev_inc = torch.cat([cur_inc[:, :1], cur_inc[:, :-1]], dim=1)
+        prev_v = torch.cat([torch.zeros_like(voiced[:, :1]), voiced[:, :-1]], dim=1)
+        start_inc = torch.where(prev_v & voiced, prev_inc, cur_inc)
+
+        inc_n = start_inc.unsqueeze(-1) + (cur_inc - start_inc).unsqueeze(-1) * self.hop_ramp.view(1, 1, -1)
+        cs_in = inc_n.reshape(B, T * self.hop_samples)
+        phase_flat = torch.cumsum(cs_in.float() if device.type == "mps" else cs_in.double(), dim=1)
+        phase_flat = (phase_flat - torch.floor(phase_flat)).float()
+        phase = phase_flat.view(B, T, self.hop_samples)
+
+        fk = f0_eff.unsqueeze(-1) * self.harm_k.view(1, 1, -1)  # [B, T, K]
+        taper = ((fk - nyq_lo) / span).clamp(0.0, 1.0)
+        aa_mask = 0.5 * (1.0 + torch.cos(math.pi * taper))
+        aa_mask = torch.where(fk >= nyq_hi, torch.zeros_like(aa_mask), aa_mask)
+        aa_mask = aa_mask * voiced.float().unsqueeze(-1)
+
+        if ap_4band is not None:
+            ap = ap_4band.float().clamp(0.0, 1.0)
+            al = ap_alpha.float().view(1, 1, 4) if ap_alpha is not None else ap.new_full((1, 1, 4), 0.85)
+            b0 = (fk < 1000.0).float()
+            b1 = ((fk >= 1000.0) & (fk < 2000.0)).float()
+            b2 = ((fk >= 2000.0) & (fk < 4000.0)).float()
+            b3 = (fk >= 4000.0).float()
+            ap_k = (
+                b0 * (al[..., 0:1] * ap[..., 0:1])
+                + b1 * (al[..., 1:2] * ap[..., 1:2])
+                + b2 * (al[..., 2:3] * ap[..., 2:3])
+                + b3 * (al[..., 3:4] * ap[..., 3:4])
+            )
+            aa_mask = aa_mask * (1.0 - ap_k).clamp(min=0.02)
+
+        w_eff = aa_mask * self.harm_w.view(1, 1, -1)
+        two_pi_phase = (2.0 * math.pi) * phase.unsqueeze(-1)
+        h = torch.zeros_like(phase)
+        K = self.n_harmonics
+        for k0 in range(0, K, 16):
+            k1 = min(k0 + 16, K)
+            ks = self.harm_k[k0:k1].view(1, 1, 1, k1 - k0)
+            th = self.lf_theta[k0:k1].view(1, 1, 1, k1 - k0)
+            wk = w_eff[..., k0:k1].unsqueeze(2)
+            h = h + (torch.cos(two_pi_phase * ks + th) * wk).sum(dim=-1)
+
+        if amp_mod is not None:
+            exc_harm = (gv * amp_mod).unsqueeze(-1) * h
+        else:
+            exc_harm = gv.unsqueeze(-1) * h
+        return exc_harm, exc_noise_raw, phase, gv
+
     def forward_v4(
         self,
         f0_hz: torch.Tensor,

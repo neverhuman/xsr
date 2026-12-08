@@ -686,6 +686,7 @@ fn run() -> Result<(), String> {
             let mut speeds = Vec::with_capacity(iters);
             let mut ttfas = Vec::with_capacity(iters);
             let (mut s_text, mut s_ac, mut s_voc, mut s_is, mut s_aud) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            let (mut s_voc_pack, mut s_voc_trunk, mut s_voc_head) = (0.0, 0.0, 0.0);
             let vc = &engine.model.arch.vocos;
             let frames = schedule.max_step() * 4;
             let mut pcm_tmp = Vec::with_capacity(
@@ -805,8 +806,13 @@ fn run() -> Result<(), String> {
                 s_voc += voc_ms;
                 s_is += is_ms;
                 s_aud += aud_s;
+                let voc_profile = st.vocoder_profile();
+                if let Some(vp) = voc_profile {
+                    s_voc_pack += vp.input_pack_ms;
+                    s_voc_head += vp.spectral_head_ms;
+                    s_voc_trunk += (voc_ms - vp.input_pack_ms - vp.spectral_head_ms).max(0.0);
+                }
                 if has_flag("--json") {
-                    let voc_profile = st.vocoder_profile();
                     println!(
                         "{}",
                         serde_json::json!({
@@ -815,11 +821,12 @@ fn run() -> Result<(), String> {
                             "samples": pcm.len(), "rtfx": speed, "compute_ms": compute,
                             "first_commit_ms": st.first_commit_at().map(|t| (t - t_wall).as_secs_f64() * 1000.0),
                             "first_pcm_ms": first_pcm,
+                            "ttfb_ms": first_compute,
                             "compute_ttfb_ms": first_compute, "energy_onset_ms": onset,
                             "wall_energy_onset_ms": lead_ms.zip(first_pcm).map(|(a, b)| a + b),
                             "first_pcm_stages": first_stages,
                             "cpu_ms": cpu, "text_ms": st.text_ms, "acoustic_ms": ac_ms,
-                            "vocoder_ms": voc_ms, "istft_ms": is_ms,
+                            "vocoder_ms": voc_ms, "istft_ms": is_ms, "istft_post_ms": is_ms,
                             "vocoder_input_pack_ms": voc_profile.map(|p| p.input_pack_ms),
                             "vocoder_spectral_head_ms": voc_profile.map(|p| p.spectral_head_ms),
                             "vocoder_trunk_ms": voc_profile.map(|p| (voc_ms - p.input_pack_ms - p.spectral_head_ms).max(0.0)),
@@ -857,6 +864,25 @@ fn run() -> Result<(), String> {
                 s_voc / n,
                 s_is / n,
             );
+            if profile {
+                let mean_total = total_ms / n;
+                println!(
+                    "XSR PROFILE | text_ms={:.2} ({:.1}%) acoustic_ms={:.2} ({:.1}%) vocoder_ms={:.2} ({:.1}%; pack={:.2} trunk={:.2} head={:.2}) istft_post_ms={:.2} ({:.1}%) | ttfb_ms={:.2} rtfx={:.1}x",
+                    s_text / n,
+                    100.0 * (s_text / n) / mean_total.max(f64::EPSILON),
+                    s_ac / n,
+                    100.0 * (s_ac / n) / mean_total.max(f64::EPSILON),
+                    s_voc / n,
+                    100.0 * (s_voc / n) / mean_total.max(f64::EPSILON),
+                    s_voc_pack / n,
+                    s_voc_trunk / n,
+                    s_voc_head / n,
+                    s_is / n,
+                    100.0 * (s_is / n) / mean_total.max(f64::EPSILON),
+                    med_ttfa,
+                    med_speed,
+                );
+            }
             Ok(())
         }
         other => Err(format!("unknown subcommand {other}")),

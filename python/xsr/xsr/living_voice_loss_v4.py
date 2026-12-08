@@ -618,8 +618,9 @@ class SubbandHnrSyncTransientLoss(nn.Module):
         self.sr = sr
         self.hop = hop
         self.win = win
-        self.win20 = int(round(0.020 * sr))  # 960 samples (FM-robust!)
-        self.corr_len = int(round(0.010 * sr))  # 480 samples
+        # 1280-sample window with 600-sample corr_len supports pitch lags up to 678 samples (~70.8 Hz F0!)
+        self.win20 = int(round(0.0266667 * sr))  # 1280 samples @ 48 kHz
+        self.corr_len = int(round(0.0125 * sr))  # 600 samples @ 48 kHz
         self.off20 = (win - self.win20) // 2
         self.register_buffer("hnr_w", torch.tensor(self.HNR_WEIGHTS, dtype=torch.float32).view(-1, 1, 1))
         self.register_buffer("hf_w", torch.tensor(self.HF_SYNC_WEIGHTS, dtype=torch.float32).view(-1, 1, 1))

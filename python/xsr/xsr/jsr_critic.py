@@ -406,6 +406,16 @@ def _word_edit_dist(a: list[str], b: list[str]) -> int:
 
 
 def _clean_text_for_jsr(text: str) -> str:
+    """Normalize text (expanding numbers/units/currency into spoken English!) before JSR CTC tokenization."""
+    if any(ch.isdigit() or ch in "$%€£°/" for ch in text):
+        try:
+            from .g2p import normalize_text_tokens
+            toks = normalize_text_tokens(text, punctuation_prosody=False, v4_mode=True)
+            words = [t.lower() for t in toks if t and t[0].isalpha()]
+            if words:
+                return re.sub(r"\s+", " ", re.sub(r"[^a-z' ]+", " ", " ".join(words))).strip()
+        except Exception:
+            pass
     return re.sub(r"\s+", " ", re.sub(r"[^a-z' ]+", " ", text.lower())).strip()
 
 

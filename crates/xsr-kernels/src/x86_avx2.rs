@@ -635,3 +635,132 @@ fn dw_conv_avx2(
         }
     }
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn depthwise_conv_dilated_frame(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    dilation: usize,
+    d: usize,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { dw_conv_dilated_avx2(out, bias, hist, cur, weight, frame_idx, kernel, dilation, d) }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+fn dw_conv_dilated_avx2(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    dilation: usize,
+    d: usize,
+) {
+    assert_eq!(out.len(), d);
+    assert_eq!(bias.len(), d);
+    assert!(weight.len() >= kernel * d);
+    let hist_len = (kernel - 1) * dilation;
+    assert!(hist.len() >= hist_len * d);
+
+    // Fast register-resident path for common small kernels (e.g. FlowMelRefiner k=5):
+    // loads bias once, accumulates all `kernel` taps in 2x8=16-wide YMM registers using
+    // strict unfused IEEE-754 mul+add (0-ULP bit-identical to scalar!), stores out once.
+    if kernel <= 16 {
+        let mut src_ptrs = [std::ptr::null::<f32>(); 16];
+        for (tap, slot) in src_ptrs.iter_mut().enumerate().take(kernel) {
+            let pos = frame_idx + tap * dilation;
+            if pos < hist_len {
+                let off = pos * d;
+                assert!(off + d <= hist.len());
+                // SAFETY: bounds checked immediately above.
+                *slot = unsafe { hist.as_ptr().add(off) };
+            } else {
+                let off = (pos - hist_len) * d;
+                assert!(off + d <= cur.len());
+                // SAFETY: bounds checked immediately above.
+                *slot = unsafe { cur.as_ptr().add(off) };
+            }
+        }
+        let mut c = 0usize;
+        while c + 16 <= d {
+            // SAFETY: c + 16 <= d and every src_ptr / weight / bias / out has >= d elements.
+            unsafe {
+                let mut o0 = _mm256_loadu_ps(bias.as_ptr().add(c));
+                let mut o1 = _mm256_loadu_ps(bias.as_ptr().add(c + 8));
+                for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                    let wp = weight.as_ptr().add(tap * d);
+                    let p0 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)));
+                    let p1 = _mm256_mul_ps(
+                        _mm256_loadu_ps(sp.add(c + 8)),
+                        _mm256_loadu_ps(wp.add(c + 8)),
+                    );
+                    o0 = _mm256_add_ps(o0, p0);
+                    o1 = _mm256_add_ps(o1, p1);
+                }
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), o0);
+                _mm256_storeu_ps(out.as_mut_ptr().add(c + 8), o1);
+            }
+            c += 16;
+        }
+        while c + 8 <= d {
+            // SAFETY: c + 8 <= d.
+            unsafe {
+                let mut o0 = _mm256_loadu_ps(bias.as_ptr().add(c));
+                for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                    let wp = weight.as_ptr().add(tap * d);
+                    let p0 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)));
+                    o0 = _mm256_add_ps(o0, p0);
+                }
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), o0);
+            }
+            c += 8;
+        }
+        while c < d {
+            let mut acc = bias[c];
+            for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                // SAFETY: c < d and bounds verified above.
+                let sv = unsafe { *sp.add(c) };
+                acc += sv * weight[tap * d + c];
+            }
+            out[c] = acc;
+            c += 1;
+        }
+        return;
+    }
+
+    out.copy_from_slice(bias);
+    let main = d - d % 8;
+    for tap in 0..kernel {
+        let pos = frame_idx + tap * dilation;
+        let src = if pos < hist_len {
+            &hist[pos * d..(pos + 1) * d]
+        } else {
+            let xi = pos - hist_len;
+            &cur[xi * d..(xi + 1) * d]
+        };
+        let wt = &weight[tap * d..(tap + 1) * d];
+        let mut c = 0;
+        while c < main {
+            // SAFETY: c + 8 <= d.
+            unsafe {
+                let sv = _mm256_loadu_ps(src.as_ptr().add(c));
+                let wv = _mm256_loadu_ps(wt.as_ptr().add(c));
+                let ov = _mm256_loadu_ps(out.as_ptr().add(c));
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), _mm256_add_ps(ov, _mm256_mul_ps(sv, wv)));
+            }
+            c += 8;
+        }
+        for c in main..d {
+            out[c] += src[c] * wt[c];
+        }
+    }
+}

@@ -234,6 +234,39 @@ pub fn depthwise_conv_frame(
     scalar::depthwise_conv_frame(out, bias, hist, cur, weight, frame_idx, kernel, d);
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn depthwise_conv_dilated_frame(
+    isa: Isa,
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    dilation: usize,
+    d: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::depthwise_conv_dilated_frame(
+            out, bias, hist, cur, weight, frame_idx, kernel, dilation, d,
+        );
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::depthwise_conv_dilated_frame(
+            out, bias, hist, cur, weight, frame_idx, kernel, dilation, d,
+        );
+        return;
+    }
+    let _ = isa;
+    scalar::depthwise_conv_dilated_frame(
+        out, bias, hist, cur, weight, frame_idx, kernel, dilation, d,
+    );
+}
+
 /// Double-precision RoPE table `[cos(dh/2) | sin(dh/2)]` per position `[pos0..pos0+n)` (matches JSR v4.2.0).
 pub fn build_rope_table(pos0: usize, n: usize, dh: usize, out: &mut Vec<f32>) {
     let half = dh / 2;
@@ -351,6 +384,51 @@ mod tests {
                 att_v[l].to_bits(),
                 "att_tile8 bit mismatch at {l}"
             );
+        }
+
+        // Verify dilated causal depthwise Conv1d (d=192 + non-multiple tail d=197, dilations 2 & 4)
+        for &(d_dw, dil) in &[(192usize, 2usize), (192, 4), (197, 2), (197, 4)] {
+            let k_dw = 5usize;
+            let hist_len = (k_dw - 1) * dil;
+            let dw_rows = 11usize;
+            let dw_hist: Vec<f32> = (0..hist_len * d_dw)
+                .map(|i| (((i * 29 + 7) % 401) as f32 / 200.0) - 1.0)
+                .collect();
+            let dw_cur: Vec<f32> = (0..dw_rows * d_dw)
+                .map(|i| (((i * 53 + 19) % 613) as f32 / 306.0) - 1.0)
+                .collect();
+            let dw_w: Vec<f32> = (0..k_dw * d_dw)
+                .map(|i| (((i * 41 + 3) % 251) as f32 / 125.0) - 1.0)
+                .collect();
+            let dw_b: Vec<f32> = (0..d_dw).map(|i| (i as f32) * 0.002 - 0.1).collect();
+            let mut o_s = vec![0.0f32; d_dw];
+            let mut o_v = vec![0.0f32; d_dw];
+            for fi in 0..dw_rows {
+                depthwise_conv_dilated_frame(
+                    Isa::Scalar,
+                    &mut o_s,
+                    &dw_b,
+                    &dw_hist,
+                    &dw_cur,
+                    &dw_w,
+                    fi,
+                    k_dw,
+                    dil,
+                    d_dw,
+                );
+                depthwise_conv_dilated_frame(
+                    isa, &mut o_v, &dw_b, &dw_hist, &dw_cur, &dw_w, fi, k_dw, dil, d_dw,
+                );
+                for c in 0..d_dw {
+                    assert_eq!(
+                        o_s[c].to_bits(),
+                        o_v[c].to_bits(),
+                        "dw_dilated bit mismatch (d={d_dw}, dil={dil}, fi={fi}, c={c}): {} vs {}",
+                        o_s[c],
+                        o_v[c]
+                    );
+                }
+            }
         }
     }
 }

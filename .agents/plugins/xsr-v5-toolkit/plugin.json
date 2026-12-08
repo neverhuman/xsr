@@ -1,0 +1,6 @@
+{
+  "name": "xsr-v5-toolkit",
+  "version": "5.0.0",
+  "description": "XSR v5.0.0 6-Server MCP Toolkit: fleet orchestration, 48 kHz waveform forensics, fail-closed release gates, Rust 1-core benchmarks & 0-ULP parity, SQLite experiment ledger, and Context7 docs.",
+  "author": "XSR Engineering"
+}
