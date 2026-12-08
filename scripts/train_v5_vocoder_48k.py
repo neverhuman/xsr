@@ -319,6 +319,11 @@ def main() -> None:
     ap.add_argument("--no-wavlm", action="store_true")
     ap.add_argument("--two-draw-every", type=int, default=8, help="Run two-draw cross-seed diversity every N steps (0=off)")
     ap.add_argument("--pcgrad-aux-cap", type=float, default=0.18, help="Max ||g_aux'|| / ||g_speech|| ratio at waveform anchor")
+    ap.add_argument("--mel-share", type=float, default=0.55, help="GradientShareBalancer share for MultiScaleMelLoss")
+    ap.add_argument("--wavlm-share", type=float, default=0.22, help="GradientShareBalancer share for FrozenWavLMCritic")
+    ap.add_argument("--lvl4-share", type=float, default=0.13, help="GradientShareBalancer share for LivingVoiceVocoderLossV4")
+    ap.add_argument("--adv-share", type=float, default=0.10, help="GradientShareBalancer share for TriDiscriminatorV4 adv+FM")
+    ap.add_argument("--ref-norm", type=float, default=3.0, help="GradientShareBalancer reference L2 norm at wav_syn anchor")
     ap.add_argument("--eval-every", type=int, default=1_500)
     ap.add_argument("--save-every", type=int, default=1_500)
     ap.add_argument("--workers", type=int, default=4)
@@ -398,16 +403,16 @@ def main() -> None:
 
     # Budgeted GradientShareBalancer: MultiScaleMel is INSIDE the share budget (no 45x unbudgeted domination!)
     shares_speech = {
-        "speech_mel": 0.40,
-        "lvl4_phys": 0.25,
-        "adv_fm": 0.20,
-        "wavlm": 0.15,
+        "speech_mel": float(args.mel_share),
+        "lvl4_phys": float(args.lvl4_share),
+        "adv_fm": float(args.adv_share),
+        "wavlm": float(args.wavlm_share),
     }
     anchor_speech = {k: "wav_syn" for k in shares_speech}
     speech_balancer = GradientShareBalancer(
         shares=shares_speech,
         anchor_of=anchor_speech,
-        ref_norm={"wav_syn": 1.0},
+        ref_norm={"wav_syn": float(args.ref_norm)},
         ema=0.95,
         every=16,
     )
