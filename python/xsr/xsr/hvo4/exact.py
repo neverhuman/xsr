@@ -50,10 +50,11 @@ def split_clauses(phone_ids: list[int], durs: list[int]) -> tuple[list[dict], li
             phrase = PHRASE_CONTEXT[pid]
         elif PHONE_LO <= pid <= PHONE_HI:
             if cur is None:
-                cur = {"start": t, "end": t, "phrase": phrase, "n_phones": 0, "phone_durs": []}
+                cur = {"start": t, "end": t, "phrase": phrase, "n_phones": 0, "phone_durs": [], "phone_idx": []}
             cur["end"] = t + d
             cur["n_phones"] += 1
             cur["phone_durs"].append(d)
+            cur["phone_idx"].append(i)
         elif pid in PAUSE_CONTEXT or pid in BREATH_IDS or pid == SIL:
             is_boundary = pid in PAUSE_CONTEXT and (pid != SP_SHORT or d >= 5)
             if cur is not None and (is_boundary or pid in BREATH_IDS):
@@ -62,7 +63,7 @@ def split_clauses(phone_ids: list[int], durs: list[int]) -> tuple[list[dict], li
                 cur = None
             edge = i == 0 or i == n - 1 or all(not (PHONE_LO <= p <= PHONE_HI) for p in phone_ids[i + 1:])
             if pid in PAUSE_CONTEXT and d > 0 and not edge:
-                pauses.append({"start": t, "end": t + d, "context": PAUSE_CONTEXT[pid]})
+                pauses.append({"start": t, "end": t + d, "context": PAUSE_CONTEXT[pid], "tok": i})
         t += d
     if cur is not None:
         cur["closed_by"] = "end"
@@ -130,7 +131,7 @@ def track_descriptors(
             put("f0_velocity_st_s", ctx, float(np.median(np.abs(np.diff(s))[consecutive]) * FRAME_HZ))
         put("f0_rise_final", ctx, 1.0 if _slope(s[-TERMINAL:], t[-TERMINAL:]) > 0 else 0.0)
         if prev_final is not None:
-            put("f0_reset_st", c.get("opened_after"), first - prev_final)
+            put("f0_reset_st", None, first - prev_final)
         prev_final = final
     if utt_voiced.size >= MIN_VOICED:
         put("utt_f0_range_st", None, float(np.percentile(utt_voiced, 95) - np.percentile(utt_voiced, 5)))
