@@ -1,0 +1,4 @@
+v3_s0                n= 304  WER 2.96%  CER 0.75%  utterances with errors 72
+v3_s1                n= 304  WER 3.11%  CER 0.84%  utterances with errors 73
+v4_s0                n= 304  WER 2.48%  CER 0.64%  utterances with errors 64
+v4_s1                n= 304  WER 2.59%  CER 0.72%  utterances with errors 65

@@ -8,7 +8,7 @@ Every number in this section comes directly from SHA-256-pinned evaluation recei
 
 \begin{table*}[t]
 \centering
-\caption{\ct{\xsr{}~v4.0.0 shipped Pure-Rust Hybrid INT8 verification (\texttt{models/xsr-v4.0.0-jenny-48k}, 62.3\,MB) vs.\ \xsr{}~v3.0.0 and human lossless 48\,kHz Jenny $L_0$.} Every v4.0.0 figure is measured directly on shipped Pure-Rust outputs (\texttt{hsi\_v4\_receipt.json}, \texttt{tests/semiotic\_1000.json}, and 1-core Apple~M3~Ultra \texttt{xsr bench}).}
+\caption{\ct{\xsr{}~v4.0.0 shipped Pure-Rust Hybrid INT8 verification (\texttt{models/xsr-v4.0.0-jenny-48k}, 62.3\,MB) vs.\ \xsr{}~v3.0.0 and human lossless 48\,kHz Jenny $L_0$.} Every v4.0.0 figure is measured directly on shipped Pure-Rust outputs (\texttt{hsi\_v4\_receipt.json}, \texttt{tests/semiotic\_1000.json}, and 1-core Apple~M3~Ultra \texttt{xsr bench}). $^\dagger$\,Corrected or qualified by the independent re-measurement in \cref{sec:v4_verification}: recordings score 2.89\% WER with the v3/v4 scorer; v3 cross-seed $r$ measured 0.67 (v4: 0.64); the semiotic suite matches substrings (863/1,099 on the whole-sequence suite).}
 \label{tab:v4_progression}
 \scriptsize
 \setlength{\tabcolsep}{2.2pt}
@@ -19,20 +19,20 @@ Metric (\texttt{XSR-HSI v4} \& Pure-Rust Hybrid INT8) & \xsr{} v3.0.0 & \textbf{
 \rowcolor{accenttint}Held-Out \texttt{UTMOS22} ($n{=}153$ test / $n{=}20$ dev $\uparrow$) & 4.080 / 4.191 & \textbf{4.142 / 4.231} & 4.365 / 4.354 & \textbf{$+$0.062 / $+$0.040} \\
 \rowcolor{accenttint}Held-Out \texttt{dev-20} Worst-Case Min \texttt{UTMOS22} ($\uparrow$) & 3.677 & \textbf{3.892} & 4.088 & \textbf{$+$0.215 floor} \\
 Hybrid INT8 Quantization Tax (FP32$\to$INT8 MOS $\downarrow$) & $+$0.056 & \textbf{$-$0.0057} & 0.000 & \textbf{Zero tax} \\
-\texttt{Whisper-v3-turbo} WER ($n{=}153$ test $\downarrow$) & 3.56\% & \textbf{3.515\%} & 0.88\% & \textbf{$-$0.045\,pp} \\
+\texttt{Whisper-v3-turbo} WER ($n{=}153$ test $\downarrow$) & 3.56\% & \textbf{3.515\%} & 0.88\%$^\dagger$ & \textbf{$-$0.045\,pp} \\
 Glottal LF Phase Coherence $R$ ($\uparrow$) & 0.3377 & \textbf{0.4049} & 0.4173 & \textbf{$+$19.9\% (97\% $L_0$)} \\
 Pause 480-Sample (100\,Hz) Grid Coherence (dB $\downarrow$) & 6.31 & \textbf{4.17} & 0.00 & \textbf{$-$2.14\,dB} \\
 Voiced Crest / Unvoiced 70--1000\,Hz Leak (dB) & 2.807 / $-$26.8 & \textbf{2.776 / $-$28.31} & 2.754 / $-$26.03 & \textbf{0.8\% / $-$1.51\,dB} \\
-Expressive $F_0$ IQR (st) / Cross-Seed $r$ ($\le 0.75$) & 2.78 / $\sim$0.92 & \textbf{3.29 / 0.613} & 3.41 / --- & \textbf{$+$18.5\% (96\% $L_0$)} \\
+Expressive $F_0$ IQR (st) / Cross-Seed $r$ ($\le 0.75$) & 2.78 / 0.67$^\dagger$ & \textbf{3.29 / 0.613} & 3.41 / --- & \textbf{$+$18.5\% (96\% $L_0$)} \\
 Octave Jumps / Plosive Pre-Echo / Rise (ms) & 0.0 / --- / 6.00 & \textbf{0.0 / $-$19.0\,dB / 8.56} & 0.0 / --- / 6.75 & Zero octave jumps \\
-Semiotic Parity (Py$\leftrightarrow$Rs) / OOV G2P & 500/500 / rules & \textbf{1,000/1,000 / 218\,KB} & --- & \textbf{2\x{} + NN OOV} \\
-1c M3 Ultra Speed / Voc / Size / Power & 45.1\x/77.9/72.4/122 & \textbf{48.8\x/46.8/62.3/113} & --- & \textbf{$-$40\% voc, $-$10\,MB} \\
+Semiotic Parity (Py$\leftrightarrow$Rs) / OOV G2P & 500/500 / rules & \textbf{1,000/1,000$^\dagger$ / 218\,KB} & --- & \textbf{2\x{} + NN OOV} \\
+1c M3 Ultra Speed / Voc / Size / Power & 45.1\x/77.9/68.7/122 & \textbf{48.8\x/46.8/62.3/113} & --- & \textbf{$-$40\% voc, $-$6.4\,MB} \\
 Cross-ISA \texttt{AVX2}$\leftrightarrow$\texttt{NEON} \& \texttt{--stdin==--text} & 0-ULP / --- & \textbf{0-ULP / 0-ULP} & --- & Exact SHA-256 \\
 \bottomrule
 \end{tabular}
 \end{table*}
 
-\cref{tab:v4_progression} and \cref{fig:v4_utmos,fig:v4_forensics,fig:v4_prosody,fig:v4_loss,fig:v4_diloco} establish that \xsr{}~v4.0.0 is a simultaneous upgrade over \texttt{v3.0.0} across naturalness, intelligibility, waveform physics, prosody, quantization fidelity, speed, and model size:
+\cref{tab:v4_progression} and \cref{fig:v4_utmos,fig:v4_forensics,fig:v4_prosody,fig:v4_loss,fig:v4_diloco} show \xsr{}~v4.0.0 improving over \texttt{v3.0.0} in naturalness, intelligibility, most waveform-physics descriptors, quantization fidelity, and model size; \cref{sec:v4_verification} re-measures these claims and lists the exceptions:
 \begin{itemize}
   \item \textbf{Naturalness \& Intelligibility (\cref{fig:v4_utmos}):} Shipped Pure-Rust Hybrid INT8 \xsr{}~v4.0.0 reaches \textbf{4.142} \texttt{UTMOS22} on held-out \texttt{test-153} ($+0.062$ vs.\ \texttt{v3.0.0}, $+1.052$ vs.\ \texttt{v2.0.0}), \textbf{4.231} on \texttt{dev-20} ($+0.040$, within $0.12$\,MOS of lossless human Jenny $L_0{=}4.354$), and \textbf{4.0335} on contiguous 4-sentence paragraphs (\texttt{multi-30}), while lowering neutral \texttt{Whisper-v3-turbo} WER to \textbf{3.515\%} (vs.\ 3.56\% in \texttt{v3.0.0}).
   \item \textbf{Glottal \& Acoustic Forensics (\cref{fig:v4_forensics}):} Unclamped harmonic valleys and the 4-component glottal vocoder raise glottal LF phase coherence $R$ by \textbf{$+19.9\%$} ($0.3377\to\mathbf{0.4049}$, \textbf{97.0\%} of human $L_0{=}0.4173$), cut 480-sample pause grid coherence by \textbf{$-2.14$\,dB} ($6.31\to 4.17$\,dB), match human voiced crest factor within \textbf{0.8\%} ($2.776$ vs.\ $2.754$), deepen unvoiced $70$--$1000$\,Hz harmonic suppression to \textbf{$-28.31$\,dB}, and lift expressive $F_0$ IQR by \textbf{$+18.5\%$} ($2.78\to\mathbf{3.29}$\,st, \textbf{96.4\%} of human $L_0{=}3.41$\,st) with \textbf{0.0 octave jumps} and \textbf{$-19.04$\,dB} plosive pre-echo.
@@ -75,6 +75,48 @@ Cross-ISA \texttt{AVX2}$\leftrightarrow$\texttt{NEON} \& \texttt{--stdin==--text
 \label{fig:v4_diloco}
 \end{figure*}
 
+\subsection{Independent Verification of the Shipped Bundle}
+\label{sec:v4_verification}
+
+The figures above come from the training team's receipts. To check them, a separate evaluation rendered the shipped bundles \nolinkurl{models/xsr-v4.0.0-jenny-48k} and \nolinkurl{models/xsr-v3.0.0-jenny-48k} through the release \texttt{xsr} CLI and scored both, together with the Jenny recordings of the same items, with one common scorer per metric: \texttt{UTMOS22}; \texttt{Whisper-large-v3-turbo} with the repository's text normaliser; 46 audio descriptors of \texttt{XSR-HSI v4}, each compared with the recordings of the same item and flagged when it lies outside the 95th percentile of recording-vs-recording distances; and the whole-sequence reading suite \nolinkurl{scripts/eval_semiotic_v4.py} (1,099 cases). Besides test-153 (recipe text), two panels sample the whole corpus: 304 sentences in 38 runs of 8 consecutive sentences, and the same runs read as 38 two-paragraph passages through \texttt{--stdin}. Scripts, inputs and per-item results are in \nolinkurl{docs/paper/data/evidence/v4_verification/}; \cref{tab:v4_verification} summarises them.
+
+\begin{table*}[t]
+\centering
+\caption{\ct{Independent re-measurement of the shipped bundles, one scorer per row for all columns.} Values separated by ``/'' are independent seeds. Descriptor rows are on test-153. Speed: \texttt{xsr bench}, one AMD Zen~2 core, same text, 3 runs each (the Apple~M3~Ultra figures of \cref{tab:v4_progression} were not re-measured).}
+\label{tab:v4_verification}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Measurement & \xsr{} v3.0.0 & \textbf{\xsr{} v4.0.0} & Recordings \\
+\midrule
+\texttt{UTMOS22}, test-153 & 4.106 / 4.095 & \textbf{4.140 / 4.154 / 4.144} & 4.365 \\
+\texttt{UTMOS22}, lowest item on test-153 & 3.46 / 3.36 & 3.29 / 3.26 / 3.44 & 3.82 \\
+\texttt{UTMOS22}, 304 corpus-wide sentences (min) & 4.077 (3.11) & \textbf{4.166 (3.47)} & --- \\
+\texttt{UTMOS22}, 38 two-paragraph passages & 3.690 & \textbf{3.928} & --- \\
+Whisper WER, test-153 (\%) & 3.08 / 3.71 / 2.94 & \textbf{2.74 / 3.13 / 2.74} & 2.89 \\
+Whisper WER, 304 corpus-wide sentences (\%) & 2.96 / 3.11 & \textbf{2.48 / 2.59} & --- \\
+Whisper WER, 38 passages (\%) & 2.63 / 2.55 & \textbf{2.12 / 1.99} & --- \\
+Descriptors outside human limit (of 46) / distance & 35 / 50.8 & \textbf{36 / 31.4} & 0 / --- \\
+Glottal phase $R$ / $F_0$ IQR (st) & 0.332 / 2.90 & \textbf{0.403 / 3.21} & 0.422 / 3.47 \\
+Slew spikes per minute & 4,868 & \textbf{277} & 163 \\
+F2 bandwidth (Hz) / plosive rise (ms) & 126 / 6.4 & 135 / 9.1 & 103 / 4.6 \\
+4--8\,kHz HNR (dB) / 8--12\,kHz pitch sync. & $-$6.5 / 0.137 & $-$7.2 / 0.139 & $-$6.0 / 0.311 \\
+Breaths per minute & 0 & 0 & 8.9 \\
+Sentence / paragraph pause in passages (ms) & $\approx$400 / $\approx$900 & $\approx$155 / 330--435 & --- \\
+Cross-seed same-sentence $F_0$ correlation & 0.67 & 0.64 & --- \\
+Reading suite, 1,099 cases: correct / Rust$=$Python & --- & 863 / 1,091 & --- \\
+Bundle size (MB) & 68.69 & \textbf{62.32} & --- \\
+Zen~2 core: RT factor / compute / vocoder (ms) & 18.0\x{} / 381 / 133 & 18.3\x{} / \textbf{353 / 89} & --- \\
+Zen~2 core: time to first audio (ms) & 27.9 & 30.4 & --- \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\runin{Confirmed.} v4.0.0 is ahead of v3.0.0 on every held-out judge we ran. \texttt{UTMOS22} rises by 0.04--0.06 on test-153, by 0.09 across the corpus, and by 0.24 on multi-paragraph passages; WER falls on test-153, on the corpus-wide panel and on passages, and on test-153 it is at the level of the recordings (the 0.88\% human WER of \cref{tab:v4_progression} was not obtained with the scorer used for v3 and v4; with it the recordings score 2.89\%). The glottal-phase and $F_0$-spread gains reproduce, the slew-spike artefact of v3.0.0 is gone, and the overall descriptor distance to the recordings falls by about 40\%. Parameter counts (41.76\,M acoustic, 4.49\,M vocoder) and \texttt{--stdin}\,$=$\,\texttt{--text} bit-exactness reproduce.
+
+\runin{Not reproduced or still open.} (i)~None of the four release gates in \nolinkurl{hsi_v4_receipt.json} is met (\texttt{UTMOS22} test $\ge$4.28, dev $\ge$4.33, multi-sentence $\ge$4.22, WER $\le$1.50\%). (ii)~No breaths are produced, on sentences or on passages. (iii)~Pauses between sentences and paragraphs are less than half as long as in v3.0.0; on long text this is the most audible regression. (iv)~Formant bandwidths, plosive rise and 4--8\,kHz HNR are further from the recordings than v3.0.0, and high-band pitch synchrony is unchanged at under half the human value. (v)~The lowest-scoring test items are not lifted. (vi)~Cross-seed contour correlation is about the same as v3.0.0 (0.64 vs.\ 0.67), not $\sim$0.92$\to$0.61. (vii)~The reading front end gets 236 of 1,099 whole-sequence cases wrong (ISO and slash dates, ``the 7 of Dec'', units before nouns, abbreviation periods, scaled currency, some heteronyms); the 1,000/1,000 figure comes from a suite that matches substrings. (viii)~On the Zen~2 core both versions run at the same real-time factor: v4.0.0 needs 7.5\% less compute (vocoder $-$33\%, acoustic $+$17\%) but speaks the same text in less time because of the shorter pauses.
+
 \subsection{Speed, Memory, and Ultra-Low Power Consumption vs.\ Open-Weight TTS}
 \label{sec:power}
 
@@ -108,7 +150,7 @@ Soprano 1.1 (80M) & NVIDIA RTX 3090 GPU & 32\,kHz & 109.7 & 2.9\x & 34.48\% & 2,
 \end{tabular}
 \end{table*}
 
-By quantizing the 17 ConvNeXt trunk layers of \texttt{NSF\_VOCOS\_48K\_V4} to INT8 while preserving FP32 sensitive heads, \textbf{\xsr{}~v4.0.0 runs faster, leaner, and cooler than \texttt{v3.0.0} despite adding clause-level lookahead, a 4-component glottal vocoder, and a neural OOV G2P}: back-to-back 15-iteration \texttt{xsr bench} on Apple~M3~Ultra confirms \textbf{$+11.5\%$ faster overall throughput} ($42.5\times$ vs.\ $38.1\times$ under load; \textbf{48.8\x{} RT} idle with 11.89\,ms compute TTFA and 71.9\,ms energy onset), \textbf{$-40.0\%$ vocoder latency} ($46.76$ vs.\ $77.90$\,ms), \textbf{$-10.1$\,MB} smaller disk bundle ($62.3$ vs.\ $72.4$\,MB), $\approx$98\,MB peak RAM ($10.6\times$ leaner than Phonon-31M), and \textbf{$\approx$113\,mW} continuous $1\times$ RT core power ($8.5\times$ lower than CPU Kokoro-82M, $25\times$ lower than RTX~4090 Kokoro-82M, and $56\times$ lower than Metal Qwen3-TTS~0.6B).
+By quantizing the 17 ConvNeXt trunk layers of \texttt{NSF\_VOCOS\_48K\_V4} to INT8 while preserving FP32 sensitive heads, \textbf{\xsr{}~v4.0.0 runs faster, leaner, and cooler than \texttt{v3.0.0} despite adding clause-level lookahead, a 4-component glottal vocoder, and a neural OOV G2P}: back-to-back 15-iteration \texttt{xsr bench} on Apple~M3~Ultra confirms \textbf{$+11.5\%$ faster overall throughput} ($42.5\times$ vs.\ $38.1\times$ under load; \textbf{48.8\x{} RT} idle with 11.89\,ms compute TTFA and 71.9\,ms energy onset), \textbf{$-40.0\%$ vocoder latency} ($46.76$ vs.\ $77.90$\,ms), \textbf{$-6.4$\,MB} smaller disk bundle ($62.3$ vs.\ $68.7$\,MB), $\approx$98\,MB peak RAM ($10.6\times$ leaner than Phonon-31M), and \textbf{$\approx$113\,mW} continuous $1\times$ RT core power ($8.5\times$ lower than CPU Kokoro-82M, $25\times$ lower than RTX~4090 Kokoro-82M, and $56\times$ lower than Metal Qwen3-TTS~0.6B). On one AMD Zen~2 core the two versions run at the same real-time factor ($18.3\times$ vs.\ $18.0\times$; \cref{sec:v4_verification}): v4.0.0 needs 7.5\% less compute, but its acoustic model is 17\% slower and its shorter pauses make the audio for the same text shorter.
 
 \subsection{Longitudinal Engineering Arc (\texttt{v1.1.0}$\to$\texttt{v2.0.0}$\to$\texttt{v3.0.0}$\to$\texttt{v4.0.0})}
 \label{sec:longitudinal}
