@@ -1040,21 +1040,21 @@ def main() -> None:
     # HVO-4 GradientShareBalancer + DeficitShareController (MultiScaleMelLoss INSIDE the balancer!)
     shares = {
         # Anchor m_post (stochastic FlowMelRefiner output — NO pointwise l_mel_post!)
-        "mel_adv": 0.55,
-        "art": 0.45,
+        "mel_adv": 0.35,
+        "art": 0.65,
         # Anchor p_fr (free-running prosody & timing)
-        "fr_dhnd": 0.55,
-        "fr_pros_critic": 0.45,
+        "fr_dhnd": 0.65,
+        "fr_pros_critic": 0.35,
         # Anchor y_tf (Route A aligned waveform — MultiScaleMelLoss balanced directly alongside physics & GAN!)
-        "ms_mel": 0.30,
-        "lvl4_voc": 0.26,
-        "wav_adv": 0.24,
+        "ms_mel": 0.35,
+        "lvl4_voc": 0.27,
+        "wav_adv": 0.18,
         "jsr_feat": 0.20,
         # Anchor y_fr (Route B free-running waveform)
-        "fr_wav_adv": 0.28,
-        "fr_jsr_ctc": 0.28,
-        "fr_wavlm": 0.24,
-        "fr_hpl": 0.20,
+        "fr_wav_adv": 0.15,
+        "fr_jsr_ctc": 0.35,
+        "fr_wavlm": 0.28,
+        "fr_hpl": 0.22,
     }
     anchor_of = {
         "mel_adv": "m_post",
@@ -1070,8 +1070,9 @@ def main() -> None:
         "fr_wavlm": "y_fr",
         "fr_hpl": "y_fr",
     }
-    ref_norm = {"m_post": 1.0, "p_fr": 0.8, "y_tf": 1.5, "y_fr": 1.0}
-    balancer = GradientShareBalancer(shares, anchor_of, ref_norm=ref_norm, ema=0.98, every=args.balancer_every)
+    # Calibrated to natural acoustic/waveform anchor L2 grad norms so adversarial terms never overpower structural losses!
+    ref_norm = {"m_post": 0.25, "p_fr": 0.20, "y_tf": 0.35, "y_fr": 0.25}
+    balancer = GradientShareBalancer(shares, anchor_of, ref_norm=ref_norm, ema=0.98, every=args.balancer_every, max_weight=6.0)
     deficit_ctrl = DeficitShareController(balancer, lo=0.5, hi=2.5, rate=0.2)
 
     # Optimizers & Schedulers
@@ -1199,9 +1200,10 @@ def main() -> None:
 
             tc_choice = random.choice(elastics)
             dec_chunk = random.choice([4, 8, 16, 0])
+            is_first_micro = (micro % args.grad_accum == 0)
             use_disc = step >= args.disc_start
             use_pred_pros_a = (args.stage == 3) and (random.random() < 0.20)
-            do_two_draw = (args.stage == 3) and (step % max(1, args.two_draw_every) == 0)
+            do_two_draw = (args.stage == 3) and is_first_micro and (step % max(1, args.two_draw_every) == 0)
             # Natural speaking-rate conditioning on 25% of Stage 2/3 aligned batches (trains rate_txt_proj & rate_dec_proj while keeping speed=1.0 exact 0.0!)
             dur_scale_a = 1.0
             if getattr(ac.cfg, "rate_aware_elastic", False) and random.random() < 0.25:
@@ -1267,9 +1269,9 @@ def main() -> None:
                 mel_post_anchor = out_a["mel_post_norm"][:, :T_a]
                 l_art, _ = art_loss(mel_post_anchor.float(), mel_gt_norm[:, :T_a].float(), mask=m_a)
 
-                # Deterministic ODE F0/VUV anchor (every 4th step)
+                # Deterministic ODE F0/VUV anchor (every 4th step, once per optimizer step)
                 l_det_f0 = mel_gt.new_zeros(())
-                if step % 4 == 0:
+                if step % 4 == 0 and is_first_micro:
                     p_det = ac.prosody_flow.sample(out_a["x_25"][:, :t25_a], out_a["pad_25"][:, :t25_a], temp=0.0, seed=None)
                     f0_d, vuv_dl, _, _ = ac._unwhiten_v4_prosody(p_det)
                     vm_d = ((vuv[:, :T_a] > 0.5) & m_a).float()
@@ -1278,7 +1280,7 @@ def main() -> None:
 
                 # Route C: Streaming consistency (full-context teacher -> elastic streaming distillation)
                 l_mcr = mel_gt.new_zeros(())
-                if tc_choice != 0 and step % 4 == 0:
+                if tc_choice != 0 and step % 4 == 0 and is_first_micro:
                     with torch.no_grad():
                         out_full = ac(
                             phone_ids, phone_lens, spk, durs_100=durs_100,
@@ -1498,7 +1500,7 @@ def main() -> None:
                     cp_f = cond_pros_critics(cpros_fake.detach(), cpros_fake_cond, cpros_fake_mask)
                     l_cp_d, _ = cond_pros_critic_loss(cp_r, cp_f)
                     loss_d = loss_d + l_cp_d
-                    if step % 16 == 0 and args.r1_gamma > 0.0:
+                    if step % 16 == 0 and is_first_micro and args.r1_gamma > 0.0:
                         with torch.autocast(device_type=device.type, enabled=False):
                             l_r1 = cond_pros_r1_penalty(cond_pros_critics, cpros_real.float(), cpros_real_cond.float(), cpros_real_mask.float())
                         loss_d = loss_d + (8.0 * args.r1_gamma) * l_r1
@@ -1550,11 +1552,12 @@ def main() -> None:
                     bal_losses["fr_jsr_ctc"] = l_jsr_ctc
 
             l_adv_pros_legacy = mel_gt.new_zeros(())
-            # Warm up discriminators for 200 steps BEFORE injecting adversarial gradients into G,
+            # Warm up discriminators before injecting adversarial gradients into G (50 steps if warm-started, else 200),
             # and NEVER multiply losses by ramp before GradientShareBalancer (that cancels ramp and causes 1/ramp explosion!).
             # Instead, ramp the balancer share itself smoothly from 0.05x -> 1.0x!
-            use_g_adv = step >= (args.disc_start + 200)
-            ramp = min(1.0, max(0.05, (step - (args.disc_start + 200)) / 600.0)) if use_g_adv else 0.0
+            disc_warm = 50 if (args.init_disc and os.path.exists(args.init_disc)) else 200
+            use_g_adv = step >= (args.disc_start + disc_warm)
+            ramp = min(1.0, max(0.05, (step - (args.disc_start + disc_warm)) / 400.0)) if use_g_adv else 0.0
             for adv_k in ("mel_adv", "fr_pros_critic", "wav_adv", "fr_wav_adv"):
                 if adv_k in balancer.base_shares:
                     balancer.shares[adv_k] = balancer.base_shares[adv_k] * (ramp if use_g_adv else 0.0)
@@ -1588,9 +1591,9 @@ def main() -> None:
 
                     g_adv_val = float((l_mel_adv + l_adv_pros_legacy).detach().item())
 
-            # Trigger immediate measurement whenever a newly active loss group has no EMA yet
+            # Trigger immediate measurement whenever a newly active loss group has no EMA yet (once per optimizer step!)
             need_measure = any(balancer.norm(k) is None for k in bal_losses)
-            bal_step = 0 if need_measure else step
+            bal_step = 0 if need_measure else (step if is_first_micro else 1)
             l_balanced, bal_log = balancer.combine(bal_losses, anchors, bal_step)
 
             # Single-anchor PCGrad orthogonal projection + <=10% aux-to-speech norm ceiling at y_tf!
@@ -1611,7 +1614,7 @@ def main() -> None:
                         l_aux_injected = (wav_syn_a * g_a_proj.detach()).sum()
 
             # Structural acoustic anchor losses (ZERO pointwise l_mel_post!)
-            mel_pre_w = 1.2 if args.stage == 3 else 2.5
+            mel_pre_w = 2.0 if args.stage == 3 else 2.5
             l_bd_sparse = mel_gt.new_zeros(())
             if voc is not None and getattr(voc, "_last_v3_aux", None) is not None and "b_depth" in voc._last_v3_aux:
                 bd = voc._last_v3_aux["b_depth"]
@@ -1627,8 +1630,8 @@ def main() -> None:
                 + 0.8 * l_det_f0
                 + 0.6 * l_mcr
                 + 0.05 * out_a["balancer"]
-                + (ramp * 0.30 * l_adv_pros_legacy if use_disc else 0.0)
-                + (2.0 * l_wavlm_a if args.stage == 3 and l_wavlm_a.requires_grad else 0.0)
+                + (ramp * 0.25 * l_adv_pros_legacy if use_g_adv else 0.0)
+                + (1.2 * l_wavlm_a if args.stage == 3 and l_wavlm_a.requires_grad else 0.0)
                 + l_balanced
                 + l_aux_injected
                 + l_bd_sparse
@@ -1725,8 +1728,9 @@ def main() -> None:
                 trust_ctrl.update(fam_ok, guard_ok=guard_ok)
                 prev_guard_mel = cur_mel
 
-            if step % 100 == 0 or step == 1:
+            if step % 50 == 0 or step == 1:
                 sps = max(1, step - start_step) / max(time.time() - t0, 1e-3)
+                bal_max_w = max(((balancer.weight(k) or 0.0) for k in balancer.shares), default=0.0)
                 rec = {
                     "step": step,
                     "loss_g": round(float(loss_g.detach().item()), 4),
@@ -1741,6 +1745,7 @@ def main() -> None:
                     "jsr_ctc": round(float(l_jsr_ctc.detach().item()), 4),
                     "fr_wavlm": round(float(l_fr_wavlm.detach().item()), 4),
                     "D": round(d_loss_val, 4),
+                    "bal_max_w": round(float(bal_max_w), 3),
                     "pcgrad_cos": round(pcgrad_info.get("cos_aux_speech", 0.0), 3),
                     "aux_ratio": round(pcgrad_info.get("aux_ratio_post", 0.0), 3),
                     "sps": round(sps, 2),
@@ -1752,7 +1757,7 @@ def main() -> None:
                     f"pros={rec['pros_cfm']:.3f} dur={rec['dur_cfm']:.3f} fmel={rec['flow_mel']:.3f} "
                     f"dhnd={rec['fr_dhnd']:.3f} msmel={rec['ms_mel']:.3f} hpl={rec['hpl_a']:.3f} "
                     f"tract={rec['tract_a']:.3f} ctc={rec['jsr_ctc']:.3f} D={d_loss_val:.3f} "
-                    f"pcg={rec['pcgrad_cos']:+.2f}/{rec['aux_ratio']:.2f} | {sps:.2f} it/s",
+                    f"maxW={bal_max_w:.2f} pcg={rec['pcgrad_cos']:+.2f}/{rec['aux_ratio']:.2f} | {sps:.2f} it/s",
                     flush=True,
                 )
 
