@@ -13,9 +13,40 @@ use crate::XsrError;
 pub const BUNDLE_SCHEMA: &str = "xsr.bundle/v1";
 pub const BUNDLE_SCHEMA_V2: &str = "xsr.bundle/v2";
 pub const BUNDLE_SCHEMA_V3: &str = "xsr.bundle/v3";
+pub const BUNDLE_SCHEMA_V4: &str = "xsr.bundle/v4";
 
 fn supported_schema(schema: &str) -> bool {
-    matches!(schema, BUNDLE_SCHEMA | BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3)
+    matches!(
+        schema,
+        BUNDLE_SCHEMA | BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4
+    )
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProsodyWhiteningArch {
+    pub log_f0_mean: f32,
+    pub log_f0_std: f32,
+    pub log_e_mean: f32,
+    pub log_e_std: f32,
+    pub vuv_logit_mean: f32,
+    pub vuv_logit_std: f32,
+    pub ap_logit_mean: [f32; 4],
+    pub ap_logit_std: [f32; 4],
+}
+
+impl Default for ProsodyWhiteningArch {
+    fn default() -> Self {
+        Self {
+            log_f0_mean: 5.0,
+            log_f0_std: 0.5,
+            log_e_mean: -2.9378,
+            log_e_std: 1.6344,
+            vuv_logit_mean: 0.0,
+            vuv_logit_std: 1.0,
+            ap_logit_mean: [0.0; 4],
+            ap_logit_std: [1.0; 4],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -90,6 +121,24 @@ pub struct AcousticArch {
     #[serde(default)]
     pub stochastic_flow_sigma: f32,
     #[serde(default)]
+    pub v4_textplan: bool,
+    #[serde(default)]
+    pub use_bidir_clause_enc: bool,
+    #[serde(default)]
+    pub bidir_clause_dim: usize,
+    #[serde(default)]
+    pub bidir_clause_layers: usize,
+    #[serde(default)]
+    pub use_clause_plan_flow: bool,
+    #[serde(default)]
+    pub clause_plan_dim: usize,
+    #[serde(default)]
+    pub use_shortcut_flow: bool,
+    #[serde(default)]
+    pub use_acoustic_film: bool,
+    #[serde(default)]
+    pub retire_dur_pred: bool,
+    #[serde(default)]
     pub d_style: usize,
     pub text_enc: ConformerArch,
     pub decoder: ConformerArch,
@@ -139,6 +188,9 @@ pub struct VocosArch {
     /// Enable XSR v3.0.0 3-component causal vocoder (H_h * E_harm + G_n(80-ERB) * E_noise + T).
     #[serde(default)]
     pub three_comp_v3: bool,
+    /// Enable XSR v4.0.0 4-component LivingVoice causal vocoder (LF-HNS K=88 + Glottal 96-ERB + Unclamped H_h + Post-iSTFT Bursts).
+    #[serde(default)]
+    pub four_comp_v4: bool,
     /// Number of harmonic/transient FFT bins in v3 3-component head (`683` = 0..16 kHz at 48 kHz).
     #[serde(default)]
     pub harm_bins: usize,
@@ -285,6 +337,9 @@ pub struct ArchConfig {
     /// Optional Tier-0 broadcast post-processing parameters (studio v2.0).
     #[serde(default)]
     pub post: Option<PostArch>,
+    /// Per-voice Jenny prosody whitening stats (XSR v4.0.0 — replaces hardcoded 5.0 / 0.5!).
+    #[serde(default)]
+    pub prosody_whitening: Option<ProsodyWhiteningArch>,
 }
 
 impl ArchConfig {
@@ -305,7 +360,10 @@ impl ArchConfig {
                 "incompatible acoustic/vocoder geometry".into(),
             ));
         }
-        if matches!(self.schema.as_str(), BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3) {
+        if matches!(
+            self.schema.as_str(),
+            BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4
+        ) {
             let geom = (
                 v.sample_rate,
                 v.hop_samples,
@@ -407,9 +465,12 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
             manifest.schema
         )));
     }
-    if matches!(manifest.schema.as_str(), BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3) {
+    if matches!(
+        manifest.schema.as_str(),
+        BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4
+    ) {
         if !matches!(manifest.precision.as_str(), "fp32" | "int8") {
-            return Err(XsrError::Format("invalid v2 bundle precision".into()));
+            return Err(XsrError::Format("invalid v2/v3/v4 bundle precision".into()));
         }
         for name in [
             "arch.json".to_owned(),
@@ -427,6 +488,13 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
         }
         if dir.join("lexicon.tsv").exists() && !manifest.files.contains_key("lexicon.tsv") {
             return Err(XsrError::Format("manifest lacks lexicon.tsv".into()));
+        }
+        if dir.join("oov_g2p.safetensors").exists()
+            && !manifest.files.contains_key("oov_g2p.safetensors")
+        {
+            return Err(XsrError::Format(
+                "manifest lacks oov_g2p.safetensors".into(),
+            ));
         }
     }
     for (name, entry) in &manifest.files {

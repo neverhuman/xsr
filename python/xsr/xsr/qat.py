@@ -71,40 +71,61 @@ class Int8Conv1d(nn.Conv1d):
             return y.reshape(b, t_out, self.out_channels).transpose(1, 2).to(x.dtype)
 
 
-def _should_quantize_rust_exact(name: str, is_vocos: bool, postnet_layers: int) -> bool:
+def _should_quantize_rust_exact(
+    name: str, is_vocos: bool, postnet_layers: int, v4_mixed_precision: bool = False
+) -> bool:
     """Exact 1:1 mirror of `crates/xsr-engine/src/layers.rs::should_quantize_key`."""
     if is_vocos:
-        return name != "head"
+        return name not in ("head", "exc_in", "exc_mid", "glottal_mod_head", "burst_head")
     if (
         name.endswith(".spk_film")
-        or name in ("dur_pred.out", "prosody_pred.out", "prosody_proj", "up_stem.mel_proj")
+        or name.endswith(".film")
+        or name in (
+            "dur_pred.out",
+            "prosody_pred.out",
+            "prosody_proj",
+            "up_stem.mel_proj",
+            "flow_refiner.out_proj",
+        )
+        or name.startswith((
+            "bidir_clause_enc.",
+            "clause_plan_flow.",
+            "dur_flow.",
+            "prosody_flow.",
+        ))
     ):
         return False
+    # Note: In v4, flow_refiner inner blocks (cond_proj, in_proj, blocks.*.pw1/pw2) ARE trained
+    # with Rust-exact Int8Linear QAT (keeping out_proj & blocks.*.film FP32) so 1-core M3 Ultra
+    # stays >= 48x RT & <= 9.0 ms TTFA with <= 0.004 MOS quantization tax!
+    _ = v4_mixed_precision
     if postnet_layers > 0 and name == f"postnet.convs.{postnet_layers - 1}":
         return False
     return True
 
 
 def int8_qat_targets(
-    model: nn.Module, is_vocos: bool = False, postnet_layers: int = 3
+    model: nn.Module, is_vocos: bool = False, postnet_layers: int = 3, v4_mixed_precision: bool = False
 ) -> list[str]:
     """Select all INT8-eligible Linear and dense Conv1d modules matching Rust `prepare_int8_bundle`."""
     names: list[str] = []
     for name, mod in model.named_modules():
         if isinstance(mod, nn.Linear):
-            if _should_quantize_rust_exact(name, is_vocos, postnet_layers):
+            if _should_quantize_rust_exact(name, is_vocos, postnet_layers, v4_mixed_precision=v4_mixed_precision):
                 names.append(name)
         elif isinstance(mod, nn.Conv1d) and mod.groups == 1:
-            if _should_quantize_rust_exact(name, is_vocos, postnet_layers):
+            if _should_quantize_rust_exact(name, is_vocos, postnet_layers, v4_mixed_precision=v4_mixed_precision):
                 names.append(name)
     return names
 
 
 def apply_int8_qat(
-    model: nn.Module, is_vocos: bool = False, postnet_layers: int = 3
+    model: nn.Module, is_vocos: bool = False, postnet_layers: int = 3, v4_mixed_precision: bool = False
 ) -> list[str]:
     """Convert eligible `nn.Linear` & dense `nn.Conv1d` modules in-place to Rust-exact INT8 QAT."""
-    names = int8_qat_targets(model, is_vocos=is_vocos, postnet_layers=postnet_layers)
+    names = int8_qat_targets(
+        model, is_vocos=is_vocos, postnet_layers=postnet_layers, v4_mixed_precision=v4_mixed_precision
+    )
     mods = dict(model.named_modules())
     for n in names:
         if isinstance(mods[n], nn.Linear):
@@ -112,3 +133,50 @@ def apply_int8_qat(
         elif isinstance(mods[n], nn.Conv1d):
             mods[n].__class__ = Int8Conv1d
     return names
+
+
+@torch.no_grad()
+def apply_smoothquant_fold(
+    model: nn.Module, act_max: dict[str, torch.Tensor], alpha: float = 0.5
+) -> int:
+    """Offline SmoothQuant (0 Rust FLOPs!): folds activation outlier scales into LN -> Linear pairs.
+
+    For any Conformer FFN `ln -> w1` where `act_max[linear_name]` holds per-channel max |x|:
+      s_j = max(|x_j|)^alpha / max(|W[:, j]|)^(1-alpha)
+      ln.weight /= s, ln.bias /= s, linear.weight *= s
+    Mathematically invariant in FP32 while dramatically lowering INT8 row quantization error!
+    """
+    mods = dict(model.named_modules())
+    folded = 0
+    for lin_name, x_max in act_max.items():
+        if lin_name not in mods or not isinstance(mods[lin_name], nn.Linear):
+            continue
+        # Match Conformer FFN norm (`*.ff1.norm` -> `*.ff1.w1`, `*.ff2.norm` -> `*.ff2.w1`),
+        # attention (`*.att.norm` -> `*.att.qkv`), or Flow/Vocos ConvNeXt (`*.norm` -> `*.pw1`)
+        if lin_name.endswith(".w1"):
+            ln_name = lin_name[:-3] + ".norm"
+        elif lin_name.endswith(".qkv"):
+            ln_name = lin_name[:-4] + ".norm"
+        elif lin_name.endswith(".pw1"):
+            parent_name = lin_name[:-4]
+            if f"{parent_name}.film" in mods and mods[f"{parent_name}.film"] is not None:
+                # Never fold across norm -> FiLM -> pw1 (would scale FiLM additive shift!)
+                continue
+            ln_name = parent_name + ".norm"
+        else:
+            continue
+        if ln_name not in mods or not isinstance(mods[ln_name], nn.LayerNorm):
+            continue
+        ln: nn.LayerNorm = mods[ln_name]
+        lin: nn.Linear = mods[lin_name]
+        if ln.weight is None or lin.weight.shape[1] != ln.weight.shape[0]:
+            continue
+        w_max = lin.weight.detach().float().abs().amax(dim=0).clamp(min=1e-5)
+        a_max = x_max.to(w_max.device).float().clamp(min=1e-5)
+        s = (a_max.pow(alpha) / w_max.pow(1.0 - alpha)).clamp(0.1, 10.0)
+        ln.weight.div_(s.to(ln.weight.dtype))
+        if ln.bias is not None:
+            ln.bias.div_(s.to(ln.bias.dtype))
+        lin.weight.mul_(s.view(1, -1).to(lin.weight.dtype))
+        folded += 1
+    return folded

@@ -19,7 +19,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 HNS_DEFAULT_SEED = 0x5853_5232  # "XSR2"
-HNS_MAX_HARMONICS = 64
+HNS_MAX_HARMONICS = 96
 
 
 def _trunc_div_i64(a: int, b: int) -> int:
@@ -134,6 +134,10 @@ class CausalHarmonicSourceTorch(nn.Module):
         ks = torch.arange(1, self.n_harmonics + 1, dtype=torch.float32)
         self.register_buffer("harm_k", ks, persistent=False)
         self.register_buffer("harm_w", 0.1 / torch.sqrt(ks), persistent=False)
+        lf_theta = -0.35 * math.pi * (1.0 - torch.exp(-0.25 * ks))
+        self.register_buffer("lf_theta", lf_theta, persistent=False)
+        self.register_buffer("lf_cos", torch.cos(lf_theta), persistent=False)
+        self.register_buffer("lf_sin", torch.sin(lf_theta), persistent=False)
         self.register_buffer(
             "hop_ramp",
             torch.arange(self.hop_samples, dtype=torch.float32) / float(self.hop_samples),
@@ -291,6 +295,115 @@ class CausalHarmonicSourceTorch(nn.Module):
             exc_noise = torch.randn((B, T, self.hop_samples), device=device, dtype=torch.float32)
 
         return exc_harm, exc_noise
+
+    @staticmethod
+    def apply_glottal_noise_mod(
+        exc_noise_raw: torch.Tensor,
+        phase: torch.Tensor,
+        gv: torch.Tensor,
+        m_g: torch.Tensor,
+        theta_g: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply glottal-synced pitch-synchronous noise modulation reusing exact `exc_noise_raw` & `phase` (0 extra HNS compute!)."""
+        mg_eff = (m_g.float().clamp(0.0, 0.85) * gv).unsqueeze(-1)  # [B, T, 1]
+        pulse = (0.5 * (1.0 + torch.cos((2.0 * math.pi) * phase - theta_g.float().unsqueeze(-1)))).pow(3)
+        # kappa_3 = 2.1054 preserves exact unit noise variance across m_g in [0, 0.85]
+        env = (1.0 - mg_eff) + mg_eff * (2.1054 * pulse)
+        return exc_noise_raw * env
+
+    def forward_v4(
+        self,
+        f0_hz: torch.Tensor,
+        vuv: torch.Tensor,
+        ap_4band: torch.Tensor | None = None,
+        ap_alpha: torch.Tensor | None = None,
+        glottal_mod: tuple[torch.Tensor, torch.Tensor] | None = None,
+        deterministic_noise: bool = False,
+        seed: int = HNS_DEFAULT_SEED,
+        return_phase_gv: bool = False,
+    ):
+        """v4 LivingVoice Excitation: K=88 LF-Glottal Phase HNS + Deeper Per-Band AP + Glottal-Synced Noise.
+
+        Returns `(exc_harm, exc_noise_mod, exc_noise_raw)` (or 5-tuple with `phase, gv` when `return_phase_gv=True`).
+        """
+        B, T = f0_hz.shape
+        device = f0_hz.device
+        nyq_lo = 0.30 * float(self.sample_rate)  # 14.4 kHz smooth cosine taper
+        nyq_hi = 0.34 * float(self.sample_rate)  # 16.32 kHz cutoff
+        span = max(nyq_hi - nyq_lo, 1.0)
+
+        f0 = torch.nan_to_num(f0_hz.float(), nan=0.0, posinf=nyq_hi, neginf=0.0).clamp(0.0, nyq_hi)
+        vuv_c = torch.nan_to_num(vuv.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+        gv_hard = ((vuv_c - 0.15) / 0.25).clamp(0.0, 1.0)
+        gv = gv_hard + (vuv_c - vuv_c.detach()) * 0.1 if self.training else gv_hard
+        voiced = (gv_hard > 0.0) & (f0 > 40.0)
+
+        cur_inc = torch.where(voiced, f0 / float(self.sample_rate), torch.zeros_like(f0))
+        prev_inc = torch.cat([cur_inc[:, :1], cur_inc[:, :-1]], dim=1)
+        prev_v = torch.cat([torch.zeros_like(voiced[:, :1]), voiced[:, :-1]], dim=1)
+        start_inc = torch.where(prev_v & voiced, prev_inc, cur_inc)
+
+        inc_n = start_inc.unsqueeze(-1) + (cur_inc - start_inc).unsqueeze(-1) * self.hop_ramp.view(1, 1, -1)
+        cs_in = inc_n.reshape(B, T * self.hop_samples)
+        phase_flat = torch.cumsum(cs_in.float() if device.type == "mps" else cs_in.double(), dim=1)
+        phase_flat = (phase_flat - torch.floor(phase_flat)).float()
+        phase = phase_flat.view(B, T, self.hop_samples)
+
+        fk = f0.unsqueeze(-1) * self.harm_k.view(1, 1, -1)  # [B, T, K]
+        taper = ((fk - nyq_lo) / span).clamp(0.0, 1.0)
+        aa_mask = 0.5 * (1.0 + torch.cos(math.pi * taper))
+        aa_mask = torch.where(fk >= nyq_hi, torch.zeros_like(aa_mask), aa_mask)
+        aa_mask = aa_mask * voiced.float().unsqueeze(-1)
+
+        if ap_4band is not None:
+            ap = ap_4band.float().clamp(0.0, 1.0)
+            if ap_alpha is not None:
+                al = ap_alpha.float().view(1, 1, 4)
+            else:
+                al = ap.new_full((1, 1, 4), 0.85)
+            b0 = (fk < 1000.0).float()
+            b1 = ((fk >= 1000.0) & (fk < 2000.0)).float()
+            b2 = ((fk >= 2000.0) & (fk < 4000.0)).float()
+            b3 = (fk >= 4000.0).float()
+            ap_k = (
+                b0 * (al[..., 0:1] * ap[..., 0:1])
+                + b1 * (al[..., 1:2] * ap[..., 1:2])
+                + b2 * (al[..., 2:3] * ap[..., 2:3])
+                + b3 * (al[..., 3:4] * ap[..., 3:4])
+            )
+            aa_mask = aa_mask * (1.0 - ap_k).clamp(min=0.02)
+
+        w_eff = aa_mask * self.harm_w.view(1, 1, -1)
+
+        # Asymmetric LF-glottal phase synthesis: sum_k w_k * cos(2*pi*k*phase + theta_k^LF)
+        two_pi_phase = (2.0 * math.pi) * phase.unsqueeze(-1)  # [B, T, hop, 1]
+        h = torch.zeros_like(phase)
+        K = self.n_harmonics
+        chunk_k = 16
+        for k0 in range(0, K, chunk_k):
+            k1 = min(k0 + chunk_k, K)
+            ks = self.harm_k[k0:k1].view(1, 1, 1, k1 - k0)
+            th = self.lf_theta[k0:k1].view(1, 1, 1, k1 - k0)
+            wk = w_eff[..., k0:k1].unsqueeze(2)
+            h = h + (torch.cos(two_pi_phase * ks + th) * wk).sum(dim=-1)
+
+        exc_harm = gv.unsqueeze(-1) * h
+
+        if deterministic_noise:
+            gen = torch.Generator(device="cpu").manual_seed(int(seed) & 0x7FFFFFFF)
+            exc_noise_raw = torch.randn((B, T, self.hop_samples), generator=gen, dtype=torch.float32).to(device)
+        else:
+            exc_noise_raw = torch.randn((B, T, self.hop_samples), device=device, dtype=torch.float32)
+
+        if glottal_mod is not None:
+            m_g, theta_g = glottal_mod
+            exc_noise_mod = self.apply_glottal_noise_mod(exc_noise_raw, phase, gv, m_g, theta_g)
+        else:
+            exc_noise_mod = exc_noise_raw
+
+        if return_phase_gv:
+            return exc_harm, exc_noise_mod, exc_noise_raw, phase, gv
+        return exc_harm, exc_noise_mod, exc_noise_raw
 
     def exc_causal_stft(self, exc: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute strictly causal windowed STFT of excitation `[B, T, hop]` -> `(re, im)` `[B, T, n_bins]`.

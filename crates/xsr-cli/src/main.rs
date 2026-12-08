@@ -135,16 +135,17 @@ fn usage() {
         "xsr — ultra-fast pure-Rust INT8 dual-streaming TTS (exact reverse of JSR/Isosyll)\n\n\
          Commands:\n  \
            xsr tui    --model DIR [--speaker N | --voice ID] [--speed 1.0] [--chunk-schedule 4,8,16] [--theme obsidian|ember|phosphor|paper|high-contrast] [--no-audio]\n  \
-           xsr speak  --model DIR --text TEXT [-o out.wav] [--speaker N | --voice ID] [--speed 1.0] [--seed U32] [--prosody-temp F] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
-           xsr stream --model DIR (--text TEXT | --stdin | --stdin-deltas) [--speed 1.0] [--seed U32] [--prosody-temp F] [--chunk-schedule 4,8,16] [--raw-pcm] [-o out.wav] [--telemetry-stderr]\n  \
+           xsr speak  --model DIR --text TEXT [-o out.wav] [--speaker N | --voice ID] [--speed 1.0] [--seed U32] [--prosody-temp F] [--breath-rate F] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
+           xsr stream --model DIR (--text TEXT | --stdin | --stdin-deltas) [--speed 1.0] [--seed U32] [--prosody-temp F] [--breath-rate F] [--chunk-schedule 4,8,16] [--raw-pcm] [-o out.wav] [--telemetry-stderr]\n  \
            xsr prepare-int8 --in FP32_DIR --out INT8_DIR\n  \
            xsr bench  --model DIR [--speed 1.0] [--chunk 4 | --chunk-schedule 4,8,16] [--dual-stream] [--token-delay-ms N] [--iters 15] [--json] [--profile] [--playback-rate HZ] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
            xsr verify --model DIR\n\n\
          Speed & prosody tuning:\n  \
            --speed F         speaking speed multiplier [{MIN_SPEED:.2}..{MAX_SPEED:.2}] (e.g. 1.25 = 25% faster; default 1.0 or $XSR_SPEED)\n  \
            --dur-scale F     legacy inverse duration scale (dur_scale = 1.0 / speed)\n  \
-           --seed U32        deterministic PRNG seed for v3 OT-CFM prosody & stochastic flow (0-ULP portable)\n  \
-           --prosody-temp F  v3 prosody flow sampling temperature [0.0..1.5] (default 0.78)"
+           --seed U32        deterministic PRNG seed for v3/v4 OT-CFM prosody & stochastic flow (0-ULP portable)\n  \
+           --prosody-temp F  v3/v4 prosody flow sampling temperature [0.0..1.5] (default 0.78)\n  \
+           --breath-rate F   v4 natural breath insertion rate [0.0..2.5] (default 1.0; 0.0 disables)"
     );
 }
 
@@ -407,6 +408,10 @@ fn run() -> Result<(), String> {
                 let temp: f32 = t.parse().map_err(|e| format!("--prosody-temp: {e}"))?;
                 stream.set_prosody_temp(temp);
             }
+            if let Some(br) = get_opt("--breath-rate") {
+                let rate: f32 = br.parse().map_err(|e| format!("--breath-rate: {e}"))?;
+                stream.set_breath_rate(rate);
+            }
             if max_lead_sil_ms > 0 {
                 stream.set_max_lead_sil_ms(max_lead_sil_ms);
             }
@@ -485,6 +490,10 @@ fn run() -> Result<(), String> {
             if let Some(t) = get_opt("--prosody-temp") {
                 let temp: f32 = t.parse().map_err(|e| format!("--prosody-temp: {e}"))?;
                 stream.set_prosody_temp(temp);
+            }
+            if let Some(br) = get_opt("--breath-rate") {
+                let rate: f32 = br.parse().map_err(|e| format!("--breath-rate: {e}"))?;
+                stream.set_breath_rate(rate);
             }
             if max_lead_sil_ms > 0 {
                 stream.set_max_lead_sil_ms(max_lead_sil_ms);
@@ -582,7 +591,7 @@ fn run() -> Result<(), String> {
                         l = serde_json::from_str(&l)
                             .map_err(|e| format!("invalid JSON text delta: {e}"))?;
                     } else {
-                        l.push(' ');
+                        l.push('\n');
                     }
                     stream.push_text(&l).map_err(|e| e.to_string())?;
                     drain(&mut stream)?;

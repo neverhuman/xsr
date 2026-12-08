@@ -1,0 +1,77 @@
+{
+  "schema": "xsr.hsi/v4",
+  "model": "models/xsr-v4.0.0-jenny-48k",
+  "utmos22": {
+    "test_153": 4.142,
+    "dev_20": 4.2311,
+    "multi_30": 4.0335,
+    "int8_tax_mos": -0.0057
+  },
+  "whisper_v3_turbo_wer_pct": {
+    "test_153": 3.515,
+    "tech_suite": 12.987,
+    "error_count": 41
+  },
+  "prosody_expressiveness": {
+    "yn_q_vs_decl_rise_st": 0.583,
+    "cross_seed_f0_corr_med": 0.613
+  },
+  "hsi_v4_forensics_test": {
+    "breaths_per_min": 0.0,
+    "cpp_med_db": 1.1486,
+    "cpp_sd_db": 0.6777,
+    "delta_mel_rms": 1.0966,
+    "f0_iqr_st": 3.2884,
+    "f0_med_hz": 187.1889,
+    "f0_p90_p10_st": 7.2691,
+    "falling_ramp_frac": 1.0,
+    "fric_tilt_8_12_vs_4_8_db": -6.4289,
+    "glottal_phase_r": 0.4049,
+    "hf_sync_12_16k": 0.112,
+    "hf_sync_16_20k": 0.0996,
+    "hf_sync_2_4k": 0.2858,
+    "hf_sync_4_8k": 0.1841,
+    "hf_sync_8_12k": 0.1372,
+    "hnr_01_1k_db": 16.5194,
+    "hnr_1_25k_db": -1.9968,
+    "hnr_25_4k_db": -5.2778,
+    "hnr_4_8k_db": -7.2266,
+    "hop_coherence_100hz_db": 10.0985,
+    "jitter_pct": 3.9037,
+    "lpc_f1_bw_hz": 71.5887,
+    "lpc_f2_bw_hz": 138.9055,
+    "lpc_f3_bw_hz": 84.1609,
+    "octave_jumps": 0.0,
+    "pause_comb_50hz_ac": 0.158,
+    "pause_cv": 0.3621,
+    "pause_floor_dbfs": -61.5342,
+    "pause_floor_sd_db": 3.879,
+    "pause_grid_coh_1920_db": 1.3222,
+    "pause_grid_coh_240_db": 3.3582,
+    "pause_grid_coh_480_db": 4.1694,
+    "plosive_count": 8.0,
+    "plosive_preecho_db": -19.0403,
+    "plosive_rise_ms_med": 8.5625,
+    "shimmer_db": 1.9759,
+    "slew_p999": 0.2658,
+    "slew_spikes_per_min": 216.2302,
+    "syllabic_mod_peak_hz": 3.125,
+    "unvoiced_harm_leak_db": -28.3124,
+    "voiced_air_12_16k_db": -57.8416,
+    "voiced_air_16_20k_db": -76.5716,
+    "voiced_crest": 2.7762,
+    "voiced_kurtosis": -0.0967,
+    "voiced_mid_1_4k_db": -25.2765
+  },
+  "parity": {
+    "stdin_eq_text_0ulp": true,
+    "sha256": "2315efde87397380116e1f908042d01d23a3b5de0091a65025e0e635d2cd3902"
+  },
+  "gates": {
+    "utmos_test_ge_4_28": false,
+    "utmos_dev_ge_4_33": false,
+    "utmos_multi_ge_4_22": false,
+    "wer_test_le_1_50": false,
+    "stdin_eq_text": true
+  }
+}

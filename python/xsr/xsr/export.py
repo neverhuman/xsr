@@ -28,6 +28,7 @@ from xsr.models.vocos import VocosConfig, XsrVocos
 SCHEMA = "xsr.bundle/v1"
 SCHEMA_V2 = "xsr.bundle/v2"
 SCHEMA_V3 = "xsr.bundle/v3"
+SCHEMA_V4 = "xsr.bundle/v4"
 
 
 def sha256_file(path: str) -> str:
@@ -86,14 +87,16 @@ def export_bundle(
     vocos: XsrVocos,
     out_dir: str,
     lexicon_path: str | None = None,
+    oov_g2p_path: str | None = None,
     voice_catalog: dict | None = None,
     provenance: dict | None = None,
     post: dict | None = None,
 ) -> dict:
     if acoustic.cfg.n_mels != vocos.cfg.n_mels:
         raise ValueError("acoustic and vocoder mel dimensions must match")
+    is_v4 = bool(getattr(acoustic.cfg, "v4_textplan", False) or getattr(vocos.cfg, "four_comp_v4", False))
     is_v3 = bool(acoustic.cfg.v3_textplan or vocos.cfg.three_comp_v3)
-    schema = SCHEMA_V3 if is_v3 else (SCHEMA_V2 if voice_catalog is not None else SCHEMA)
+    schema = SCHEMA_V4 if is_v4 else (SCHEMA_V3 if is_v3 else (SCHEMA_V2 if voice_catalog is not None else SCHEMA))
     if voice_catalog is not None:
         from xsr.audio_profile import NATIVE_V2, V2_24K, V2_48K
 
@@ -126,6 +129,17 @@ def export_bundle(
         "acoustic": acoustic.cfg.to_dict(),
         "vocos": vocos.cfg.to_dict(),
     }
+    if is_v4 and hasattr(acoustic, "wh_lf0_mean"):
+        arch["prosody_whitening"] = {
+            "log_f0_mean": float(acoustic.wh_lf0_mean.item()),
+            "log_f0_std": float(acoustic.wh_lf0_std.item()),
+            "log_e_mean": float(acoustic.wh_le_mean.item()),
+            "log_e_std": float(acoustic.wh_le_std.item()),
+            "vuv_logit_mean": float(acoustic.wh_vuv_mean.item()),
+            "vuv_logit_std": float(acoustic.wh_vuv_std.item()),
+            "ap_logit_mean": [float(x) for x in acoustic.wh_ap_mean.tolist()],
+            "ap_logit_std": [float(x) for x in acoustic.wh_ap_std.tolist()],
+        }
     if voice_catalog is not None:
         arch["voice_catalog"] = voice_catalog
     if post is not None:
@@ -142,6 +156,9 @@ def export_bundle(
     if lexicon_path and os.path.exists(lexicon_path):
         shutil.copy2(lexicon_path, os.path.join(out_dir, "lexicon.tsv"))
         files.append("lexicon.tsv")
+    if oov_g2p_path and os.path.exists(oov_g2p_path):
+        shutil.copy2(oov_g2p_path, os.path.join(out_dir, "oov_g2p.safetensors"))
+        files.append("oov_g2p.safetensors")
 
     manifest = {
         "schema": schema,
@@ -165,6 +182,7 @@ def main() -> None:
     ap.add_argument("--vocoder-ckpt", default="")
     ap.add_argument("--e2e-ckpt", default="")
     ap.add_argument("--lexicon", default="")
+    ap.add_argument("--oov-g2p", default="", help="Optional v4 TinyNeuralOovG2P safetensors file")
     ap.add_argument("--out", required=True)
     ap.add_argument("--provenance", help="JSON training provenance")
     ap.add_argument("--voice-catalog", help="JSON catalog for a native xsr.bundle/v2 export")
@@ -175,7 +193,12 @@ def main() -> None:
         ck = torch.load(a.e2e_ckpt, map_location="cpu", weights_only=False)
         if "acoustic_cfg" in ck and "vocos_cfg" in ck:
             ac_cfg_d, voc_cfg_d = ck["acoustic_cfg"], ck["vocos_cfg"]
-            ac_sd, voc_sd = ck["acoustic"], ck["vocos"]
+            ac_sd, voc_sd = ck.get("ema", ck["acoustic"]), ck.get("vocoder_ema", ck["vocos"])
+        elif "cfg" in ck and "vocoder_cfg" in ck:
+            # XSR v4.0.0 Stage 3 / QAT E2E checkpoint format
+            ac_cfg_d, voc_cfg_d = ck["cfg"], ck["vocoder_cfg"]
+            ac_sd = ck.get("ema") or ck.get("acoustic") or ck.get("model")
+            voc_sd = ck.get("vocoder_ema") or ck.get("vocoder") or ck.get("vocos")
         elif "cfg" in ck and "acoustic_cfg" in ck["cfg"] and "vocos_cfg" in ck["cfg"]:
             ac_cfg_d, voc_cfg_d = ck["cfg"]["acoustic_cfg"], ck["cfg"]["vocos_cfg"]
             src = ck.get("ema", ck["model"])
@@ -185,6 +208,8 @@ def main() -> None:
             raise ValueError(f"Unrecognized e2e checkpoint keys: {sorted(ck.keys())}")
         ac = XsrAcousticModel(AcousticConfig.from_dict(ac_cfg_d)).eval()
         ac.load_state_dict(ac_sd)
+        if "prosody_whitening" in ck and hasattr(ac, "set_prosody_whitening"):
+            ac.set_prosody_whitening(ck["prosody_whitening"])
         voc = XsrVocos(VocosConfig(**voc_cfg_d)).eval()
         voc.load_state_dict(voc_sd)
     else:
@@ -193,9 +218,11 @@ def main() -> None:
         ack = torch.load(a.acoustic_ckpt, map_location="cpu", weights_only=False)
         vck = torch.load(a.vocoder_ckpt, map_location="cpu", weights_only=False)
         ac = XsrAcousticModel(AcousticConfig.from_dict(ack["cfg"])).eval()
-        ac.load_state_dict(ack.get("acoustic", ack.get("ema", ack.get("model"))))
-        voc = XsrVocos(VocosConfig(**vck["cfg"])).eval()
-        voc.load_state_dict(vck.get("gen_ema", vck.get("gen", vck.get("ema", vck.get("model")))))
+        ac.load_state_dict(ack.get("ema", ack.get("acoustic", ack.get("model"))))
+        if "prosody_whitening" in ack and hasattr(ac, "set_prosody_whitening"):
+            ac.set_prosody_whitening(ack["prosody_whitening"])
+        voc = XsrVocos(VocosConfig(**vck.get("vocoder_cfg", vck["cfg"]))).eval()
+        voc.load_state_dict(vck.get("vocoder_ema", vck.get("gen_ema", vck.get("ema", vck.get("gen", vck.get("model"))))))
 
     catalog = None
     if a.voice_catalog:
@@ -209,8 +236,14 @@ def main() -> None:
     if a.post_json:
         with open(a.post_json, encoding="utf-8") as fh:
             post = json.load(fh)
-    manifest = export_bundle(ac, voc, a.out, lexicon_path=a.lexicon or None,
-                             voice_catalog=catalog, provenance=provenance, post=post)
+    manifest = export_bundle(
+        ac, voc, a.out,
+        lexicon_path=a.lexicon or None,
+        oov_g2p_path=a.oov_g2p or None,
+        voice_catalog=catalog,
+        provenance=provenance,
+        post=post,
+    )
     print(f"[export] Wrote {manifest['schema']} bundle -> {a.out}")
     for fn, meta in manifest["files"].items():
         print(f"  {fn:30s} {meta['bytes']:10d} B  sha256={meta['sha256'][:16]}...")
