@@ -83,11 +83,56 @@ def clock_texture_score_torch(
     return total / float(len(lags))
 
 
-class CyclostationaryClockLoss(nn.Module):
-    """Multi-band cyclostationary frame-clock excess penalty above human L0 noise floor.
+def envelope_clock_prominence_torch(
+    y_band: torch.Tensor,
+    sr: int = 48_000,
+    hop: int = 480,
+    env_ms: float = 1.0,
+    harmonics: tuple[int, ...] = (1, 2, 3),
+) -> torch.Tensor:
+    """Differentiable 1 ms amplitude-envelope prominence (dB) at hop-rate harmonics (100/200/300 Hz).
 
-    Applies smooth Huber-tail excess penalty when S(y_pred) exceeds human threshold `thresh_s`:
-      e = relu((S - thresh) / scale)
+    Returns shape [B] = max prominence (dB) across the target hop-rate harmonics.
+    """
+    if y_band.dim() == 1:
+        y_band = y_band.unsqueeze(0)
+    win = max(1, int(round(sr * env_ms / 1000.0)))
+    B, N = y_band.shape
+    if N < win * 64:
+        return y_band.new_zeros((B,))
+    # 1 ms RMS envelope (1000 Hz frame rate)
+    env = torch.sqrt(F.avg_pool1d((y_band * y_band).unsqueeze(1), kernel_size=win, stride=win).squeeze(1) + 1e-12)
+    env = env - env.mean(dim=-1, keepdim=True)
+    M = env.shape[-1]
+    hann = torch.hann_window(M, device=env.device, dtype=env.dtype).unsqueeze(0)
+    spec = torch.fft.rfft(env * hann, dim=-1)
+    psd = spec.real * spec.real + spec.imag * spec.imag + 1e-16
+    env_sr = float(sr) / float(win)
+    freqs = torch.fft.rfftfreq(M, d=1.0 / env_sr, device=env.device, dtype=env.dtype)
+    f0_hz = float(sr) / float(hop)  # 100.0 Hz
+    proms = []
+    for k in harmonics:
+        fc = f0_hz * float(k)
+        if fc >= 0.45 * env_sr:
+            continue
+        peak_m = (freqs >= fc - 4.0) & (freqs <= fc + 4.0)
+        bg_m = ((freqs >= fc - 35.0) & (freqs <= fc - 12.0)) | ((freqs >= fc + 12.0) & (freqs <= fc + 35.0))
+        if not peak_m.any() or not bg_m.any():
+            continue
+        pk = psd[:, peak_m].max(dim=-1).values
+        bg = psd[:, bg_m].median(dim=-1).values
+        proms.append(10.0 * torch.log10((pk + 1e-16) / (bg + 1e-16)))
+    if not proms:
+        return y_band.new_zeros((B,))
+    return torch.stack(proms, dim=-1).mean(dim=-1)
+
+
+class CyclostationaryClockLoss(nn.Module):
+    """Multi-band cyclostationary frame-clock + 1 ms envelope 100/200/300 Hz excess penalty.
+
+    Applies smooth Huber-tail excess penalty when S(y_pred) or 1 ms envelope clock prominence
+    exceeds human L0 thresholds (`thresh_s` and `thresh_env_db`):
+      e = relu((val - thresh) / scale)
       psi(e) = 0.5 * e^2  (e <= 2.0)  else  2.0 * (e - 1.0)
     Strictly FP32 internal math (disables autocast) to preserve precision on quiet tails.
     """
@@ -101,6 +146,9 @@ class CyclostationaryClockLoss(nn.Module):
         scale_s: tuple[float, ...] = (0.015, 0.015, 0.020),
         lags: tuple[int, ...] = DEFAULT_LAGS,
         m_max: int = 32,
+        thresh_env_db: float = 1.5,
+        scale_env_db: float = 2.0,
+        env_weight: float = 0.35,
     ) -> None:
         super().__init__()
         self.sr = sr
@@ -110,6 +158,9 @@ class CyclostationaryClockLoss(nn.Module):
         self.scale_s = scale_s
         self.lags = lags
         self.m_max = m_max
+        self.thresh_env_db = float(thresh_env_db)
+        self.scale_env_db = float(scale_env_db)
+        self.env_weight = float(env_weight)
 
     def forward(
         self,
@@ -126,16 +177,25 @@ class CyclostationaryClockLoss(nn.Module):
             for (lo, hi), thr, sc in zip(self.bands, self.thresh_s, self.scale_s):
                 yb = fft_bandpass(y32, self.sr, lo, hi)
                 s_val = clock_texture_score_torch(yb, self.hop, self.lags, self.m_max, mask=m32)
+                env_val = envelope_clock_prominence_torch(yb, self.sr, self.hop)
                 if yr32 is not None:
                     yrb = fft_bandpass(yr32, self.sr, lo, hi)
                     s_ref = clock_texture_score_torch(yrb, self.hop, self.lags, self.m_max, mask=m32).detach()
                     eff_thr = torch.clamp(s_ref, min=thr)
+                    env_ref = envelope_clock_prominence_torch(yrb, self.sr, self.hop).detach()
+                    eff_env_thr = torch.clamp(env_ref, min=self.thresh_env_db)
                 else:
                     eff_thr = thr
+                    eff_env_thr = self.thresh_env_db
                 e = F.relu((s_val - eff_thr) / max(sc, 1e-6))
                 # Huber-like linear tail (never clamps gradients to 0 on severe violations!)
                 psi = torch.where(e <= 2.0, 0.5 * e * e, 2.0 * (e - 1.0))
-                total = total + psi.mean()
+
+                e_env = F.relu((env_val - eff_env_thr) / max(self.scale_env_db, 1e-6))
+                psi_env = torch.where(e_env <= 2.0, 0.5 * e_env * e_env, 2.0 * (e_env - 1.0))
+
+                total = total + psi.mean() + self.env_weight * psi_env.mean()
                 tag = f"clk_{int(lo//1000)}_{int(hi//1000)}k"
                 diag[tag] = s_val.detach().mean()
+                diag[f"env_{tag}_db"] = env_val.detach().mean()
             return total / max(len(self.bands), 1), diag

@@ -656,10 +656,14 @@ def main() -> None:
                     g_speech_w,
                     max_ratio=args.pcgrad_aux_cap,
                 )
-                # Inject exact combined gradient through wav_syn_s plus small head-side balancer term!
+                # Inject exact combined gradient through wav_syn_s plus small head-side balancer & sparse burst term!
                 g_comb = (g_speech_w + g_aux_proj).detach() / float(args.grad_accum)
-                # Also flow direct gradient from two-draw wav_syn_2s if present
+                # Plosive burst sparsity: real speech has plosive releases on ~2-4% of frames (prevents 100 Hz envelope clock!)
                 aux_direct = (0.05 * l_bal) / float(args.grad_accum)
+                if voc._last_v3_aux is not None and "b_depth" in voc._last_v3_aux:
+                    bd = voc._last_v3_aux["b_depth"]
+                    l_bd_sparse = F.relu(bd.mean() - 0.03) * 8.0 + bd.mean() * 0.5
+                    aux_direct = aux_direct + l_bd_sparse / float(args.grad_accum)
                 if wav_syn_2s is not None:
                     (g_draw2,) = torch.autograd.grad(l_hpl, wav_syn_2s, retain_graph=True, allow_unused=True)
                 else:
