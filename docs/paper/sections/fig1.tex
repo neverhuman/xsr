@@ -2,6 +2,6 @@
 \begin{figure}[H]
 \centering
 \includegraphics[width=0.98\textwidth]{figures/v4_speed_power_pareto.pdf}%
-\caption{\ct{\xsr{}~v4.0.0 single-core Apple Silicon Pareto frontier (\textbf{Left}: throughput vs.\ held-out neural \texttt{UTMOS22}; \textbf{Right}: continuous $1\times$ real-time core power).} Shipped Pure-Rust Hybrid INT8 \xsr{}~v4.0.0 (62.3\,MB, native 48\,kHz lossless Jenny) advances over \xsr{}~v3.0.0 simultaneously in naturalness (4.142 test / 4.231 dev \texttt{UTMOS22}), speed (\textbf{48.8\x{} RT}, $-40\%$ vocoder latency), bundle size ($-10.1$\,MB), and energy efficiency (\textbf{$\approx$113\,mW} at $1\times$ RT, $8.5\times$ lower than 1-core ONNX Kokoro-82M) while preserving 0-ULP cross-ISA bit-exactness.}
+\caption{\ct{\xsr{}~v4.0.0 single-core Apple Silicon Pareto frontier (\textbf{Left}: throughput vs.\ held-out neural \texttt{UTMOS22}; \textbf{Right}: continuous $1\times$ real-time core power).} Shipped Pure-Rust Hybrid INT8 \xsr{}~v4.0.0 (62.3\,MB, native 48\,kHz lossless Jenny) improves over \xsr{}~v3.0.0 in naturalness (4.142 test / 4.231 dev \texttt{UTMOS22}), M3~Ultra speed (\textbf{48.8\x{} RT}, $-40\%$ vocoder latency; parity on AMD Zen~2, \cref{sec:v4_verification}), bundle size ($-6.4$\,MB), and energy efficiency (\textbf{$\approx$113\,mW} at $1\times$ RT, $8.5\times$ lower than 1-core ONNX Kokoro-82M) while preserving 0-ULP cross-ISA bit-exactness.}
 \label{fig:v4_hero}
 \end{figure}

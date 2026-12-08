@@ -1,0 +1,264 @@
+{
+ "bundles": {
+  "v4": "models/xsr-v4.0.0-jenny-48k",
+  "v3": "models/xsr-v3.0.0-jenny-48k",
+  "cli_commit": "09cdac5"
+ },
+ "utmos22": {
+  "source": "mos/*.jsonl",
+  "test153": {
+   "v4": [
+    4.14,
+    4.154,
+    4.144
+   ],
+   "v3": [
+    4.106,
+    4.095
+   ],
+   "recordings": 4.365,
+   "min": {
+    "v4": [
+     3.291,
+     3.255,
+     3.442
+    ],
+    "v3": [
+     3.464,
+     3.362
+    ],
+    "recordings": 3.817
+   }
+  },
+  "spread304": {
+   "v4": 4.166,
+   "v4_min": 3.474,
+   "v3": 4.077,
+   "v3_min": 3.111
+  },
+  "passages38": {
+   "v4": 3.928,
+   "v3": 3.69
+  },
+  "dev237": {
+   "v4": 4.162,
+   "v4_min": 2.349
+  }
+ },
+ "wer_pct": {
+  "test153": {
+   "v4": [
+    2.74,
+    3.13,
+    2.74
+   ],
+   "v3": [
+    3.08,
+    3.71,
+    2.94
+   ],
+   "recordings": 2.89,
+   "source": "wer_test.json"
+  },
+  "spread304": {
+   "v4": [
+    2.48,
+    2.59
+   ],
+   "v3": [
+    2.96,
+    3.11
+   ],
+   "source": "wer_spread.json"
+  },
+  "passages38": {
+   "v4": [
+    2.12,
+    1.99
+   ],
+   "v3": [
+    2.63,
+    2.55
+   ],
+   "source": "wer_passages.json"
+  }
+ },
+ "descriptors_test153": {
+  "source": "descriptors_test.json",
+  "outside_limit_of_46": {
+   "v4": [
+    36,
+    34
+   ],
+   "v3": [
+    35,
+    37
+   ]
+  },
+  "distance": {
+   "v4": [
+    31.39,
+    31.64
+   ],
+   "v3": [
+    50.84,
+    50.43
+   ]
+  },
+  "glottal_phase_r": {
+   "v4": [
+    0.402,
+    0.404
+   ],
+   "v3": [
+    0.332,
+    0.332
+   ],
+   "recordings": 0.422
+  },
+  "f0_iqr_st": {
+   "v4": [
+    3.232,
+    3.183
+   ],
+   "v3": [
+    2.902,
+    2.889
+   ],
+   "recordings": 3.474
+  },
+  "slew_spikes_per_min": {
+   "v4": [
+    276.9,
+    262.0
+   ],
+   "v3": [
+    4868.4,
+    4942.3
+   ],
+   "recordings": 163.4
+  },
+  "lpc_f2_bw_hz": {
+   "v4": [
+    134.3,
+    135.4
+   ],
+   "v3": [
+    128.5,
+    124.2
+   ],
+   "recordings": 102.7
+  },
+  "plosive_rise_ms_med": {
+   "v4": [
+    9.5,
+    8.69
+   ],
+   "v3": [
+    6.75,
+    6.0
+   ],
+   "recordings": 4.63
+  },
+  "hnr_4_8k_db": {
+   "v4": [
+    -7.18,
+    -7.13
+   ],
+   "v3": [
+    -6.5,
+    -6.6
+   ],
+   "recordings": -5.99
+  },
+  "hf_sync_8_12k": {
+   "v4": [
+    0.139,
+    0.139
+   ],
+   "v3": [
+    0.136,
+    0.138
+   ],
+   "recordings": 0.311
+  },
+  "breaths_per_min": {
+   "v4": [
+    0,
+    0
+   ],
+   "v3": [
+    0,
+    0
+   ],
+   "recordings": 8.89
+  }
+ },
+ "cross_seed_f0_corr_median": {
+  "v4": 0.64,
+  "v3": 0.67,
+  "script": "scripts/eval_v4_seed_corr.py"
+ },
+ "pauses_passages_ms": {
+  "source": "pause_stats_passages.json (THR 45) / pause_stats_passages_thr35.json",
+  "sentence": {
+   "v4": [
+    153.8,
+    165.5
+   ],
+   "v3": [
+    395.9,
+    409.3
+   ]
+  },
+  "paragraph": {
+   "v4": [
+    329.6,
+    435.7
+   ],
+   "v3": [
+    894.2,
+    905.1
+   ]
+  }
+ },
+ "reading_suite": {
+  "source": "semiotic_v4_main09cdac5.json",
+  "n": 1099,
+  "correct": 863,
+  "rust_equals_python": 1091
+ },
+ "bundle_bytes": {
+  "v4": 62319292,
+  "v3": 68687601
+ },
+ "oov_g2p_params": 108087,
+ "speed_zen2_core77": {
+  "source": "bench/bench_summary_zen2_core77.json",
+  "rtfx": {
+   "v4": 18.26,
+   "v3": 18.03
+  },
+  "compute_ms": {
+   "v4": 352.6,
+   "v3": 381.0
+  },
+  "acoustic_ms": {
+   "v4": 171.0,
+   "v3": 145.7
+  },
+  "vocoder_ms": {
+   "v4": 88.6,
+   "v3": 132.5
+  },
+  "ttfa_compute_ms": {
+   "v4": 30.4,
+   "v3": 27.9
+  }
+ },
+ "receipt_gates_passed": {
+  "source": "models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json",
+  "passed": 0,
+  "of": 4
+ }
+}

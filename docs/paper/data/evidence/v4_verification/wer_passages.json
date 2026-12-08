@@ -1,0 +1,226 @@
+{
+ "v3_s0": {
+  "n": 38,
+  "wer_pct": 2.6343970871707003,
+  "cer_pct": 0.6849048527065417,
+  "n_utts_with_errors": 32,
+  "worst": [
+   {
+    "uid": "passage_021",
+    "wer": 13.10344827586207,
+    "ref": "Finally, the next stage is oxidative phosphorylation, which in eukaryotes, occurs in the mitochondrial cristae. Energy from the proton motive force drives the enzyme ATP synthase to synthesize more ATPs by phosphorylating ADPs. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabolized by cellular respiration but undergoes a process of fermentation.\n\nThe pyruvate is not transported into the mitochondrion but remains in the cytoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis. In the absence of oxygen, fermentation prevents the buildup of NADH in the cytoplasm and provides NAD+ for glycolysis.",
+    "hyp": "Finally, the next stage is oxidative phosphorylation, which in now karyotes, occurs in the mitochondrial crystal. Energy from the proton motive force drives the enzyme adpsynthase to synthesize more adps by phosphorylating adps. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabole is edbicellular respiration but undergoes a process of fermentation. The pyruvate is not transported into the mitochondrion but remains in the cytoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes naddenad so it can be reused in glycolysis. In the absence of oxygen, fermentation prevents the buildup of naddenad. The cytoplasmant provides naddenad for glycolysis."
+   },
+   {
+    "uid": "passage_030",
+    "wer": 10.0,
+    "ref": "So I apologized for his wait, explaining that I couldn't see him from where I'd been but that I assumed since my coworker was still chatting away that there was no one there. Or just because I don't take points that diss appoint me (but are still improve able ) so harsh that I am absolutely against it and won't play it. How can something with negative calorific value taste so fucking terrible? A rune is far more dangerous to a team if they don't know what it is until it's being used on them.\n\nAfter that you get into the hunt, skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrant are most likely family members/refugees or some other special cases. I understand that you want me to Google for the form, but won't Google searching it give me the result of finding the form on your website? Each champion also has it's own unique play style and role.",
+    "hyp": "So I apologized for his weight, explaining that I couldn't see him from where I'd been but that I assumed since my co-worker was still chatting away that there was no one there. Or just because I don't take points that disappoint me but are still improvable so harsh that I am absolutely against it and won't play it. How can something with negative cal or ific value taste so fucking terrible? Arun is far more dangerous to a team if they don't know what it is until it's being used on them. After that you get into the hunt skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrants are most likely family members refugees or some other special cases. I understand that you want me to google for the form but won't google searching it give me the result of finding the form on your website? Each champion also has its own unique playstyle and roll."
+   },
+   {
+    "uid": "passage_012",
+    "wer": 9.45945945945946,
+    "ref": "Will you see if your mom can give my resume to Dennis Phillips? That's called a scrum, okay? I still have your letter!!! Now, Ross, you got Geller blood, you're in charge of these yahoos!\n\nOk, well, uh, I can maybe grab a sleeping bag, or... No, Rach! So are you ever gonna tell whoever it is? Yeah, I know, I did that two minutes ago. Y'know I don't understand why they didn't cry.",
+    "hyp": "Will you see if your mom can give my resume to Dennis Phillips? That's Golda Scrum. Okay, I still have your letter now, Ross. You got Jellar blood. You're in charge of these yahoos. Okay, well, uh, I can maybe grab a sleeping bag. Or, no, rash. So are you ever gonna tell whoever it is? Yeah, I know. I did that two minutes ago. You know I don't understand why they didn't cry."
+   },
+   {
+    "uid": "passage_008",
+    "wer": 6.6115702479338845,
+    "ref": "He took the brief-case abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly twenty-three hours. The entire staff of the Ministry had done likewise.\n\nThe orders already issuing from the telescreen, recalling them to their posts, were hardly necessary. Oceania was at war with Eastasia: Oceania had always been at war with Eastasia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, sound-tracks, photographs -- all had to be rectified at lightning speed.",
+    "hyp": "He took the briefcase abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly 23 hours. The entire staff of the Ministry had done likewise. The orders already issuing from the telescreen recalling them to their posts, were hardly necessary. Oceania was at war with East Asia, Oceania had always been at war with East Asia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, soundtracks, photographs, all had to be rectified at lightning speed."
+   },
+   {
+    "uid": "passage_032",
+    "wer": 5.319148936170213,
+    "ref": "TL/DR: If the Christianists wish to make a statement about the true meaning of Christmas, then perhaps secularists should, too. Resources are still not scarce but there is unequal distribution. Beware the comfortable roost. If you really care so much, then work towards reforming the patent system.\n\nI mean exactly what I am saying. I've had the old one then upgraded as soon as retina came out. I'll try to convey why i DID enjoy it, and not run on too long. However, I received plenty of negative comments from friends and family.",
+    "hyp": "T.L. Doctor, if the Christianists wish to make a statement about the true meaning of Christmas, then perhaps secularists should. Do. Resources are still not scarce but there is an equal distribution. Beware the comfortable roost. If you really care so much, then work towards reforming the patent system. I mean exactly what I am saying. I've had the old one then upgraded as soon as Retina came out. I'll try to convey why I did enjoy it, and not run on too long. However, I received plenty of negative comments from friends and family."
+   },
+   {
+    "uid": "passage_035",
+    "wer": 5.0,
+    "ref": "Yes, here we go. Assistant, thank you so much for the Michael Buble's song again and I really enjoyed it. Thank you for your help today. Hey, Can I hear a song by Lorde? Here's the song Perfect places by Lorde.\n\nCool. Can I hear some older material by her? Here's the song Royals by Lorde. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross.",
+    "hyp": "Yes, here we go, assistant. Thank you so much for the Michael Bubbles song again and I really enjoyed it. Thank you for your help today. Hey, can I hear a song by Lord? Here's the song Perfect Places by Lord. Cool. Can I hear some older material by her? Here's the song Royals by Lord. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross."
+   },
+   {
+    "uid": "passage_011",
+    "wer": 4.6875,
+    "ref": "Or you go downtown and listen to some jazz. I forgot my briefcase y'know, by accident. It's the woman from the hospital admissions office. Oh, Phoebe, are you still on hold?\n\nDid you go to Dartmouth Bing? I'm just saying it's been a really long time for you. What, what, what is uh, what is that guy's name? Guys, you got your hair cut.",
+    "hyp": "Or you go downtown and listen to some jazz. I forgot my briefcase you know. By accident. It's the woman from the hospital admissions office. Oh Phoebe, are you still on hold? Did you go to Dartmouth, Bing? I'm just saying it's been a really long time for you. What, what, what is a, what is that guy's name? Guys, you got your hair cut."
+   },
+   {
+    "uid": "passage_002",
+    "wer": 3.592814371257485,
+    "ref": "Whatever it was, you could be certain that every word of it was pure orthodoxy, pure Ingsoc. As he watched the eyeless face with the jaw moving rapidly up and down, Winston had a curious feeling that this was not a real human being but some kind of dummy. It was not the man's brain that was speaking, it was his larynx. The stuff that was coming out of him consisted of words, but it was not speech in the true sense: it was a noise uttered in unconsciousness, like the quacking of a duck.\n\nSyme had fallen silent for a moment, and with the handle of his spoon was tracing patterns in the puddle of stew. The voice from the other table quacked rapidly on, easily audible in spite of the surrounding din. 'There is a word in Newspeak,' said Syme, 'I don't know whether you know it: duckspeak, to quack like a duck. It is one of those interesting words that have two contradictory meanings.",
+    "hyp": "Whatever it was, you could be certain that every word of it was pure orthodoxy, pure ingsock. As he watched the eyeless face with the jaw moving rapidly up and down, Winston had a curious feeling that this was not a real human being but some kind of dummy. It was not the man's brain that was speaking, it was his larynx. The stuff that was coming out of him consisted of words, but it was not speech in the true sense. It was a noise uttered in unconsciousness, like the quacking of a duck. Thyme had fallen silent for a moment, and with the handle of his spoon was tracing patterns in the puddle of stew. The voice from the other table quacked rapidly on, easily audible in spite of the surrounding din. There is a word in you's peak, said Syme, I don't know whether you know it, duck's peak, to quack like a duck. It is one of those interesting words that have two contradictory meanings."
+   }
+  ]
+ },
+ "v3_s1": {
+  "n": 38,
+  "wer_pct": 2.548725637181409,
+  "cer_pct": 0.6537728139471534,
+  "n_utts_with_errors": 29,
+  "worst": [
+   {
+    "uid": "passage_021",
+    "wer": 9.655172413793103,
+    "ref": "Finally, the next stage is oxidative phosphorylation, which in eukaryotes, occurs in the mitochondrial cristae. Energy from the proton motive force drives the enzyme ATP synthase to synthesize more ATPs by phosphorylating ADPs. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabolized by cellular respiration but undergoes a process of fermentation.\n\nThe pyruvate is not transported into the mitochondrion but remains in the cytoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis. In the absence of oxygen, fermentation prevents the buildup of NADH in the cytoplasm and provides NAD+ for glycolysis.",
+    "hyp": "Finally, the next stage is oxidative phosphorylation, which in eukaryotes, occurs in the mitochondrial chrysta. Energy from the proton motive force drives the enzyme adpsynthase to synthesize more adps by phosphorylating adps. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabolized by cellular respiration but undergoes a process of fermentation. The pyruvate is not transported into the mitochondrion but remains in the cetoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes nageddonad so it can be reused in glycolysis. In the absence of oxygen fermentation prevents the buildup of natin the cetoplasm and provides nageddonad for glycolysis."
+   },
+   {
+    "uid": "passage_012",
+    "wer": 6.756756756756757,
+    "ref": "Will you see if your mom can give my resume to Dennis Phillips? That's called a scrum, okay? I still have your letter!!! Now, Ross, you got Geller blood, you're in charge of these yahoos!\n\nOk, well, uh, I can maybe grab a sleeping bag, or... No, Rach! So are you ever gonna tell whoever it is? Yeah, I know, I did that two minutes ago. Y'know I don't understand why they didn't cry.",
+    "hyp": "Will you see if your mom can give my resume to Dennis Phillips? That's called a scrum. Okay, I still have your letter. Now, Ross, you got jeller blood. You're in charge of these yahoos. Okay, well, uh, I can maybe grab a sleeping bag, or... No, rash. So are you ever gonna tell whoever it is? Yeah, I know. I did that two minutes ago. You know, I don't understand why they didn't cry."
+   },
+   {
+    "uid": "passage_008",
+    "wer": 6.6115702479338845,
+    "ref": "He took the brief-case abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly twenty-three hours. The entire staff of the Ministry had done likewise.\n\nThe orders already issuing from the telescreen, recalling them to their posts, were hardly necessary. Oceania was at war with Eastasia: Oceania had always been at war with Eastasia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, sound-tracks, photographs -- all had to be rectified at lightning speed.",
+    "hyp": "He took the briefcase abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly 23 hours. The entire staff of the Ministry had done likewise. The orders already issuing from the telescreen, recalling them to their posts, were hardly necessary. Oceania was at war with East Asia. Oceania had always been at war with East Asia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, soundtracks, photographs, all had to be rectified at lightning speed."
+   },
+   {
+    "uid": "passage_035",
+    "wer": 6.25,
+    "ref": "Yes, here we go. Assistant, thank you so much for the Michael Buble's song again and I really enjoyed it. Thank you for your help today. Hey, Can I hear a song by Lorde? Here's the song Perfect places by Lorde.\n\nCool. Can I hear some older material by her? Here's the song Royals by Lorde. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross.",
+    "hyp": "Yes, here we go. Assistant, thank you so much for the Michael Bubbles song again and I really enjoyed it. Thank you for your help today. Hey, can I hear a song by Lord? Here's the song Perfect Places by Lord. Ghoul, can I hear some older material by her? Here's the song Royals by Lord. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross."
+   },
+   {
+    "uid": "passage_010",
+    "wer": 5.9523809523809526,
+    "ref": "That's easy, baggage claim. You just take a big, big swing. Aren't these the same flowers? I hate Chandler, the bastard ruined my life.\n\nIt is so great to meet a guy who is smart and funny, and has an emotional age beyond, like eight. Rachel got Ross the tuxedo that Val Kilmer wore in Batman. Oh God, I can't believe you're making such a big deal about this. I won't be needing a veil, I actually won't be wearing a dress at all!",
+    "hyp": "That's easy, baggage claim. You just take a big, big swing. Aren't these the same flowers? I hate Chandler, the bastard drew and my life. It is so great to me, to guy who is smart and funny, and has an emotional age beyond, like Kate. Rachel got Ross the tuxedo that Val Kilmer wore in Batman. Oh God, I can't believe you're making such a big deal about this. I won't be needing a veil. I actually won't be wearing a dress at all."
+   },
+   {
+    "uid": "passage_030",
+    "wer": 5.882352941176471,
+    "ref": "So I apologized for his wait, explaining that I couldn't see him from where I'd been but that I assumed since my coworker was still chatting away that there was no one there. Or just because I don't take points that diss appoint me (but are still improve able ) so harsh that I am absolutely against it and won't play it. How can something with negative calorific value taste so fucking terrible? A rune is far more dangerous to a team if they don't know what it is until it's being used on them.\n\nAfter that you get into the hunt, skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrant are most likely family members/refugees or some other special cases. I understand that you want me to Google for the form, but won't Google searching it give me the result of finding the form on your website? Each champion also has it's own unique play style and role.",
+    "hyp": "So I apologized for his wait, explaining that I couldn't see him from where I'd been but that I assumed since my co-worker was still chatting away that there was no one there, or just because I don't take points that disappoint me but are still improvable so harsh that I am absolutely against it and won't play it. How can something with negative calorific value taste so fucking terrible? Arun is far more dangerous to a team if they don't know what it is until it's being used on them. After that you get into the hunt, skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrants are most likely family members, refugees or some other special cases. I understand that you want me to google for the form, but won't google searching it give me the result of finding the form on your website? Each champion also has its own unique play style and role."
+   },
+   {
+    "uid": "passage_032",
+    "wer": 5.319148936170213,
+    "ref": "TL/DR: If the Christianists wish to make a statement about the true meaning of Christmas, then perhaps secularists should, too. Resources are still not scarce but there is unequal distribution. Beware the comfortable roost. If you really care so much, then work towards reforming the patent system.\n\nI mean exactly what I am saying. I've had the old one then upgraded as soon as retina came out. I'll try to convey why i DID enjoy it, and not run on too long. However, I received plenty of negative comments from friends and family.",
+    "hyp": "T.L. Doctor, if the Christianists wish to make a statement about the true meaning of Christmas, then perhaps secularists should. 2. Resources are still not scarce but there is an equal distribution. Beware the comfortable roost. If you really care so much, then work towards reforming the patent system. I mean exactly what I am saying. I've had the old one then upgraded as soon as Retina came out. I'll try to convey why I did enjoy it, and not run on too long. However, I received plenty of negative comments from friends and family."
+   },
+   {
+    "uid": "passage_029",
+    "wer": 4.666666666666667,
+    "ref": "The patron liked it, and the dish surged in popularity shortly after its invention. Other accounts say that a customer who didn't want some meat drippings to go to waste requested his sandwich be dipped in them. Still others say that a chef dipped a sandwich into a pan of meat drippings after a customer complained that the bread was stale. Cole's account states that the sandwich was invented by a sympathetic chef, Jack Garlinghouse, for a customer who was complaining of sore gums.\n\nSome accounts tell Philippe's version of events, but assign the location to Cole's. The mystery of the sandwich's invention might not be solved due to a lack of information and observable evidence. The French dip is now served at a number of restaurant chains including fast food places, diners, and standard restaurants. A sandwich based on a similar concept is known as a Baron of beef.",
+    "hyp": "The patron liked it, and the dish surged in popularity shortly after its invention. Other accounts say that a customer who didn't want some meat drippings to go to waste requested his sandwich be dipped in them. Still others say that a chef dipped a sandwich into a pan of meat drippings after a customer complained that the bread was stale. Cole's account states that the sandwich was invented by a sympathetic chef, Jack Garlinghus, for a customer who was complaining of sorghums. Some accounts Delphillop's version of events, but assigned the location to Cole's. The mystery of the sandwich's invention might not be solved due to lack of information and observable evidence. The French dip is now served at a number of restaurant chains including fast food places, diners and standard restaurants. A sandwich based on a similar concept is known as a baron of beef."
+   }
+  ]
+ },
+ "v4_s0": {
+  "n": 38,
+  "wer_pct": 2.120368387234954,
+  "cer_pct": 0.548702183134218,
+  "n_utts_with_errors": 27,
+  "worst": [
+   {
+    "uid": "passage_036",
+    "wer": 7.936507936507937,
+    "ref": "Just to confirm you would like to order barbecue spare ribs, chicken wings with pork fried rice, is that correct? Yes, that is correct. Would you like to have anything to drink? Yes, a can of Mountain Dew.\n\nYes, that has been added to your order. All right. Sounds delicious. Would you like to add some rib sauce? Can you repeat that, please?",
+    "hyp": "Just to confirm you would like to order barbeque spare ribs, chicken wings with pork fried rice, is that correct? Yes, that is correct. Would you like to have anything to drink? Yes, I can have Mountain Dew. Yes, that has been added to your order. Alright, sounds delicious. Would you like to add some rib sauce? Can you repeat that, please?"
+   },
+   {
+    "uid": "passage_012",
+    "wer": 6.756756756756757,
+    "ref": "Will you see if your mom can give my resume to Dennis Phillips? That's called a scrum, okay? I still have your letter!!! Now, Ross, you got Geller blood, you're in charge of these yahoos!\n\nOk, well, uh, I can maybe grab a sleeping bag, or... No, Rach! So are you ever gonna tell whoever it is? Yeah, I know, I did that two minutes ago. Y'know I don't understand why they didn't cry.",
+    "hyp": "Will you see if your mom can give my resume to Dennis Phillips? That's called a scrum. Okay. I still have your letter. Now, Ross, you got jellar blood. You're in charge of these yahoos. Okay, well, uh, I can maybe grab a sleeping bag. Or, no, rack. So are you ever gonna tell whoever it is? Yeah, I know, I did that two minutes ago. You know I don't understand why they didn't cry."
+   },
+   {
+    "uid": "passage_008",
+    "wer": 6.6115702479338845,
+    "ref": "He took the brief-case abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly twenty-three hours. The entire staff of the Ministry had done likewise.\n\nThe orders already issuing from the telescreen, recalling them to their posts, were hardly necessary. Oceania was at war with Eastasia: Oceania had always been at war with Eastasia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, sound-tracks, photographs -- all had to be rectified at lightning speed.",
+    "hyp": "He took the briefcase abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly 23 hours. The entire staff of the Ministry had done likewise. The orders already issuing from the telescreen, recalling them to their posts, were hardly necessary. Oceania was at war with East Asia. Oceania had always been at war with East Asia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, soundtracks, photographs, all had to be rectified at lightning speed."
+   },
+   {
+    "uid": "passage_030",
+    "wer": 5.294117647058823,
+    "ref": "So I apologized for his wait, explaining that I couldn't see him from where I'd been but that I assumed since my coworker was still chatting away that there was no one there. Or just because I don't take points that diss appoint me (but are still improve able ) so harsh that I am absolutely against it and won't play it. How can something with negative calorific value taste so fucking terrible? A rune is far more dangerous to a team if they don't know what it is until it's being used on them.\n\nAfter that you get into the hunt, skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrant are most likely family members/refugees or some other special cases. I understand that you want me to Google for the form, but won't Google searching it give me the result of finding the form on your website? Each champion also has it's own unique play style and role.",
+    "hyp": "So I apologized for his weight, explaining that I couldn't see him from where I'd been but that I assumed since my co-worker was still chatting away that there was no one there, or just because I don't take points that disappoint me but are still improveable so harsh that I am absolutely against it and won't play it. How can something with negative calorific value taste so fucking terrible? A rune is far more dangerous to a team if they don't know what it is until it's being used on them. After that you get into the hunt, skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrants are most likely family members, refugees or some other special cases. I understand that you want me to google for the form, but won't google searching it give me the result of finding the form on your website? Each champion also has its own unique play style and role."
+   },
+   {
+    "uid": "passage_035",
+    "wer": 5.0,
+    "ref": "Yes, here we go. Assistant, thank you so much for the Michael Buble's song again and I really enjoyed it. Thank you for your help today. Hey, Can I hear a song by Lorde? Here's the song Perfect places by Lorde.\n\nCool. Can I hear some older material by her? Here's the song Royals by Lorde. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross.",
+    "hyp": "Yes, here we go. Assistant, thank you so much for the Michael Bubbles song again and I really enjoyed it. Thank you for your help today. Hey, can I hear a song by Lord? Here's the song Perfect Places by Lord. Cool, can I hear some older material by her? Here's the song Royals by Lord. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross."
+   },
+   {
+    "uid": "passage_021",
+    "wer": 4.827586206896552,
+    "ref": "Finally, the next stage is oxidative phosphorylation, which in eukaryotes, occurs in the mitochondrial cristae. Energy from the proton motive force drives the enzyme ATP synthase to synthesize more ATPs by phosphorylating ADPs. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabolized by cellular respiration but undergoes a process of fermentation.\n\nThe pyruvate is not transported into the mitochondrion but remains in the cytoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis. In the absence of oxygen, fermentation prevents the buildup of NADH in the cytoplasm and provides NAD+ for glycolysis.",
+    "hyp": "Finally, the next stage is oxidative phosphorylation, which in eukaryotes, occurs in the mitochondrial cristae. Energy from the proton motive force drives the enzyme atpsynthase to synthesize more atps by phosphorylating atps. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabolized by cellular respiration but undergoes a process of fermentation. The pyruvate is not transported into the mitochondrion but remains in the cytoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes NAD to NAD so it can be reused in glycolysis. In the absence of oxygen, fermentation prevents the buildup of NAD in the cytoplasm and provides NAD for glycolysis."
+   },
+   {
+    "uid": "passage_011",
+    "wer": 4.6875,
+    "ref": "Or you go downtown and listen to some jazz. I forgot my briefcase y'know, by accident. It's the woman from the hospital admissions office. Oh, Phoebe, are you still on hold?\n\nDid you go to Dartmouth Bing? I'm just saying it's been a really long time for you. What, what, what is uh, what is that guy's name? Guys, you got your hair cut.",
+    "hyp": "Or you go downtown and listen to some jazz. I forgot my briefcase you know, by accident. It's the woman from the hospital admissions office. Oh, Phoebe, are you still on hold? Did you go to Dartmouth, Bing? I'm just saying it's been a really long time for you. What, what, what is a, what is that guy's name? Guys, you got your hair cut."
+   },
+   {
+    "uid": "passage_032",
+    "wer": 3.1914893617021276,
+    "ref": "TL/DR: If the Christianists wish to make a statement about the true meaning of Christmas, then perhaps secularists should, too. Resources are still not scarce but there is unequal distribution. Beware the comfortable roost. If you really care so much, then work towards reforming the patent system.\n\nI mean exactly what I am saying. I've had the old one then upgraded as soon as retina came out. I'll try to convey why i DID enjoy it, and not run on too long. However, I received plenty of negative comments from friends and family.",
+    "hyp": "Little doctor, if the Christianists wish to make a statement about the true meaning of Christmas, then perhaps secularists should, too. Resources are still not scarce but there is an equal distribution. Beware the comfortable roost, if you really care so much, then work towards reforming the patent system. I mean exactly what I am saying. I've had the old one then upgraded as soon as Retina came out. I'll try to convey why I did enjoy it, and not run on too long. However, I received plenty of negative comments from friends and family."
+   }
+  ]
+ },
+ "v4_s1": {
+  "n": 38,
+  "wer_pct": 1.9918612122510173,
+  "cer_pct": 0.5253531540646769,
+  "n_utts_with_errors": 28,
+  "worst": [
+   {
+    "uid": "passage_012",
+    "wer": 6.756756756756757,
+    "ref": "Will you see if your mom can give my resume to Dennis Phillips? That's called a scrum, okay? I still have your letter!!! Now, Ross, you got Geller blood, you're in charge of these yahoos!\n\nOk, well, uh, I can maybe grab a sleeping bag, or... No, Rach! So are you ever gonna tell whoever it is? Yeah, I know, I did that two minutes ago. Y'know I don't understand why they didn't cry.",
+    "hyp": "Will you see if your mom can give my resume to Dennis Phillips? That's called a scrum. Okay. I still have your letter. Now, Ross, you got jeller blood. You're in charge of these yahoos. Okay. Well, uh, I can maybe grab a sleeping bag. Or, no, rack. So are you ever gonna tell whoever it is? Yeah, I know. I did that two minutes ago. You know I don't understand why they didn't cry."
+   },
+   {
+    "uid": "passage_008",
+    "wer": 6.6115702479338845,
+    "ref": "He took the brief-case abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly twenty-three hours. The entire staff of the Ministry had done likewise.\n\nThe orders already issuing from the telescreen, recalling them to their posts, were hardly necessary. Oceania was at war with Eastasia: Oceania had always been at war with Eastasia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, sound-tracks, photographs -- all had to be rectified at lightning speed.",
+    "hyp": "He took the briefcase abstractedly, without speaking. He knew that it would be days before he had an opportunity to look inside it. The instant that the demonstration was over he went straight to the Ministry of Truth, though the time was now nearly 23 hours. The entire staff of the Ministry had done likewise. The orders already issuing from the telescreen, recalling them to their posts, were hardly necessary. Oceania was at war with East Asia. Oceania had always been at war with East Asia. A large part of the political literature of five years was now completely obsolete. Reports and records of all kinds, newspapers, books, pamphlets, films, soundtracks, photographs, all had to be rectified at lightning speed."
+   },
+   {
+    "uid": "passage_017",
+    "wer": 5.925925925925926,
+    "ref": "Islamic philosophy is the philosophical work originating in the Islamic tradition and is mostly done in Arabic. It draws from the religion of Islam as well as from Greco-Roman philosophy. After the Muslim conquests, the translation movement resulted in the works of Greek philosophy becoming available in Arabic. Early Islamic philosophy developed the Greek philosophical traditions in new innovative directions.\n\nThis intellectual work inaugurated what is known as the Islamic Golden Age. The two main currents of early Islamic thought are Kalam, which focuses on Islamic theology, and Falsafa, which was based on Aristotelianism and Neoplatonism. The work of Aristotle was very influential among philosophers such as Al-Kindi , Avicenna , and Averroes . Others such as Al-Ghazali were highly critical of the methods of the Islamic Aristotelians and saw their metaphysical ideas as heretical.",
+    "hyp": "Islamic philosophy is the philosophical work originating in the Islamic tradition and is mostly done in Arabic. It draws from the religion of Islam as well as from Greco-Roman philosophy. After the Muslim conquests, the translation movement resulted in the works of Greek philosophy becoming available in Arabic. Early Islamic philosophy developed the Greek philosophical traditions in new innovative directions. This intellectual work inaugurated what is known as the Islamic Golden Age. The two main currents of early Islamic thought Archulam, which focuses on Islamic theology, and Falsofa, which was based on Aristotelian is a manned Leoplatonism. The work of Aristotle was very influential among philosophers such as Al-Kindi, Avicenna, and Averroes. Others such as Al-Ghazali were highly critical of the methods of the Islamic Aristotelians and saw their metaphysical ideas as heretical."
+   },
+   {
+    "uid": "passage_035",
+    "wer": 5.0,
+    "ref": "Yes, here we go. Assistant, thank you so much for the Michael Buble's song again and I really enjoyed it. Thank you for your help today. Hey, Can I hear a song by Lorde? Here's the song Perfect places by Lorde.\n\nCool. Can I hear some older material by her? Here's the song Royals by Lorde. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross.",
+    "hyp": "Yes, here we go. Assistant, thank you so much for the Michael Bubbles song again and I really enjoyed it. Thank you for your help today. Hey, can I hear a song by Lord? Here's the song Perfect Places by Lord. Cool, can I hear some older material by her? Here's the song Royals by Lord. Okay, I don't want this one. Can I get the same song by a different artist? Here's the song Royals remix by Rick Ross."
+   },
+   {
+    "uid": "passage_021",
+    "wer": 4.827586206896552,
+    "ref": "Finally, the next stage is oxidative phosphorylation, which in eukaryotes, occurs in the mitochondrial cristae. Energy from the proton motive force drives the enzyme ATP synthase to synthesize more ATPs by phosphorylating ADPs. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabolized by cellular respiration but undergoes a process of fermentation.\n\nThe pyruvate is not transported into the mitochondrion but remains in the cytoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis. In the absence of oxygen, fermentation prevents the buildup of NADH in the cytoplasm and provides NAD+ for glycolysis.",
+    "hyp": "Finally, the next stage is oxidative phosphorylation, which in eukaryotes, occurs in the mitochondrial cristae. Energy from the proton motive force drives the enzyme adpsynthase to synthesize more adps by phosphorylating adps. The transfer of electrons terminates with molecular oxygen being the final electron acceptor. If oxygen were not present, pyruvate would not be metabolized by cellular respiration but undergoes a process of fermentation. The pyruvate is not transported into the mitochondrion but remains in the cytoplasm, where it is converted to waste products that may be removed from the cell. This serves the purpose of oxidizing the electron carriers so that they can perform glycolysis again and removing the excess pyruvate. Fermentation oxidizes NAD to NAD so it can be reused in glycolysis. In the absence of oxygen, fermentation prevents the buildup of NAD in the cytoplasm and provides NAD for glycolysis."
+   },
+   {
+    "uid": "passage_036",
+    "wer": 4.761904761904762,
+    "ref": "Just to confirm you would like to order barbecue spare ribs, chicken wings with pork fried rice, is that correct? Yes, that is correct. Would you like to have anything to drink? Yes, a can of Mountain Dew.\n\nYes, that has been added to your order. All right. Sounds delicious. Would you like to add some rib sauce? Can you repeat that, please?",
+    "hyp": "Just to confirm you would like to order BBQ spare ribs, chicken wings with pork fried rice, is that correct? Yes, that is correct. Would you like to have anything to drink? Yes, a can of Mountain Dew. Yes, that has been added to your order. Alright, sounds delicious. Would you like to add some rib sauce? Can you repeat that, please?"
+   },
+   {
+    "uid": "passage_011",
+    "wer": 4.6875,
+    "ref": "Or you go downtown and listen to some jazz. I forgot my briefcase y'know, by accident. It's the woman from the hospital admissions office. Oh, Phoebe, are you still on hold?\n\nDid you go to Dartmouth Bing? I'm just saying it's been a really long time for you. What, what, what is uh, what is that guy's name? Guys, you got your hair cut.",
+    "hyp": "Or you go downtown and listen to some jazz. I forgot my briefcase, you know. By accident. It's the woman from the hospital admissions office. Oh, Phoebe, are you still on hold? Did you go to Dartmouth, Bing? I'm just saying it's been a really long time for you. What, what, what is a, what is that guy's name? Guys, you got your hair cut."
+   },
+   {
+    "uid": "passage_030",
+    "wer": 3.5294117647058822,
+    "ref": "So I apologized for his wait, explaining that I couldn't see him from where I'd been but that I assumed since my coworker was still chatting away that there was no one there. Or just because I don't take points that diss appoint me (but are still improve able ) so harsh that I am absolutely against it and won't play it. How can something with negative calorific value taste so fucking terrible? A rune is far more dangerous to a team if they don't know what it is until it's being used on them.\n\nAfter that you get into the hunt, skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrant are most likely family members/refugees or some other special cases. I understand that you want me to Google for the form, but won't Google searching it give me the result of finding the form on your website? Each champion also has it's own unique play style and role.",
+    "hyp": "So I apologized for his weight, explaining that I couldn't see him from where I'd been but that I assumed since my co-worker was still chatting away that there was no one there. Or just because I don't take points that disappoint me but are still improve able so harsh that I am absolutely against it and won't play it. How can something with negative calorific value taste so fucking terrible? A rune is far more dangerous to a team if they don't know what it is until it's being used on them. After that you get into the hunt, skinning, mounting and eating them but I'm on mobile so I'm not go there. The majority of non-speaking immigrant are most likely family members, refugees or some other special cases. I understand that you want me to google for the form but won't google searching it give me the result of finding the form on your website. Each champion also has its own unique play style and role."
+   }
+  ]
+ }
+}

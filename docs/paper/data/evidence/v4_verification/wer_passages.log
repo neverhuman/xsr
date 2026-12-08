@@ -1,0 +1,4 @@
+v3_s0                n=  38  WER 2.63%  CER 0.68%  utterances with errors 32
+v3_s1                n=  38  WER 2.55%  CER 0.65%  utterances with errors 29
+v4_s0                n=  38  WER 2.12%  CER 0.55%  utterances with errors 27
+v4_s1                n=  38  WER 1.99%  CER 0.53%  utterances with errors 28

@@ -1,0 +1,7 @@
+human                n= 153  WER 2.89%  CER 0.94%  utterances with errors 42
+v3_s0                n= 153  WER 3.08%  CER 1.01%  utterances with errors 39
+v3_s1                n= 153  WER 3.71%  CER 1.23%  utterances with errors 45
+v3_s2                n= 153  WER 2.94%  CER 0.98%  utterances with errors 36
+v4_s0                n= 153  WER 2.74%  CER 0.87%  utterances with errors 33
+v4_s1                n= 153  WER 3.13%  CER 0.98%  utterances with errors 40
+v4_s2                n= 153  WER 2.74%  CER 0.97%  utterances with errors 32

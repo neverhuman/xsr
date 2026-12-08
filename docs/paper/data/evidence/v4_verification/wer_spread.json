@@ -1,0 +1,226 @@
+{
+ "v3_s0": {
+  "n": 304,
+  "wer_pct": 2.955665024630542,
+  "cer_pct": 0.7549840745546773,
+  "n_utts_with_errors": 72,
+  "worst": [
+   {
+    "uid": "jenny_21672",
+    "wer": 50.0,
+    "ref": "All right. Sounds delicious.",
+    "hyp": "Alright, sounds delicious."
+   },
+   {
+    "uid": "jenny_12622",
+    "wer": 38.46153846153846,
+    "ref": "Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis.",
+    "hyp": "Fermentation oxidizes natatin ad so it can be reused in glycolysis."
+   },
+   {
+    "uid": "jenny_12623",
+    "wer": 36.8421052631579,
+    "ref": "In the absence of oxygen, fermentation prevents the buildup of NADH in the cytoplasm and provides NAD+ for glycolysis.",
+    "hyp": "In the absence of oxygen, fermentation prevents the buildup of nadhin. The Cetoplasmant provides nadfroglycolysis."
+   },
+   {
+    "uid": "jenny_21670",
+    "wer": 33.333333333333336,
+    "ref": "Yes, a can of Mountain Dew.",
+    "hyp": "Yes, I can have mountain dew."
+   },
+   {
+    "uid": "jenny_07948",
+    "wer": 28.571428571428573,
+    "ref": "I forgot my briefcase y'know, by accident.",
+    "hyp": "I forgot my briefcase you know, by accident."
+   },
+   {
+    "uid": "jenny_03741",
+    "wer": 28.571428571428573,
+    "ref": "Oceania was at war with Eastasia: Oceania had always been at war with Eastasia.",
+    "hyp": "Oceania was at war with East Asia. Oceania had always been at war with East Asia."
+   },
+   {
+    "uid": "jenny_18779",
+    "wer": 27.272727272727273,
+    "ref": "Each champion also has it's own unique play style and role.",
+    "hyp": "Each champion also has its own unique playstyle and role."
+   },
+   {
+    "uid": "jenny_15880",
+    "wer": 25.0,
+    "ref": "We're intrigued by sciences so we establish theories.",
+    "hyp": "We're intrigued by science as so we establish theories."
+   }
+  ]
+ },
+ "v3_s1": {
+  "n": 304,
+  "wer_pct": 3.1055900621118013,
+  "cer_pct": 0.8375604577090952,
+  "n_utts_with_errors": 73,
+  "worst": [
+   {
+    "uid": "jenny_21670",
+    "wer": 83.33333333333333,
+    "ref": "Yes, a can of Mountain Dew.",
+    "hyp": "Yes, I can have man to undo."
+   },
+   {
+    "uid": "jenny_12622",
+    "wer": 38.46153846153846,
+    "ref": "Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis.",
+    "hyp": "Fermentation oxidizes Natinat so it can be reused in glycolysis."
+   },
+   {
+    "uid": "jenny_07948",
+    "wer": 28.571428571428573,
+    "ref": "I forgot my briefcase y'know, by accident.",
+    "hyp": "I forgot my briefcase you know, by accident."
+   },
+   {
+    "uid": "jenny_03741",
+    "wer": 28.571428571428573,
+    "ref": "Oceania was at war with Eastasia: Oceania had always been at war with Eastasia.",
+    "hyp": "Oceania was at war with East Asia. Oceania had always been at war with East Asia."
+   },
+   {
+    "uid": "jenny_18779",
+    "wer": 27.272727272727273,
+    "ref": "Each champion also has it's own unique play style and role.",
+    "hyp": "Each champion also has its own unique playstyle and role."
+   },
+   {
+    "uid": "jenny_08422",
+    "wer": 25.0,
+    "ref": "Y'know I don't understand why they didn't cry.",
+    "hyp": "You know I don't understand why they didn't cry."
+   },
+   {
+    "uid": "jenny_07476",
+    "wer": 25.0,
+    "ref": "I hate Chandler, the bastard ruined my life.",
+    "hyp": "I hate Chandler, the bastard Drew and my life."
+   },
+   {
+    "uid": "jenny_03736",
+    "wer": 25.0,
+    "ref": "He took the brief-case abstractedly, without speaking.",
+    "hyp": "He took the briefcase abstractedly, without speaking."
+   }
+  ]
+ },
+ "v4_s0": {
+  "n": 304,
+  "wer_pct": 2.484472049689441,
+  "cer_pct": 0.640950021627148,
+  "n_utts_with_errors": 64,
+  "worst": [
+   {
+    "uid": "jenny_21672",
+    "wer": 50.0,
+    "ref": "All right. Sounds delicious.",
+    "hyp": "Alright, sounds delicious."
+   },
+   {
+    "uid": "jenny_21050",
+    "wer": 42.857142857142854,
+    "ref": "Here's the song Perfect places by Lorde.",
+    "hyp": "Here is the song Perfect Places by Lord."
+   },
+   {
+    "uid": "jenny_21670",
+    "wer": 33.333333333333336,
+    "ref": "Yes, a can of Mountain Dew.",
+    "hyp": "Yes, I can have Mountain Dew."
+   },
+   {
+    "uid": "jenny_12622",
+    "wer": 30.76923076923077,
+    "ref": "Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis.",
+    "hyp": "Fermentation oxidizes nade to nade so it can be reused in glycolysis."
+   },
+   {
+    "uid": "jenny_07953",
+    "wer": 30.0,
+    "ref": "What, what, what is uh, what is that guy's name?",
+    "hyp": "What, what, what is that guy's name?"
+   },
+   {
+    "uid": "jenny_00002",
+    "wer": 30.0,
+    "ref": "The hallway smelt of boiled cabbage and old rag mats.",
+    "hyp": "The whole waste melt of boiled cabbage and old rag mats."
+   },
+   {
+    "uid": "jenny_07948",
+    "wer": 28.571428571428573,
+    "ref": "I forgot my briefcase y'know, by accident.",
+    "hyp": "I forgot my briefcase you know, by accident."
+   },
+   {
+    "uid": "jenny_03741",
+    "wer": 28.571428571428573,
+    "ref": "Oceania was at war with Eastasia: Oceania had always been at war with Eastasia.",
+    "hyp": "Oceania was at war with East Asia. Oceania had always been at war with East Asia."
+   }
+  ]
+ },
+ "v4_s1": {
+  "n": 304,
+  "wer_pct": 2.591561362176055,
+  "cer_pct": 0.7156619873382879,
+  "n_utts_with_errors": 65,
+  "worst": [
+   {
+    "uid": "jenny_21672",
+    "wer": 50.0,
+    "ref": "All right. Sounds delicious.",
+    "hyp": "Alright, sounds delicious."
+   },
+   {
+    "uid": "jenny_21050",
+    "wer": 42.857142857142854,
+    "ref": "Here's the song Perfect places by Lorde.",
+    "hyp": "Here is the song Perfect Places by Lord."
+   },
+   {
+    "uid": "jenny_21670",
+    "wer": 33.333333333333336,
+    "ref": "Yes, a can of Mountain Dew.",
+    "hyp": "Yes, I can have Mountain Dew."
+   },
+   {
+    "uid": "jenny_12622",
+    "wer": 30.76923076923077,
+    "ref": "Fermentation oxidizes NADH to NAD+ so it can be re-used in glycolysis.",
+    "hyp": "Fermentation oxidizes nade to nade so it can be reused in glycolysis."
+   },
+   {
+    "uid": "jenny_07953",
+    "wer": 30.0,
+    "ref": "What, what, what is uh, what is that guy's name?",
+    "hyp": "What, what, what is that guy's name?"
+   },
+   {
+    "uid": "jenny_00002",
+    "wer": 30.0,
+    "ref": "The hallway smelt of boiled cabbage and old rag mats.",
+    "hyp": "The whole waste melt of boiled cabbage and old rag mats."
+   },
+   {
+    "uid": "jenny_07948",
+    "wer": 28.571428571428573,
+    "ref": "I forgot my briefcase y'know, by accident.",
+    "hyp": "I forgot my briefcase you know, by accident."
+   },
+   {
+    "uid": "jenny_03741",
+    "wer": 28.571428571428573,
+    "ref": "Oceania was at war with Eastasia: Oceania had always been at war with Eastasia.",
+    "hyp": "Oceania was at war with East Asia. Oceania had always been at war with East Asia."
+   }
+  ]
+ }
+}
