@@ -69,9 +69,49 @@ pub struct PackedI8 {
     pub(crate) k: usize,
     pub(crate) kp: usize,
     pub(crate) data: Vec<i8>, // [panel][kp/4][NR][4]
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) kp8: usize,
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) data_i8mm: Vec<i8>, // [panel][kp8/8][NR/2][2][8] (populated when ARMv8.6 i8mm available)
     pub(crate) scale: Vec<f32>,
     pub(crate) wsum: Vec<f32>,
     pub(crate) bias: Vec<f32>,
+}
+
+#[cfg(target_arch = "aarch64")]
+fn build_i8mm_panels(data: &[i8], panels: usize, kp: usize) -> (usize, Vec<i8>) {
+    if !std::arch::is_aarch64_feature_detected!("i8mm") {
+        return (0, Vec::new());
+    }
+    let g4_total = kp / KG;
+    let kp8 = kp.div_ceil(8) * 8;
+    let g8_total = kp8 / 8;
+    let mut out = vec![0i8; panels * kp8 * NR];
+    for p in 0..panels {
+        let src_p = &data[p * kp * NR..(p + 1) * kp * NR];
+        let dst_p = &mut out[p * kp8 * NR..(p + 1) * kp8 * NR];
+        for g8 in 0..g8_total {
+            let g4_lo = 2 * g8;
+            let g4_hi = g4_lo + 1;
+            let has_hi = g4_hi < g4_total;
+            for cp in 0..(NR / 2) {
+                let j0 = 2 * cp;
+                let j1 = j0 + 1;
+                let d_off = (g8 * (NR / 2) + cp) * 16;
+                let s_lo0 = (g4_lo * NR + j0) * 4;
+                let s_lo1 = (g4_lo * NR + j1) * 4;
+                dst_p[d_off..d_off + 4].copy_from_slice(&src_p[s_lo0..s_lo0 + 4]);
+                dst_p[d_off + 8..d_off + 12].copy_from_slice(&src_p[s_lo1..s_lo1 + 4]);
+                if has_hi {
+                    let s_hi0 = (g4_hi * NR + j0) * 4;
+                    let s_hi1 = (g4_hi * NR + j1) * 4;
+                    dst_p[d_off + 4..d_off + 8].copy_from_slice(&src_p[s_hi0..s_hi0 + 4]);
+                    dst_p[d_off + 12..d_off + 16].copy_from_slice(&src_p[s_hi1..s_hi1 + 4]);
+                }
+            }
+        }
+    }
+    (kp8, out)
 }
 
 impl PackedI8 {
@@ -102,11 +142,17 @@ impl PackedI8 {
             assert_eq!(bias.len(), n);
             b[..n].copy_from_slice(bias);
         }
+        #[cfg(target_arch = "aarch64")]
+        let (kp8, data_i8mm) = build_i8mm_panels(&data, panels, kp);
         Self {
             n,
             k,
             kp,
             data,
+            #[cfg(target_arch = "aarch64")]
+            kp8,
+            #[cfg(target_arch = "aarch64")]
+            data_i8mm,
             scale,
             wsum,
             bias: b,
@@ -138,11 +184,17 @@ impl PackedI8 {
         }
         let mut b = vec![0.0f32; panels * NR];
         b[..n].copy_from_slice(bias);
+        #[cfg(target_arch = "aarch64")]
+        let (kp8, data_i8mm) = build_i8mm_panels(&data, panels, kp);
         Ok(Self {
             n,
             k,
             kp,
             data,
+            #[cfg(target_arch = "aarch64")]
+            kp8,
+            #[cfg(target_arch = "aarch64")]
+            data_i8mm,
             scale,
             wsum,
             bias: b,
@@ -163,6 +215,10 @@ impl PackedI8 {
     }
     pub fn panel(&self, p: usize) -> &[i8] {
         &self.data[p * self.kp * NR..(p + 1) * self.kp * NR]
+    }
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn panel_i8mm(&self, p: usize) -> &[i8] {
+        &self.data_i8mm[p * self.kp8 * NR..(p + 1) * self.kp8 * NR]
     }
     pub fn data(&self) -> &[i8] {
         &self.data

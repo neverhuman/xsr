@@ -1,7 +1,7 @@
 //! Streaming 0-ULP portable 512-pt IRFFT + exact 400-win / 160-hop Hann OLA synthesizer.
 
 use crate::portable_math::{
-    build_portable_fft_bitrev, build_portable_fft_twiddles, exp_portable,
+    build_portable_fft_bitrev, build_portable_fft_twiddles, exp_portable, exp_portable_x4,
     fft_in_place_portable_with_bitrev, sin_cos_portable, tanh_portable,
 };
 
@@ -213,6 +213,10 @@ pub struct PortableIstft {
     env: Vec<f64>,
     re_buf: Vec<f64>,
     im_buf: Vec<f64>,
+    eh_re_buf: Vec<f64>,
+    eh_im_buf: Vec<f64>,
+    en_re_buf: Vec<f64>,
+    en_im_buf: Vec<f64>,
     frames_pushed: usize,
 }
 
@@ -286,6 +290,10 @@ impl PortableIstft {
             env: vec![0.0; win_samples],
             re_buf: vec![0.0; fft_size],
             im_buf: vec![0.0; fft_size],
+            eh_re_buf: vec![0.0; n_bins],
+            eh_im_buf: vec![0.0; n_bins],
+            en_re_buf: vec![0.0; n_bins],
+            en_im_buf: vec![0.0; n_bins],
             frames_pushed: 0,
         }
     }
@@ -488,13 +496,47 @@ impl PortableIstft {
         assert!(n_erb <= 128 && nb <= 1025);
 
         // Single-FFT dual real-signal packing: FFT(harm + j*noise) -> both RFFTs in 1 FFT!
-        self.re_buf.fill(0.0);
-        self.im_buf.fill(0.0);
-        for i in 0..self.win_samples {
+        // Only zero the zero-padded tail [win_samples..fft_size] (128 floats instead of 2048!).
+        let win_len = self.win_samples;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let main4 = win_len - win_len % 4;
+            let hp = exc_harm_win.as_ptr();
+            let np = exc_noise_win.as_ptr();
+            let wp = self.win.as_ptr();
+            let rp = self.re_buf.as_mut_ptr();
+            let ip = self.im_buf.as_mut_ptr();
+            let mut i = 0usize;
+            while i < main4 {
+                let h4 = vld1q_f32(hp.add(i));
+                let n4 = vld1q_f32(np.add(i));
+                let w0 = vld1q_f64(wp.add(i));
+                let w1 = vld1q_f64(wp.add(i + 2));
+                let h0 = vcvt_f64_f32(vget_low_f32(h4));
+                let h1 = vcvt_f64_f32(vget_high_f32(h4));
+                let n0 = vcvt_f64_f32(vget_low_f32(n4));
+                let n1 = vcvt_f64_f32(vget_high_f32(n4));
+                vst1q_f64(rp.add(i), vmulq_f64(h0, w0));
+                vst1q_f64(rp.add(i + 2), vmulq_f64(h1, w1));
+                vst1q_f64(ip.add(i), vmulq_f64(n0, w0));
+                vst1q_f64(ip.add(i + 2), vmulq_f64(n1, w1));
+                i += 4;
+            }
+            for j in main4..win_len {
+                let w = self.win[j];
+                self.re_buf[j] = f64::from(exc_harm_win[j]) * w;
+                self.im_buf[j] = f64::from(exc_noise_win[j]) * w;
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        for i in 0..win_len {
             let w = self.win[i];
             self.re_buf[i] = f64::from(exc_harm_win[i]) * w;
             self.im_buf[i] = f64::from(exc_noise_win[i]) * w;
         }
+        self.re_buf[win_len..n].fill(0.0);
+        self.im_buf[win_len..n].fill(0.0);
         run_portable_fft_slice(
             &mut self.re_buf,
             &mut self.im_buf,
@@ -504,38 +546,101 @@ impl PortableIstft {
         );
 
         // Pass 1: Unpack RFFT(harm) [0..hb], RFFT(noise) [0..nb], and accumulate sparse ERB power.
-        let mut eh_re = [0.0f64; 1025];
-        let mut eh_im = [0.0f64; 1025];
-        let mut en_re = [0.0f64; 1025];
-        let mut en_im = [0.0f64; 1025];
+        // Uses preallocated struct scratch buffers (0 stack memset per frame!) and branchless loops.
         let mut band_pow = [0.0f64; 128];
-        for k in 0..nb {
-            let nk = if k == 0 { 0 } else { n - k };
-            let zr = self.re_buf[k];
-            let zi = self.im_buf[k];
-            let c_zr = self.re_buf[nk];
-            let c_zi = -self.im_buf[nk];
+        {
+            let re = &self.re_buf[..n];
+            let im = &self.im_buf[..n];
+            let eh_re = &mut self.eh_re_buf[..nb];
+            let eh_im = &mut self.eh_im_buf[..nb];
+            let en_re = &mut self.en_re_buf[..nb];
+            let en_im = &mut self.en_im_buf[..nb];
 
-            if k < hb {
+            // k = 0 (nk = 0)
+            {
+                let zr = re[0];
+                let zi = im[0];
+                let c_zi = -zi;
+                if hb > 0 {
+                    eh_re[0] = 0.5 * (zr + zr);
+                    eh_im[0] = 0.5 * (zi + c_zi);
+                }
+                let nr = 0.5 * (zi - c_zi);
+                let ni = -0.5 * (zr - zr);
+                en_re[0] = nr;
+                en_im[0] = ni;
+                let en_p = nr * nr + ni * ni;
+                let (e0, e1, wh) = erb_table[0];
+                band_pow[e0] += en_p * f64::from(1.0 - wh);
+                band_pow[e1] += en_p * f64::from(wh);
+            }
+            for k in 1..hb {
+                let nk = n - k;
+                let zr = re[k];
+                let zi = im[k];
+                let c_zr = re[nk];
+                let c_zi = -im[nk];
                 eh_re[k] = 0.5 * (zr + c_zr);
                 eh_im[k] = 0.5 * (zi + c_zi);
+                let nr = 0.5 * (zi - c_zi);
+                let ni = -0.5 * (zr - c_zr);
+                en_re[k] = nr;
+                en_im[k] = ni;
+                let en_p = nr * nr + ni * ni;
+                let (e0, e1, wh) = erb_table[k];
+                band_pow[e0] += en_p * f64::from(1.0 - wh);
+                band_pow[e1] += en_p * f64::from(wh);
             }
-            let nr = 0.5 * (zi - c_zi);
-            let ni = -0.5 * (zr - c_zr);
-            en_re[k] = nr;
-            en_im[k] = ni;
-
-            let en_p = nr * nr + ni * ni;
-            let (e0, e1, wh) = erb_table[k];
-            band_pow[e0] += en_p * f64::from(1.0 - wh);
-            band_pow[e1] += en_p * f64::from(wh);
+            for k in hb.max(1)..nb {
+                let nk = n - k;
+                let zr = re[k];
+                let zi = im[k];
+                let c_zr = re[nk];
+                let c_zi = -im[nk];
+                let nr = 0.5 * (zi - c_zi);
+                let ni = -0.5 * (zr - c_zr);
+                en_re[k] = nr;
+                en_im[k] = ni;
+                let en_p = nr * nr + ni * ni;
+                let (e0, e1, wh) = erb_table[k];
+                band_pow[e0] += en_p * f64::from(1.0 - wh);
+                band_pow[e1] += en_p * f64::from(wh);
+            }
         }
 
-        // Pass 2: Per-band energy-normalized effective 96-ERB gains.
+        // Pass 2: Per-band energy-normalized effective 96-ERB gains (4-wide exp_portable_x4).
         let mut g_eff_erb = [0.0f64; 128];
         let g_raw = &head_out[2 * hb..2 * hb + n_erb];
         let inv_expected = 1.0 / self.win_half_pow;
-        for e in 0..n_erb {
+        let e4_end = n_erb - n_erb % 4;
+        let mut e = 0usize;
+        while e < e4_end {
+            let x = [
+                g_raw[e] - 1.5,
+                g_raw[e + 1] - 1.5,
+                g_raw[e + 2] - 1.5,
+                g_raw[e + 3] - 1.5,
+            ];
+            let ex = exp_portable_x4(x);
+            for l in 0..4 {
+                let idx = e + l;
+                let xl = x[l];
+                let sp = if xl > 20.0 {
+                    f64::from(xl)
+                } else if xl < -20.0 {
+                    f64::from(ex[l])
+                } else {
+                    (1.0 + f64::from(ex[l])).ln()
+                };
+                let g_erb = 0.35 * sp + f64::from(room_floor[idx]);
+                let bp_norm = band_pow[idx] * erb_inv_w_sum[idx];
+                let ratio = (bp_norm * inv_expected).clamp(0.0625, 16.0);
+                let band_scale = 1.0 / ratio.sqrt();
+                g_eff_erb[idx] = g_erb * band_scale;
+            }
+            e += 4;
+        }
+        while e < n_erb {
             let x = g_raw[e] - 1.5;
             let sp = if x > 20.0 {
                 f64::from(x)
@@ -549,16 +654,139 @@ impl PortableIstft {
             let ratio = (bp_norm * inv_expected).clamp(0.0625, 16.0);
             let band_scale = 1.0 / ratio.sqrt();
             g_eff_erb[e] = g_erb * band_scale;
+            e += 1;
         }
 
         // Pass 3: Combine unclamped harmonic filter H_h (0..hb) + energy-normalized 96-ERB noise N.
-        for k in 0..nb {
-            let (e0, e1, wh) = erb_table[k];
-            let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
-            let mut z_re = g_k * en_re[k];
-            let mut z_im = g_k * en_im[k];
+        // Split 0..hb (4-wide exp_portable_x4, zero branch!) and hb..nb (noise-only).
+        {
+            let re_out = &mut self.re_buf[..nb];
+            let im_out = &mut self.im_buf[..nb];
+            let eh_re = &self.eh_re_buf[..hb];
+            let eh_im = &self.eh_im_buf[..hb];
+            let en_re = &self.en_re_buf[..nb];
+            let en_im = &self.en_im_buf[..nb];
 
-            if k < hb {
+            let hb4 = hb - hb % 4;
+            let mut k = 0usize;
+            while k < hb4 {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    // SAFETY: k + 4 <= hb <= nb; strict unfused float64x2_t matches scalar 0-ULP!
+                    unsafe {
+                        use std::arch::aarch64::*;
+                        let mr4 = vld1q_f32(head_out.as_ptr().add(k));
+                        let mi4 = vld1q_f32(head_out.as_ptr().add(hb + k));
+                        let mr0 = vcvt_f64_f32(vget_low_f32(mr4));
+                        let mr1 = vcvt_f64_f32(vget_high_f32(mr4));
+                        let mi0 = vcvt_f64_f32(vget_low_f32(mi4));
+                        let mi1 = vcvt_f64_f32(vget_high_f32(mi4));
+                        let eps6 = vdupq_n_f64(1e-6);
+                        let half = vdupq_n_f64(0.5);
+                        let one = vdupq_n_f64(1.0);
+                        let rm0 = vsqrtq_f64(vaddq_f64(
+                            vaddq_f64(vmulq_f64(mr0, mr0), vmulq_f64(mi0, mi0)),
+                            eps6,
+                        ));
+                        let rm1 = vsqrtq_f64(vaddq_f64(
+                            vaddq_f64(vmulq_f64(mr1, mr1), vmulq_f64(mi1, mi1)),
+                            eps6,
+                        ));
+                        let ea0 = vcvt_f32_f64(vmulq_f64(half, vsubq_f64(rm0, one)));
+                        let ea1 = vcvt_f32_f64(vmulq_f64(half, vsubq_f64(rm1, one)));
+                        let ea = vminq_f32(
+                            vmaxq_f32(vcombine_f32(ea0, ea1), vdupq_n_f32(-4.0)),
+                            vdupq_n_f32(2.2),
+                        );
+                        let mut exp_args = [0.0f32; 4];
+                        vst1q_f32(exp_args.as_mut_ptr(), ea);
+                        let h_scales = exp_portable_x4(exp_args);
+                        let hs4 = vld1q_f32(h_scales.as_ptr());
+                        let hs0 = vcvt_f64_f32(vget_low_f32(hs4));
+                        let hs1 = vcvt_f64_f32(vget_high_f32(hs4));
+                        let mre0 = vmulq_f64(hs0, mr0);
+                        let mre1 = vmulq_f64(hs1, mr1);
+                        let mim0 = vmulq_f64(hs0, mi0);
+                        let mim1 = vmulq_f64(hs1, mi1);
+
+                        let (e00, e10, wh0) = *erb_table.get_unchecked(k);
+                        let (e01, e11, wh1) = *erb_table.get_unchecked(k + 1);
+                        let (e02, e12, wh2) = *erb_table.get_unchecked(k + 2);
+                        let (e03, e13, wh3) = *erb_table.get_unchecked(k + 3);
+                        let g_arr = [
+                            g_eff_erb[e00] * f64::from(1.0 - wh0) + g_eff_erb[e10] * f64::from(wh0),
+                            g_eff_erb[e01] * f64::from(1.0 - wh1) + g_eff_erb[e11] * f64::from(wh1),
+                            g_eff_erb[e02] * f64::from(1.0 - wh2) + g_eff_erb[e12] * f64::from(wh2),
+                            g_eff_erb[e03] * f64::from(1.0 - wh3) + g_eff_erb[e13] * f64::from(wh3),
+                        ];
+                        let gk0 = vld1q_f64(g_arr.as_ptr());
+                        let gk1 = vld1q_f64(g_arr.as_ptr().add(2));
+
+                        let enr0 = vld1q_f64(en_re.as_ptr().add(k));
+                        let enr1 = vld1q_f64(en_re.as_ptr().add(k + 2));
+                        let eni0 = vld1q_f64(en_im.as_ptr().add(k));
+                        let eni1 = vld1q_f64(en_im.as_ptr().add(k + 2));
+                        let ehr0 = vld1q_f64(eh_re.as_ptr().add(k));
+                        let ehr1 = vld1q_f64(eh_re.as_ptr().add(k + 2));
+                        let ehi0 = vld1q_f64(eh_im.as_ptr().add(k));
+                        let ehi1 = vld1q_f64(eh_im.as_ptr().add(k + 2));
+
+                        let hr0 = vsubq_f64(vmulq_f64(mre0, ehr0), vmulq_f64(mim0, ehi0));
+                        let hr1 = vsubq_f64(vmulq_f64(mre1, ehr1), vmulq_f64(mim1, ehi1));
+                        let hi0 = vaddq_f64(vmulq_f64(mre0, ehi0), vmulq_f64(mim0, ehr0));
+                        let hi1 = vaddq_f64(vmulq_f64(mre1, ehi1), vmulq_f64(mim1, ehr1));
+
+                        vst1q_f64(re_out.as_mut_ptr().add(k), vaddq_f64(vmulq_f64(gk0, enr0), hr0));
+                        vst1q_f64(re_out.as_mut_ptr().add(k + 2), vaddq_f64(vmulq_f64(gk1, enr1), hr1));
+                        vst1q_f64(im_out.as_mut_ptr().add(k), vaddq_f64(vmulq_f64(gk0, eni0), hi0));
+                        vst1q_f64(im_out.as_mut_ptr().add(k + 2), vaddq_f64(vmulq_f64(gk1, eni1), hi1));
+                    }
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    let mr = [
+                        f64::from(head_out[k]),
+                        f64::from(head_out[k + 1]),
+                        f64::from(head_out[k + 2]),
+                        f64::from(head_out[k + 3]),
+                    ];
+                    let mi = [
+                        f64::from(head_out[hb + k]),
+                        f64::from(head_out[hb + k + 1]),
+                        f64::from(head_out[hb + k + 2]),
+                        f64::from(head_out[hb + k + 3]),
+                    ];
+                    let exp_args = [
+                        ((0.5 * ((mr[0] * mr[0] + mi[0] * mi[0] + 1e-6).sqrt() - 1.0)) as f32)
+                            .clamp(-4.0, 2.2),
+                        ((0.5 * ((mr[1] * mr[1] + mi[1] * mi[1] + 1e-6).sqrt() - 1.0)) as f32)
+                            .clamp(-4.0, 2.2),
+                        ((0.5 * ((mr[2] * mr[2] + mi[2] * mi[2] + 1e-6).sqrt() - 1.0)) as f32)
+                            .clamp(-4.0, 2.2),
+                        ((0.5 * ((mr[3] * mr[3] + mi[3] * mi[3] + 1e-6).sqrt() - 1.0)) as f32)
+                            .clamp(-4.0, 2.2),
+                    ];
+                    let h_scales = exp_portable_x4(exp_args);
+                    for l in 0..4 {
+                        let kk = k + l;
+                        let (e0, e1, wh) = erb_table[kk];
+                        let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+                        let h_scale = f64::from(h_scales[l]);
+                        let m_re = h_scale * mr[l];
+                        let m_im = h_scale * mi[l];
+                        let mut z_re = g_k * en_re[kk];
+                        let mut z_im = g_k * en_im[kk];
+                        z_re += m_re * eh_re[kk] - m_im * eh_im[kk];
+                        z_im += m_re * eh_im[kk] + m_im * eh_re[kk];
+                        re_out[kk] = z_re;
+                        im_out[kk] = z_im;
+                    }
+                }
+                k += 4;
+            }
+            while k < hb {
+                let (e0, e1, wh) = erb_table[k];
+                let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
                 let mr = f64::from(head_out[k]);
                 let mi = f64::from(head_out[hb + k]);
                 let r_m = (mr * mr + mi * mi + 1e-6).sqrt();
@@ -566,12 +794,20 @@ impl PortableIstft {
                 let h_scale = f64::from(exp_portable(exp_arg));
                 let m_re = h_scale * mr;
                 let m_im = h_scale * mi;
-
+                let mut z_re = g_k * en_re[k];
+                let mut z_im = g_k * en_im[k];
                 z_re += m_re * eh_re[k] - m_im * eh_im[k];
                 z_im += m_re * eh_im[k] + m_im * eh_re[k];
+                re_out[k] = z_re;
+                im_out[k] = z_im;
+                k += 1;
             }
-            self.re_buf[k] = z_re;
-            self.im_buf[k] = z_im;
+            for k in hb..nb {
+                let (e0, e1, wh) = erb_table[k];
+                let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+                re_out[k] = g_k * en_re[k];
+                im_out[k] = g_k * en_im[k];
+            }
         }
         self.run_irfft_and_ola(out_f32);
     }
@@ -778,14 +1014,14 @@ impl PortableIstft {
                 self.im_buf[1] *= 0.25;
             }
         }
-        self.im_buf[0] = 0.0;
-        self.im_buf[nb - 1] = 0.0;
+        // Fused conjugate-symmetric mirror + conjugate negation (1 pass instead of 2, exact -0.0!).
+        self.im_buf[0] = -0.0;
+        self.im_buf[nb - 1] = -0.0;
         for k in 1..(nb - 1) {
+            let im_k = self.im_buf[k];
             self.re_buf[n - k] = self.re_buf[k];
-            self.im_buf[n - k] = -self.im_buf[k];
-        }
-        for v in self.im_buf.iter_mut() {
-            *v = -*v;
+            self.im_buf[k] = -im_k;
+            self.im_buf[n - k] = im_k;
         }
         run_portable_fft_slice(
             &mut self.re_buf,
@@ -795,24 +1031,85 @@ impl PortableIstft {
             &self.bitrev,
         );
         let inv_n = 1.0 / (n as f64);
-        for i in 0..self.win_samples {
-            let x = self.re_buf[i] * inv_n;
-            self.acc[i] += x * self.win[i];
-            self.env[i] += self.win2[i];
+        let win_len = self.win_samples;
+        let re = &self.re_buf[..win_len];
+        let win = &self.win[..win_len];
+        let win2 = &self.win2[..win_len];
+        let acc = &mut self.acc[..win_len];
+        let env = &mut self.env[..win_len];
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let inv_nv = vdupq_n_f64(inv_n);
+            let main4 = win_len - win_len % 4;
+            let rp = re.as_ptr();
+            let wp = win.as_ptr();
+            let w2p = win2.as_ptr();
+            let ap = acc.as_mut_ptr();
+            let ep = env.as_mut_ptr();
+            let mut i = 0usize;
+            while i < main4 {
+                let x0 = vmulq_f64(vld1q_f64(rp.add(i)), inv_nv);
+                let x1 = vmulq_f64(vld1q_f64(rp.add(i + 2)), inv_nv);
+                let a0 = vaddq_f64(vld1q_f64(ap.add(i)), vmulq_f64(x0, vld1q_f64(wp.add(i))));
+                let a1 = vaddq_f64(vld1q_f64(ap.add(i + 2)), vmulq_f64(x1, vld1q_f64(wp.add(i + 2))));
+                let e0 = vaddq_f64(vld1q_f64(ep.add(i)), vld1q_f64(w2p.add(i)));
+                let e1 = vaddq_f64(vld1q_f64(ep.add(i + 2)), vld1q_f64(w2p.add(i + 2)));
+                vst1q_f64(ap.add(i), a0);
+                vst1q_f64(ap.add(i + 2), a1);
+                vst1q_f64(ep.add(i), e0);
+                vst1q_f64(ep.add(i + 2), e1);
+                i += 4;
+            }
+            for j in main4..win_len {
+                let x = re[j] * inv_n;
+                acc[j] += x * win[j];
+                env[j] += win2[j];
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        for i in 0..win_len {
+            let x = re[i] * inv_n;
+            acc[i] += x * win[i];
+            env[i] += win2[i];
         }
         let hop = self.hop_samples;
-        let tail = self.win_samples - hop;
+        let tail = win_len - hop;
         // For exact-COLA periodic Hann, clamp small startup edge denominators to 0.25 so
         // first-hop errors are never amplified +39.6 dB; legacy v1.0.0 keeps OLA_EPS = 1e-4 exact!
         let eps = if self.periodic_hann { 0.25 } else { OLA_EPS };
-        out_f32.reserve(hop);
-        for i in 0..hop {
-            out_f32.push((self.acc[i] / self.env[i].max(eps)) as f32);
+        let old_len = out_f32.len();
+        out_f32.resize(old_len + hop, 0.0);
+        let dst = &mut out_f32[old_len..old_len + hop];
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let epsv = vdupq_n_f64(eps);
+            let main4 = hop - hop % 4;
+            let ap = acc.as_ptr();
+            let ep = env.as_ptr();
+            let dp = dst.as_mut_ptr();
+            let mut i = 0usize;
+            while i < main4 {
+                let d0 = vmaxq_f64(vld1q_f64(ep.add(i)), epsv);
+                let d1 = vmaxq_f64(vld1q_f64(ep.add(i + 2)), epsv);
+                let q0 = vcvt_f32_f64(vdivq_f64(vld1q_f64(ap.add(i)), d0));
+                let q1 = vcvt_f32_f64(vdivq_f64(vld1q_f64(ap.add(i + 2)), d1));
+                vst1q_f32(dp.add(i), vcombine_f32(q0, q1));
+                i += 4;
+            }
+            for j in main4..hop {
+                dst[j] = (acc[j] / env[j].max(eps)) as f32;
+            }
         }
-        self.acc.copy_within(hop..self.win_samples, 0);
-        self.env.copy_within(hop..self.win_samples, 0);
-        self.acc[tail..self.win_samples].fill(0.0);
-        self.env[tail..self.win_samples].fill(0.0);
+        #[cfg(not(target_arch = "aarch64"))]
+        for i in 0..hop {
+            dst[i] = (acc[i] / env[i].max(eps)) as f32;
+        }
+        acc.copy_within(hop..win_len, 0);
+        env.copy_within(hop..win_len, 0);
+        acc[tail..win_len].fill(0.0);
+        env[tail..win_len].fill(0.0);
         self.frames_pushed += 1;
     }
 

@@ -14,8 +14,8 @@ use xsr_audio::portable_math::{exp_portable, sin_cos_portable, tanh_portable};
 use xsr_audio::{BroadcastPostProcessor, CausalHarmonicSource, PortableIstft, PortableIstft512};
 use xsr_core::XsrError;
 use xsr_kernels::{
-    add_scaled, depthwise_conv_dilated_frame, depthwise_conv_frame, dot, layer_norm, silu_inplace,
-    Isa, Precision, QuantScratch,
+    add_scaled, apply_film_tanh, depthwise_conv_dilated_frame, depthwise_conv_frame, dot,
+    layer_norm, silu_inplace, Isa, Precision, QuantScratch,
 };
 use xsr_text::{
     IncrementalTextBuffer, LexiconG2P, CONTRAST_ID, EMPH_ID, EOS_ID, PROSODY_VOCAB_SIZE,
@@ -205,20 +205,44 @@ fn run_conv1d_causal_stream(
     q: &mut QuantScratch,
 ) {
     let km1 = conv.k - 1;
-    let k_in = conv.c_in * conv.k;
+    let k = conv.k;
+    let c_in = conv.c_in;
+    let k_in = c_in * k;
     let col_s = grow_f32(col, rows * k_in);
-    for t in 0..rows {
-        let dst = &mut col_s[t * k_in..(t + 1) * k_in];
-        for tap in 0..conv.k {
-            let src = if t + tap < km1 {
-                let hi = t + tap;
-                &hist[hi * conv.c_in..(hi + 1) * conv.c_in]
-            } else {
-                let ci = t + tap - km1;
-                &x[ci * conv.c_in..(ci + 1) * conv.c_in]
-            };
-            for c in 0..conv.c_in {
-                dst[c * conv.k + tap] = src[c];
+    if k <= 8 {
+        let mut srcs: [&[f32]; 8] = [&[]; 8];
+        for t in 0..rows {
+            let dst = &mut col_s[t * k_in..(t + 1) * k_in];
+            for (tap, slot) in srcs.iter_mut().enumerate().take(k) {
+                *slot = if t + tap < km1 {
+                    let hi = t + tap;
+                    &hist[hi * c_in..(hi + 1) * c_in]
+                } else {
+                    let ci = t + tap - km1;
+                    &x[ci * c_in..(ci + 1) * c_in]
+                };
+            }
+            for c in 0..c_in {
+                let d_base = c * k;
+                for (tap, src) in srcs.iter().enumerate().take(k) {
+                    dst[d_base + tap] = src[c];
+                }
+            }
+        }
+    } else {
+        for t in 0..rows {
+            let dst = &mut col_s[t * k_in..(t + 1) * k_in];
+            for tap in 0..k {
+                let src = if t + tap < km1 {
+                    let hi = t + tap;
+                    &hist[hi * c_in..(hi + 1) * c_in]
+                } else {
+                    let ci = t + tap - km1;
+                    &x[ci * c_in..(ci + 1) * c_in]
+                };
+                for c in 0..c_in {
+                    dst[c * k + tap] = src[c];
+                }
             }
         }
     }
@@ -1036,15 +1060,7 @@ impl XsrStream {
             }
             let gb = grow_f32(&mut self.ws.txt_flow.film_gb, u * 2 * d_txt);
             self.ws.conf.q.run_linear(isa, &cpf.film, z_plan, u, gb);
-            let ht = &mut self.ws.txt_h[..u * d_txt];
-            for i in 0..u {
-                let g = &gb[i * 2 * d_txt..i * 2 * d_txt + d_txt];
-                let b = &gb[i * 2 * d_txt + d_txt..(i + 1) * 2 * d_txt];
-                let row = &mut ht[i * d_txt..(i + 1) * d_txt];
-                for c in 0..d_txt {
-                    row[c] = row[c] * (1.0 + 0.5 * tanh_portable(g[c])) + b[c];
-                }
-            }
+            apply_film_tanh(isa, &mut self.ws.txt_h[..u * d_txt], gb, d_txt);
         }
 
         // Duration Predictor: v3/v4 Seeded OT-CFM TokenDurationFlow (4 Euler steps, <0.25 ms) OR legacy MLP.
@@ -2009,14 +2025,7 @@ impl XsrStream {
                             n100_chunk,
                             f_gb,
                         );
-                        for t in 0..n100_chunk {
-                            let g = &f_gb[t * 2 * df..t * 2 * df + df];
-                            let b = &f_gb[t * 2 * df + df..(t + 1) * 2 * df];
-                            let row = &mut f_ln[t * df..(t + 1) * df];
-                            for c in 0..df {
-                                row[c] = row[c] * (1.0 + 0.5 * tanh_portable(g[c])) + b[c];
-                            }
-                        }
+                        apply_film_tanh(isa, f_ln, f_gb, df);
                     }
                     self.ws.conf.q.run_linear(isa, &blk.pw1, f_ln, n100_chunk, f_h);
                     silu_inplace(isa, f_h);
@@ -2138,6 +2147,31 @@ impl XsrStream {
 
         let voc_channels = vc.input_channels();
         let voc_in = grow_f32(&mut self.ws.voc_in, (valid_100 + la) * voc_channels);
+        let wh_voc = m
+            .arch
+            .prosody_whitening
+            .as_ref()
+            .cloned()
+            .unwrap_or_default();
+        let (lo_f0, hi_f0) = if ac.v4_textplan || is_v5 {
+            (4.1, 6.4)
+        } else {
+            (3.8, 6.6)
+        };
+        let (h_base, n_base, c_base, s_base) = if self.hns.is_some() && (is_v5 || is_v4) {
+            let hb0 = self.v4_exc_harm_flat.len();
+            let nb0 = self.v4_exc_noise_flat.len();
+            let cb0 = self.v4_exc_c1_flat.len();
+            let sb0 = self.v4_exc_s1_flat.len();
+            let add = valid_100 * hop;
+            self.v4_exc_harm_flat.resize(hb0 + add, 0.0);
+            self.v4_exc_noise_flat.resize(nb0 + add, 0.0);
+            self.v4_exc_c1_flat.resize(cb0 + add, 0.0);
+            self.v4_exc_s1_flat.resize(sb0 + add, 0.0);
+            (hb0, nb0, cb0, sb0)
+        } else {
+            (0, 0, 0, 0)
+        };
         for (t, row) in voc_in
             .chunks_exact_mut(voc_channels)
             .take(valid_100)
@@ -2169,59 +2203,34 @@ impl XsrStream {
                 row[ch_cur..ch_cur + 4].copy_from_slice(&ap4);
             }
             if let Some(hns) = &mut self.hns {
-                let wh = m
-                    .arch
-                    .prosody_whitening
-                    .as_ref()
-                    .cloned()
-                    .unwrap_or_default();
-                let (lo_f0, hi_f0) = if ac.v4_textplan || is_v5 {
-                    (4.1, 6.4)
-                } else {
-                    (3.8, 6.6)
-                };
                 let f0_hz = exp_portable(
-                    (log_f0_t * wh.log_f0_std + wh.log_f0_mean).clamp(lo_f0, hi_f0),
+                    (log_f0_t * wh_voc.log_f0_std + wh_voc.log_f0_mean).clamp(lo_f0, hi_f0),
                 );
                 if is_v5 {
-                    let h_pos = self.v4_exc_harm_flat.len();
-                    let n_pos = self.v4_exc_noise_flat.len();
-                    let c_pos = self.v4_exc_c1_flat.len();
-                    let s_pos = self.v4_exc_s1_flat.len();
-                    self.v4_exc_harm_flat.resize(h_pos + hop, 0.0);
-                    self.v4_exc_noise_flat.resize(n_pos + hop, 0.0);
-                    self.v4_exc_c1_flat.resize(c_pos + hop, 0.0);
-                    self.v4_exc_s1_flat.resize(s_pos + hop, 0.0);
+                    let off = t * hop;
                     let gv = hns.push_frame_v5(
                         f0_hz,
                         vuv_t,
                         &ap4,
                         &m.vocos.ap_alpha,
                         f_hmax_v5,
-                        &mut self.v4_exc_harm_flat[h_pos..h_pos + hop],
-                        &mut self.v4_exc_noise_flat[n_pos..n_pos + hop],
-                        &mut self.v4_exc_c1_flat[c_pos..c_pos + hop],
-                        &mut self.v4_exc_s1_flat[s_pos..s_pos + hop],
+                        &mut self.v4_exc_harm_flat[h_base + off..h_base + off + hop],
+                        &mut self.v4_exc_noise_flat[n_base + off..n_base + off + hop],
+                        &mut self.v4_exc_c1_flat[c_base + off..c_base + off + hop],
+                        &mut self.v4_exc_s1_flat[s_base + off..s_base + off + hop],
                     );
                     self.v4_frame_meta_queue.push_back((gv, vuv_t, 1.0));
                 } else if is_v4 {
-                    let h_pos = self.v4_exc_harm_flat.len();
-                    let n_pos = self.v4_exc_noise_flat.len();
-                    let c_pos = self.v4_exc_c1_flat.len();
-                    let s_pos = self.v4_exc_s1_flat.len();
-                    self.v4_exc_harm_flat.resize(h_pos + hop, 0.0);
-                    self.v4_exc_noise_flat.resize(n_pos + hop, 0.0);
-                    self.v4_exc_c1_flat.resize(c_pos + hop, 0.0);
-                    self.v4_exc_s1_flat.resize(s_pos + hop, 0.0);
+                    let off = t * hop;
                     let gv = hns.push_frame_v4(
                         f0_hz,
                         vuv_t,
                         &ap4,
                         &m.vocos.ap_alpha,
-                        &mut self.v4_exc_harm_flat[h_pos..h_pos + hop],
-                        &mut self.v4_exc_noise_flat[n_pos..n_pos + hop],
-                        &mut self.v4_exc_c1_flat[c_pos..c_pos + hop],
-                        &mut self.v4_exc_s1_flat[s_pos..s_pos + hop],
+                        &mut self.v4_exc_harm_flat[h_base + off..h_base + off + hop],
+                        &mut self.v4_exc_noise_flat[n_base + off..n_base + off + hop],
+                        &mut self.v4_exc_c1_flat[c_base + off..c_base + off + hop],
+                        &mut self.v4_exc_s1_flat[s_base + off..s_base + off + hop],
                     );
                     let g_sil = 1.0 / (1.0 + exp_portable(-6.0 * (log_e_t - (-2.0))));
                     self.v4_frame_meta_queue.push_back((gv, vuv_t, g_sil));

@@ -250,6 +250,64 @@ pub fn attention_scores_tile8(q: &[f32], kt: &[f32], scale: f32, out: &mut [f32;
     }
 }
 
+/// Accumulate attention value vectors `out += sum_ki (scores[ki] * inv_sum) * v_ring[slot]`
+/// in exact sequential `ki` FMA order (0-ULP identical across scalar, AVX2, and NEON).
+#[allow(clippy::too_many_arguments)]
+pub fn attention_weighted_sum(
+    scores: &[f32],
+    inv_sum: f32,
+    v_ring_layer: &[f32],
+    k_start: usize,
+    cap: usize,
+    kv_dim: usize,
+    kh_off: usize,
+    out: &mut [f32],
+) {
+    let dh = out.len();
+    let mut slot = k_start % cap;
+    for &w_raw in scores {
+        let wt = w_raw * inv_sum;
+        let off = slot * kv_dim + kh_off;
+        let vvec = &v_ring_layer[off..off + dh];
+        for (o, &v) in out.iter_mut().zip(vvec) {
+            *o = v.mul_add(wt, *o);
+        }
+        slot += 1;
+        if slot == cap {
+            slot = 0;
+        }
+    }
+}
+
+/// Portable 0-ULP `tanh(x)` built on `exp_approx` (identical to `xsr_audio::portable_math::tanh_portable`).
+#[inline]
+pub fn tanh_approx(x: f32) -> f32 {
+    if x >= 10.0 {
+        return 1.0;
+    }
+    if x <= -10.0 {
+        return -1.0;
+    }
+    let e2 = exp_approx(2.0 * x);
+    (e2 - 1.0) / (e2 + 1.0)
+}
+
+/// Apply FiLM modulation `x[t, c] = x[t, c] * (1.0 + 0.5 * tanh_approx(g[t, c])) + b[t, c]`
+/// in strict unfused IEEE-754 order (0-ULP bit-identical across scalar, AVX2, and NEON).
+pub fn apply_film_tanh(x: &mut [f32], gb: &[f32], d: usize) {
+    let rows = x.len() / d;
+    assert_eq!(x.len(), rows * d);
+    assert_eq!(gb.len(), rows * 2 * d);
+    for t in 0..rows {
+        let g = &gb[t * 2 * d..t * 2 * d + d];
+        let b = &gb[t * 2 * d + d..(t + 1) * 2 * d];
+        let row = &mut x[t * d..(t + 1) * d];
+        for c in 0..d {
+            row[c] = row[c] * (1.0 + 0.5 * tanh_approx(g[c])) + b[c];
+        }
+    }
+}
+
 pub fn silu_inplace(x: &mut [f32]) {
     for v in x.iter_mut() {
         *v = *v / (1.0 + exp_approx(-*v));

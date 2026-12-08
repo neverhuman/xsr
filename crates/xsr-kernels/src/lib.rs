@@ -173,6 +173,74 @@ pub fn attention_scores_tile8(isa: Isa, q: &[f32], kt: &[f32], scale: f32, out: 
     scalar::attention_scores_tile8(q, kt, scale, out);
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn attention_weighted_sum(
+    isa: Isa,
+    scores: &[f32],
+    inv_sum: f32,
+    v_ring_layer: &[f32],
+    k_start: usize,
+    cap: usize,
+    kv_dim: usize,
+    kh_off: usize,
+    out: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::attention_weighted_sum(
+            scores,
+            inv_sum,
+            v_ring_layer,
+            k_start,
+            cap,
+            kv_dim,
+            kh_off,
+            out,
+        );
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::attention_weighted_sum(
+            scores,
+            inv_sum,
+            v_ring_layer,
+            k_start,
+            cap,
+            kv_dim,
+            kh_off,
+            out,
+        );
+        return;
+    }
+    let _ = isa;
+    scalar::attention_weighted_sum(
+        scores,
+        inv_sum,
+        v_ring_layer,
+        k_start,
+        cap,
+        kv_dim,
+        kh_off,
+        out,
+    );
+}
+
+pub fn apply_film_tanh(isa: Isa, x: &mut [f32], gb: &[f32], d: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::apply_film_tanh(x, gb, d);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::apply_film_tanh(x, gb, d);
+        return;
+    }
+    let _ = isa;
+    scalar::apply_film_tanh(x, gb, d);
+}
+
 pub fn silu_inplace(isa: Isa, x: &mut [f32]) {
     #[cfg(target_arch = "x86_64")]
     if isa == Isa::Avx2Fma {
@@ -346,6 +414,39 @@ mod tests {
             );
         }
 
+        // Also verify i8 GEMM with kp % 8 == 4 tail (e.g. k=93 -> kp=96? k=92 -> kp=92) across rows 1..=16!
+        let (k_odd, n_odd) = (91usize, 37usize); // kp = 92 (92 % 8 == 4!)
+        let w_odd: Vec<f32> = (0..n_odd * k_odd)
+            .map(|i| (((i * 67 + 23) % 809) as f32 / 404.5) - 1.0)
+            .collect();
+        let b_odd: Vec<f32> = (0..n_odd).map(|i| (i as f32) * 0.01 - 0.2).collect();
+        let p_odd = PackedI8::quantize(&w_odd, n_odd, k_odd, Some(&b_odd));
+        let max_r = 16usize;
+        let x_odd: Vec<f32> = (0..max_r * k_odd)
+            .map(|i| (((i * 41 + 13) % 503) as f32 / 125.0) - 2.0)
+            .collect();
+        let mut qa_o = vec![0i8; max_r * p_odd.kp()];
+        let mut sa_o = vec![0.0f32; max_r];
+        let mut ca_o = vec![0.0f32; max_r];
+        for r in 0..max_r {
+            let (s, c) = quantize_row(
+                isa,
+                &x_odd[r * k_odd..(r + 1) * k_odd],
+                &mut qa_o[r * p_odd.kp()..r * p_odd.kp() + k_odd],
+            );
+            sa_o[r] = s;
+            ca_o[r] = c;
+        }
+        for &r_test in &[1usize, 2, 3, 4, 5, 6, 7, 8, 9, 13, 16] {
+            let mut os = vec![0.0f32; r_test * n_odd];
+            let mut ov = vec![0.0f32; r_test * n_odd];
+            gemm_i8(Isa::Scalar, &p_odd, &qa_o[..r_test * p_odd.kp()], &sa_o[..r_test], &ca_o[..r_test], r_test, &mut os);
+            gemm_i8(isa, &p_odd, &qa_o[..r_test * p_odd.kp()], &sa_o[..r_test], &ca_o[..r_test], r_test, &mut ov);
+            for (i, (&a, &b)) in os.iter().zip(&ov).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "i8 gemm tail mismatch (r={r_test}) at {i}");
+            }
+        }
+
         // Also check LayerNorm, SiLU, GLU, dot, attention_scores_tile8 for 0-ULP parity!
         let mut ln_s = vec![0.0f32; rows * k];
         let mut ln_v = vec![0.0f32; rows * k];
@@ -384,6 +485,78 @@ mod tests {
                 att_v[l].to_bits(),
                 "att_tile8 bit mismatch at {l}"
             );
+        }
+
+        // Verify FP32 GEMM across tile sizes (1, 2, 3, 4, 6, 8, 13)
+        let packed_f = PackedF32::pack(&w_f32[..128 * 96], 128, 96, Some(&bias[..128]));
+        for &r_test in &[1usize, 2, 3, 4, 6, 8, 13] {
+            let mut of_s = vec![0.0f32; r_test * 128];
+            let mut of_v = vec![0.0f32; r_test * 128];
+            gemm_f32(Isa::Scalar, &packed_f, &x[..r_test * 96], r_test, &mut of_s);
+            gemm_f32(isa, &packed_f, &x[..r_test * 96], r_test, &mut of_v);
+            for (i, (&a, &b)) in of_s.iter().zip(&of_v).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "gemm_f32 mismatch (r={r_test}) at {i}");
+            }
+        }
+
+        // Verify attention_weighted_sum (dh=64 with ring wrap)
+        let cap = 16usize;
+        let kv_dim = 128usize;
+        let dh = 64usize;
+        let v_ring: Vec<f32> = (0..cap * kv_dim)
+            .map(|i| (((i * 31 + 5) % 257) as f32 / 128.0) - 1.0)
+            .collect();
+        let scores: Vec<f32> = (0..13).map(|i| 0.05 + (i as f32) * 0.03).collect();
+        let mut aws_s = vec![0.0f32; dh];
+        let mut aws_v = vec![0.0f32; dh];
+        attention_weighted_sum(Isa::Scalar, &scores, 0.25, &v_ring, 11, cap, kv_dim, 64, &mut aws_s);
+        attention_weighted_sum(isa, &scores, 0.25, &v_ring, 11, cap, kv_dim, 64, &mut aws_v);
+        for i in 0..dh {
+            assert_eq!(aws_s[i].to_bits(), aws_v[i].to_bits(), "attention_weighted_sum mismatch at {i}");
+        }
+
+        // Verify apply_film_tanh (including saturation bounds >= 10 and <= -10, plus tail d=197)
+        for &d_f in &[192usize, 197] {
+            let r_f = 5usize;
+            let mut fx_s: Vec<f32> = (0..r_f * d_f).map(|i| ((i as f32) * 0.017).sin()).collect();
+            let mut fx_v = fx_s.clone();
+            let gb: Vec<f32> = (0..r_f * 2 * d_f)
+                .map(|i| match i % 7 {
+                    0 => 12.5,
+                    1 => -11.0,
+                    _ => (((i * 43 + 9) % 401) as f32 / 40.0) - 5.0,
+                })
+                .collect();
+            apply_film_tanh(Isa::Scalar, &mut fx_s, &gb, d_f);
+            apply_film_tanh(isa, &mut fx_v, &gb, d_f);
+            for i in 0..r_f * d_f {
+                assert_eq!(fx_s[i].to_bits(), fx_v[i].to_bits(), "apply_film_tanh mismatch (d={d_f}) at {i}");
+            }
+        }
+
+        // Verify non-dilated causal depthwise Conv1d (k=7, k=15, d=256 and tail d=259)
+        for &(d_dw, k_dw) in &[(256usize, 7usize), (384, 15), (259, 7)] {
+            let km1 = k_dw - 1;
+            let dw_rows = 9usize;
+            let dw_hist: Vec<f32> = (0..km1 * d_dw)
+                .map(|i| (((i * 29 + 7) % 401) as f32 / 200.0) - 1.0)
+                .collect();
+            let dw_cur: Vec<f32> = (0..dw_rows * d_dw)
+                .map(|i| (((i * 53 + 19) % 613) as f32 / 306.0) - 1.0)
+                .collect();
+            let dw_w: Vec<f32> = (0..k_dw * d_dw)
+                .map(|i| (((i * 41 + 3) % 251) as f32 / 125.0) - 1.0)
+                .collect();
+            let dw_b: Vec<f32> = (0..d_dw).map(|i| (i as f32) * 0.002 - 0.1).collect();
+            let mut o_s = vec![0.0f32; d_dw];
+            let mut o_v = vec![0.0f32; d_dw];
+            for fi in 0..dw_rows {
+                depthwise_conv_frame(Isa::Scalar, &mut o_s, &dw_b, &dw_hist, &dw_cur, &dw_w, fi, k_dw, d_dw);
+                depthwise_conv_frame(isa, &mut o_v, &dw_b, &dw_hist, &dw_cur, &dw_w, fi, k_dw, d_dw);
+                for c in 0..d_dw {
+                    assert_eq!(o_s[c].to_bits(), o_v[c].to_bits(), "dw_conv mismatch (d={d_dw}, k={k_dw}, fi={fi}, c={c})");
+                }
+            }
         }
 
         // Verify dilated causal depthwise Conv1d (d=192 + non-multiple tail d=197, dilations 2 & 4)
