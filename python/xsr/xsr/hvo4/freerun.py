@@ -34,6 +34,7 @@ def prosody_free(
     text_chunk: int | None = None,
     max_t100: int | None = None,
     use_ste: bool = True,
+    detach_durs_for_prosody: bool = True,
 ) -> dict[str, torch.Tensor]:
     """Returns pred_durs [B,U] (frames at 100 Hz), log_f0 [B,T] (ln Hz), vuv [B,T] (probability),
     log_e [B,T] (ln energy), len_100 [B], plus the whitened 25 Hz prosody `pros_raw`."""
@@ -59,7 +60,11 @@ def prosody_free(
         for t in _ZERO_EXTRA:
             zero = zero | (phone_ids == t)
     durs = torch.expm1(log_dur.float().clamp(min=-2.0, max=4.4)).clamp(min=0.5, max=80.0).masked_fill(zero, 0.0)
-    x_25, len_25, len_100 = ac.lr.forward_soft(h_txt, durs, phone_lens, max_t100=max_t100, use_ste=use_ste, zero_dur_mask=zero)
+    # Durations are judged by the timing descriptors, which read `pred_durs` directly. The F0 and
+    # energy descriptors must not push durations through the length regulator's straight-through
+    # surrogate: that gradient is not a descent direction (measured) and drags the speaking rate.
+    lr_durs = durs.detach() if detach_durs_for_prosody else durs
+    x_25, len_25, len_100 = ac.lr.forward_soft(h_txt, lr_durs, phone_lens, max_t100=max_t100, use_ste=use_ste, zero_dur_mask=zero)
     t25 = x_25.shape[1]
     pad_25 = torch.arange(t25, device=device)[None] >= len_25[:, None]
     if ac.prosody_flow is not None:
