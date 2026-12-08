@@ -88,6 +88,7 @@ def main() -> None:
     ap.add_argument("--anchor-acoustic", default="", help="Round r shared acoustic anchor checkpoint (omit with --vocoder-only)")
     ap.add_argument("--anchor-vocoder", default="", help="Optional separate round r vocoder anchor (or sole anchor with --vocoder-only)")
     ap.add_argument("--vocoder-only", action="store_true", help="Run Stage 1B vocoder-only Iterative DiLoCo outer Nesterov update")
+    ap.add_argument("--acoustic-only", action="store_true", help="Run Stage 2 acoustic-only Iterative DiLoCo outer Nesterov update")
     ap.add_argument("--workers", nargs="+", required=True, help="Worker checkpoints from end of round r")
     ap.add_argument("--weights", nargs="*", type=float, default=[], help="Optional worker weights (default: uniform)")
     ap.add_argument("--vel-in", default="", help="Optional outer Nesterov velocity state from previous round")
@@ -162,8 +163,13 @@ def main() -> None:
     anc_ac = _extract_state(anc_ac_ck, ("ema", "model", "acoustic"))
     assert anc_ac is not None, f"Could not find acoustic state in {args.anchor_acoustic}"
 
-    anc_voc_ck = torch.load(args.anchor_vocoder, map_location="cpu", weights_only=False) if args.anchor_vocoder else anc_ac_ck
-    anc_voc = _extract_state(anc_voc_ck, ("vocoder_ema", "vocoder", "ema", "model"))
+    anc_voc = None
+    if not args.acoustic_only:
+        if args.anchor_vocoder:
+            anc_voc_ck = torch.load(args.anchor_vocoder, map_location="cpu", weights_only=False)
+            anc_voc = _extract_state(anc_voc_ck, ("vocoder_ema", "vocoder", "ema", "model"))
+        else:
+            anc_voc = _extract_state(anc_ac_ck, ("vocoder_ema", "vocoder"))
 
     worker_acs = []
     worker_vocs = []

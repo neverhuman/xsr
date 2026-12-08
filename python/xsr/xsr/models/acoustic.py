@@ -1324,6 +1324,7 @@ class XsrAcousticModel(nn.Module):
         max_t100: int | None = None,
         use_ste: bool = True,
         max_lead_sil_frames: int = 0,
+        dur_scale: float = 1.0,
     ) -> dict[str, torch.Tensor]:
         """Free-running differentiable synthesis path (`Soft-LR` + predicted prosody) for Stage 3
         closed-loop JSR RNN-T TTS-MWER & waveform training.
@@ -1339,6 +1340,10 @@ class XsrAcousticModel(nn.Module):
         txt_pad = torch.arange(U, device=device)[None] >= phone_lens[:, None]
         if self.bidir_clause_enc is not None:
             h_txt = self.bidir_clause_enc(h_txt, txt_pad, phone_ids=phone_ids)
+        log_speed_val = -math.log(max(float(dur_scale), 0.25)) if abs(float(dur_scale) - 1.0) > 1e-6 else 0.0
+        if self.rate_txt_proj is not None and log_speed_val != 0.0:
+            ls_t = h_txt.new_full((B, 1, 1), log_speed_val)
+            h_txt = h_txt + self.rate_txt_proj(ls_t) * (~txt_pad).unsqueeze(-1).to(h_txt.dtype)
         if self.clause_plan_flow is not None:
             z_plan = self.clause_plan_flow.sample(h_txt, txt_pad, temp=0.80, seed=None)
             h_txt = self.clause_plan_flow.apply_film(h_txt, z_plan, txt_pad)
@@ -1348,7 +1353,8 @@ class XsrAcousticModel(nn.Module):
             assert self.dur_pred is not None
             log_dur_pred = self.dur_pred(h_txt, txt_pad)
         from xsr.g2p import (
-            CONTRAST_ID, EMPH_ID, PT_DECL_ID, PT_UNK_ID, QUOTE_CLOSE_ID, QUOTE_OPEN_ID, SIL_ID,
+            CONTRAST_ID, EMPH_ID, PT_DECL_ID, PT_UNK_ID, QUOTE_CLOSE_ID, QUOTE_OPEN_ID,
+            SIL_ID, SP_LONG_ID, SP_SHORT_ID, SYMBOLS, VOCAB_SIZE,
         )
         zero_dur_mask = torch.zeros_like(txt_pad)
         if self.cfg.v3_textplan or self.cfg.v4_textplan:
@@ -1356,6 +1362,23 @@ class XsrAcousticModel(nn.Module):
         if self.cfg.v4_textplan:
             zero_dur_mask = zero_dur_mask | (phone_ids == QUOTE_OPEN_ID) | (phone_ids == QUOTE_CLOSE_ID) | (phone_ids == EMPH_ID) | (phone_ids == CONTRAST_ID)
         pred_durs = torch.expm1(log_dur_pred.float().clamp(min=-2.0, max=4.4)).clamp(min=0.5, max=80.0)
+        if abs(float(dur_scale) - 1.0) > 1e-6:
+            if self.cfg.rate_aware_elastic:
+                alpha = torch.full_like(pred_durs, 0.72)
+                is_pause = (phone_ids == SIL_ID) | (phone_ids == SP_SHORT_ID) | (phone_ids == SP_LONG_ID) | (phone_ids >= VOCAB_SIZE)
+                vowel_ids = [i for i, p in enumerate(SYMBOLS) if p and p[-1] in ("0", "1", "2")]
+                is_vowel = torch.zeros_like(is_pause)
+                for vid in vowel_ids:
+                    is_vowel = is_vowel | (phone_ids == vid)
+                alpha = torch.where(is_vowel, torch.full_like(alpha, 1.15), alpha)
+                alpha = torch.where(is_pause, torch.full_like(alpha, 1.35), alpha)
+                d_el = pred_durs * (float(dur_scale) ** alpha)
+                valid_m = (~txt_pad & ~zero_dur_mask).float()
+                tgt_tot = (pred_durs * valid_m).sum(dim=1, keepdim=True) * float(dur_scale)
+                cur_tot = (d_el * valid_m).sum(dim=1, keepdim=True).clamp(min=1e-4)
+                pred_durs = (d_el * (tgt_tot / cur_tot)).clamp(min=0.5, max=80.0)
+            else:
+                pred_durs = (pred_durs * float(dur_scale)).clamp(min=0.5, max=80.0)
         pred_durs = pred_durs.masked_fill(zero_dur_mask, 0.0)
 
         if max_lead_sil_frames:

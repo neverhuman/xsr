@@ -1056,7 +1056,7 @@ def main() -> None:
 
     # Optimizers & Schedulers
     if use_diff_lr:
-        new_prefixes = ("bidir_clause_enc.", "clause_plan_flow.", "prosody_flow.", "flow_refiner.")
+        new_prefixes = ("bidir_clause_enc.", "clause_plan_flow.", "prosody_flow.", "flow_refiner.", "rate_txt_proj.", "rate_dec_proj.")
         trunk_params = [p for n, p in ac.named_parameters() if p.requires_grad and not n.startswith(new_prefixes)]
         new_params = [p for n, p in ac.named_parameters() if p.requires_grad and n.startswith(new_prefixes)]
         g_params = [
@@ -1182,6 +1182,11 @@ def main() -> None:
             use_disc = step >= args.disc_start
             use_pred_pros_a = (args.stage == 3) and (random.random() < 0.20)
             do_two_draw = (args.stage == 3) and (step % max(1, args.two_draw_every) == 0)
+            # Natural speaking-rate conditioning on 25% of Stage 2/3 aligned batches (trains rate_txt_proj & rate_dec_proj while keeping speed=1.0 exact 0.0!)
+            dur_scale_a = 1.0
+            if getattr(ac.cfg, "rate_aware_elastic", False) and random.random() < 0.25:
+                avg_fpp = float(mel_lens.float().sum().item()) / max(float(phone_lens.float().sum().item()), 1.0)
+                dur_scale_a = max(0.72, min(1.38, avg_fpp / 7.4))
 
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
                 # ---------------------------------------------------------------
@@ -1190,7 +1195,7 @@ def main() -> None:
                 out_a = ac(
                     phone_ids, phone_lens, spk,
                     durs_100=durs_100, log_f0=log_f0_z, vuv=vuv, log_e=log_e_z, ap_4band=ap_4band,
-                    clause_plan=clause_plans, chunk=dec_chunk, text_chunk=tc_choice,
+                    clause_plan=clause_plans, dur_scale=dur_scale_a, chunk=dec_chunk, text_chunk=tc_choice,
                     return_balancer=True, use_pred_prosody=use_pred_pros_a, prosody_temp=0.80,
                 )
                 T_a = min(T_max, out_a["mel_pre_norm"].shape[1])
@@ -1394,9 +1399,11 @@ def main() -> None:
 
                     # Route B: Full-Span Free-Running Synthesis (unpaired TriDiscV4 + JSR-CTC + WavLM + HPL-v5!)
                     B_rb = min(B, 4)
+                    dur_scale_b = random.choice([0.67, 0.80, 1.25]) if (getattr(ac.cfg, "rate_aware_elastic", False) and random.random() < 0.25) else 1.0
                     out_free = ac.forward_closed_loop(
                         phone_ids[:B_rb], phone_lens[:B_rb], spk[:B_rb],
                         chunk=dec_chunk, text_chunk=tc_choice, max_t100=min(T_max, max(400, args.route_b_frames)),
+                        dur_scale=dur_scale_b,
                     )
                     Tf = out_free["mel_raw"].shape[1]
                     cf_b = min(args.route_b_frames, Tf)
