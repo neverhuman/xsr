@@ -35,6 +35,9 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--reference", choices=("bank", "same-items"), default="same-items")
+    ap.add_argument("--min-count", type=int, default=100)
+    ap.add_argument("--reuse-values", action="store_true", help="rescore values saved by an earlier run")
     args = ap.parse_args()
 
     torch.set_num_threads(args.threads)
@@ -73,7 +76,13 @@ def main() -> int:
     align = json.load(open(Path(args.cache) / "align_v4.json"))
 
     human: dict[str, list[float]] = defaultdict(list)
+    human_g: dict[str, list[int]] = defaultdict(list)
     model: list[dict[str, list[float]]] = [defaultdict(list) for _ in range(args.seeds)]
+    values_path = Path(args.out).with_suffix(".values.json")
+    if args.reuse_values and values_path.exists():
+        saved = json.loads(values_path.read_text())
+        human, human_g, model, rows = saved["human"], saved["human_groups"], saved["model"], []
+        per_item_range_saved, n_saved = saved["per_item_range"], saved["n_items"]
     per_item_range: list[list[float]] = []
     n_ok = 0
     for n, r in enumerate(rows):
@@ -83,6 +92,7 @@ def main() -> int:
         z = np.load(Path(args.cache) / "feat" / args.split / f"{r['uid']}.npz")
         for k, v in track_descriptors(a["phone_ids"], a["durs_100"], z["f0_hz"], z["vuv"], z["log_e_raw"]).items():
             human[k].extend(v)
+            human_g[k].extend([n] * len(v))
         ids = torch.tensor([a["phone_ids"]], dtype=torch.long)
         ranges = []
         for s in range(args.seeds):
@@ -103,7 +113,34 @@ def main() -> int:
         if (n + 1) % 50 == 0:
             print(f"  {n + 1}/{len(rows)}", flush=True)
 
-    ref, tables = bank.as_samples(), bank.tables()
+    if not rows and args.reuse_values:
+        per_item_range, n_ok = per_item_range_saved, n_saved
+    else:
+        values_path.parent.mkdir(parents=True, exist_ok=True)
+        values_path.write_text(json.dumps({"human": human, "human_groups": human_g, "model": model,
+                                           "per_item_range": per_item_range, "n_items": n_ok}))
+
+    null_p95: dict[str, float] = {}
+    if args.reference == "same-items":
+        # Reference = the recordings of the very items that were synthesised (same text, same part
+        # of the corpus). The corpus drifts along seq_id, so a bank drawn from elsewhere measures
+        # the material as much as the model.
+        hs = {k: np.asarray(v, dtype=np.float64) for k, v in human.items()}
+        hg = {k: np.asarray(v) for k, v in human_g.items()}
+        local = ReferenceBank.build(hs, groups=hg, source=f"{args.split} recordings", min_count=args.min_count)
+        ref, tables = local.as_samples(), local.tables()
+        rng = np.random.default_rng(20261208)
+        items = np.unique(np.concatenate([hg[k] for k in ref]))
+        ds: dict[str, list[float]] = defaultdict(list)
+        for _ in range(40):
+            pick = set(rng.permutation(items)[: len(items) // 2].tolist())
+            a_ = {k: hs[k][[g in pick for g in hg[k]]] for k in ref}
+            b_ = {k: hs[k][[g not in pick for g in hg[k]]] for k in ref}
+            for k, r_ in exact_dhnd(a_, b_, tables=tables, min_ref=10)["descriptors"].items():
+                ds[k].append(r_["d"])
+        null_p95 = {k: float(np.percentile(v, 95)) for k, v in ds.items()}
+    else:
+        ref, tables = bank.as_samples(), bank.tables()
 
     def score(samples: dict[str, list[float]]) -> dict:
         return exact_dhnd(ref, {k: np.asarray(v) for k, v in samples.items()}, tables=tables)
@@ -116,7 +153,7 @@ def main() -> int:
         md = [m["descriptors"][k] for m in ms if k in m["descriptors"]]
         if not md:
             continue
-        table.append({"key": k, "n_human": h["descriptors"][k]["n"], "d_human": h["descriptors"][k]["d"],
+        table.append({"key": k, "null_p95": null_p95.get(k), "n_human": h["descriptors"][k]["n"], "d_human": h["descriptors"][k]["d"],
                       "d_model": float(np.mean([x["d"] for x in md])),
                       "bank_median": h["descriptors"][k]["ref_median"],
                       "human_median": h["descriptors"][k]["cand_median"],
@@ -124,14 +161,16 @@ def main() -> int:
     pr = np.asarray(per_item_range, dtype=np.float64)
     seed_spread = float(np.nanmedian(np.nanstd(pr, axis=1))) if args.seeds > 1 else float("nan")
     res = {"ckpt": args.ckpt, "split": args.split, "n_items": n_ok, "seeds": args.seeds,
-           "bank_sha256": bank.meta["sha256"], "dhnd_human": h["dhnd"], "dhnd_model": [m["dhnd"] for m in ms],
+           "bank_sha256": bank.meta["sha256"], "reference": args.reference, "dhnd_human": h["dhnd"], "dhnd_model": [m["dhnd"] for m in ms],
            "median_across_seed_sd_of_utt_f0_range_st": seed_spread, "table": table}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(res, indent=1))
     print(f"\n{n_ok} items x {args.seeds} seeds | dHND human {h['dhnd']:.3f} | model {np.mean(res['dhnd_model']):.3f}")
-    print(f"{'descriptor':34s} {'d human':>8s} {'d model':>8s} {'bank med':>9s} {'human med':>9s} {'model med':>9s}")
+    print(f"{'descriptor':34s} {'d model':>8s} {'limit':>6s} {'human med':>9s} {'model med':>9s}")
     for t in table:
-        print(f"{t['key']:34s} {t['d_human']:8.2f} {t['d_model']:8.2f} {t['bank_median']:9.3f} {t['human_median']:9.3f} {t['model_median']:9.3f}")
+        lim = t["null_p95"]
+        flag = "" if lim is None or t["d_model"] <= lim else "  OUT"
+        print(f"{t['key']:34s} {t['d_model']:8.2f} {(lim if lim is not None else float('nan')):6.2f} {t['human_median']:9.3f} {t['model_median']:9.3f}{flag}")
     return 0
 
 
