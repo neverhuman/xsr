@@ -1,31 +1,23 @@
-\section{Standardized Benchmarking Protocol}
+\section{Standardized Evaluation \& Forensic Protocol}
 \label{sec:protocol}
 
-Published TTS numbers across Hugging Face model cards are frequently non-comparable: vendors mix raw time-to-first-byte with audible onset, evaluate on unnamed GPUs or unpinned multi-core CPUs, and score clean subsets with different ASR models and text normalizers~\cite{hfaudio2026leaderboard}. We enforce five strict controls across every measured system.
+Published TTS numbers across model cards frequently conflate raw first-byte arrival with audible onset, run on unpinned multi-core CPUs or unnamed GPUs, and omit waveform-physics forensics~\cite{hfaudio2026leaderboard}. We enforce three strict evaluation controls across both our primary \textbf{48\,kHz Living-Voice \texttt{XSR-HSI v4}} suite and our retained \textbf{16\,kHz multi-hardware baseline} suite.
 
-\runin{1. Hardware \& Single-Core Thread Pinning}
-Every Track~A CPU comparator is executed in an isolated process strictly pinned to \textbf{one CPU core}: \texttt{OMP\_NUM\_THREADS=1}, \texttt{OPENBLAS\_NUM\_THREADS=1}, \texttt{MKL\_NUM\_THREADS=1}, \texttt{ORT\_NUM\_THREADS=1}, explicit \texttt{SessionOptions(intra\_op=1, inter\_op=1, ORT\_SEQUENTIAL)} monkey-patched into ONNX Runtime, \texttt{ptts.set\_num\_threads(1)} for Phonon-31M, and OS-level core affinity (\texttt{taskset -c 10} on quiet server \texttt{xbabe0}) on Linux AMD~Zen~2. We report results across \textbf{Apple~M4~Max} (\texttt{aarch64}, 1 core), \textbf{Apple~M3~Ultra} (\texttt{aarch64}, 1 core), and \textbf{AMD Threadripper PRO 3995WX Zen~2} (\texttt{x86\_64}, 1 core), alongside measured Apple Metal and NVIDIA RTX~4090/3090 GPU anchors. Three warm-up utterances are synthesized and discarded before measurement.
-
-\runin{2. Raw TTFB vs.\ True Audible TTFA}
-Many neural synthesizers emit 60--350\,ms of leading silence before speech energy begins. Measuring only first-byte arrival conceals this pause. For every utterance we record both:
-\begin{equation}
-  \text{TTFB} = t_{\text{first\_pcm}} - t_{\text{request}},
-\end{equation}
-\begin{equation}
-  \text{TTFA}_{\text{true}} = \text{TTFB} + t_{\text{lead-silence}(-40\,\text{dBFS})},
-\end{equation}
-where $t_{\text{lead-silence}}$ is the timestamp of the first 10\,ms frame (5\,ms hop) whose RMS amplitude exceeds $-40$\,dBFS ($0.01$ linear). We report p50 (median) and p95 percentiles alongside pooled and median inverse real-time factor ($\text{RTFx} = T_{\text{audio}} / T_{\text{gen}}$), peak process resident memory (RSS, MB), and loaded artifact size (MB).
-
-\runin{3. Three Standardized Prompt Suites (145 Prompts Total)}
-Every measured engine synthesizes identical UTF-8 inputs:
+\runin{1. Primary 48\,kHz Studio Benchmark (\texttt{XSR-HSI v4})}
+All \texttt{v3.0.0} and \texttt{v4.0.0} studio evaluations run directly on the \textbf{shipped Pure-Rust binary} (\texttt{L4'}) across four held-out Jenny sets plus our 1,000-case semiotic suite:
 \begin{itemize}
-  \item \textbf{\texttt{dev\_clean100\_cased}} (100 utterances, 40 unseen LibriSpeech \texttt{validation.clean} speakers, sentence-cased with terminal punctuation): primary fair read-speech intelligibility benchmark (with raw ALL-CAPS \texttt{dev\_clean100} run as an ablation).
-  \item \textbf{\texttt{adversarial\_panel}} (25 hard-text prompts): currency (\texttt{\$42.50}, \texttt{\$1,250.00}), years (\texttt{2026}), decimals (\texttt{99.5\%}, \texttt{3.14}), ordinals (\texttt{1st}, \texttt{21st}), versions (\texttt{v1.0.0}), abbreviations (\texttt{Dr.}, \texttt{Prof.}), acronyms (\texttt{API}, \texttt{TTS}, \texttt{ARM64}), British/American spellings, and silent-letter words.
-  \item \textbf{\texttt{latency\_sweep\_20}} (10 short 2--5 word turn-taking backchannels + 10 long 75--120 word paragraphs): isolates fixed startup overhead on short turns versus streaming drift, repetition, and memory stability on long-form text.
+  \item \textbf{\texttt{test-153}} (153 held-out Jenny utterances) and \textbf{\texttt{dev-20}} (20 held-out Jenny utterances): scored with neural \texttt{UTMOS22} (\texttt{utmos22\_strong}, 1--5)~\cite{saeki2022utmos}, neutral \texttt{openai/whisper-large-v3-turbo}~\cite{radford2023whisper} WER (greedy \texttt{beam\_size=1}, \texttt{EnglishTextNormalizer} + \texttt{jiwer}), and our 18-axis \texttt{XSR-HSI v4} forensic analyzer (glottal LF phase coherence $R$, 480-sample / 100\,Hz pause grid coherence, voiced crest factor, unvoiced $70$--$1000$\,Hz harmonic leak, subband HNR, $F_0$ IQR, octave jumps, plosive pre-echo and rise time, and broadcast LUFS/dBTP).
+  \item \textbf{\texttt{multi-30}} (30 contiguous 4-sentence paragraphs) and \textbf{cross-seed prosody variety}: measures multi-sentence cadence (\texttt{UTMOS22}) and median cross-seed $F_0$ correlation $r$ across independent random seeds (gate $r \le 0.75$).
+  \item \textbf{\texttt{tests/semiotic\_1000.json}} (1,000 hard-text cases): verifies exact token-for-token Python$\leftrightarrow$Rust normalization and neural OOV G2P parity.
 \end{itemize}
 
-\runin{4. Neutral Multi-Oracle ASR Jury}
-Because \xsr{} was fine-tuned with a frozen \jsr{} critic, scoring with \jsr{} alone would introduce evaluator bias. Every synthesized 16\,kHz PCM16 WAV across all systems is therefore scored by \textbf{\texttt{openai/whisper-large-v3-turbo}}~\cite{radford2023whisper} (\texttt{faster-whisper}, greedy \texttt{beam\_size=1}, \texttt{temperature=0.0}, normalized with \nolinkurl{whisper_normalizer.english.EnglishTextNormalizer} and \texttt{jiwer}) with 1,000-resample bootstrap 95\% confidence intervals. We also report secondary continuity scores from \texttt{faster-whisper small.en} and \jsr{}~v5.0.0.
+\runin{2. Single-Core Hardware Pinning, True TTFA \& Energy Scaling}
+Every Track~A CPU comparator is pinned strictly to \textbf{one CPU core} (\texttt{OMP/OPENBLAS/MKL/ORT\_NUM\_THREADS=1}, \texttt{ORT\_SEQUENTIAL}, \texttt{taskset -c 10} on quiet AMD~Zen~2). We measure across \textbf{Apple~M3~Ultra} (1 core, primary 48\,kHz benchmark), \textbf{Apple~M4~Max} (1 core), and \textbf{AMD Threadripper PRO 3995WX Zen~2} (1 core), alongside measured Apple Metal and NVIDIA RTX~4090/3090 GPU anchors. For every utterance we separate raw compute arrival from audible speech onset:
+\begin{align}
+  \text{TTFB} &= t_{\text{first\_pcm}} - t_{\text{request}}, \\
+  \text{TTFA}_{\text{true}} &= \text{TTFB} + t_{\text{lead-sil}(-40\,\text{dBFS})},
+\end{align}
+and compute continuous $1\times$ real-time active core power $P_{1\times} = E_{\text{audio}} = P_{\text{active}} / \text{RTFx}$ ($P_{\text{active}} \approx 5.5$\,W per M3~Ultra P-core / $4.5$\,W per M4~Max P-core, $28$\,W M4~Max Metal GPU, $190$\,W RTX~4090, $220$\,W RTX~3090).
 
-\runin{5. Strict Measured vs.\ Reported Separation}
-Published figures from third-party GPU Speech-LLMs and gated checkpoints (\cref{tab:reported_gpu}) are tagged \texttt{[reported]} with source provenance and \textbf{never} appear inside measured CPU tables or Pareto plots. Every empirical macro in this paper is auto-generated from SHA-256-pinned JSONL receipts in \texttt{docs/paper/data/evidence/}.
+\runin{3. Cross-ISA 0-ULP Determinism \& Strict Measured vs.\ Reported Separation}
+Every release verifies SHA-256 bit-identical WAV output between Linux \texttt{x86\_64 AVX2} and Apple \texttt{aarch64 NEON} plus \texttt{--stdin == --text} parity. Retained 16\,kHz LibriSpeech suites (\texttt{dev\_clean100\_cased}, \texttt{adversarial\_panel}, \texttt{latency\_sweep\_20}) anchor cross-engine comparisons against 13 open-weight peers. Third-party vendor GPU claims (\cref{tab:reported_gpu}) are tagged \texttt{[reported]} and never mixed into measured tables or figures.

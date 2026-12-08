@@ -1,7 +1,7 @@
-% XSR v1.0.0 Technical Report — NEVERHUMAN DOPE v3 house style.
+% XSR v4.0.0 Technical Report — NEVERHUMAN DOPE v3 house style.
 % Main file: docs/paper/paper.tex -> docs/xsr-whitepaper.pdf (committed).
-% Every empirical result comes from docs/paper/data/metrics.tex (generated deterministically
-% from SHA-256-pinned receipts by scripts/build_paper_data.py).
+% Every empirical result comes from SHA-256-pinned receipts (models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json,
+% tests/semiotic_1000.json, and docs/paper/data/metrics.tex).
 \documentclass[10pt,letterpaper,twocolumn]{article}
 \pdfminorversion=7
 \input{house.tex}
@@ -16,8 +16,8 @@
 \hypersetup{
   pdftitle={\PaperTitle},
   pdfauthor={Jepson Taylor, Ricky Ray Butler, Jordan Morrow, Alton Alexander, Jordan Hildebrandt, and Besterlyne Jirongo},
-  pdfsubject={Bit-Exact Pure-Rust INT8 Dual-Streaming Text-to-Speech on One CPU Core},
-  pdfkeywords={text-to-speech, streaming TTS, TTFA, WER, INT8, bit-exact inference, Rust, Conformer, Vocos, CPU}
+  pdfsubject={XSR v4.0.0: Living Human Voice at 48 kHz in Pure Rust via 4-Component Glottal Synthesis, LivingVoiceLoss v4, Hybrid Mixed-Precision QAT, and 4-Round Iterative Heterogeneous DiLoCo},
+  pdfkeywords={text-to-speech, 48 kHz studio TTS, streaming TTS, glottal vocoder, Hybrid INT8 QAT, DiLoCo, LivingVoiceLoss, bit-exact inference, Rust, Conformer, Vocos, CPU}
 }
 
 % Notation helpers
@@ -71,7 +71,9 @@ Jordan Morrow\hspace{1.6em}Alton Alexander\hspace{1.6em}Jordan Hildebrandt\hspac
 \input{sections/limitations.tex}
 \input{sections/conclusion.tex}
 
+{\small
 \bibliographystyle{plainnat}
 \bibliography{refs}
+}
 
 \end{document}

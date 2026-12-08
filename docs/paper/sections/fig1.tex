@@ -1,7 +1,7 @@
-% Page-1 Hero Figure: Single-Core Apple Silicon Pareto Frontier (Compute TTFB / True TTFA vs Neutral WER)
+% Page-1 Hero Figure: XSR v4.0.0 Single-Core Apple Silicon Speed vs Naturalness Pareto & Ultra-Low-Power 1x RT Energy
 \begin{figure}[H]
 \centering
-\input{figures/pareto_ttfa_wer.tex}%
-\caption{\ct{Single-core CPU latency--accuracy Pareto frontier (\texttt{dev\_clean100\_cased}, 100 unseen LibriSpeech utterances, 40 speakers).} \textbf{Left:} Raw compute time-to-first-byte (TTFB, log scale) vs.\ neutral \texttt{openai/whisper-large-v3-turbo} normalized WER (\%) on one Apple~M4~Max core. \textbf{Right:} Single-core inverse real-time factor (RTFx, higher is faster) vs.\ peak process RSS (MB, lower is leaner). Orange diamonds mark our single released \xsr{}~v1.0.0 INT8 artifact (dual-stream, streaming, and offline modes on identical weights); filled circles mark streaming comparators; hollow circles mark non-streaming/sentence-chunked comparators. No third-party reported numbers appear in this figure.}
-\label{fig:pareto}
+\includegraphics[width=0.98\textwidth]{figures/v4_speed_power_pareto.pdf}%
+\caption{\ct{\xsr{}~v4.0.0 single-core Apple Silicon Pareto frontier (\textbf{Left}: throughput vs.\ held-out neural \texttt{UTMOS22}; \textbf{Right}: continuous $1\times$ real-time core power).} Shipped Pure-Rust Hybrid INT8 \xsr{}~v4.0.0 (62.3\,MB, native 48\,kHz lossless Jenny) advances over \xsr{}~v3.0.0 simultaneously in naturalness (4.142 test / 4.231 dev \texttt{UTMOS22}), speed (\textbf{48.8\x{} RT}, $-40\%$ vocoder latency), bundle size ($-10.1$\,MB), and energy efficiency (\textbf{$\approx$113\,mW} at $1\times$ RT, $8.5\times$ lower than 1-core ONNX Kokoro-82M) while preserving 0-ULP cross-ISA bit-exactness.}
+\label{fig:v4_hero}
 \end{figure}
