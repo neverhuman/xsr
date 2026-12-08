@@ -1578,6 +1578,10 @@ def main() -> None:
 
             # Structural acoustic anchor losses (ZERO pointwise l_mel_post!)
             mel_pre_w = 1.2 if args.stage == 3 else 2.5
+            l_bd_sparse = mel_gt.new_zeros(())
+            if voc is not None and getattr(voc, "_last_v3_aux", None) is not None and "b_depth" in voc._last_v3_aux:
+                bd = voc._last_v3_aux["b_depth"]
+                l_bd_sparse = F.relu(bd.mean() - 0.03) * 8.0 + bd.mean() * 0.5
             loss_g = (
                 mel_pre_w * l_mel_pre
                 + 1.0 * l_seam
@@ -1593,6 +1597,7 @@ def main() -> None:
                 + (2.0 * l_wavlm_a if args.stage == 3 and l_wavlm_a.requires_grad else 0.0)
                 + l_balanced
                 + l_aux_injected
+                + l_bd_sparse
             )
 
             if torch.isfinite(loss_g):
