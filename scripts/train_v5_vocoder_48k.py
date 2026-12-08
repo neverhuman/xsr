@@ -41,7 +41,7 @@ sys.path.insert(0, str(REPO_ROOT / "python" / "xsr"))
 
 from xsr.audio_profile import V2_48K
 from xsr.hvo4.balancer import GradientShareBalancer
-from xsr.hvo5.clock import clock_texture_score_torch
+from xsr.hvo5.clock import clock_texture_score_torch, fft_bandpass
 from xsr.hvo5.production_loss import HplV5ProductionLoss, pcgrad_project_single_anchor
 from xsr.hvo5.transport import ConsonantTemporalTransportLoss
 from xsr.living_voice_loss_v4 import LivingVoiceVocoderLossV4, TriDiscriminatorV4
@@ -255,8 +255,8 @@ def dump_dev_copy_synth_v5(
         w1_ms_list.append(w1_val)
 
         # Cyclostationary clock S (4-8k & 8-12k) + 8-PC 10 ms tile capture
-        s48 = float(clock_texture_score_torch(pr_t, sr=48_000, hop=480, f_lo=4000.0, f_hi=8000.0).item())
-        s812 = float(clock_texture_score_torch(pr_t, sr=48_000, hop=480, f_lo=8000.0, f_hi=12000.0).item())
+        s48 = float(clock_texture_score_torch(fft_bandpass(pr_t, 48_000, 4000.0, 8000.0), hop=480).item())
+        s812 = float(clock_texture_score_torch(fft_bandpass(pr_t, 48_000, 8000.0, 12000.0), hop=480).item())
         cs48.append(s48)
         cs812.append(s812)
         c48 = _pca8_tile_capture(wav[:m_len], 48_000, 4000.0, 8000.0)
@@ -741,24 +741,6 @@ def main() -> None:
                 flush=True,
             )
 
-        if step % args.eval_every == 0 or step == args.steps:
-            ev = dump_dev_copy_synth_v5(
-                voc_ema,
-                str(cache_dir / "manifest_dev.jsonl"),
-                cache_dir,
-                wh,
-                out_dir / f"dev_step{step}",
-                device,
-            )
-            print(
-                f"  >>> [DEV L1 v5 step {step}] wav_l1={ev['dev_wav_l1']:.4f} | "
-                f"clkS={ev['dev_clock_s_4_8k']:.4f}/{ev['dev_clock_s_8_12k']:.4f} | "
-                f"pca8={ev['dev_pca8_4_8k']:.1f}%/{ev['dev_pca8_8_12k']:.1f}% | "
-                f"w1={ev['dev_w1_2ms']:.2f}ms | N_uv={ev['dev_n_erb_uv_4_12k']:.4f} | "
-                f"grid480={ev['dev_grid480_db']:.2f}dB | R={ev['dev_gci_r']:.3f}",
-                flush=True,
-            )
-
         if step % args.save_every == 0 or step == args.steps:
             ck = {
                 "step": step,
@@ -778,6 +760,29 @@ def main() -> None:
             if step % (args.save_every * 2) == 0 or step == args.steps:
                 torch.save(ck, out_dir / f"vocos_v5_step{step}.pt")
             print(f"  [Saved] {out_dir / 'vocos_v5_latest.pt'} (step {step})", flush=True)
+
+        if step % args.eval_every == 0 or step == args.steps:
+            try:
+                ev = dump_dev_copy_synth_v5(
+                    voc_ema,
+                    str(cache_dir / "manifest_dev.jsonl"),
+                    cache_dir,
+                    wh,
+                    out_dir / f"dev_step{step}",
+                    device,
+                )
+                print(
+                    f"  >>> [DEV L1 v5 step {step}] wav_l1={ev['dev_wav_l1']:.4f} | "
+                    f"clkS={ev['dev_clock_s_4_8k']:.4f}/{ev['dev_clock_s_8_12k']:.4f} | "
+                    f"pca8={ev['dev_pca8_4_8k']:.1f}%/{ev['dev_pca8_8_12k']:.1f}% | "
+                    f"w1={ev['dev_w1_2ms']:.2f}ms | N_uv={ev['dev_n_erb_uv_4_12k']:.4f} | "
+                    f"grid480={ev['dev_grid480_db']:.2f}dB | R={ev['dev_gci_r']:.3f}",
+                    flush=True,
+                )
+            except Exception as exc:
+                import traceback
+                print(f"  [WARN] Dev copy-synth eval failed at step {step}: {exc}", flush=True)
+                traceback.print_exc()
 
     log_f.close()
     print(f"[Stage1-v5] COMPLETE ({args.steps} steps in {(time.time() - t0) / 3600:.2f} h)!", flush=True)
