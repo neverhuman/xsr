@@ -20,6 +20,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+
+for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):   # one thread per worker process
+    os.environ.setdefault(_v, "1")
 import sys
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
