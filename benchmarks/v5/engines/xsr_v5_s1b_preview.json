@@ -1,0 +1,77 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v5",
+  "engine_id": "xsr_v5_s1b_preview",
+  "display_name": "XSR v5.0.0 (Stage 1B Vocoder Preview, Copy-Synth)",
+  "category": "xsr",
+  "architecture": {
+    "family": "XSR Source-True NSF-Vocos v5",
+    "vocoder_type": "NSF_VOCOS_48K_V5 (Stochastic Harmonic+Noise)",
+    "params_m": 49.5,
+    "precision": "FP32 (Stage 1B preview; Stage 5 INT8 target 57.2 MiB)",
+    "license": "Apache-2.0",
+    "source_id": "xsr/v5.0.0-s1b-preview"
+  },
+  "audio_format": {
+    "native_sr_hz": 48000,
+    "panel_name": "jenny_dev_copysynth_48k",
+    "n_utts": 16,
+    "total_audio_sec": 41.12
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "Apple M3 Ultra (1c Pure-Rust target)",
+    "threads": 1,
+    "streaming": true,
+    "rtfx_med": 64.6,
+    "rtfx_pooled": 64.6,
+    "ttfb_ms_med": 10.55,
+    "lead_silence_ms_med": 0.0,
+    "true_ttfa_ms_med": 10.55,
+    "peak_rss_mb": 140.0,
+    "artifact_mb": 57.2
+  },
+  "v5_super_loss": {
+    "formula_version": "xsr.hpl_v5_superloss/v1",
+    "composite_score": 0.2482,
+    "tier_a_common_band_4_8k": {
+      "clock_s_10ms": 0.01267,
+      "max_clock_s_hop_sweep": 0.02407,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.537,
+      "env_200hz_db": 1.888,
+      "env_300hz_db": 0.728,
+      "max_env_prom_db_60_250hz": 3.0,
+      "peak_env_freq_hz": 177.73,
+      "tile_8pc_10ms_pct": 14.7,
+      "max_tile_8pc_hop_sweep_pct": 17.87,
+      "fric_erb_dist": 0.1923,
+      "tract_slope_dist": 0.0417,
+      "gci_r_med": 0.4167,
+      "pause_grid_db": 0.0
+    },
+    "tier_b_studio_fullband": {
+      "tile_8pc_8_12k_pct": 21.56,
+      "tile_8pc_12_16k_pct": 23.77,
+      "clock_s_8_12k": 0.01721,
+      "env_100hz_8_12k_db": 1.469,
+      "jpc_frozen_p_human_mean": 0.985,
+      "jpc_frozen_p_human_median": 0.997
+    }
+  },
+  "perceptual": {
+    "utmos22_mean": 3.902,
+    "utmos22_median": 3.9179,
+    "utmos22_p10": 3.5554,
+    "utmos22_max": 4.3955,
+    "wer_pct": null,
+    "wer_judge": null
+  },
+  "provenance": {
+    "measured_utc": "2026-12-08T23:06:42Z",
+    "git_sha": "6099585",
+    "host_os_arch": "Linux/x86_64",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/runs/s1b_diloco/audit_r3/s0",
+    "wav_manifest_sha256": "101be90f630505a3fcfeb8ca578319d344d0ccb5c08c22c05342a2e9a51ebeec",
+    "notes": "Stage 1B R3 NSF_VOCOS_48K_V5 copy-synth preview on Jenny dev; acoustic E2E & Stage 5 Pure-Rust INT8 export pending."
+  }
+}

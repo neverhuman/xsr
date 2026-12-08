@@ -1,0 +1,2157 @@
+{
+  "schema_version": "xsr.tts_benchmark_leaderboard/v5",
+  "compiled_utc": "2026-12-08T23:26:24Z",
+  "n_entries": 30,
+  "formula_version": "xsr.hpl_v5_superloss/v1",
+  "entries": [
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "real_human_jenny_l0_48k",
+      "display_name": "Real Human Jenny Studio L0 (48 kHz)",
+      "category": "real_human",
+      "architecture": {
+        "family": "Human Studio Recording",
+        "vocoder_type": "Natural Vocal Tract (48 kHz PCM)",
+        "params_m": null,
+        "precision": "PCM16/FLAC",
+        "license": "CC-BY-4.0",
+        "source_id": "reach-vb/jenny_tts_dataset"
+      },
+      "audio_format": {
+        "native_sr_hz": 48000,
+        "panel_name": "jenny_test153_48k",
+        "n_utts": 100,
+        "total_audio_sec": 438.92
+      },
+      "performance": {
+        "hardware_class": "ground_truth",
+        "host_device": "Human Studio (48 kHz L0)",
+        "threads": null,
+        "streaming": null,
+        "rtfx_med": null,
+        "rtfx_pooled": null,
+        "ttfb_ms_med": null,
+        "lead_silence_ms_med": null,
+        "true_ttfa_ms_med": null,
+        "peak_rss_mb": null,
+        "artifact_mb": null
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.0168,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00927,
+          "max_clock_s_hop_sweep": 0.01629,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.078,
+          "env_200hz_db": 0.606,
+          "env_300hz_db": 0.614,
+          "max_env_prom_db_60_250hz": 1.54,
+          "peak_env_freq_hz": 155.52,
+          "tile_8pc_10ms_pct": 15.58,
+          "max_tile_8pc_hop_sweep_pct": 18.79,
+          "fric_erb_dist": 0.0,
+          "tract_slope_dist": 0.0,
+          "gci_r_med": 0.4114,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": {
+          "tile_8pc_8_12k_pct": 22.91,
+          "tile_8pc_12_16k_pct": 22.22,
+          "clock_s_8_12k": 0.01026,
+          "env_100hz_8_12k_db": 0.351,
+          "jpc_frozen_p_human_mean": 0.9829,
+          "jpc_frozen_p_human_median": 0.9951
+        }
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3639,
+        "utmos22_median": 4.4107,
+        "utmos22_p10": 4.2212,
+        "utmos22_max": 4.474,
+        "wer_pct": 3.67,
+        "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/cache/wav48/test",
+        "wav_manifest_sha256": "07b831b43180edee50d9668f23878a1524e3cbf5cb6ab08358733a4e76d70c83",
+        "notes": "Evaluated on 100 clips (438.9s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "real_human_librittsr_24k",
+      "display_name": "Real Human LibriTTS-R dev-clean (24 kHz)",
+      "category": "real_human",
+      "architecture": {
+        "family": "Human Audiobook Recording",
+        "vocoder_type": "Natural Vocal Tract (24 kHz Restored)",
+        "params_m": null,
+        "precision": "PCM16/FLAC",
+        "license": "CC-BY-4.0",
+        "source_id": "openslr/libritts_r"
+      },
+      "audio_format": {
+        "native_sr_hz": 24000,
+        "panel_name": "librittsr_dev_clean100_24k",
+        "n_utts": 100,
+        "total_audio_sec": 549.51
+      },
+      "performance": {
+        "hardware_class": "ground_truth",
+        "host_device": "Human Audiobook (24 kHz LibriTTS-R)",
+        "threads": null,
+        "streaming": null,
+        "rtfx_med": null,
+        "rtfx_pooled": null,
+        "ttfb_ms_med": null,
+        "lead_silence_ms_med": null,
+        "true_ttfa_ms_med": null,
+        "peak_rss_mb": null,
+        "artifact_mb": null
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.0655,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01464,
+          "max_clock_s_hop_sweep": 0.02178,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 1.478,
+          "env_200hz_db": 0.628,
+          "env_300hz_db": 0.521,
+          "max_env_prom_db_60_250hz": 1.845,
+          "peak_env_freq_hz": 104.98,
+          "tile_8pc_10ms_pct": 14.13,
+          "max_tile_8pc_hop_sweep_pct": 16.8,
+          "fric_erb_dist": 0.0,
+          "tract_slope_dist": 0.0,
+          "gci_r_med": 0.3877,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.27,
+        "utmos22_median": 4.3088,
+        "utmos22_p10": 4.1023,
+        "utmos22_max": 4.4971,
+        "wer_pct": 2.392,
+        "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/wavs/human_librittsr_24k",
+        "wav_manifest_sha256": "93e810b766dd86b486600e5b841afcbacdc6c017c6ab89f09f52512471655455",
+        "notes": "Evaluated on 100 clips (549.5s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "coqui_vits_ljs",
+      "display_name": "Coqui VITS-LJSpeech (22.05 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Coqui VITS Flow/VAE",
+        "vocoder_type": "HiFi-GAN (22.05 kHz)",
+        "params_m": 36.0,
+        "precision": "FP32 ONNX",
+        "license": "MPL-2.0",
+        "source_id": "coqui-ai/TTS:vits-ljspeech"
+      },
+      "audio_format": {
+        "native_sr_hz": 22050,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 630.77
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 1.525,
+        "rtfx_pooled": 1.508,
+        "ttfb_ms_med": 4173.25,
+        "lead_silence_ms_med": 15.0,
+        "true_ttfa_ms_med": 4185.75,
+        "peak_rss_mb": 524.6,
+        "artifact_mb": 126.23
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.0309,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00672,
+          "max_clock_s_hop_sweep": 0.01297,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.643,
+          "env_200hz_db": 0.427,
+          "env_300hz_db": 0.9,
+          "max_env_prom_db_60_250hz": 1.327,
+          "peak_env_freq_hz": 188.23,
+          "tile_8pc_10ms_pct": 13.56,
+          "max_tile_8pc_hop_sweep_pct": 16.67,
+          "fric_erb_dist": 0.0107,
+          "tract_slope_dist": 0.3705,
+          "gci_r_med": 0.3512,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3716,
+        "utmos22_median": 4.4129,
+        "utmos22_p10": 4.2063,
+        "utmos22_max": 4.4951,
+        "wer_pct": 4.025,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/coqui_vits_ljs__summary.json",
+        "wav_manifest_sha256": "f622551088b208d7a2919d993e3d21839238ad392adaae89bf6352c9b352c3c9",
+        "notes": "Evaluated on 100 clips (630.8s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "vits_ljs_sherpa",
+      "display_name": "VITS-LJSpeech (Sherpa-ONNX, 22.05 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "VITS Single-Speaker Flow/VAE",
+        "vocoder_type": "HiFi-GAN (22.05 kHz)",
+        "params_m": 36.0,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "k2-fsa/sherpa-onnx:vits-ljs"
+      },
+      "audio_format": {
+        "native_sr_hz": 22050,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 616.88
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 1.278,
+        "rtfx_pooled": 1.29,
+        "ttfb_ms_med": 4903.58,
+        "lead_silence_ms_med": 15.0,
+        "true_ttfa_ms_med": 4921.08,
+        "peak_rss_mb": 655.9,
+        "artifact_mb": 112.38
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.0469,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00701,
+          "max_clock_s_hop_sweep": 0.01367,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.742,
+          "env_200hz_db": 0.16,
+          "env_300hz_db": -0.092,
+          "max_env_prom_db_60_250hz": 1.279,
+          "peak_env_freq_hz": 158.2,
+          "tile_8pc_10ms_pct": 14.01,
+          "max_tile_8pc_hop_sweep_pct": 17.76,
+          "fric_erb_dist": 0.0054,
+          "tract_slope_dist": 0.4363,
+          "gci_r_med": 0.3468,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3031,
+        "utmos22_median": 4.3749,
+        "utmos22_p10": 4.0048,
+        "utmos22_max": 4.4807,
+        "wer_pct": 5.138,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/vits_ljs_sherpa__summary.json",
+        "wav_manifest_sha256": "e17505550b3ca3d76da8f45b0fde300ffebc63b8f05c4fd8e55ca4b0bbfd5364",
+        "notes": "Evaluated on 100 clips (616.9s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "piper_amy_medium",
+      "display_name": "Piper en_US-amy-medium (VITS, 22.05 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "VITS End-to-End Flow/VAE",
+        "vocoder_type": "HiFi-GAN Medium (22.05 kHz)",
+        "params_m": 15.8,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "rhasspy/piper-voices:en_US-amy-medium"
+      },
+      "audio_format": {
+        "native_sr_hz": 22050,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 625.93
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 9.524,
+        "rtfx_pooled": 9.355,
+        "ttfb_ms_med": 690.04,
+        "lead_silence_ms_med": 55.0,
+        "true_ttfa_ms_med": 747.69,
+        "peak_rss_mb": 415.9,
+        "artifact_mb": 77.44
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.1041,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00525,
+          "max_clock_s_hop_sweep": 0.0095,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.492,
+          "env_200hz_db": 0.56,
+          "env_300hz_db": 0.586,
+          "max_env_prom_db_60_250hz": 2.37,
+          "peak_env_freq_hz": 177.73,
+          "tile_8pc_10ms_pct": 15.05,
+          "max_tile_8pc_hop_sweep_pct": 18.8,
+          "fric_erb_dist": 0.0596,
+          "tract_slope_dist": 0.3702,
+          "gci_r_med": 0.4697,
+          "pause_grid_db": 0.065
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.4527,
+        "utmos22_median": 4.4692,
+        "utmos22_p10": 4.3923,
+        "utmos22_max": 4.5124,
+        "wer_pct": 4.025,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/piper_amy_medium__summary.json",
+        "wav_manifest_sha256": "41e593198da42d6c143f35b8d647b6e844c0f40633a0bfb6bec4aa6b305f0b9c",
+        "notes": "Evaluated on 100 clips (625.9s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "parler_mini_v1",
+      "display_name": "Parler-TTS Mini v1 (DAC Codec, 44.1 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Autoregressive Text-Conditioned Codec LM",
+        "vocoder_type": "Descript Audio Codec (DAC 44.1 kHz)",
+        "params_m": 880.0,
+        "precision": "FP32 PyTorch",
+        "license": "Apache-2.0",
+        "source_id": "parler-tts/parler-tts-mini-v1"
+      },
+      "audio_format": {
+        "native_sr_hz": 44100,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 20,
+        "total_audio_sec": 119.15
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 0.009,
+        "rtfx_pooled": 0.01,
+        "ttfb_ms_med": 398121.63,
+        "lead_silence_ms_med": 60.0,
+        "true_ttfa_ms_med": 398531.63,
+        "peak_rss_mb": 5175.6,
+        "artifact_mb": 6703.83
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.1521,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00874,
+          "max_clock_s_hop_sweep": 0.0136,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.99,
+          "env_200hz_db": 0.982,
+          "env_300hz_db": 0.732,
+          "max_env_prom_db_60_250hz": 2.493,
+          "peak_env_freq_hz": 171.14,
+          "tile_8pc_10ms_pct": 15.21,
+          "max_tile_8pc_hop_sweep_pct": 19.64,
+          "fric_erb_dist": 0.0556,
+          "tract_slope_dist": 0.2073,
+          "gci_r_med": 0.3679,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": {
+          "tile_8pc_8_12k_pct": 16.34,
+          "tile_8pc_12_16k_pct": 38.96,
+          "clock_s_8_12k": 0.00983,
+          "env_100hz_8_12k_db": 0.716,
+          "jpc_frozen_p_human_mean": 0.9297,
+          "jpc_frozen_p_human_median": 0.9948
+        }
+      },
+      "perceptual": {
+        "utmos22_mean": 4.1081,
+        "utmos22_median": 4.1986,
+        "utmos22_p10": 3.6406,
+        "utmos22_max": 4.4616,
+        "wer_pct": 6.933,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/parler_mini_v1__summary.json",
+        "wav_manifest_sha256": "5de35c31643f427e5045d10616fb913aee53e2eec4ad30cd272c9be28e86e1bb",
+        "notes": "Evaluated on 20 clips (119.2s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "kokoro_82m",
+      "display_name": "Kokoro-82M (INT8 ONNX CPU)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "StyleTTS2-Derived Non-AR",
+        "vocoder_type": "ISTFTNet (24 kHz)",
+        "params_m": 82.0,
+        "precision": "INT8 ONNX",
+        "license": "Apache-2.0",
+        "source_id": "hexgrad/Kokoro-82M"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 594.63
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M4 Max",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 4.67,
+        "rtfx_pooled": 4.69,
+        "ttfb_ms_med": 1255.33,
+        "lead_silence_ms_med": 40.0,
+        "true_ttfa_ms_med": 1290.33,
+        "peak_rss_mb": 749.5,
+        "artifact_mb": 114.99
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.1612,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01136,
+          "max_clock_s_hop_sweep": 0.01877,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.338,
+          "env_200hz_db": 2.425,
+          "env_300hz_db": 0.692,
+          "max_env_prom_db_60_250hz": 2.425,
+          "peak_env_freq_hz": 199.95,
+          "tile_8pc_10ms_pct": 18.69,
+          "max_tile_8pc_hop_sweep_pct": 21.01,
+          "fric_erb_dist": 0.099,
+          "tract_slope_dist": 0.5325,
+          "gci_r_med": 0.406,
+          "pause_grid_db": 1.22
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.4827,
+        "utmos22_median": 4.4911,
+        "utmos22_p10": 4.4556,
+        "utmos22_max": 4.5214,
+        "wer_pct": 1.797,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "29d9ce8b8a5a7aa3a1e89baa96c178e618f802cccb98732dc88f093fe92cb553",
+        "notes": "Evaluated on 100 clips (594.6s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "matcha_vocos",
+      "display_name": "Matcha-TTS + Vocos (Sherpa-ONNX, 22.05 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "OT-CFM Acoustic (Matcha-TTS)",
+        "vocoder_type": "Standard Vocos-22k (ONNX)",
+        "params_m": 31.7,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "k2-fsa/sherpa-onnx:matcha-icefall-en_US-ljspeech"
+      },
+      "audio_format": {
+        "native_sr_hz": 22050,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 688.09
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 12.488,
+        "rtfx_pooled": 12.31,
+        "ttfb_ms_med": 546.16,
+        "lead_silence_ms_med": 5.0,
+        "true_ttfa_ms_med": 554.74,
+        "peak_rss_mb": 317.6,
+        "artifact_mb": 139.27
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.1785,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.0064,
+          "max_clock_s_hop_sweep": 0.01174,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.559,
+          "env_200hz_db": 0.084,
+          "env_300hz_db": 0.219,
+          "max_env_prom_db_60_250hz": 1.911,
+          "peak_env_freq_hz": 157.96,
+          "tile_8pc_10ms_pct": 13.31,
+          "max_tile_8pc_hop_sweep_pct": 16.32,
+          "fric_erb_dist": 0.032,
+          "tract_slope_dist": 0.4105,
+          "gci_r_med": 0.3429,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 3.7308,
+        "utmos22_median": 3.7257,
+        "utmos22_p10": 3.3614,
+        "utmos22_max": 4.3453,
+        "wer_pct": 3.972,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/matcha_vocos__summary.json",
+        "wav_manifest_sha256": "1e685b794237d50976c6dece33365a8f10e195f966aad58e63054c691af72799",
+        "notes": "Evaluated on 100 clips (688.1s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "piper_vits",
+      "display_name": "Piper VITS lessac-medium (ONNX)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "VITS End-to-End Flow/VAE",
+        "vocoder_type": "HiFi-GAN (22.05 kHz)",
+        "params_m": 15.8,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "rhasspy/piper-voices:en_US-lessac-medium"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 537.13
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M4 Max",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 18.36,
+        "rtfx_pooled": 19.0,
+        "ttfb_ms_med": 292.94,
+        "lead_silence_ms_med": 59.86,
+        "true_ttfa_ms_med": 355.94,
+        "peak_rss_mb": 576.2,
+        "artifact_mb": 60.28
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.2374,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00689,
+          "max_clock_s_hop_sweep": 0.01387,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.415,
+          "env_200hz_db": 0.138,
+          "env_300hz_db": 0.343,
+          "max_env_prom_db_60_250hz": 1.701,
+          "peak_env_freq_hz": 134.03,
+          "tile_8pc_10ms_pct": 26.25,
+          "max_tile_8pc_hop_sweep_pct": 31.36,
+          "fric_erb_dist": 0.3541,
+          "tract_slope_dist": 0.4725,
+          "gci_r_med": 0.4358,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3182,
+        "utmos22_median": 4.4005,
+        "utmos22_p10": 4.0771,
+        "utmos22_max": 4.471,
+        "wer_pct": 2.748,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "8eec0a5c8b3e57ffcf57bf5e2f42654ea257b8136f9ec13c62ddbded124dd76d",
+        "notes": "Evaluated on 100 clips (537.1s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "xsr_v5_s1b_preview",
+      "display_name": "XSR v5.0.0 (Stage 1B Vocoder Preview, Copy-Synth)",
+      "category": "xsr",
+      "architecture": {
+        "family": "XSR Source-True NSF-Vocos v5",
+        "vocoder_type": "NSF_VOCOS_48K_V5 (Stochastic Harmonic+Noise)",
+        "params_m": 49.5,
+        "precision": "FP32 (Stage 1B preview; Stage 5 INT8 target 57.2 MiB)",
+        "license": "Apache-2.0",
+        "source_id": "xsr/v5.0.0-s1b-preview"
+      },
+      "audio_format": {
+        "native_sr_hz": 48000,
+        "panel_name": "jenny_dev_copysynth_48k",
+        "n_utts": 16,
+        "total_audio_sec": 41.12
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M3 Ultra (1c Pure-Rust target)",
+        "threads": 1,
+        "streaming": true,
+        "rtfx_med": 64.6,
+        "rtfx_pooled": 64.6,
+        "ttfb_ms_med": 10.55,
+        "lead_silence_ms_med": 0.0,
+        "true_ttfa_ms_med": 10.55,
+        "peak_rss_mb": 140.0,
+        "artifact_mb": 57.2
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.2482,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01267,
+          "max_clock_s_hop_sweep": 0.02407,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.537,
+          "env_200hz_db": 1.888,
+          "env_300hz_db": 0.728,
+          "max_env_prom_db_60_250hz": 3.0,
+          "peak_env_freq_hz": 177.73,
+          "tile_8pc_10ms_pct": 14.7,
+          "max_tile_8pc_hop_sweep_pct": 17.87,
+          "fric_erb_dist": 0.1923,
+          "tract_slope_dist": 0.0417,
+          "gci_r_med": 0.4167,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": {
+          "tile_8pc_8_12k_pct": 21.56,
+          "tile_8pc_12_16k_pct": 23.77,
+          "clock_s_8_12k": 0.01721,
+          "env_100hz_8_12k_db": 1.469,
+          "jpc_frozen_p_human_mean": 0.985,
+          "jpc_frozen_p_human_median": 0.997
+        }
+      },
+      "perceptual": {
+        "utmos22_mean": 3.902,
+        "utmos22_median": 3.9179,
+        "utmos22_p10": 3.5554,
+        "utmos22_max": 4.3955,
+        "wer_pct": null,
+        "wer_judge": null
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/runs/s1b_diloco/audit_r3/s0",
+        "wav_manifest_sha256": "101be90f630505a3fcfeb8ca578319d344d0ccb5c08c22c05342a2e9a51ebeec",
+        "notes": "Stage 1B R3 NSF_VOCOS_48K_V5 copy-synth preview on Jenny dev; acoustic E2E & Stage 5 Pure-Rust INT8 export pending."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "kokoro_v1_sherpa",
+      "display_name": "Kokoro v0.19 FP32 (Sherpa-ONNX, 24 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "StyleTTS2-Derived Non-AR",
+        "vocoder_type": "ISTFTNet (24 kHz)",
+        "params_m": 82.0,
+        "precision": "FP32 ONNX",
+        "license": "Apache-2.0",
+        "source_id": "k2-fsa/sherpa-onnx:kokoro-en-v0_19"
+      },
+      "audio_format": {
+        "native_sr_hz": 24000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 543.88
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 1.129,
+        "rtfx_pooled": 1.019,
+        "ttfb_ms_med": 5292.07,
+        "lead_silence_ms_med": 55.0,
+        "true_ttfa_ms_med": 5344.57,
+        "peak_rss_mb": 776.4,
+        "artifact_mb": 382.65
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.2675,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01083,
+          "max_clock_s_hop_sweep": 0.01698,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.317,
+          "env_200hz_db": 0.916,
+          "env_300hz_db": 0.535,
+          "max_env_prom_db_60_250hz": 2.412,
+          "peak_env_freq_hz": 239.99,
+          "tile_8pc_10ms_pct": 21.03,
+          "max_tile_8pc_hop_sweep_pct": 24.78,
+          "fric_erb_dist": 0.4849,
+          "tract_slope_dist": 0.3913,
+          "gci_r_med": 0.3034,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.1188,
+        "utmos22_median": 4.1207,
+        "utmos22_p10": 4.0062,
+        "utmos22_max": 4.3682,
+        "wer_pct": 7.733,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/kokoro_v1_sherpa__summary.json",
+        "wav_manifest_sha256": "deac9168369a68377ee40752962b28cbee5661a1a75704d75de7be13dc50420a",
+        "notes": "Evaluated on 100 clips (543.9s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "piper_ryan_high",
+      "display_name": "Piper en_US-ryan-high (VITS, 22.05 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "VITS End-to-End Flow/VAE",
+        "vocoder_type": "HiFi-GAN High (22.05 kHz)",
+        "params_m": 28.0,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "rhasspy/piper-voices:en_US-ryan-high"
+      },
+      "audio_format": {
+        "native_sr_hz": 22050,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 510.63
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 1.556,
+        "rtfx_pooled": 1.534,
+        "ttfb_ms_med": 3330.14,
+        "lead_silence_ms_med": 5.0,
+        "true_ttfa_ms_med": 3335.14,
+        "peak_rss_mb": 509.1,
+        "artifact_mb": 132.35
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.2702,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00466,
+          "max_clock_s_hop_sweep": 0.00705,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.692,
+          "env_200hz_db": 1.089,
+          "env_300hz_db": 0.701,
+          "max_env_prom_db_60_250hz": 1.944,
+          "peak_env_freq_hz": 83.74,
+          "tile_8pc_10ms_pct": 21.41,
+          "max_tile_8pc_hop_sweep_pct": 26.31,
+          "fric_erb_dist": 0.7437,
+          "tract_slope_dist": 0.7343,
+          "gci_r_med": 0.4309,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3163,
+        "utmos22_median": 4.4008,
+        "utmos22_p10": 4.0897,
+        "utmos22_max": 4.4769,
+        "wer_pct": 5.72,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/piper_ryan_high__summary.json",
+        "wav_manifest_sha256": "1fc0cdac20191e5ccc0bbb48fe13b346b914f440fea9e519eddf07215bbd798c",
+        "notes": "Evaluated on 100 clips (510.6s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "mms_tts",
+      "display_name": "Facebook MMS-TTS eng (VITS, 16 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "VITS End-to-End Flow/VAE",
+        "vocoder_type": "HiFi-GAN (16 kHz)",
+        "params_m": 36.3,
+        "precision": "FP32 PyTorch",
+        "license": "CC-BY-NC-4.0",
+        "source_id": "facebook/mms-tts-eng"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 667.52
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 1.792,
+        "rtfx_pooled": 1.674,
+        "ttfb_ms_med": 3709.82,
+        "lead_silence_ms_med": 355.0,
+        "true_ttfa_ms_med": 4080.14,
+        "peak_rss_mb": 1037.8,
+        "artifact_mb": 277.0
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.2997,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00589,
+          "max_clock_s_hop_sweep": 0.01028,
+          "worst_clock_hop_ms": 16.0,
+          "env_100hz_db": 0.875,
+          "env_200hz_db": 0.372,
+          "env_300hz_db": -0.012,
+          "max_env_prom_db_60_250hz": 3.887,
+          "peak_env_freq_hz": 62.5,
+          "tile_8pc_10ms_pct": 14.42,
+          "max_tile_8pc_hop_sweep_pct": 18.89,
+          "fric_erb_dist": 0.2924,
+          "tract_slope_dist": 0.7116,
+          "gci_r_med": 0.4026,
+          "pause_grid_db": 0.001
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.1122,
+        "utmos22_median": 4.1624,
+        "utmos22_p10": 3.796,
+        "utmos22_max": 4.3671,
+        "wer_pct": 9.799,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/mms_tts__summary.json",
+        "wav_manifest_sha256": "c211948f1d1412163157398bd2e9bdd59c473eb6b07808759ec989daa0679ded",
+        "notes": "Evaluated on 100 clips (667.5s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "vits_vctk_sherpa",
+      "display_name": "VITS-VCTK (Sherpa-ONNX, 22.05 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "VITS Multi-Speaker Flow/VAE",
+        "vocoder_type": "HiFi-GAN (22.05 kHz)",
+        "params_m": 36.0,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "k2-fsa/sherpa-onnx:vits-vctk"
+      },
+      "audio_format": {
+        "native_sr_hz": 22050,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 482.86
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 1.575,
+        "rtfx_pooled": 1.486,
+        "ttfb_ms_med": 3327.01,
+        "lead_silence_ms_med": 0.0,
+        "true_ttfa_ms_med": 3329.51,
+        "peak_rss_mb": 620.7,
+        "artifact_mb": 188.69
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.3133,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00517,
+          "max_clock_s_hop_sweep": 0.00849,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.488,
+          "env_200hz_db": 0.811,
+          "env_300hz_db": -0.162,
+          "max_env_prom_db_60_250hz": 2.445,
+          "peak_env_freq_hz": 86.18,
+          "tile_8pc_10ms_pct": 24.99,
+          "max_tile_8pc_hop_sweep_pct": 28.9,
+          "fric_erb_dist": 0.5766,
+          "tract_slope_dist": 0.2484,
+          "gci_r_med": 0.4747,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.0771,
+        "utmos22_median": 4.1164,
+        "utmos22_p10": 3.8828,
+        "utmos22_max": 4.3432,
+        "wer_pct": 10.752,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/vits_vctk_sherpa__summary.json",
+        "wav_manifest_sha256": "ba4b0759eb10d9b2eaf9a1ea17293f5d5aef193416bcfb23e833586720a048ed",
+        "notes": "Evaluated on 100 clips (482.9s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "kokoro_82m_gpu",
+      "display_name": "Kokoro-82M (FP32 RTX 4090 GPU)",
+      "category": "oss_gpu",
+      "architecture": {
+        "family": "StyleTTS2-Derived Non-AR",
+        "vocoder_type": "ISTFTNet (24 kHz)",
+        "params_m": 82.0,
+        "precision": "FP32 CUDA",
+        "license": "Apache-2.0",
+        "source_id": "hexgrad/Kokoro-82M"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 655.4
+      },
+      "performance": {
+        "hardware_class": "gpu_cuda",
+        "host_device": "NVIDIA RTX 4090",
+        "threads": null,
+        "streaming": false,
+        "rtfx_med": 67.13,
+        "rtfx_pooled": 65.87,
+        "ttfb_ms_med": 99.17,
+        "lead_silence_ms_med": 325.0,
+        "true_ttfa_ms_med": 425.74,
+        "peak_rss_mb": 2623.6,
+        "artifact_mb": 327.0
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.4144,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01171,
+          "max_clock_s_hop_sweep": 0.01883,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.829,
+          "env_200hz_db": 4.201,
+          "env_300hz_db": 0.257,
+          "max_env_prom_db_60_250hz": 4.201,
+          "peak_env_freq_hz": 199.95,
+          "tile_8pc_10ms_pct": 22.63,
+          "max_tile_8pc_hop_sweep_pct": 27.42,
+          "fric_erb_dist": 0.7238,
+          "tract_slope_dist": 0.5673,
+          "gci_r_med": 0.4057,
+          "pause_grid_db": 0.883
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.5099,
+        "utmos22_median": 4.5174,
+        "utmos22_p10": 4.4795,
+        "utmos22_max": 4.5435,
+        "wer_pct": 1.85,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_gpu/scored_kokoro_rtx4090.json",
+        "wav_manifest_sha256": "eca8059539ac91e9cd954616117954c15deb600b17467c7e50f69f77152ae089",
+        "notes": "Evaluated on 100 clips (655.4s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "qwen3_tts_06b_mlx",
+      "display_name": "Qwen3-TTS 0.6B (MLX Metal)",
+      "category": "oss_gpu",
+      "architecture": {
+        "family": "Autoregressive Audio Codec LLM",
+        "vocoder_type": "Neural Codec Decoder (24 kHz)",
+        "params_m": 600.0,
+        "precision": "BF16/4-bit MLX",
+        "license": "Apache-2.0",
+        "source_id": "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 886.16
+      },
+      "performance": {
+        "hardware_class": "gpu_metal",
+        "host_device": "Apple M4 Max (MLX)",
+        "threads": null,
+        "streaming": true,
+        "rtfx_med": 4.41,
+        "rtfx_pooled": 4.41,
+        "ttfb_ms_med": 72.09,
+        "lead_silence_ms_med": 435.0,
+        "true_ttfa_ms_med": 510.47,
+        "peak_rss_mb": 1299.5,
+        "artifact_mb": 720.0
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.4485,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01118,
+          "max_clock_s_hop_sweep": 0.02007,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.617,
+          "env_200hz_db": 0.519,
+          "env_300hz_db": 1.633,
+          "max_env_prom_db_60_250hz": 3.035,
+          "peak_env_freq_hz": 250.0,
+          "tile_8pc_10ms_pct": 33.4,
+          "max_tile_8pc_hop_sweep_pct": 35.57,
+          "fric_erb_dist": 0.6905,
+          "tract_slope_dist": 0.598,
+          "gci_r_med": 0.4674,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.239,
+        "utmos22_median": 4.4295,
+        "utmos22_p10": 3.777,
+        "utmos22_max": 4.541,
+        "wer_pct": 2.59,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "c1e934d05252dbafc3e4db65e04681ea87472071ecd909ad29fe2a3ccd29dd18",
+        "notes": "Evaluated on 100 clips (886.2s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "silero_v3",
+      "display_name": "Silero TTS v3_en (48 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Compact Non-AR Neural TTS",
+        "vocoder_type": "Silero Wave/GAN Vocoder (48 kHz)",
+        "params_m": 28.0,
+        "precision": "FP32 TorchScript",
+        "license": "AGPL-3.0",
+        "source_id": "snakers4/silero-models:v3_en"
+      },
+      "audio_format": {
+        "native_sr_hz": 48000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 537.94
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 2.932,
+        "rtfx_pooled": 2.303,
+        "ttfb_ms_med": 1893.35,
+        "lead_silence_ms_med": 30.0,
+        "true_ttfa_ms_med": 1910.85,
+        "peak_rss_mb": 909.2,
+        "artifact_mb": 54.54
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.4573,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00586,
+          "max_clock_s_hop_sweep": 0.01235,
+          "worst_clock_hop_ms": 12.5,
+          "env_100hz_db": 0.283,
+          "env_200hz_db": 0.848,
+          "env_300hz_db": 0.696,
+          "max_env_prom_db_60_250hz": 1.564,
+          "peak_env_freq_hz": 239.99,
+          "tile_8pc_10ms_pct": 22.32,
+          "max_tile_8pc_hop_sweep_pct": 39.49,
+          "fric_erb_dist": 0.6602,
+          "tract_slope_dist": 0.1497,
+          "gci_r_med": 0.3193,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": {
+          "tile_8pc_8_12k_pct": 31.29,
+          "tile_8pc_12_16k_pct": 44.85,
+          "clock_s_8_12k": 0.00848,
+          "env_100hz_8_12k_db": 0.136,
+          "jpc_frozen_p_human_mean": 0.086,
+          "jpc_frozen_p_human_median": 0.0418
+        }
+      },
+      "perceptual": {
+        "utmos22_mean": 3.5917,
+        "utmos22_median": 3.5499,
+        "utmos22_p10": 3.2433,
+        "utmos22_max": 4.2098,
+        "wer_pct": 4.449,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/silero_v3__summary.json",
+        "wav_manifest_sha256": "7991cc577c0d044a842e0aa8665eaba93f7e61bb02dc7682d8103c58c6bda4e0",
+        "notes": "Evaluated on 100 clips (537.9s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "soprano_1_1_gpu",
+      "display_name": "Soprano 1.1 80M (RTX 3090 GPU)",
+      "category": "oss_gpu",
+      "architecture": {
+        "family": "Autoregressive Latent Codec",
+        "vocoder_type": "Vocos-32k Decoder",
+        "params_m": 80.0,
+        "precision": "BF16 CUDA",
+        "license": "Apache-2.0",
+        "source_id": "ekwek/Soprano-1.1-80M"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 529.34
+      },
+      "performance": {
+        "hardware_class": "gpu_cuda",
+        "host_device": "NVIDIA RTX 3090",
+        "threads": null,
+        "streaming": true,
+        "rtfx_med": 2.91,
+        "rtfx_pooled": 2.95,
+        "ttfb_ms_med": 109.67,
+        "lead_silence_ms_med": 35.0,
+        "true_ttfa_ms_med": 146.35,
+        "peak_rss_mb": 2008.6,
+        "artifact_mb": 320.0
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.4661,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00434,
+          "max_clock_s_hop_sweep": 0.00857,
+          "worst_clock_hop_ms": 16.0,
+          "env_100hz_db": 0.62,
+          "env_200hz_db": 0.113,
+          "env_300hz_db": 1.177,
+          "max_env_prom_db_60_250hz": 5.006,
+          "peak_env_freq_hz": 187.5,
+          "tile_8pc_10ms_pct": 21.33,
+          "max_tile_8pc_hop_sweep_pct": 27.06,
+          "fric_erb_dist": 0.4846,
+          "tract_slope_dist": 0.8246,
+          "gci_r_med": 0.3321,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.2048,
+        "utmos22_median": 4.3067,
+        "utmos22_p10": 3.8807,
+        "utmos22_max": 4.4887,
+        "wer_pct": 2.96,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_gpu/scored_soprano_rtx3090.json",
+        "wav_manifest_sha256": "04779fcb4f18cd6e60e90842dad9d888d600015604da4f19dc257557f33e6149",
+        "notes": "Evaluated on 100 clips (529.3s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "xsr_v3_0_0",
+      "display_name": "XSR v3.0.0 (Pure-Rust INT8, 48 kHz)",
+      "category": "xsr",
+      "architecture": {
+        "family": "XSR Non-AR Conformer + OT-CFM Prosody",
+        "vocoder_type": "NSF-Vocos v3 (FP32 vocoder / INT8 acoustic, 48 kHz)",
+        "params_m": 50.0,
+        "precision": "INT8/FP32",
+        "license": "Apache-2.0",
+        "source_id": "models/xsr-v3.0.0-jenny-48k"
+      },
+      "audio_format": {
+        "native_sr_hz": 48000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 575.09
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M3 Ultra (1c Pure-Rust INT8)",
+        "threads": 1,
+        "streaming": true,
+        "rtfx_med": 45.1,
+        "rtfx_pooled": 45.1,
+        "ttfb_ms_med": 9.94,
+        "lead_silence_ms_med": 0.0,
+        "true_ttfa_ms_med": 9.94,
+        "peak_rss_mb": 165.0,
+        "artifact_mb": 65.5
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.4749,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00681,
+          "max_clock_s_hop_sweep": 0.01147,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 1.785,
+          "env_200hz_db": 7.113,
+          "env_300hz_db": 8.528,
+          "max_env_prom_db_60_250hz": 7.113,
+          "peak_env_freq_hz": 199.95,
+          "tile_8pc_10ms_pct": 22.52,
+          "max_tile_8pc_hop_sweep_pct": 22.52,
+          "fric_erb_dist": 0.0196,
+          "tract_slope_dist": 0.1392,
+          "gci_r_med": 0.3419,
+          "pause_grid_db": 6.496
+        },
+        "tier_b_studio_fullband": {
+          "tile_8pc_8_12k_pct": 34.6,
+          "tile_8pc_12_16k_pct": 50.02,
+          "clock_s_8_12k": 0.00917,
+          "env_100hz_8_12k_db": 2.006,
+          "jpc_frozen_p_human_mean": 0.5532,
+          "jpc_frozen_p_human_median": 0.513
+        }
+      },
+      "perceptual": {
+        "utmos22_mean": 4.0281,
+        "utmos22_median": 4.0247,
+        "utmos22_p10": 3.6422,
+        "utmos22_max": 4.4441,
+        "wer_pct": 5.35,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/xsr_v3_0_0__summary.json",
+        "wav_manifest_sha256": "ed79e9a3d057111ddd1231cee882a920d7e3cc50f22eebc52ba0d93ff9f3b3c5",
+        "notes": "Evaluated on 100 clips (575.1s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "f5_tts",
+      "display_name": "F5-TTS v1 Base (DiT Flow + Vocos, 24 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Diffusion Transformer Flow-Matching",
+        "vocoder_type": "Vocos-24k",
+        "params_m": 336.0,
+        "precision": "FP32 PyTorch",
+        "license": "MIT",
+        "source_id": "SWivid/F5-TTS"
+      },
+      "audio_format": {
+        "native_sr_hz": 24000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 16,
+        "total_audio_sec": 95.91
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 0.006,
+        "rtfx_pooled": 0.007,
+        "ttfb_ms_med": 944383.17,
+        "lead_silence_ms_med": 425.0,
+        "true_ttfa_ms_med": 944978.17,
+        "peak_rss_mb": 2856.8,
+        "artifact_mb": 2571.94
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.5577,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01106,
+          "max_clock_s_hop_sweep": 0.02218,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.745,
+          "env_200hz_db": 0.018,
+          "env_300hz_db": 1.133,
+          "max_env_prom_db_60_250hz": 6.273,
+          "peak_env_freq_hz": 93.75,
+          "tile_8pc_10ms_pct": 19.63,
+          "max_tile_8pc_hop_sweep_pct": 23.59,
+          "fric_erb_dist": 1.2778,
+          "tract_slope_dist": 0.163,
+          "gci_r_med": 0.5086,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3434,
+        "utmos22_median": 4.4115,
+        "utmos22_p10": 4.1176,
+        "utmos22_max": 4.4724,
+        "wer_pct": 6.623,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/f5_tts__summary.json",
+        "wav_manifest_sha256": "709f4f76b713428be4d1d2bbcf139219f8f79b8f7d5241466ccc98574b79fa2c",
+        "notes": "Evaluated on 16 clips (95.9s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "melotts",
+      "display_name": "MeloTTS VITS2 (Sherpa-ONNX, 44.1 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "VITS2 + BERT Acoustic",
+        "vocoder_type": "HiFi-GAN 44.1 kHz (ONNX)",
+        "params_m": 52.0,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "myshell-ai/MeloTTS"
+      },
+      "audio_format": {
+        "native_sr_hz": 44100,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 60,
+        "total_audio_sec": 359.99
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 1.083,
+        "rtfx_pooled": 1.025,
+        "ttfb_ms_med": 6024.35,
+        "lead_silence_ms_med": 117.5,
+        "true_ttfa_ms_med": 6179.35,
+        "peak_rss_mb": 564.5,
+        "artifact_mb": 182.39
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.5781,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00634,
+          "max_clock_s_hop_sweep": 0.01097,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.338,
+          "env_200hz_db": -0.035,
+          "env_300hz_db": 0.5,
+          "max_env_prom_db_60_250hz": 3.069,
+          "peak_env_freq_hz": 172.36,
+          "tile_8pc_10ms_pct": 19.84,
+          "max_tile_8pc_hop_sweep_pct": 23.78,
+          "fric_erb_dist": 1.2011,
+          "tract_slope_dist": 0.0896,
+          "gci_r_med": 0.3296,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": {
+          "tile_8pc_8_12k_pct": 19.45,
+          "tile_8pc_12_16k_pct": 53.3,
+          "clock_s_8_12k": 0.00864,
+          "env_100hz_8_12k_db": 0.585,
+          "jpc_frozen_p_human_mean": 0.3691,
+          "jpc_frozen_p_human_median": 0.5027
+        }
+      },
+      "perceptual": {
+        "utmos22_mean": 2.9318,
+        "utmos22_median": 2.9006,
+        "utmos22_p10": 2.5082,
+        "utmos22_max": 3.6186,
+        "wer_pct": 39.945,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/melotts__summary.json",
+        "wav_manifest_sha256": "1f646aec1f19905acd4a95ba4b85239841b38985c44e27070055f41956f4681d",
+        "notes": "Evaluated on 60 clips (360.0s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "pocket_tts",
+      "display_name": "Kyutai Pocket-TTS (100M, 24 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Continuous Flow-Matching CALM",
+        "vocoder_type": "Mimi Codec Decoder (24 kHz)",
+        "params_m": 100.0,
+        "precision": "FP32 PyTorch",
+        "license": "CC-BY-4.0",
+        "source_id": "kyutai/pocket-tts"
+      },
+      "audio_format": {
+        "native_sr_hz": 24000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 60,
+        "total_audio_sec": 295.04
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": true,
+        "rtfx_med": 1.603,
+        "rtfx_pooled": 1.482,
+        "ttfb_ms_med": 2870.39,
+        "lead_silence_ms_med": 215.0,
+        "true_ttfa_ms_med": 2981.69,
+        "peak_rss_mb": 1020.2,
+        "artifact_mb": 430.14
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.6287,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01207,
+          "max_clock_s_hop_sweep": 0.01611,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 1.403,
+          "env_200hz_db": 9.574,
+          "env_300hz_db": 1.46,
+          "max_env_prom_db_60_250hz": 9.574,
+          "peak_env_freq_hz": 199.95,
+          "tile_8pc_10ms_pct": 27.01,
+          "max_tile_8pc_hop_sweep_pct": 27.43,
+          "fric_erb_dist": 0.0888,
+          "tract_slope_dist": 0.1697,
+          "gci_r_med": 0.4685,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3874,
+        "utmos22_median": 4.428,
+        "utmos22_p10": 4.198,
+        "utmos22_max": 4.4971,
+        "wer_pct": 3.321,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/pocket_tts__summary.json",
+        "wav_manifest_sha256": "cec02395e1c67c26063c06a7fbed8ec7865edf5342738a5939e3cb57f749e2c5",
+        "notes": "Evaluated on 60 clips (295.0s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "phonon_31m",
+      "display_name": "Phonon-31M (ONNX)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Non-AR Compact Acoustic",
+        "vocoder_type": "Neural Vocoder (24 kHz)",
+        "params_m": 31.0,
+        "precision": "FP32 ONNX",
+        "license": "Apache-2.0",
+        "source_id": "phonon-31m"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 577.52
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M4 Max",
+        "threads": 1,
+        "streaming": true,
+        "rtfx_med": 35.85,
+        "rtfx_pooled": 35.77,
+        "ttfb_ms_med": 6.97,
+        "lead_silence_ms_med": 145.0,
+        "true_ttfa_ms_med": 155.18,
+        "peak_rss_mb": 1035.0,
+        "artifact_mb": 64.5
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.6722,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.0104,
+          "max_clock_s_hop_sweep": 0.01872,
+          "worst_clock_hop_ms": 16.0,
+          "env_100hz_db": 1.118,
+          "env_200hz_db": 7.831,
+          "env_300hz_db": 0.177,
+          "max_env_prom_db_60_250hz": 7.831,
+          "peak_env_freq_hz": 199.95,
+          "tile_8pc_10ms_pct": 30.3,
+          "max_tile_8pc_hop_sweep_pct": 32.29,
+          "fric_erb_dist": 0.4642,
+          "tract_slope_dist": 0.7419,
+          "gci_r_med": 0.4655,
+          "pause_grid_db": 0.008
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.4275,
+        "utmos22_median": 4.4525,
+        "utmos22_p10": 4.3383,
+        "utmos22_max": 4.4995,
+        "wer_pct": 2.484,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "c7bffe9087bcbb331972ddafcd67e3bc09fe8f0d9d22b5f97a5c27f180a356c1",
+        "notes": "Evaluated on 100 clips (577.5s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "nano_edge_v23",
+      "display_name": "Nano-Edge v23 (ONNX)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Non-AR Edge TTS",
+        "vocoder_type": "Neural Vocoder (24 kHz)",
+        "params_m": 23.0,
+        "precision": "FP32 ONNX",
+        "license": "Apache-2.0",
+        "source_id": "nano-edge-v23"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 648.17
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M4 Max",
+        "threads": 1,
+        "streaming": true,
+        "rtfx_med": 226.42,
+        "rtfx_pooled": 222.37,
+        "ttfb_ms_med": 29.7,
+        "lead_silence_ms_med": 320.0,
+        "true_ttfa_ms_med": 350.42,
+        "peak_rss_mb": 741.7,
+        "artifact_mb": 63.45
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.7087,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00897,
+          "max_clock_s_hop_sweep": 0.01659,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": -0.307,
+          "env_200hz_db": 0.717,
+          "env_300hz_db": 0.449,
+          "max_env_prom_db_60_250hz": 9.532,
+          "peak_env_freq_hz": 159.91,
+          "tile_8pc_10ms_pct": 19.56,
+          "max_tile_8pc_hop_sweep_pct": 23.23,
+          "fric_erb_dist": 0.8205,
+          "tract_slope_dist": 0.6,
+          "gci_r_med": 0.401,
+          "pause_grid_db": 0.008
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.4648,
+        "utmos22_median": 4.4796,
+        "utmos22_p10": 4.4355,
+        "utmos22_max": 4.5118,
+        "wer_pct": 1.638,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "8f921e650cbfcd86b189e0b2b4126bcdb3b292e0fcff99b3080f3358bea9f450",
+        "notes": "Evaluated on 100 clips (648.2s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "supertonic_3",
+      "display_name": "Supertone Supertonic 3 (ONNX, 16k archive)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Flow-Matching Latent TTS",
+        "vocoder_type": "Vocos-Class (44.1 kHz native; 16 kHz cached archive)",
+        "params_m": 66.0,
+        "precision": "FP32 ONNX",
+        "license": "MIT",
+        "source_id": "Supertone/supertonic"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 672.78
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M4 Max",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 3.19,
+        "rtfx_pooled": 3.19,
+        "ttfb_ms_med": 1992.45,
+        "lead_silence_ms_med": 548.75,
+        "true_ttfa_ms_med": 2583.78,
+        "peak_rss_mb": 784.5,
+        "artifact_mb": 384.83
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.7385,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00424,
+          "max_clock_s_hop_sweep": 0.0083,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 0.212,
+          "env_200hz_db": -0.267,
+          "env_300hz_db": 0.264,
+          "max_env_prom_db_60_250hz": 10.09,
+          "peak_env_freq_hz": 172.36,
+          "tile_8pc_10ms_pct": 17.64,
+          "max_tile_8pc_hop_sweep_pct": 21.08,
+          "fric_erb_dist": 0.9021,
+          "tract_slope_dist": 0.72,
+          "gci_r_med": 0.5017,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.4432,
+        "utmos22_median": 4.4714,
+        "utmos22_p10": 4.3359,
+        "utmos22_max": 4.5377,
+        "wer_pct": 1.638,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "6edb0450eb41a5065c22fcbc2ca2adcc37452648bcffdc12aaef350a4060b8b9",
+        "notes": "Evaluated on 100 clips (672.8s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "bark_small",
+      "display_name": "Suno Bark Small (EnCodec LLM, 24 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "3-Stage Autoregressive Codec LLM",
+        "vocoder_type": "EnCodec 24 kHz (75 Hz RVQ)",
+        "params_m": 350.0,
+        "precision": "FP32 PyTorch",
+        "license": "MIT",
+        "source_id": "suno/bark-small"
+      },
+      "audio_format": {
+        "native_sr_hz": 24000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 15,
+        "total_audio_sec": 142.43
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 0.019,
+        "rtfx_pooled": 0.009,
+        "ttfb_ms_med": 686036.12,
+        "lead_silence_ms_med": 90.0,
+        "true_ttfa_ms_med": 686146.12,
+        "peak_rss_mb": 1889.4,
+        "artifact_mb": 6403.41
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.7627,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00897,
+          "max_clock_s_hop_sweep": 0.01815,
+          "worst_clock_hop_ms": 13.33,
+          "env_100hz_db": 3.146,
+          "env_200hz_db": 1.22,
+          "env_300hz_db": 7.607,
+          "max_env_prom_db_60_250hz": 6.4,
+          "peak_env_freq_hz": 225.1,
+          "tile_8pc_10ms_pct": 31.62,
+          "max_tile_8pc_hop_sweep_pct": 34.28,
+          "fric_erb_dist": 0.6618,
+          "tract_slope_dist": 0.5914,
+          "gci_r_med": 0.4532,
+          "pause_grid_db": 0.61
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 3.5438,
+        "utmos22_median": 3.5589,
+        "utmos22_p10": 3.2136,
+        "utmos22_max": 3.9411,
+        "wer_pct": 10.274,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/bark_small__summary.json",
+        "wav_manifest_sha256": "476188bd11d0a487154062b72d6ea3bf9bc23cc08bc2613a8f7d3b6a1b3d7beb",
+        "notes": "Evaluated on 15 clips (142.4s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "kitten_nano",
+      "display_name": "KittenTTS Nano 0.1 (ONNX)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "StyleTTS2-Compact",
+        "vocoder_type": "ISTFTNet (24 kHz)",
+        "params_m": 15.0,
+        "precision": "FP16/INT8 ONNX",
+        "license": "Apache-2.0",
+        "source_id": "KittenML/kitten-tts-nano-0.1"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 927.25
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M4 Max",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 20.54,
+        "rtfx_pooled": 20.54,
+        "ttfb_ms_med": 458.18,
+        "lead_silence_ms_med": 120.0,
+        "true_ttfa_ms_med": 575.83,
+        "peak_rss_mb": 927.5,
+        "artifact_mb": 24.0
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.7738,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.01038,
+          "max_clock_s_hop_sweep": 0.02582,
+          "worst_clock_hop_ms": 12.5,
+          "env_100hz_db": -0.712,
+          "env_200hz_db": 2.189,
+          "env_300hz_db": 1.205,
+          "max_env_prom_db_60_250hz": 6.189,
+          "peak_env_freq_hz": 159.91,
+          "tile_8pc_10ms_pct": 29.76,
+          "max_tile_8pc_hop_sweep_pct": 39.78,
+          "fric_erb_dist": 0.3502,
+          "tract_slope_dist": 0.8169,
+          "gci_r_med": 0.3617,
+          "pause_grid_db": 1.681
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 3.8087,
+        "utmos22_median": 3.8215,
+        "utmos22_p10": 3.6258,
+        "utmos22_max": 4.1113,
+        "wer_pct": 2.696,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "324ba620a2fb82fb653e47e6147c58111a9057c99c83e629fd69e56b6f6720b2",
+        "notes": "Evaluated on 100 clips (927.2s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "speecht5",
+      "display_name": "Microsoft SpeechT5 + HiFi-GAN (16 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Encoder-Decoder Transformer",
+        "vocoder_type": "HiFi-GAN (16 kHz)",
+        "params_m": 144.0,
+        "precision": "FP32 PyTorch",
+        "license": "MIT",
+        "source_id": "microsoft/speecht5_tts"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 686.21
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+        "threads": 1,
+        "streaming": false,
+        "rtfx_med": 0.744,
+        "rtfx_pooled": 0.636,
+        "ttfb_ms_med": 9713.89,
+        "lead_silence_ms_med": 60.0,
+        "true_ttfa_ms_med": 9753.89,
+        "peak_rss_mb": 1700.0,
+        "artifact_mb": 1347.21
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 0.8572,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.00247,
+          "max_clock_s_hop_sweep": 0.00835,
+          "worst_clock_hop_ms": 16.0,
+          "env_100hz_db": 0.215,
+          "env_200hz_db": 0.696,
+          "env_300hz_db": 1.194,
+          "max_env_prom_db_60_250hz": 5.261,
+          "peak_env_freq_hz": 66.65,
+          "tile_8pc_10ms_pct": 26.63,
+          "max_tile_8pc_hop_sweep_pct": 35.86,
+          "fric_erb_dist": 0.6935,
+          "tract_slope_dist": 0.9208,
+          "gci_r_med": 0.3361,
+          "pause_grid_db": 0.0
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 2.8478,
+        "utmos22_median": 2.8444,
+        "utmos22_p10": 2.5816,
+        "utmos22_max": 3.5041,
+        "wer_pct": 9.163,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/speecht5__summary.json",
+        "wav_manifest_sha256": "1c0ee87af3217d3365a6c96e59d7dd1918b2cc4fe273cdcda236a553c9073d71",
+        "notes": "Evaluated on 100 clips (686.2s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "xsr_v4_0_0",
+      "display_name": "XSR v4.0.0 (Pure-Rust INT8, 48 kHz)",
+      "category": "xsr",
+      "architecture": {
+        "family": "XSR Non-AR Conformer + OT-CFM Prosody",
+        "vocoder_type": "NSF-Vocos v4 (INT8 Pure-Rust, 48 kHz)",
+        "params_m": 51.0,
+        "precision": "INT8",
+        "license": "Apache-2.0",
+        "source_id": "models/xsr-v4.0.0-jenny-48k"
+      },
+      "audio_format": {
+        "native_sr_hz": 48000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 100,
+        "total_audio_sec": 523.03
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M3 Ultra (1c Pure-Rust INT8)",
+        "threads": 1,
+        "streaming": true,
+        "rtfx_med": 56.1,
+        "rtfx_pooled": 56.1,
+        "ttfb_ms_med": 11.89,
+        "lead_silence_ms_med": 0.0,
+        "true_ttfa_ms_med": 11.89,
+        "peak_rss_mb": 148.0,
+        "artifact_mb": 60.0
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 1.7332,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.06551,
+          "max_clock_s_hop_sweep": 0.06551,
+          "worst_clock_hop_ms": 10.0,
+          "env_100hz_db": 6.753,
+          "env_200hz_db": 13.718,
+          "env_300hz_db": 7.649,
+          "max_env_prom_db_60_250hz": 13.718,
+          "peak_env_freq_hz": 199.95,
+          "tile_8pc_10ms_pct": 81.64,
+          "max_tile_8pc_hop_sweep_pct": 81.64,
+          "fric_erb_dist": 0.2054,
+          "tract_slope_dist": 0.2204,
+          "gci_r_med": 0.3935,
+          "pause_grid_db": 6.007
+        },
+        "tier_b_studio_fullband": {
+          "tile_8pc_8_12k_pct": 87.07,
+          "tile_8pc_12_16k_pct": 85.29,
+          "clock_s_8_12k": 0.09829,
+          "env_100hz_8_12k_db": 8.684,
+          "jpc_frozen_p_human_mean": 0.0125,
+          "jpc_frozen_p_human_median": 0.0059
+        }
+      },
+      "perceptual": {
+        "utmos22_mean": 4.1455,
+        "utmos22_median": 4.1918,
+        "utmos22_p10": 3.8826,
+        "utmos22_max": 4.4033,
+        "wer_pct": 5.032,
+        "wer_judge": "Systran/faster-whisper-small.en"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/xsr_v4_0_0__summary.json",
+        "wav_manifest_sha256": "e40c40fbd639c93864e939afcb204bea36e20272ae9d38d9213a2541302db7d2",
+        "notes": "Evaluated on 100 clips (523.0s) with CPU-only v5 Super-Loss evaluator."
+      }
+    },
+    {
+      "schema_version": "xsr.tts_benchmark_entry/v5",
+      "engine_id": "pivo_1_4m",
+      "display_name": "Pivo 1.4M (ONNX, 16 kHz)",
+      "category": "oss_cpu",
+      "architecture": {
+        "family": "Ultra-Tiny Non-AR",
+        "vocoder_type": "Compact Vocoder (16 kHz)",
+        "params_m": 1.4,
+        "precision": "FP32 ONNX",
+        "license": "Apache-2.0",
+        "source_id": "pivo-1.4m"
+      },
+      "audio_format": {
+        "native_sr_hz": 16000,
+        "panel_name": "dev_clean100_cased",
+        "n_utts": 67,
+        "total_audio_sec": 342.97
+      },
+      "performance": {
+        "hardware_class": "cpu_1core",
+        "host_device": "Apple M4 Max",
+        "threads": 1,
+        "streaming": true,
+        "rtfx_med": 39.58,
+        "rtfx_pooled": 39.49,
+        "ttfb_ms_med": 1.6,
+        "lead_silence_ms_med": 60.0,
+        "true_ttfa_ms_med": 62.14,
+        "peak_rss_mb": 268.9,
+        "artifact_mb": 5.57
+      },
+      "v5_super_loss": {
+        "formula_version": "xsr.hpl_v5_superloss/v1",
+        "composite_score": 1.7472,
+        "tier_a_common_band_4_8k": {
+          "clock_s_10ms": 0.07109,
+          "max_clock_s_hop_sweep": 0.11548,
+          "worst_clock_hop_ms": 20.0,
+          "env_100hz_db": 9.092,
+          "env_200hz_db": 9.619,
+          "env_300hz_db": 13.302,
+          "max_env_prom_db_60_250hz": 12.53,
+          "peak_env_freq_hz": 250.0,
+          "tile_8pc_10ms_pct": 65.57,
+          "max_tile_8pc_hop_sweep_pct": 65.57,
+          "fric_erb_dist": 0.3018,
+          "tract_slope_dist": 0.4831,
+          "gci_r_med": 0.4267,
+          "pause_grid_db": 0.77
+        },
+        "tier_b_studio_fullband": null
+      },
+      "perceptual": {
+        "utmos22_mean": 4.3241,
+        "utmos22_median": 4.361,
+        "utmos22_p10": 4.1561,
+        "utmos22_max": 4.4414,
+        "wer_pct": 1.273,
+        "wer_judge": "openai/whisper-large-v3-turbo"
+      },
+      "provenance": {
+        "measured_utc": "2026-12-08T23:06:42Z",
+        "git_sha": "6099585",
+        "host_os_arch": "Linux/x86_64",
+        "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+        "wav_manifest_sha256": "ab38e55207cf549d22549d91bcef829f54ae270c533f673bc287f11cf0f0812f",
+        "notes": "Evaluated on 67 clips (343.0s) with CPU-only v5 Super-Loss evaluator."
+      }
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v5",
+  "engine_id": "silero_v3",
+  "display_name": "Silero TTS v3_en (48 kHz)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "Compact Non-AR Neural TTS",
+    "vocoder_type": "Silero Wave/GAN Vocoder (48 kHz)",
+    "params_m": 28.0,
+    "precision": "FP32 TorchScript",
+    "license": "AGPL-3.0",
+    "source_id": "snakers4/silero-models:v3_en"
+  },
+  "audio_format": {
+    "native_sr_hz": 48000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 100,
+    "total_audio_sec": 537.94
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "threads": 1,
+    "streaming": false,
+    "rtfx_med": 2.932,
+    "rtfx_pooled": 2.303,
+    "ttfb_ms_med": 1893.35,
+    "lead_silence_ms_med": 30.0,
+    "true_ttfa_ms_med": 1910.85,
+    "peak_rss_mb": 909.2,
+    "artifact_mb": 54.54
+  },
+  "v5_super_loss": {
+    "formula_version": "xsr.hpl_v5_superloss/v1",
+    "composite_score": 0.4573,
+    "tier_a_common_band_4_8k": {
+      "clock_s_10ms": 0.00586,
+      "max_clock_s_hop_sweep": 0.01235,
+      "worst_clock_hop_ms": 12.5,
+      "env_100hz_db": 0.283,
+      "env_200hz_db": 0.848,
+      "env_300hz_db": 0.696,
+      "max_env_prom_db_60_250hz": 1.564,
+      "peak_env_freq_hz": 239.99,
+      "tile_8pc_10ms_pct": 22.32,
+      "max_tile_8pc_hop_sweep_pct": 39.49,
+      "fric_erb_dist": 0.6602,
+      "tract_slope_dist": 0.1497,
+      "gci_r_med": 0.3193,
+      "pause_grid_db": 0.0
+    },
+    "tier_b_studio_fullband": {
+      "tile_8pc_8_12k_pct": 31.29,
+      "tile_8pc_12_16k_pct": 44.85,
+      "clock_s_8_12k": 0.00848,
+      "env_100hz_8_12k_db": 0.136,
+      "jpc_frozen_p_human_mean": 0.086,
+      "jpc_frozen_p_human_median": 0.0418
+    }
+  },
+  "perceptual": {
+    "utmos22_mean": 3.5917,
+    "utmos22_median": 3.5499,
+    "utmos22_p10": 3.2433,
+    "utmos22_max": 4.2098,
+    "wer_pct": 4.449,
+    "wer_judge": "Systran/faster-whisper-small.en"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-08T23:06:42Z",
+    "git_sha": "6099585",
+    "host_os_arch": "Linux/x86_64",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/silero_v3__summary.json",
+    "wav_manifest_sha256": "7991cc577c0d044a842e0aa8665eaba93f7e61bb02dc7682d8103c58c6bda4e0",
+    "notes": "Evaluated on 100 clips (537.9s) with CPU-only v5 Super-Loss evaluator."
+  }
+}
