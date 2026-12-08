@@ -51,8 +51,8 @@
   table[col sep=comma]{data/pareto_cpu.csv};
 
 % Clean non-overlapping callouts
-\node[font=\sffamily\bfseries\fontsize{6.3}{7.2}\selectfont, text=accentdark, anchor=south] at (axis cs:2.8,2.56) {XSR v1.1 Dual};
-\node[font=\sffamily\fontsize{6.0}{7.0}\selectfont, text=accentdark, anchor=south] at (axis cs:9.5,2.58) {XSR Str.};
+\node[font=\sffamily\bfseries\fontsize{6.2}{7.2}\selectfont, text=accentdark, anchor=south] at (axis cs:2.6,2.56) {XSR Dual};
+\node[font=\sffamily\fontsize{6.0}{7.0}\selectfont, text=accentdark, anchor=south] at (axis cs:11.0,2.58) {XSR Str.};
 \node[font=\sffamily\fontsize{6.0}{7.0}\selectfont, text=accentdark, anchor=south east] at (axis cs:80,2.52) {XSR Off.};
 \node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=north west] at (axis cs:7.6,2.42) {Phonon 31M};
 \node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=north west] at (axis cs:32,1.59) {nano-edge};
@@ -120,7 +120,7 @@
   restrict expr to domain={\coordindex}{10:12}]
   table[col sep=comma]{data/pareto_cpu.csv};
 
-\node[font=\sffamily\bfseries\fontsize{6.4}{7.4}\selectfont, text=accentdark, anchor=south] at (axis cs:68,97) {XSR v1.0 (\XsrMFourDualRtfx{}\x, \XsrMFourDualRss{}\,MB)};
+\node[font=\sffamily\bfseries\fontsize{6.4}{7.4}\selectfont, text=accentdark, anchor=south] at (axis cs:68,97) {XSR v1.1 (\XsrMFourDualRtfx{}\x, \XsrMFourDualRss{}\,MB)};
 \node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=west] at (axis cs:40,1040) {Phonon 31M};
 \node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=east] at (axis cs:205,740) {nano-edge};
 \node[font=\sffamily\fontsize{6.1}{7.0}\selectfont, text=ink, anchor=west] at (axis cs:45,295) {PiVo$^\dagger$};
@@ -136,7 +136,7 @@
 % Shared clean legend centered underneath both panels
 \node[anchor=north, font=\sffamily\fontsize{6.8}{8}\selectfont, text=sub]
   at ($(leftpanel.south)!0.5!(rightpanel.south) + (0,-0.80cm)$) {%
-  \tikz[baseline=-0.5ex]\node[diamond,fill=accent,draw=white,inner sep=1.6pt]{};~\textbf{\color{accentdark}XSR v1.0 (1 core)}\quad
+  \tikz[baseline=-0.5ex]\node[diamond,fill=accent,draw=white,inner sep=1.6pt]{};~\textbf{\color{accentdark}XSR v1.1 (1 core)}\quad
   \tikz[baseline=-0.5ex]\fill[blue] (0,0) circle (2.2pt);~Streaming CPU (1 core)\quad
   \tikz[baseline=-0.5ex]\draw[teal,line width=0.8pt,fill=white] (0,0) circle (2.2pt);~Non-streaming CPU (1 core)\quad
   \tikz[baseline=-0.5ex]\fill[navy] (-2.3pt,-1.8pt)--(2.3pt,-1.8pt)--(0,2.5pt)--cycle;~Measured GPU anchor (Metal / CUDA)%
