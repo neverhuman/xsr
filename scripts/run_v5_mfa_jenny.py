@@ -56,6 +56,7 @@ def main() -> None:
     print(f"[MFA-v5] Prepared {n_linked} Jenny FLAC+.lab pairs in {corpus_dir}", flush=True)
 
     env = dict(os.environ)
+    env["PATH"] = str(Path(args.mfa_bin).resolve().parent) + os.pathsep + env.get("PATH", "")
     env["MFA_ROOT_DIR"] = str(mfa_tmp)
     # Symlink cached pretrained models from ~/Documents/MFA/pretrained_models into MFA_ROOT_DIR so zero redownload
     home_pm = Path.home() / "Documents" / "MFA" / "pretrained_models"
@@ -66,18 +67,16 @@ def main() -> None:
     cmd_align = [
         args.mfa_bin,
         "align",
-        "--clean",
-        "--single_speaker",
-        "--num_jobs",
-        str(args.jobs),
-        "--beam",
-        "40",
-        "--retry_beam",
-        "160",
         str(work_dir / "mfa_corpus"),
         "english_us_arpa",
         "english_us_arpa",
         str(tg_root),
+        "--clean",
+        "--single_speaker",
+        "--overwrite",
+        "--no_use_postgres",
+        "--num_jobs",
+        str(args.jobs),
     ]
     print(f"[MFA-v5] Running: {' '.join(cmd_align)}", flush=True)
     subprocess.run(cmd_align, env=env, check=True)
