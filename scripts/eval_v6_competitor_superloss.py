@@ -121,6 +121,10 @@ DEFAULT_CLIP_MANIFEST_DIR = Path("/mnt/xbabe3-external/xsr/v6_studio/bench/clip_
 DEFAULT_JPC = Path("/mnt/xbabe3-external/xsr/v5_studio/refbank/jpc_frozen_v5.joblib")
 DEFAULT_SENTINEL = Path("/mnt/xbabe3-external/xsr/v6_studio/refbank/sentinel_common_v6.joblib")
 
+# RT-41: Pinned 40-speaker LOCO /v3 human anchor bank SHAs (fail-closed on load; NEVER silently rebuilt).
+V3_ANCHOR_BANK_FILE_SHA256 = "130edad77290ea9b1d545bff4acabf47276ddac770a3e1ca319053f428ef2411"
+V3_ANCHOR_BANK_FULL_SHA256 = "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2"
+
 SHARD_MANIFEST_COLS: tuple[str, ...] = (
     "engine_id",
     "stage",
@@ -1231,6 +1235,55 @@ def compute_anchor_set_sha256(anchor_speakers: dict[str, dict[str, Any]]) -> str
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def load_pinned_anchor_bank(
+    ref_path: Path,
+    *,
+    expected_file_sha256: str = V3_ANCHOR_BANK_FILE_SHA256,
+    expected_anchor_set_sha256: str = V3_ANCHOR_BANK_FULL_SHA256,
+) -> dict[str, Any]:
+    """RT-41: Fail-closed loader for the frozen 40-speaker /v3 human anchor bank.
+
+    NEVER silently rebuilds or overwrites `ref_path` on error. Any missing file, parse
+    failure, schema mismatch, or SHA-256 drift raises `SystemExit` immediately so fleet
+    shards can never diverge mid-run.
+    """
+    if not ref_path.is_file():
+        raise SystemExit(
+            f"[eval_v6] RT-41 FATAL: pinned anchor bank missing at {ref_path}. "
+            "Pass --rebuild-refbank / --rebuild-anchors explicitly to construct a new bank."
+        )
+    try:
+        raw = ref_path.read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"[eval_v6] RT-41 FATAL: failed reading anchor bank {ref_path}: {exc}") from exc
+    actual_file_sha = hashlib.sha256(raw).hexdigest()
+    if expected_file_sha256 and actual_file_sha != expected_file_sha256:
+        raise SystemExit(
+            f"[eval_v6] RT-41 FATAL: anchor bank file SHA-256 mismatch at {ref_path}: "
+            f"got {actual_file_sha}, expected {expected_file_sha256}"
+        )
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise SystemExit(f"[eval_v6] RT-41 FATAL: invalid JSON in anchor bank {ref_path}: {exc}") from exc
+    if (
+        not isinstance(loaded, dict)
+        or loaded.get("anchor_protocol") != "per_speaker_q05_q95_no_jenny"
+        or not isinstance(loaded.get("hinge_floors_4_7khz"), dict)
+        or not isinstance(loaded.get("physiology_anchors_v3"), dict)
+        or not isinstance(loaded.get("speakers"), dict)
+        or len(loaded["speakers"]) < 10
+    ):
+        raise SystemExit(f"[eval_v6] RT-41 FATAL: anchor bank schema/protocol invalid at {ref_path}")
+    actual_set_sha = compute_anchor_set_sha256(loaded["speakers"])
+    if expected_anchor_set_sha256 and actual_set_sha != expected_anchor_set_sha256:
+        raise SystemExit(
+            f"[eval_v6] RT-41 FATAL: anchor_set_sha256 mismatch at {ref_path}: "
+            f"got {actual_set_sha}, expected {expected_anchor_set_sha256}"
+        )
+    return loaded
+
+
 def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> dict[str, Any] | None:
     """Compute one speaker's physiological profile (FRIC + TRACT + PCT + BP-PCT + LPR/Glottal + Onset + Mod) AND 4-7 kHz Tier-A stats."""
     ft_list: list[dict[str, Any]] = []
@@ -2090,16 +2143,25 @@ def evaluate_engine_audio_v6(
         except Exception as exc:
             print(f"[eval_v6] JPC-frozen warning for {name}: {exc}", flush=True)
 
+    sent_eval_protocol: str | None = None
+    sent_out_of_sample: bool | None = None
     if sentinel_joblib and sentinel_joblib.exists():
         try:
             try:
                 from build_sentinel_common_v6 import score_wavs_sentinel_common
 
-                sr_out = score_wavs_sentinel_common([str(p) for p in paths], sentinel_joblib, workers=min(workers, 4))
+                sr_out = score_wavs_sentinel_common(
+                    [str(p) for p in paths],
+                    sentinel_joblib,
+                    workers=min(workers, 4),
+                    engine_id=name,
+                )
                 val = float(sr_out["p_human_mean"])
                 if math.isfinite(val):
                     frozen_sent = round(float(np.clip(val, 0.0, 1.0)), 4)
                     sent_ver_parts.append(str(sr_out.get("sentinel_version") or "sentinel_common_v6"))
+                    sent_eval_protocol = sr_out.get("sentinel_eval_protocol")
+                    sent_out_of_sample = sr_out.get("sentinel_out_of_sample")
             except ImportError:
                 import joblib  # type: ignore
 
@@ -2143,22 +2205,22 @@ def evaluate_engine_audio_v6(
             "peak_env_freq_hz": env_48["peak_env_freq_hz"],
             "tile_8pc_10ms_pct": tile_by_hop["10.0"],
             "max_tile_8pc_hop_sweep_pct": tile_by_hop[best_tile_hop],
-            "fric_erb_dist": 0.0,
-            "tract_slope_dist": 0.0,
+            "fric_erb_dist": None,
+            "tract_slope_dist": None,
             "gci_r_med": gci_r_med,
             "pause_grid_db": pause_grid_db,
             "psht_periodicity_2_4k": psht_med,
             "midband_cepstral_sharpness": mid_sh_med,
-            "pct_joint_coupling_dist": 0.0,
-            "glottal_lpr_kurtosis_dist": 0.0,
+            "pct_joint_coupling_dist": None,
+            "glottal_lpr_kurtosis_dist": None,
             "onset_rise20_ms_med": onset_rise20_ms_med,
             "onset_pre_echo_db_med": onset_pre_echo_db_med,
             "lpc_phase_var_med": lpc_phase_var_med,
             "glottal_asym_med": glottal_asym_med,
             "cycle_jitter_pct_med": cycle_jitter_pct_med,
             "cycle_shimmer_db_med": cycle_shimmer_db_med,
-            "glottal_micro_dist": 0.0,
-            "pct_bandpass_dist": 0.0,
+            "glottal_micro_dist": None,
+            "pct_bandpass_dist": None,
             "mod_gt_12_5hz_share": mod_gt_12_5hz_share,
         },
         "tier_b": tier_b,
@@ -2166,6 +2228,8 @@ def evaluate_engine_audio_v6(
             "excluded_from_training_target": True,
             "sentinel_version": "+".join(sent_ver_parts) if sent_ver_parts else None,
             "frozen_sentinel_p_human": frozen_sent,
+            "sentinel_eval_protocol": sent_eval_protocol,
+            "sentinel_out_of_sample": sent_out_of_sample,
             "jpc_frozen_p_human_mean": jpc_mean,
             "jpc_frozen_p_human_median": jpc_med,
         },
@@ -2868,7 +2932,7 @@ def main() -> int:
     ap.add_argument("--jpc-joblib", default=str(DEFAULT_JPC))
     ap.add_argument("--sentinel-joblib", default=str(DEFAULT_SENTINEL))
     ap.add_argument("--recompute-jpc", action="store_true")
-    ap.add_argument("--rebuild-refbank", action="store_true", help="Rebuild 40-speaker LOCO human_ref_profiles_v6.json and exit")
+    ap.add_argument("--rebuild-refbank", "--rebuild-anchors", dest="rebuild_refbank", action="store_true", help="Explicitly rebuild 40-speaker LOCO human_ref_profiles_v6.json and exit (RT-41)")
     ap.add_argument("--validate", action="store_true")
     ap.add_argument("--skip-paper-tex", action="store_true")
     ap.add_argument("--add-engine", default="")
@@ -3020,23 +3084,8 @@ def main() -> int:
     else:
         shard_filter = None
 
-    # RT-11 & RT-27 & /v3: Load or build per-speaker multi-speaker 5-95% quantile anchor bank + 4-7 kHz P90 floors (EXCLUDING Jenny!)
-    anchor_bank: dict[str, Any] | None = None
-    if ref_path.exists():
-        try:
-            loaded = json.loads(ref_path.read_text(encoding="utf-8"))
-            if (
-                loaded.get("anchor_protocol") == "per_speaker_q05_q95_no_jenny"
-                and isinstance(loaded.get("hinge_floors_4_7khz"), dict)
-                and isinstance(loaded.get("physiology_anchors_v3"), dict)
-                and len(loaded.get("speakers", {})) >= 10
-            ):
-                anchor_bank = loaded
-        except Exception:
-            anchor_bank = None
-    if anchor_bank is None:
-        anchor_bank = build_multispeaker_anchor_bank(workers=args.workers)
-        _atomic_write_json(ref_path, anchor_bank)
+    # RT-11 & RT-27 & RT-41 & /v3: Fail-closed load of pinned 40-speaker anchor bank (NEVER silently rebuild!)
+    anchor_bank = load_pinned_anchor_bank(ref_path)
 
     def _needs_jpc(eid: str) -> bool:
         if args.recompute_jpc:

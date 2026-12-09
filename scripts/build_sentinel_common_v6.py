@@ -727,8 +727,18 @@ def score_wavs_sentinel_common(
     bundle_path: str | Path = DEFAULT_OUT_JOBLIB,
     *,
     workers: int = 4,
+    engine_id: str | None = None,
 ) -> dict[str, Any]:
-    """Score candidate WAV/FLAC files using frozen `sentinel_common_v6.joblib` (SR-fair <=16 kHz)."""
+    """Score candidate WAV/FLAC files using frozen `sentinel_common_v6.joblib` (SR-fair <=16 kHz).
+
+    RT-40 cross-fitted out-of-sample routing:
+      - If `engine_id` is in `bundle["train_tts_engines"]`, strictly selects the GroupKFold
+        model in which `engine_id` was completely held out (0 clips in training).
+      - If `engine_id` is `real_human_hifitts_44k` or `real_human_librittsr_24k`, strictly
+        selects the LOCO fold model in which that entire human corpus was held out.
+      - Otherwise (unseen engines such as `real_human_jenny_l0_48k`, `xsr_*`, census models),
+        scores with the full frozen ensemble (0 Jenny, 0 XSR in train).
+    """
     import joblib
 
     bundle = joblib.load(str(bundle_path))
@@ -741,12 +751,57 @@ def score_wavs_sentinel_common(
     else:
         res = [r for r in (_extract_from_path_worker(p) for p in paths) if r is not None]
 
+    # Select strictly out-of-sample model (RT-40)
+    hgb_model = bundle["hgb"]
+    lr_model = bundle["cal_logreg"]
+    has_crossfit = bool((bundle.get("assertions") or {}).get("rt40_crossfit_fold_models_persisted"))
+    eval_protocol = "strict_unseen_full_ensemble" if has_crossfit else "legacy_bundle_unverified_oos"
+    out_of_sample = has_crossfit
+    eid = (engine_id or "").strip()
+    train_tts = set(bundle.get("train_tts_engines") or [])
+    loco_models = bundle.get("loco_fold_models") or {}
+    group_models = bundle.get("group_fold_models") or []
+
+    if eid == "real_human_hifitts_44k" and "holdout_hifitts_and_tts_even" in loco_models:
+        fm = loco_models["holdout_hifitts_and_tts_even"]
+        hgb_model, lr_model = fm["hgb"], fm["cal_logreg"]
+        eval_protocol = "loco_fold_holdout_hifitts"
+    elif eid == "real_human_librittsr_24k" and "holdout_librittsr_and_tts_odd" in loco_models:
+        fm = loco_models["holdout_librittsr_and_tts_odd"]
+        hgb_model, lr_model = fm["hgb"], fm["cal_logreg"]
+        eval_protocol = "loco_fold_holdout_librittsr"
+    elif eid and eid in train_tts:
+        matched = None
+        for gm in group_models:
+            held = set(gm.get("held_out_groups") or [])
+            if eid in held or f"tts:{eid}" in held:
+                matched = gm
+                break
+        if matched is None:
+            raise RuntimeError(f"RT-40 fail-closed: engine {eid!r} was in sentinel train_tts_engines but no held-out fold model found")
+        hgb_model, lr_model = matched["hgb"], matched["cal_logreg"]
+        eval_protocol = f"group5_crossfit_fold{matched['fold']}_held_out"
+
+    loco_cv = bundle.get("loco_cv") or {}
+    folds_info = loco_cv.get("folds") or {}
+    mean_acc = float(np.mean([m["acc_ensemble"] for m in folds_info.values()])) if folds_info else None
+    mean_hp = float(np.mean([m["human_p_mean"] for m in folds_info.values()])) if folds_info else None
+    inst_stats = {
+        "loco_oof_auc_ensemble": loco_cv.get("loco_oof_auc_ensemble"),
+        "group5_oof_auc_ensemble": loco_cv.get("group5_oof_auc_ensemble"),
+        "loco_mean_fold_acc": round(mean_acc, 5) if mean_acc is not None else None,
+        "loco_mean_human_p": round(mean_hp, 5) if mean_hp is not None else None,
+    }
+
     if not res:
         return {
             "n": 0,
             "p_human_mean": float("nan"),
             "p_human_median": float("nan"),
             "sentinel_version": str(bundle.get("version", SENTINEL_VERSION)),
+            "sentinel_eval_protocol": eval_protocol,
+            "sentinel_out_of_sample": out_of_sample,
+            "sentinel_instrument_stats": inst_stats,
         }
 
     X = np.full((len(res), len(feat_names)), np.nan, dtype=np.float64)
@@ -758,8 +813,8 @@ def score_wavs_sentinel_common(
 
     w_hgb = float(bundle["weights"]["hgb"])
     w_lr = float(bundle["weights"]["cal_logreg"])
-    p_hgb = bundle["hgb"].predict_proba(X)[:, 1]
-    p_lr = bundle["cal_logreg"].predict_proba(X)[:, 1]
+    p_hgb = hgb_model.predict_proba(X)[:, 1]
+    p_lr = lr_model.predict_proba(X)[:, 1]
     p = np.clip(w_hgb * p_hgb + w_lr * p_lr, 0.0, 1.0)
     return {
         "n": len(res),
@@ -768,6 +823,9 @@ def score_wavs_sentinel_common(
         "p_human_hgb_mean": round(float(np.mean(p_hgb)), 5),
         "p_human_lr_mean": round(float(np.mean(p_lr)), 5),
         "sentinel_version": str(bundle.get("version", SENTINEL_VERSION)),
+        "sentinel_eval_protocol": eval_protocol,
+        "sentinel_out_of_sample": out_of_sample,
+        "sentinel_instrument_stats": inst_stats,
     }
 
 
@@ -863,6 +921,7 @@ def train_and_save_sentinel(
     oof_loco_hgb = np.full(len(y), np.nan, dtype=np.float64)
     oof_loco_lr = np.full(len(y), np.nan, dtype=np.float64)
     fold_metrics: dict[str, Any] = {}
+    loco_fold_models: dict[str, Any] = {}
 
     for f_idx, (fname, test_mask) in enumerate(loco_folds):
         train_mask = ~test_mask
@@ -875,6 +934,11 @@ def train_and_save_sentinel(
         oof_loco[test_mask] = p_ens
         oof_loco_hgb[test_mask] = p_gb
         oof_loco_lr[test_mask] = p_lr
+        loco_fold_models[fname] = {
+            "hgb": hgb_f,
+            "cal_logreg": lr_f,
+            "held_out_corpora": sorted(set(corpora_arr[test_mask].tolist())),
+        }
         fold_metrics[fname] = {
             "n_test_human": int(np.sum(y[test_mask] == 1)),
             "n_test_tts": int(np.sum(y[test_mask] == 0)),
@@ -892,14 +956,21 @@ def train_and_save_sentinel(
     loco_oof_auc_lr = float(roc_auc_score(y[valid_oof], oof_loco_lr[valid_oof]))
     loco_mean_fold_auc = float(np.mean([m["auc_ensemble"] for m in fold_metrics.values()]))
 
-    # Additional 5-fold GroupKFold (by speaker/engine group) AUC
+    # Additional 5-fold GroupKFold (by speaker/engine group) AUC + persisted cross-fit fold models (RT-40)
     gkf = GroupKFold(n_splits=5)
     oof_gkf = np.zeros(len(y), dtype=np.float64)
+    group_fold_models: list[dict[str, Any]] = []
     for g_idx, (tr, va) in enumerate(gkf.split(X, y, groups)):
         hgb_g, lr_g = _make_ensemble(seed + 100 + g_idx)
         hgb_g.fit(X[tr], y[tr])
         lr_g.fit(X[tr], y[tr])
         oof_gkf[va] = w_hgb * hgb_g.predict_proba(X[va])[:, 1] + w_lr * lr_g.predict_proba(X[va])[:, 1]
+        group_fold_models.append({
+            "fold": int(g_idx),
+            "hgb": hgb_g,
+            "cal_logreg": lr_g,
+            "held_out_groups": sorted(set(groups[va].tolist())),
+        })
     gkf_auc = float(roc_auc_score(y, oof_gkf))
 
     # Fit final frozen ensemble on ALL training data (0 Jenny, 0 XSR)
@@ -927,12 +998,16 @@ def train_and_save_sentinel(
         "weights": {"hgb": w_hgb, "cal_logreg": w_lr},
         "hgb": final_hgb,
         "cal_logreg": final_lr,
+        "train_tts_engines": tts_list,
+        "loco_fold_models": loco_fold_models,
+        "group_fold_models": group_fold_models,
         "loco_cv": loco_cv_summary,
         "train_corpus_sha256": data_meta["train_corpus_sha256"],
         "assertions": {
             "jenny_not_in_train": True,
             "xsr_not_in_train": True,
             "strict_16khz_common_band_bottleneck": True,
+            "rt40_crossfit_fold_models_persisted": True,
         },
         "built_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }

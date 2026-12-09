@@ -249,6 +249,8 @@
         "excluded_from_training_target": { "const": true },
         "sentinel_version": { "type": ["string", "null"] },
         "frozen_sentinel_p_human": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "sentinel_eval_protocol": { "type": ["string", "null"] },
+        "sentinel_out_of_sample": { "type": ["boolean", "null"] },
         "jpc_frozen_p_human_mean": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "jpc_frozen_p_human_median": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
       }

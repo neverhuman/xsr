@@ -827,3 +827,112 @@ def test_v3_anchor_bank_matches_pinned_formula_constants() -> None:
     assert pa["onset_pre_echo_db"]["p90"] == vb.V3_ONSET_PRE_ECHO_P90_CEIL_DB
     assert pa["mod_gt_12_5hz_share"]["p05"] == vb.V3_MOD_GT_12_5HZ_P05_LO
     assert pa["mod_gt_12_5hz_share"]["p95"] == vb.V3_MOD_GT_12_5HZ_P95_HI
+
+
+def test_rt41_pinned_anchor_bank_fail_closed(tmp_path: Path) -> None:
+    """RT-41: load_pinned_anchor_bank fails closed with SystemExit and NEVER overwrites corrupted/missing banks."""
+    missing = tmp_path / "missing_bank.json"
+    with pytest.raises(SystemExit):
+        ev6.load_pinned_anchor_bank(missing)
+    assert not missing.exists()
+
+    corrupt = tmp_path / "corrupt_bank.json"
+    corrupt.write_text('{"corrupt": true}\n', encoding="utf-8")
+    before = corrupt.read_bytes()
+    with pytest.raises(SystemExit):
+        ev6.load_pinned_anchor_bank(corrupt)
+    assert corrupt.read_bytes() == before, "RT-41 violation: anchor bank was overwritten on load error"
+
+    if ev6.DEFAULT_REF_PROFILE.is_file():
+        loaded = ev6.load_pinned_anchor_bank(ev6.DEFAULT_REF_PROFILE)
+        assert loaded["n_speakers"] == 40
+
+
+def test_rt42_evaluate_engine_distance_placeholders_are_none() -> None:
+    """RT-42: Direct callers of evaluate_engine_audio_v6 receive None (not 0.0) for anchor-relative distance placeholders."""
+    jdir = Path("/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/real_human_jenny_l0_48k")
+    if not jdir.is_dir():
+        pytest.skip("Jenny bench_wavs not present on host")
+    wavs = sorted(jdir.glob("*.flac"))[:2]
+    ev = ev6.evaluate_engine_audio_v6(
+        "rt42_smoke", wavs, workers=1, max_clips=2, run_jpc=False, sentinel_joblib=None, clip_manifest_dir=None,
+    )
+    ta = ev["tier_a"]
+    for k in (
+        "fric_erb_dist",
+        "tract_slope_dist",
+        "pct_joint_coupling_dist",
+        "glottal_lpr_kurtosis_dist",
+        "glottal_micro_dist",
+        "pct_bandpass_dist",
+    ):
+        assert ta[k] is None, f"RT-42 violation: {k} placeholder was {ta[k]!r}, expected None"
+
+
+class _MockConstSentinelClf:
+    def __init__(self, p: float) -> None:
+        self.p = float(p)
+
+    def predict_proba(self, X: Any) -> Any:
+        import numpy as np
+        n = len(X)
+        return np.column_stack([np.full(n, 1.0 - self.p), np.full(n, self.p)])
+
+
+def test_rt40_sentinel_crossfit_routing(tmp_path: Path) -> None:
+    """RT-40: Training-negative engines & LOCO human corpora route strictly to held-out fold models; unseen engines use full ensemble."""
+    import joblib
+    import numpy as np
+    import soundfile as sf
+    import build_sentinel_common_v6 as scv6
+
+    # Create a tiny synthetic 16 kHz voiced clip so feature extraction runs deterministically on any host
+    t = np.arange(32000, dtype=np.float64) / 16000.0
+    y = 0.2 * np.sin(2.0 * np.pi * 180.0 * t) + 0.08 * np.sin(2.0 * np.pi * 540.0 * t) + 0.02 * np.sin(2.0 * np.pi * 2400.0 * t)
+    wav_p = tmp_path / "synth_16k.wav"
+    sf.write(str(wav_p), y, 16000, subtype="FLOAT")
+    feats = scv6.extract_common_band_sentinel_features(y, 16000)
+    assert feats and len(feats) >= 5
+
+    jb_p = tmp_path / "mock_sentinel_v6.joblib"
+    mock_bundle = {
+        "schema": scv6.SENTINEL_SCHEMA,
+        "version": scv6.SENTINEL_VERSION,
+        "feature_names": sorted(feats.keys()),
+        "weights": {"hgb": 0.5, "cal_logreg": 0.5},
+        "hgb": _MockConstSentinelClf(0.80),
+        "cal_logreg": _MockConstSentinelClf(0.80),
+        "train_tts_engines": ["coqui_vits_ljs", "kokoro_82m"],
+        "loco_fold_models": {
+            "holdout_hifitts_and_tts_even": {"hgb": _MockConstSentinelClf(0.61), "cal_logreg": _MockConstSentinelClf(0.61), "held_out_corpora": ["hifitts"]},
+            "holdout_librittsr_and_tts_odd": {"hgb": _MockConstSentinelClf(0.62), "cal_logreg": _MockConstSentinelClf(0.62), "held_out_corpora": ["librittsr"]},
+        },
+        "group_fold_models": [
+            {"fold": 0, "hgb": _MockConstSentinelClf(0.21), "cal_logreg": _MockConstSentinelClf(0.21), "held_out_groups": ["coqui_vits_ljs"]},
+            {"fold": 1, "hgb": _MockConstSentinelClf(0.29), "cal_logreg": _MockConstSentinelClf(0.29), "held_out_groups": ["kokoro_82m"]},
+        ],
+        "loco_cv": {"loco_oof_auc_ensemble": 0.70, "group5_oof_auc_ensemble": 0.81, "folds": {}},
+        "assertions": {"jenny_not_in_train": True, "xsr_not_in_train": True, "rt40_crossfit_fold_models_persisted": True},
+    }
+    joblib.dump(mock_bundle, str(jb_p))
+
+    r_unseen = scv6.score_wavs_sentinel_common([wav_p], jb_p, workers=1, engine_id="real_human_jenny_l0_48k")
+    assert r_unseen["sentinel_eval_protocol"] == "strict_unseen_full_ensemble"
+    assert r_unseen["sentinel_out_of_sample"] is True
+    assert math.isclose(r_unseen["p_human_mean"], 0.80, abs_tol=1e-4)
+
+    r_comp = scv6.score_wavs_sentinel_common([wav_p], jb_p, workers=1, engine_id="coqui_vits_ljs")
+    assert r_comp["sentinel_eval_protocol"] == "group5_crossfit_fold0_held_out"
+    assert r_comp["sentinel_out_of_sample"] is True
+    assert math.isclose(r_comp["p_human_mean"], 0.21, abs_tol=1e-4)
+
+    r_hifi = scv6.score_wavs_sentinel_common([wav_p], jb_p, workers=1, engine_id="real_human_hifitts_44k")
+    assert r_hifi["sentinel_eval_protocol"] == "loco_fold_holdout_hifitts"
+    assert r_hifi["sentinel_out_of_sample"] is True
+    assert math.isclose(r_hifi["p_human_mean"], 0.61, abs_tol=1e-4)
+
+    # Also verify real frozen bundle on disk if present
+    if scv6.DEFAULT_OUT_JOBLIB.is_file():
+        real_r = scv6.score_wavs_sentinel_common([wav_p], scv6.DEFAULT_OUT_JOBLIB, workers=1, engine_id="coqui_vits_ljs")
+        assert real_r["sentinel_eval_protocol"].startswith("group5_crossfit_fold")
+        assert real_r["sentinel_out_of_sample"] is True
