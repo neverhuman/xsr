@@ -1,0 +1,866 @@
+#!/usr/bin/env python3
+"""Stage 1A/1B v6: Train XSR v6.0.0 48 kHz Vocoder (Track A `--arch v5` OR Track B `--arch v6`).
+
+Key v6.0.0 upgrades over `train_v5_vocoder_48k.py`:
+  1. Dual-track architecture support:
+       - `--arch v5` (Track A frozen graph: `NSF_VOCOS_48K_V5`, d=256, 96-ERB, 8-ch source_ctrl_head)
+       - `--arch v6` (Track B: `NSF_VOCOS_48K_V6`, d=320, ffn=960, 128 smooth ERB, lookahead_blocks=2,
+         exc_stride=4, 10-ch source_ctrl_head wiring live AR(1) jitter/shimmer + 4-16 kHz HF noise gate)
+  2. Immutable per-call `SynthesisTrainingResult` (`voc(..., return_result=True, route_id=...)`):
+     eliminates v5's mutable `voc._last_v3_aux` / `voc._last_anchor` two-draw overwrite race!
+  3. CUDA + Apple Silicon MPS (`PYTORCH_ENABLE_MPS_FALLBACK=1`) with strict FP32 enforcement inside
+     `hvo6` losses, discriminators, and controller math.
+  4. Full `hvo6` stack: `BandSplitSpectralDiscriminator48k` (`[0, 3, 6, 12, 18, 24] kHz`),
+     `AperiodicityAwareERBSpectralLoss`, `HplV6ProductionLoss`, `FullParameterBudgetController`
+     + `GradientAccumulator` + `project_cone` + earned `RhoSchedule`.
+  5. Surgical v5 -> v6 warm-start (`warmstart_vocos_v6_from_v5`) + DiLoCo anchor/worker delta
+     persistence (`--diloco-anchor`, `diloco_worker_delta.pt`) + Pure Convex SWA (`--swa-start`).
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import math
+import os
+import random
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+# Enable seamless MPS fallback before importing torch kernels on Apple Silicon workers
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+import numpy as np
+import soundfile as sf
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Dataset
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "python" / "xsr"))
+
+from xsr.audio_profile import V2_48K
+from xsr.hvo5.clock import clock_texture_score_torch, fft_bandpass
+from xsr.hvo5.transport import ConsonantTemporalTransportLoss
+from xsr.living_voice_loss_v4 import LivingVoiceVocoderLossV4, TriDiscriminatorV4
+from xsr.models.vocos import (
+    VOCOS_PRESETS,
+    MultiScaleMelLoss,
+    SynthesisTrainingResult,
+    XsrVocos,
+    estimate_vocos_macs_per_sec,
+    warmstart_vocos_v6_from_v5,
+)
+from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_gen_fm_loss
+
+# Clean v6 hvo6 imports (Lanes 1 & 2) — imported at module level with explicit diagnostic on missing merge
+try:
+    from xsr.hvo6 import (
+        AperiodicityAwareERBSpectralLoss,
+        BandSplitSpectralDiscriminator48k,
+        FullParameterBudgetController,
+        HplV6ProductionLoss,
+        project_cone,
+    )
+    from xsr.hvo6.controller import (
+        GradientAccumulator,
+        RhoSchedule,
+        all_generator_grads,
+    )
+    HAS_HVO6 = True
+    _HVO6_IMPORT_ERR: Exception | None = None
+except Exception as _exc:
+    HAS_HVO6 = False
+    _HVO6_IMPORT_ERR = _exc
+    AperiodicityAwareERBSpectralLoss = None  # type: ignore[assignment,misc]
+    BandSplitSpectralDiscriminator48k = None  # type: ignore[assignment,misc]
+    FullParameterBudgetController = None  # type: ignore[assignment,misc]
+    HplV6ProductionLoss = None  # type: ignore[assignment,misc]
+    project_cone = None  # type: ignore[assignment,misc]
+    GradientAccumulator = None  # type: ignore[assignment,misc]
+    RhoSchedule = None  # type: ignore[assignment,misc]
+    all_generator_grads = None  # type: ignore[assignment,misc]
+
+
+ARCH_TO_PRESET = {
+    "v5": "NSF_VOCOS_48K_V5",
+    "v6": "NSF_VOCOS_48K_V6",
+}
+
+
+class JennyVocoderDatasetV6(Dataset):
+    """Centered-grid 48 kHz Jenny crops with long-crop horizon and strict panel-UID exclusion."""
+
+    def __init__(
+        self,
+        manifest_path: str,
+        cache_dir: Path,
+        wh: dict,
+        crop_frames: int = 128,
+        hop: int = 480,
+        win: int = 1920,
+        preload_ram: bool = True,
+        exclude_uids: set[str] | None = None,
+    ):
+        self.cache_dir = cache_dir
+        self.wh_lf0_mean = float(wh["log_f0_mean"])
+        self.wh_lf0_std = max(float(wh["log_f0_std"]), 0.05)
+        self.wh_le_mean = float(wh["log_e_mean"])
+        self.wh_le_std = max(float(wh["log_e_std"]), 0.25)
+        self.rows: list[dict[str, Any]] = []
+        excl = exclude_uids or set()
+        n_excl = 0
+        with open(manifest_path, encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                if r["uid"] in excl:
+                    n_excl += 1
+                    continue
+                if r["n_frames"] >= crop_frames + 4:
+                    self.rows.append(r)
+        self.crop_frames = crop_frames
+        self.hop = hop
+        self.win = win
+        self.feat_cache: list[dict[str, np.ndarray]] | None = None
+        if preload_ram:
+            t0 = time.time()
+            self.feat_cache = []
+            for r in self.rows:
+                fp = str(self.cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")
+                with np.load(fp) as z:
+                    lf0_z = ((z["log_f0_hz"].astype(np.float32) - self.wh_lf0_mean) / self.wh_lf0_std).astype(np.float16)
+                    le_z = ((z["log_e_raw"].astype(np.float32) - self.wh_le_mean) / self.wh_le_std).astype(np.float16)
+                    self.feat_cache.append({
+                        "mel": z["mel"].astype(np.float16),
+                        "f0_hz": z["f0_hz"].astype(np.float32),
+                        "log_f0_z": lf0_z,
+                        "vuv": z["vuv"].astype(np.float16),
+                        "log_e_z": le_z,
+                        "ap_4band": z["ap_4band"].astype(np.float16),
+                    })
+            print(
+                f"[Stage1-v6] Preloaded {len(self.feat_cache)} Jenny .npz features "
+                f"(crop={crop_frames}, excluded={n_excl}) in {time.time() - t0:.1f}s",
+                flush=True,
+            )
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        r = self.rows[idx]
+        wp = str(self.cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac")
+        if self.feat_cache is not None:
+            z = self.feat_cache[idx]
+            mel = z["mel"].astype(np.float32)
+            f0_hz = z["f0_hz"]
+            log_f0_z = z["log_f0_z"].astype(np.float32)
+            vuv = z["vuv"].astype(np.float32)
+            log_e_z = z["log_e_z"].astype(np.float32)
+            ap_4band = z["ap_4band"].astype(np.float32)
+        else:
+            fp = str(self.cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")
+            with np.load(fp) as z:
+                mel = z["mel"].astype(np.float32)
+                f0_hz = z["f0_hz"].astype(np.float32)
+                log_f0_z = (z["log_f0_hz"].astype(np.float32) - self.wh_lf0_mean) / self.wh_lf0_std
+                vuv = z["vuv"].astype(np.float32)
+                log_e_z = (z["log_e_raw"].astype(np.float32) - self.wh_le_mean) / self.wh_le_std
+                ap_4band = z["ap_4band"].astype(np.float32)
+
+        T = mel.shape[0]
+        cf = self.crop_frames
+        f0_start = random.randint(0, max(0, T - cf))
+        f0_end = f0_start + cf
+        s0 = f0_start * self.hop
+        n_samp = (cf - 1) * self.hop + self.win
+        wav, _ = sf.read(wp, start=s0, frames=n_samp, dtype="float32", always_2d=False)
+        if wav.ndim > 1:
+            wav = wav.mean(axis=1)
+        if len(wav) < n_samp:
+            wav = np.pad(wav, (0, n_samp - len(wav)))
+
+        pros = np.stack([log_f0_z[f0_start:f0_end], vuv[f0_start:f0_end], log_e_z[f0_start:f0_end]], axis=-1)
+        return {
+            "wav": torch.from_numpy(wav[:n_samp].copy()),
+            "mel": torch.from_numpy(mel[f0_start:f0_end].copy()),
+            "pros": torch.from_numpy(pros.copy()),
+            "ap": torch.from_numpy(ap_4band[f0_start:f0_end].copy()),
+            "f0_hz": torch.from_numpy(f0_hz[f0_start:f0_end].copy()),
+            "vuv": torch.from_numpy(vuv[f0_start:f0_end].copy()),
+        }
+
+
+def _ridge_12khz_db(wav: np.ndarray, sr: int = 48_000, n_fft: int = 2048, hop: int = 480) -> float:
+    """Measure narrowband 11.5-12.5 kHz spectral ridge excess (dB) above smooth 9.5-11 & 13-14.5 kHz shoulders."""
+    if len(wav) < n_fft * 2:
+        return float("nan")
+    w = np.hanning(n_fft).astype(np.float64)
+    n_frames = 1 + (len(wav) - n_fft) // hop
+    acc = np.zeros(n_fft // 2 + 1, dtype=np.float64)
+    for i in range(n_frames):
+        seg = wav[i * hop : i * hop + n_fft].astype(np.float64) * w
+        spec = np.fft.rfft(seg)
+        acc += spec.real * spec.real + spec.imag * spec.imag
+    acc /= max(1, n_frames)
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+    ridge_m = (freqs >= 11_500.0) & (freqs <= 12_500.0)
+    sh_lo = (freqs >= 9_500.0) & (freqs < 11_000.0)
+    sh_hi = (freqs > 13_000.0) & (freqs <= 14_500.0)
+    p_ridge = float(np.mean(acc[ridge_m])) + 1e-18
+    p_sh = 0.5 * (float(np.mean(acc[sh_lo])) + float(np.mean(acc[sh_hi]))) + 1e-18
+    return float(10.0 * math.log10(p_ridge / p_sh))
+
+
+def _pca8_tile_capture(wav: np.ndarray, sr: int, f_lo: float, f_hi: float, tile_len: int = 480) -> float:
+    n = len(wav)
+    if n < tile_len * 16:
+        return float("nan")
+    X = np.fft.rfft(wav.astype(np.float64))
+    freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+    X[(freqs < f_lo) | (freqs > f_hi)] = 0.0
+    bp = np.fft.irfft(X, n=n)
+    m = (n // tile_len) * tile_len
+    tiles = bp[:m].reshape(-1, tile_len)
+    rms = np.sqrt(np.mean(tiles * tiles, axis=1) + 1e-18)
+    act = tiles[rms >= np.percentile(rms, 60.0)]
+    if act.shape[0] < 16:
+        return float("nan")
+    act = act - act.mean(axis=0, keepdims=True)
+    s = np.linalg.svd(act, full_matrices=False, compute_uv=False)
+    ev = s * s
+    tot = float(ev.sum())
+    return float(100.0 * ev[:8].sum() / tot) if tot > 1e-18 else float("nan")
+
+
+def _extract_state_dict(ckpt: dict[str, Any]) -> dict[str, torch.Tensor]:
+    for key in ("swa", "ema", "vocoder_ema", "model", "vocoder", "vocos"):
+        if key in ckpt and isinstance(ckpt[key], dict):
+            return ckpt[key]
+    return ckpt
+
+
+def save_diloco_delta(
+    out_path: Path,
+    worker_sd: dict[str, torch.Tensor],
+    anchor_sd: dict[str, torch.Tensor],
+    *,
+    worker_id: str,
+    step: int,
+    arch: str,
+    preset: str,
+) -> Path:
+    """Save DiLoCo worker pseudo-gradient delta `theta_worker - theta_anchor` with provenance."""
+    delta: dict[str, torch.Tensor] = {}
+    l2_sq = 0.0
+    for k, w in worker_sd.items():
+        if k in anchor_sd and anchor_sd[k].shape == w.shape and w.is_floating_point():
+            d = (w.detach().cpu().float() - anchor_sd[k].detach().cpu().float()).contiguous()
+            delta[k] = d
+            l2_sq += float(d.square().sum().item())
+    payload = {
+        "schema": "xsr.diloco_delta/v6",
+        "worker_id": worker_id,
+        "step": int(step),
+        "arch": arch,
+        "preset": preset,
+        "delta_l2": math.sqrt(max(l2_sq, 0.0)),
+        "delta": delta,
+    }
+    tmp = out_path.with_suffix(".pt.tmp")
+    torch.save(payload, tmp)
+    os.replace(tmp, out_path)
+    return out_path
+
+
+@torch.no_grad()
+def dump_dev_copy_synth_v6(
+    voc: XsrVocos,
+    dev_manifest: str,
+    cache_dir: Path,
+    wh: dict,
+    out_dir: Path,
+    device: torch.device,
+    max_utts: int = 16,
+) -> dict[str, float]:
+    """Forensic L1 copy-synth check: L1, clock S, 8-PC capture, 2 ms W1, 12 kHz ridge, & v6 source controls."""
+    was_training = voc.training
+    voc.eval()
+    lf0_m, lf0_s = float(wh["log_f0_mean"]), max(float(wh["log_f0_std"]), 0.05)
+    le_m, le_s = float(wh["log_e_mean"]), max(float(wh["log_e_std"]), 0.25)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows = [json.loads(ln) for ln in Path(dev_manifest).read_text(encoding="utf-8").splitlines() if ln.strip()][:max_utts]
+
+    transport = ConsonantTemporalTransportLoss(sr=48_000).to(device)
+    m_errs, w1_ms_list, ridge_list = [], [], []
+    cs48, cs812, p48, p812 = [], [], [], []
+    jit_list, shim_list, hf_list = [], [], []
+
+    for r in rows:
+        fp = str(cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")
+        wp = str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac")
+        with np.load(fp) as z:
+            mel = torch.from_numpy(z["mel"].astype(np.float32)).unsqueeze(0).to(device)
+            f0_hz = torch.from_numpy(z["f0_hz"].astype(np.float32)).unsqueeze(0).to(device)
+            vuv = torch.from_numpy(z["vuv"].astype(np.float32)).unsqueeze(0).to(device)
+            lf0_z = (z["log_f0_hz"].astype(np.float32) - lf0_m) / lf0_s
+            le_z = (z["log_e_raw"].astype(np.float32) - le_m) / le_s
+            pros = torch.from_numpy(np.stack([lf0_z, z["vuv"].astype(np.float32), le_z], axis=-1)).unsqueeze(0).to(device)
+            ap = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
+
+        res: SynthesisTrainingResult = voc(
+            mel, prosody=pros, ap_4band=ap, f0_hz=f0_hz, vuv=vuv,
+            seed=0x5853_5236, return_result=True, route_id="dev_l1",
+        )
+        if res.source_aux is not None:
+            if "sigma_jit" in res.source_aux:
+                jit_list.append(float(res.source_aux["sigma_jit"].mean().item()))
+            if "sigma_shim" in res.source_aux:
+                shim_list.append(float(res.source_aux["sigma_shim"].mean().item()))
+            if "hf_gate_depth" in res.source_aux:
+                hf_list.append(float(res.source_aux["hf_gate_depth"].mean().item()))
+
+        wav = np.clip(res.waveform[0].float().cpu().numpy(), -0.99, 0.99)
+        sf.write(str(out_dir / f"{r['uid']}.wav"), wav, 48_000, subtype="PCM_16")
+        gt, _ = sf.read(wp, dtype="float32")
+        m_len = min(len(gt), len(wav))
+        m_errs.append(float(np.mean(np.abs(gt[:m_len] - wav[:m_len]))))
+        r12 = _ridge_12khz_db(wav[:m_len], 48_000)
+        if math.isfinite(r12):
+            ridge_list.append(r12)
+
+        gt_t = torch.from_numpy(gt[:m_len]).unsqueeze(0).to(device)
+        pr_t = torch.from_numpy(wav[:m_len]).unsqueeze(0).to(device)
+        _, tr_logs = transport(pr_t, gt_t)
+        w1_ms_list.append(0.5 * (float(tr_logs["w1_ms_4_8k"].item()) + float(tr_logs["w1_ms_8_12k"].item())))
+        cs48.append(float(clock_texture_score_torch(fft_bandpass(pr_t, 48_000, 4000.0, 8000.0), hop=480).item()))
+        cs812.append(float(clock_texture_score_torch(fft_bandpass(pr_t, 48_000, 8000.0, 12000.0), hop=480).item()))
+        c48 = _pca8_tile_capture(wav[:m_len], 48_000, 4000.0, 8000.0)
+        c812 = _pca8_tile_capture(wav[:m_len], 48_000, 8000.0, 12000.0)
+        if math.isfinite(c48):
+            p48.append(c48)
+        if math.isfinite(c812):
+            p812.append(c812)
+
+    if was_training:
+        voc.train()
+
+    metrics = {
+        "dev_wav_l1": round(float(np.mean(m_errs)), 5),
+        "dev_clock_s_4_8k": round(float(np.median(cs48)), 5),
+        "dev_clock_s_8_12k": round(float(np.median(cs812)), 5),
+        "dev_pca8_4_8k": round(float(np.median(p48)), 2) if p48 else float("nan"),
+        "dev_pca8_8_12k": round(float(np.median(p812)), 2) if p812 else float("nan"),
+        "dev_w1_2ms": round(float(np.median(w1_ms_list)), 3),
+        "dev_ridge_12khz_db": round(float(np.median(ridge_list)), 3) if ridge_list else float("nan"),
+        "dev_sigma_jit": round(float(np.mean(jit_list)), 5) if jit_list else float("nan"),
+        "dev_sigma_shim": round(float(np.mean(shim_list)), 5) if shim_list else float("nan"),
+        "dev_hf_gate_depth": round(float(np.mean(hf_list)), 5) if hf_list else float("nan"),
+    }
+    (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+    return metrics
+
+
+def _build_band_split_disc(sr: int) -> nn.Module:
+    if BandSplitSpectralDiscriminator48k is not None:
+        return BandSplitSpectralDiscriminator48k(
+            sample_rate=sr,
+            band_edges_hz=(0.0, 3000.0, 6000.0, 12000.0, 18000.0, 24000.0),
+        )
+    return TriDiscriminatorV4(sr=sr)
+
+
+def _call_disc(disc: nn.Module, wav_real: torch.Tensor, wav_fake: torch.Tensor, *, no_grad_real: bool = False):
+    try:
+        return disc(wav_real, wav_fake, no_grad_real=no_grad_real)
+    except TypeError:
+        return disc(wav_real, wav_fake)
+
+
+def _select_device(requested: str = "auto") -> tuple[torch.device, torch.dtype]:
+    if requested == "cuda" or (requested == "auto" and torch.cuda.is_available()):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+        return torch.device("cuda"), torch.bfloat16
+    if requested == "mps" or (requested == "auto" and hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+        return torch.device("mps"), torch.bfloat16
+    return torch.device("cpu"), torch.float32
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--cache-dir", required=True)
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6"], help="Track A frozen v5 graph or Track B v6 graph")
+    ap.add_argument("--preset", default="", help="Optional explicit Vocos preset override")
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
+    ap.add_argument("--steps", type=int, default=20_000)
+    ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--grad-accum", type=int, default=2)
+    ap.add_argument("--crop-frames", type=int, default=128)
+    ap.add_argument("--long-crop-frames", type=int, default=384)
+    ap.add_argument("--long-crop-frac", type=float, default=0.25)
+    ap.add_argument("--lr", type=float, default=1.5e-4)
+    ap.add_argument("--disc-start", type=int, default=500)
+    ap.add_argument("--wavlm-start", type=int, default=1_000)
+    ap.add_argument("--wavlm-model", default="microsoft/wavlm-base-plus")
+    ap.add_argument("--no-wavlm", action="store_true")
+    ap.add_argument("--two-draw-every", type=int, default=4, help="Run isolated two-draw diversity every N steps (0=off)")
+    ap.add_argument("--rho0", type=float, default=0.05, help="Initial earned auxiliary budget rho(0)")
+    ap.add_argument("--rho-levels", default="0.0,0.05,0.10,0.15", help="Earned RhoSchedule ladder")
+    ap.add_argument("--eval-every", type=int, default=1_500)
+    ap.add_argument("--save-every", type=int, default=1_500)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--warmstart-v5", default="", help="Warm-start Track B v6 cleanly from NSF_VOCOS_48K_V5 checkpoint")
+    ap.add_argument("--diloco-anchor", default="", help="DiLoCo round anchor checkpoint (initializes weights & saves delta)")
+    ap.add_argument("--worker-id", default="worker0", help="DiLoCo worker identifier")
+    ap.add_argument("--init-disc", default="", help="Optional warm-start discriminator checkpoint")
+    ap.add_argument("--backbone-lr-mult", type=float, default=0.5)
+    ap.add_argument("--warmup-new-steps", type=int, default=500)
+    ap.add_argument("--swa-start", type=int, default=0, help="Step to begin Pure Convex SWA averaging (0=off)")
+    ap.add_argument("--swa-every", type=int, default=250)
+    ap.add_argument("--exclude-uids", default="")
+    ap.add_argument("--resume", default="")
+    ap.add_argument("--seed", type=int, default=20260601)
+    ap.add_argument("--no-preload", action="store_true")
+    args = ap.parse_args()
+
+    if not HAS_HVO6:
+        raise ImportError(
+            f"xsr.hvo6 package is required to run train_v6_vocoder_48k.py (merge Lanes 1 & 2 first): {_HVO6_IMPORT_ERR}"
+        )
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    device, amp_dtype = _select_device(args.device)
+
+    cache_dir = Path(args.cache_dir)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    excl_uids: set[str] = set()
+    if args.exclude_uids and os.path.exists(args.exclude_uids):
+        excl_uids = {ln.strip() for ln in Path(args.exclude_uids).read_text(encoding="utf-8").splitlines() if ln.strip()}
+
+    cmvn = json.loads((cache_dir / "cmvn_48k.json").read_text(encoding="utf-8"))
+    preset_name = args.preset or ARCH_TO_PRESET[args.arch]
+    cfg = VOCOS_PRESETS[preset_name]
+    voc = XsrVocos(cfg).to(device)
+    macs = estimate_vocos_macs_per_sec(cfg)
+    print(
+        f"[Stage1-v6] Arch={args.arch} preset={preset_name} | params={voc.num_params():,} | "
+        f"MACs/s={macs['total_macs_m']:.1f}M (INT8={macs['int8_trunk_macs_m']:.1f}M, "
+        f"FP32={macs['fp32_head_exc_macs_m']:.1f}M, exc={macs['exc_macs_m']:.1f}M)",
+        flush=True,
+    )
+
+    anchor_sd: dict[str, torch.Tensor] | None = None
+    use_diff_lr = False
+    if args.diloco_anchor and os.path.exists(args.diloco_anchor) and not args.resume:
+        ack = torch.load(args.diloco_anchor, map_location="cpu", weights_only=False)
+        asd = _extract_state_dict(ack)
+        miss, unexp = voc.load_state_dict(asd, strict=False)
+        anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
+        print(f"[Stage1-v6] Loaded DiLoCo anchor {args.diloco_anchor} (missing={len(miss)}, unexp={len(unexp)})", flush=True)
+    elif args.warmstart_v5 and os.path.exists(args.warmstart_v5) and not args.resume:
+        wck = torch.load(args.warmstart_v5, map_location="cpu", weights_only=False)
+        wsd = _extract_state_dict(wck)
+        if cfg.source_true_v6:
+            ws_stats = warmstart_vocos_v6_from_v5(voc, wsd)
+            print(f"[Stage1-v6] Surgical v5->v6 warmstart from {args.warmstart_v5}: {ws_stats}", flush=True)
+            use_diff_lr = True
+        else:
+            miss, unexp = voc.load_state_dict(wsd, strict=False)
+            print(f"[Stage1-v6] Loaded v5 init from {args.warmstart_v5} (missing={len(miss)}, unexp={len(unexp)})", flush=True)
+    voc.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
+    if anchor_sd is None:
+        anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
+
+    voc_ema = copy.deepcopy(voc).eval()
+    for p in voc_ema.parameters():
+        p.requires_grad_(False)
+    voc_swa_sd: dict[str, torch.Tensor] | None = None
+    swa_count = 0
+
+    # Discriminators: BandSplitSpectralDiscriminator48k ([0,3,6,12,18,24] kHz) + TriDiscriminatorV4
+    disc_bs = _build_band_split_disc(cfg.sample_rate).to(device)
+    disc_tri = TriDiscriminatorV4(sr=cfg.sample_rate).to(device)
+    if args.init_disc and os.path.exists(args.init_disc) and not args.resume:
+        dck = torch.load(args.init_disc, map_location="cpu", weights_only=False)
+        if "disc_bs" in dck and isinstance(dck["disc_bs"], dict):
+            disc_bs.load_state_dict(dck["disc_bs"], strict=False)
+        if "disc_tri" in dck or "disc" in dck:
+            dsd = dck.get("disc_tri", dck.get("disc"))
+            if isinstance(dsd, dict):
+                disc_tri.load_state_dict(dsd, strict=False)
+
+    # Core & v6 Physics Losses (all run strictly in FP32 inside hvo6!)
+    ms_mel = MultiScaleMelLoss(V2_48K).to(device)
+    erb_ap_loss = AperiodicityAwareERBSpectralLoss(sample_rate=cfg.sample_rate).to(device)
+    lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=cfg.win_samples).to(device)
+    hpl_v6 = HplV6ProductionLoss(
+        sr=cfg.sample_rate,
+        hop=cfg.hop_samples,
+        win=cfg.win_samples,
+        n_fft=cfg.fft_size,
+        f_harm_max_hz=10_000.0,
+    ).to(device)
+
+    wavlm: FrozenWavLMCritic | None = None
+    if not args.no_wavlm:
+        try:
+            wavlm = FrozenWavLMCritic(model_name=args.wavlm_model).to(device)
+            print(f"[Stage1-v6] Loaded FrozenWavLMCritic ({args.wavlm_model})", flush=True)
+        except Exception as exc:
+            print(f"[Stage1-v6] WARNING: WavLM unavailable ({exc}); continuing without WavLM", flush=True)
+
+    # FullParameterBudgetController + earned RhoSchedule over all generator params
+    gen_params = [p for p in voc.parameters() if p.requires_grad]
+    rho_levels = tuple(float(x) for x in args.rho_levels.split(",") if x.strip())
+    rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
+    fam_shares = {
+        "clock_texture": 0.22,
+        "frication_48k": 0.22,
+        "consonant_timing": 0.18,
+        "voiced_source": 0.16,
+        "two_draw_diversity": 0.12,
+        "lvl4_phys": 0.10,
+    }
+    controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
+
+    if use_diff_lr:
+        new_prefixes = ("head.", "source_ctrl_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
+        bb_params = [p for n, p in voc.named_parameters() if p.requires_grad and not n.startswith(new_prefixes)]
+        new_params = [p for n, p in voc.named_parameters() if p.requires_grad and n.startswith(new_prefixes)]
+        opt_g = torch.optim.AdamW(
+            [{"params": bb_params, "lr": args.lr}, {"params": new_params, "lr": args.lr}],
+            betas=(0.8, 0.99), weight_decay=1e-4,
+        )
+    else:
+        opt_g = torch.optim.AdamW(gen_params, lr=args.lr, betas=(0.8, 0.99), weight_decay=1e-4)
+    disc_params = list(disc_bs.parameters()) + list(disc_tri.parameters())
+    opt_d = torch.optim.AdamW(disc_params, lr=args.lr * 1.1, betas=(0.8, 0.99), weight_decay=1e-4)
+
+    def _lr_mult(step: int) -> float:
+        warm = min(500, max(100, args.steps // 10))
+        if step < warm:
+            return float(step + 1) / float(warm)
+        prog = min(1.0, (step - warm) / max(1, args.steps - warm))
+        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+    def _lr_mult_bb(step: int) -> float:
+        return _lr_mult(step) * (0.15 if step < args.warmup_new_steps else float(args.backbone_lr_mult))
+
+    def _lr_mult_new(step: int) -> float:
+        return _lr_mult(step) * (1.50 if step < args.warmup_new_steps else 1.0)
+
+    sched_g = torch.optim.lr_scheduler.LambdaLR(opt_g, [_lr_mult_bb, _lr_mult_new] if use_diff_lr else _lr_mult)
+    sched_d = torch.optim.lr_scheduler.LambdaLR(opt_d, _lr_mult)
+
+    start_step = 0
+    if args.resume and os.path.exists(args.resume):
+        ck = torch.load(args.resume, map_location="cpu", weights_only=False)
+        voc.load_state_dict(ck["model"], strict=False)
+        if "ema" in ck:
+            voc_ema.load_state_dict(ck["ema"], strict=False)
+        if "disc_bs" in ck:
+            disc_bs.load_state_dict(ck["disc_bs"], strict=False)
+        if "disc_tri" in ck:
+            disc_tri.load_state_dict(ck["disc_tri"], strict=False)
+        for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
+            if k in ck:
+                obj.load_state_dict(ck[k])
+        if "controller" in ck:
+            controller.load_state_dict(ck["controller"])
+        if "swa" in ck and isinstance(ck["swa"], dict):
+            voc_swa_sd = ck["swa"]
+            swa_count = int(ck.get("swa_count", 1))
+        start_step = int(ck.get("step", 0))
+        print(f"[Stage1-v6] Resumed from {args.resume} at step {start_step}", flush=True)
+
+    wh = cmvn["prosody_whitening"]
+    ds_short = JennyVocoderDatasetV6(
+        str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
+        crop_frames=args.crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
+        preload_ram=not args.no_preload, exclude_uids=excl_uids,
+    )
+    dl_short = DataLoader(
+        ds_short, batch_size=args.batch_size, shuffle=True, num_workers=args.workers,
+        pin_memory=(device.type == "cuda"), drop_last=True, persistent_workers=(args.workers > 0),
+    )
+    dl_long = None
+    if args.long_crop_frac > 0.0:
+        ds_long = JennyVocoderDatasetV6(
+            str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
+            crop_frames=args.long_crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
+            preload_ram=False, exclude_uids=excl_uids,
+        )
+        if len(ds_long) >= max(4, args.batch_size // 2):
+            dl_long = DataLoader(
+                ds_long, batch_size=max(1, args.batch_size // 2), shuffle=True,
+                num_workers=max(1, args.workers // 2), pin_memory=(device.type == "cuda"), drop_last=True,
+            )
+
+    it_short = iter(dl_short)
+    it_long = iter(dl_long) if dl_long is not None else None
+
+    def _next_batch() -> dict[str, torch.Tensor]:
+        nonlocal it_short, it_long
+        if it_long is not None and random.random() < args.long_crop_frac:
+            try:
+                return next(it_long)
+            except StopIteration:
+                it_long = iter(dl_long)  # type: ignore[arg-type]
+                return next(it_long)
+        try:
+            return next(it_short)
+        except StopIteration:
+            it_short = iter(dl_short)
+            return next(it_short)
+
+    step = start_step
+    t0 = time.time()
+    log_f = open(out_dir / f"train_vocoder_v6_{args.arch}.jsonl", "a", encoding="utf-8")
+
+    while step < args.steps:
+        use_disc = step >= args.disc_start
+        use_wavlm = (wavlm is not None) and (step >= args.wavlm_start)
+        do_two_draw = (args.two_draw_every > 0) and (step % args.two_draw_every == 0)
+
+        opt_g.zero_grad(set_to_none=True)
+        if use_disc:
+            opt_d.zero_grad(set_to_none=True)
+
+        grad_acc = GradientAccumulator(gen_params)
+        acc_mel = acc_erb = acc_hpl = acc_d = acc_adv = acc_wlm = 0.0
+
+        for micro in range(args.grad_accum):
+            batch = _next_batch()
+            wav_gt = batch["wav"].to(device, non_blocking=True)
+            mel = batch["mel"].to(device, non_blocking=True)
+            pros = batch["pros"].to(device, non_blocking=True)
+            ap = batch["ap"].to(device, non_blocking=True)
+            f0_hz = batch["f0_hz"].to(device, non_blocking=True)
+            vuv = batch["vuv"].to(device, non_blocking=True)
+
+            # 1. Immutable per-call SynthesisTrainingResult (ZERO two-draw overwrite race!)
+            seed_1 = random.randint(1, 0x7FFF_FF00)
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
+                res1: SynthesisTrainingResult = voc(
+                    mel, return_balancer=True, prosody=pros, ap_4band=ap, f0_hz=f0_hz, vuv=vuv,
+                    seed=seed_1, return_result=True, route_id="voc_draw1",
+                )
+            S = min(wav_gt.shape[-1], res1.waveform.shape[-1])
+            wav_gt_s = wav_gt[:, :S].float()
+            wav_syn_s = res1.waveform[:, :S].float()
+            l_bal = res1.balancer if res1.balancer is not None else wav_syn_s.new_zeros(())
+
+            res2: SynthesisTrainingResult | None = None
+            wav_syn_2s: torch.Tensor | None = None
+            if do_two_draw and micro == 0:
+                seed_2 = seed_1 ^ 0x5A5A_1337
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
+                    res2 = voc(
+                        mel, prosody=pros, ap_4band=ap, f0_hz=f0_hz, vuv=vuv,
+                        seed=seed_2, return_result=True, route_id="voc_draw2",
+                    )
+                wav_syn_2s = res2.waveform[:, :S].float()
+
+            # 2. Discriminator update (strictly FP32 inside hvo6 BandSplitSpectralDiscriminator48k!)
+            if use_disc:
+                with torch.autocast(device_type=device.type, enabled=False):
+                    yr_bs, yf_bs, _, _ = _call_disc(disc_bs, wav_gt_s, wav_syn_s.detach())
+                    yr_tr, yf_tr, _, _ = _call_disc(disc_tri, wav_gt_s, wav_syn_s.detach())
+                    loss_d = (hinge_disc_loss(yr_bs, yf_bs) + 0.5 * hinge_disc_loss(yr_tr, yf_tr)) / float(args.grad_accum)
+                loss_d.backward()
+                acc_d += float(loss_d.item())
+
+            # 3. Core objective + hvo6 physics families strictly in FP32!
+            with torch.autocast(device_type=device.type, enabled=False):
+                l_mel = ms_mel(wav_syn_s, wav_gt_s)
+                l_erb = erb_ap_loss(wav_syn_s, wav_gt_s, ap_4band=ap, vuv=vuv)
+                l_core = 10.0 * l_mel + 4.0 * l_erb + 0.05 * l_bal
+
+                if res1.source_aux is not None and "b_depth" in res1.source_aux:
+                    l_core = l_core + F.relu(res1.source_aux["b_depth"].mean() - 0.03) * 4.0
+
+                if use_disc:
+                    for p in disc_params:
+                        p.requires_grad_(False)
+                    _, yf_g_bs, fmr_bs, fmg_bs = _call_disc(disc_bs, wav_gt_s, wav_syn_s, no_grad_real=True)
+                    _, yf_g_tr, fmr_tr, fmg_tr = _call_disc(disc_tri, wav_gt_s, wav_syn_s, no_grad_real=True)
+                    l_adv_bs, l_fm_bs = hinge_gen_fm_loss(yf_g_bs, fmr_bs, fmg_bs)
+                    l_adv_tr, l_fm_tr = hinge_gen_fm_loss(yf_g_tr, fmr_tr, fmg_tr)
+                    l_core = l_core + 1.0 * (l_adv_bs + 0.5 * l_adv_tr) + 2.0 * (l_fm_bs + 0.5 * l_fm_tr)
+                    acc_adv += float(l_adv_bs.item()) / float(args.grad_accum)
+
+                if use_wavlm and (step % 2 == 0):
+                    l_wlm = wavlm.feature_matching_loss(wav_gt_s, wav_syn_s).float()
+                    l_core = l_core + 4.0 * l_wlm
+                    acc_wlm += float(l_wlm.item()) / float(args.grad_accum)
+
+                # Protected auditory gradient (for 2-normal cone projection: core + auditory)
+                l_aud = l_mel + l_erb
+
+                # Auxiliary v6 production families (per-call res1.source_aux / res1.anchor — NEVER overwritten by draw 2!)
+                l_hpl, hpl_diag = hpl_v6(
+                    wav_syn_s,
+                    wav_gt_s,
+                    vuv=vuv,
+                    y_pred_seed2=wav_syn_2s,
+                    source_aux=res1.source_aux,
+                    return_family_losses=True,
+                )
+                l_lvl4, _ = lvl4_loss(
+                    wav_gt_s, wav_syn_s, f0_hz, vuv,
+                    v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
+                )
+
+                # Collect exact full-parameter gradients WITHOUT writing to param.grad!
+                g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
+                g_aud = all_generator_grads(l_aud, gen_params, retain_graph=True)
+                grad_acc.add("core", g_core)
+                grad_acc.add("auditory", g_aud)
+
+                fam_losses: dict[str, torch.Tensor] = {}
+                if isinstance(hpl_diag, dict) and isinstance(hpl_diag.get("family_losses"), dict):
+                    fam_losses.update(hpl_diag["family_losses"])
+                else:
+                    fam_losses["clock_texture"] = l_hpl
+                fam_losses["lvl4_phys"] = l_lvl4
+
+                active_fams = [(k, v) for k, v in fam_losses.items() if k in fam_shares and isinstance(v, torch.Tensor) and v.requires_grad]
+                for idx_f, (fk, fv) in enumerate(active_fams):
+                    keep_graph = (idx_f + 1) < len(active_fams)
+                    gf = all_generator_grads(fv, gen_params, retain_graph=keep_graph)
+                    grad_acc.add(fk, gf)
+                grad_acc.end_microbatch()
+
+                if use_disc:
+                    for p in disc_params:
+                        p.requires_grad_(True)
+
+                acc_mel += float(l_mel.item()) / float(args.grad_accum)
+                acc_erb += float(l_erb.item()) / float(args.grad_accum)
+                acc_hpl += float(l_hpl.item()) / float(args.grad_accum)
+
+        # 4. FullParameterBudgetController combine + cone projection + apply
+        reduced = grad_acc.finalize(mean_over_micro=True)
+        g0 = reduced["core"]
+        protected = {"core": g0, "auditory": reduced["auditory"]}
+        fam_grads = {k: v for k, v in reduced.items() if k in fam_shares}
+        ctrl_step = controller.combine(g0, fam_grads, protected=protected)
+
+        if use_disc:
+            torch.nn.utils.clip_grad_norm_(disc_params, 2.0)
+            opt_d.step()
+            sched_d.step()
+
+        if controller.apply(ctrl_step):
+            torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
+            opt_g.step()
+            sched_g.step()
+
+        # EMA & Pure Convex SWA updates
+        with torch.no_grad():
+            ema_d = 0.995 if step < 1500 else 0.999
+            for pe, p in zip(voc_ema.parameters(), voc.parameters()):
+                pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
+            if args.swa_start > 0 and (step + 1) >= args.swa_start and ((step + 1) % args.swa_every == 0):
+                swa_count += 1
+                if voc_swa_sd is None:
+                    voc_swa_sd = {k: v.detach().cpu().float().clone() for k, v in voc.state_dict().items()}
+                else:
+                    alpha_swa = 1.0 / float(swa_count)
+                    for k, v in voc.state_dict().items():
+                        if v.is_floating_point():
+                            voc_swa_sd[k].mul_(1.0 - alpha_swa).add_(v.detach().cpu().float(), alpha=alpha_swa)
+                        else:
+                            voc_swa_sd[k] = v.detach().cpu().clone()
+
+        step += 1
+        if step % 50 == 0 or step == 1:
+            sps = max(1, step - start_step) / max(time.time() - t0, 1e-3)
+            rec = {
+                "step": step,
+                "arch": args.arch,
+                "l_mel": round(acc_mel, 4),
+                "l_erb": round(acc_erb, 4),
+                "l_hpl": round(acc_hpl, 4),
+                "d_loss": round(acc_d, 4),
+                "g_adv": round(acc_adv, 4),
+                "wlm": round(acc_wlm, 4),
+                "rho": round(controller.rho, 4),
+                "ctrl_ok": ctrl_step.ok,
+                "ctrl_reason": ctrl_step.reason,
+                "min_cos": round(float(ctrl_step.diagnostics.get("min_protected_cos", 0.0)), 4),
+                "sps": round(sps, 2),
+            }
+            log_f.write(json.dumps(rec) + "\n")
+            log_f.flush()
+            print(
+                f"[S1-v6/{args.arch} {step:6d}/{args.steps}] mel={rec['l_mel']:.3f} erb={rec['l_erb']:.3f} "
+                f"hpl={rec['l_hpl']:.3f} D={rec['d_loss']:.3f} rho={rec['rho']:.3f} "
+                f"cos={rec['min_cos']:+.3f} ({rec['ctrl_reason']}) | {sps:.2f} it/s",
+                flush=True,
+            )
+
+        if step % args.save_every == 0 or step == args.steps:
+            ck = {
+                "schema": "xsr.ckpt.vocoder/v6",
+                "step": step,
+                "arch": args.arch,
+                "preset": preset_name,
+                "cfg": cfg.to_dict(),
+                "model": voc.state_dict(),
+                "ema": voc_ema.state_dict(),
+                "swa": voc_swa_sd,
+                "swa_count": swa_count,
+                "disc_bs": disc_bs.state_dict(),
+                "disc_tri": disc_tri.state_dict(),
+                "opt_g": opt_g.state_dict(),
+                "opt_d": opt_d.state_dict(),
+                "sched_g": sched_g.state_dict(),
+                "sched_d": sched_d.state_dict(),
+                "controller": controller.state_dict(),
+            }
+            torch.save(ck, out_dir / "vocos_v6_latest.pt")
+            if step % (args.save_every * 2) == 0 or step == args.steps:
+                torch.save(ck, out_dir / f"vocos_v6_step{step}.pt")
+            if anchor_sd is not None:
+                save_diloco_delta(
+                    out_dir / "diloco_worker_delta.pt",
+                    voc.state_dict(),
+                    anchor_sd,
+                    worker_id=args.worker_id,
+                    step=step,
+                    arch=args.arch,
+                    preset=preset_name,
+                )
+            print(f"  [Saved] {out_dir / 'vocos_v6_latest.pt'} + diloco_worker_delta.pt (step {step})", flush=True)
+
+        if step % args.eval_every == 0 or step == args.steps:
+            try:
+                ev = dump_dev_copy_synth_v6(
+                    voc_ema, str(cache_dir / "manifest_dev.jsonl"), cache_dir, wh, out_dir / f"dev_step{step}", device
+                )
+                print(
+                    f"  >>> [DEV L1 v6/{args.arch} step {step}] l1={ev['dev_wav_l1']:.4f} | "
+                    f"ridge12k={ev['dev_ridge_12khz_db']:+.2f}dB | clkS={ev['dev_clock_s_4_8k']:.4f}/{ev['dev_clock_s_8_12k']:.4f} | "
+                    f"w1={ev['dev_w1_2ms']:.2f}ms | jit={ev['dev_sigma_jit']:.4f} shim={ev['dev_sigma_shim']:.4f} hf={ev['dev_hf_gate_depth']:.3f}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"  [DEV L1 warning] {exc}", flush=True)
+
+    log_f.close()
+
+
+if __name__ == "__main__":
+    main()

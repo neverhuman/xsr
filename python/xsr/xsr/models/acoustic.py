@@ -72,6 +72,10 @@ class AcousticConfig:
     retire_dur_pred: bool = False
     # XSR v5.0.0 Rate-Aware Elastic Speech upgrades (default False for 100% v1/v2/v3/v4 backward compat)
     rate_aware_elastic: bool = False
+    # XSR v6.0.0 Track B Studio upgrades (default False/0 for 100% v1..v5 backward compat)
+    refiner_lookahead: int = 0
+    learned_rate_elastic: bool = False
+    breath_timbre_dim: int = 0
     text_enc: ConformerConfig = field(
         default_factory=lambda: ConformerConfig(
             d_model=256, n_heads=4, kv_heads=2, ffn_mult=4, ffn_act="silu",
@@ -102,6 +106,7 @@ class AcousticConfig:
             "v4_textplan", "use_bidir_clause_enc", "bidir_clause_dim", "bidir_clause_layers",
             "use_clause_plan_flow", "clause_plan_dim", "use_shortcut_flow",
             "use_acoustic_film", "retire_dur_pred", "rate_aware_elastic",
+            "refiner_lookahead", "learned_rate_elastic", "breath_timbre_dim",
         ):
             if not getattr(self, k):
                 del values[k]
@@ -334,6 +339,51 @@ ACOUSTIC_PRESETS: dict[str, AcousticConfig] = {
         ),
         decoder=ConformerConfig(
             d_model=384, n_heads=6, kv_heads=2, ffn_mult=4, ffn_act="silu",
+            conv_kernel=15, chunk=4, left_context=256, dropout=0.1,
+            family="multirate", lower_blocks=2, middle_blocks=6, final_blocks=2, d_spk=64,
+        ),
+    ),
+    "XSR_V6_48K_STUDIO": AcousticConfig(
+        vocab_size=V4_VOCAB_SIZE,
+        num_speakers=1,
+        d_spk=64,
+        n_mels=128,
+        d_up=256,
+        d_post=0,
+        postnet_layers=0,
+        causal_dur_pred=True,
+        punctuation_prosody=True,
+        v3_textplan=True,
+        v4_textplan=True,
+        anti_checkerboard=True,
+        use_bidir_clause_enc=True,
+        bidir_clause_dim=192,
+        bidir_clause_layers=2,
+        use_clause_plan_flow=True,
+        clause_plan_dim=9,
+        use_prosody_flow=True,
+        prosody_flow_steps=4,
+        prosody_flow_dim=192,
+        predict_ap_4band=True,
+        use_flow_refiner=True,
+        flow_steps=2,
+        flow_dim=256,
+        flow_layers=4,
+        refiner_lookahead=1,
+        stochastic_flow_sigma=0.08,
+        use_shortcut_flow=True,
+        use_acoustic_film=True,
+        retire_dur_pred=True,
+        rate_aware_elastic=True,
+        learned_rate_elastic=True,
+        breath_timbre_dim=4,
+        text_enc=ConformerConfig(
+            d_model=256, n_heads=4, kv_heads=2, ffn_mult=4, ffn_act="silu",
+            conv_kernel=7, chunk=16, left_context=256, dropout=0.1,
+            family="dense", n_blocks=4, d_spk=64,
+        ),
+        decoder=ConformerConfig(
+            d_model=384, n_heads=6, kv_heads=2, ffn_mult=3, ffn_act="silu",
             conv_kernel=15, chunk=4, left_context=256, dropout=0.1,
             family="multirate", lower_blocks=2, middle_blocks=6, final_blocks=2, d_spk=64,
         ),
@@ -806,11 +856,14 @@ class PackProsodyFlow(nn.Module):
 
 
 class _CausalFlowBlock(nn.Module):
-    def __init__(self, dim: int, kernel: int = 5, dilation: int = 1, film_dim: int = 0):
+    def __init__(self, dim: int, kernel: int = 5, dilation: int = 1, film_dim: int = 0, lookahead: int = 0):
         super().__init__()
         self.k = kernel
         self.dilation = int(dilation)
-        self.pad_l = (kernel - 1) * self.dilation
+        total_pad = (kernel - 1) * self.dilation
+        self.lookahead = max(0, min(int(lookahead), total_pad))
+        self.pad_l = total_pad - self.lookahead
+        self.pad_r = self.lookahead
         self.dw = nn.Conv1d(dim, dim, kernel, groups=dim, dilation=self.dilation)
         self.norm = nn.LayerNorm(dim)
         self.pw1 = nn.Linear(dim, 2 * dim)
@@ -821,7 +874,7 @@ class _CausalFlowBlock(nn.Module):
             nn.init.zeros_(self.film.bias)
 
     def forward(self, x: torch.Tensor, film_cond: torch.Tensor | None = None) -> torch.Tensor:
-        y = self.dw(F.pad(x.transpose(1, 2), (self.pad_l, 0))).transpose(1, 2)
+        y = self.dw(F.pad(x.transpose(1, 2), (self.pad_l, self.pad_r))).transpose(1, 2)
         y = self.norm(y)
         if self.film is not None and film_cond is not None:
             g, b = self.film(film_cond.to(y.dtype)).chunk(2, dim=-1)
@@ -838,6 +891,9 @@ class FlowMelRefiner(nn.Module):
         distillation so 2 Rust Euler steps match 8-step sharpness (`dMel RMS >= 1.40`)!
       - `use_acoustic_film=True`: injects 100 Hz `(log_f0_z, d_log_f0_z, vuv, ap_4band)` (7-dim)
         via FiLM into every dilated causal block `[1, 2, 4, 1]`!
+    v6 Upgrades:
+      - `d_flow=256` with `refiner_lookahead=1` (1-frame chunk-local lookahead on block 0 within
+        the 16-frame 100 Hz streaming chunk = 0 ms extra TTFA!).
     """
 
     def __init__(
@@ -851,6 +907,7 @@ class FlowMelRefiner(nn.Module):
         stochastic_sigma: float = 0.0,
         use_shortcut: bool = False,
         use_acoustic_film: bool = False,
+        refiner_lookahead: int = 0,
     ):
         super().__init__()
         self.n_mels = n_mels
@@ -858,13 +915,20 @@ class FlowMelRefiner(nn.Module):
         self.stochastic_sigma = float(stochastic_sigma)
         self.use_shortcut = bool(use_shortcut)
         self.use_acoustic_film = bool(use_acoustic_film)
+        self.refiner_lookahead = max(0, min(int(refiner_lookahead), kernel - 1))
         self.cond_proj = nn.Linear(d_cond, d_flow)
         in_extra = 3 if self.use_shortcut else 2
         self.in_proj = nn.Linear(n_mels + in_extra, d_flow)
         dilations = ([1, 2, 4, 1] if n_layers == 4 else [1] * n_layers) if self.use_shortcut else [1] * n_layers
         film_dim = 7 if self.use_acoustic_film else 0
         self.blocks = nn.ModuleList(
-            _CausalFlowBlock(d_flow, kernel=kernel, dilation=dilations[i], film_dim=film_dim)
+            _CausalFlowBlock(
+                d_flow,
+                kernel=kernel,
+                dilation=dilations[i],
+                film_dim=film_dim,
+                lookahead=(self.refiner_lookahead if i == 0 else 0),
+            )
             for i in range(n_layers)
         )
         self.final_norm = nn.LayerNorm(d_flow)
@@ -1050,6 +1114,26 @@ class XsrAcousticModel(nn.Module):
         else:
             self.rate_txt_proj = None
             self.rate_dec_proj = None
+        # XSR v6.0.0 Learned boundary-class rate-adaptive duration & pause scaling (replaces hardcoded 0.72/1.15/1.35!)
+        # 6 classes: [consonant, vowel, comma_short, sentence_long, paragraph, breath_sil]
+        if cfg.learned_rate_elastic:
+            self.rate_pause_exponents: nn.Parameter | None = nn.Parameter(
+                torch.tensor([0.72, 1.15, 0.85, 0.65, 0.55, 0.75], dtype=torch.float32)
+            )
+            self.rate_dur_head: nn.Linear | None = nn.Linear(cfg.text_enc.d_model, 1)
+            nn.init.zeros_(self.rate_dur_head.weight)
+            nn.init.zeros_(self.rate_dur_head.bias)
+        else:
+            self.rate_pause_exponents = None
+            self.rate_dur_head = None
+        # XSR v6.0.0 4-dim stochastic breath-timbre conditioning (breaks templated 0.973-correlated breaths!)
+        if cfg.breath_timbre_dim > 0:
+            self.breath_timbre_proj: nn.Linear | None = nn.Linear(
+                int(cfg.breath_timbre_dim), cfg.text_enc.d_model, bias=False
+            )
+            nn.init.normal_(self.breath_timbre_proj.weight, mean=0.0, std=0.02)
+        else:
+            self.breath_timbre_proj = None
         self.decoder = ConformerTrunk(cfg.decoder)
         self.up_stem = CausalUpsamplingStem(
             cfg.decoder.d_model, cfg.d_up, cfg.n_mels, kernel=5, anti_checkerboard=cfg.anti_checkerboard
@@ -1065,6 +1149,7 @@ class XsrAcousticModel(nn.Module):
                 stochastic_sigma=cfg.stochastic_flow_sigma,
                 use_shortcut=cfg.use_shortcut_flow,
                 use_acoustic_film=cfg.use_acoustic_film,
+                refiner_lookahead=cfg.refiner_lookahead,
             )
             if cfg.use_flow_refiner
             else None
@@ -1123,6 +1208,94 @@ class XsrAcousticModel(nn.Module):
             return f0_z, vuv_l, e_z, ap_l
         return f0_z, pros_raw[..., 4:8], pros_raw[..., 8:12], (pros_raw[..., 12:28] if self.cfg.predict_ap_4band else None)
 
+    def _apply_elastic_dur_scale(
+        self,
+        d_raw: torch.Tensor,
+        phone_ids: torch.Tensor,
+        h_txt: torch.Tensor,
+        valid_mask: torch.Tensor,
+        dur_scale: float,
+        log_speed_val: float,
+    ) -> torch.Tensor:
+        """Apply v5 hardcoded or v6 learned boundary-class elastic duration & pause scaling.
+
+        v6 replaces v5's single pause exponent `1.35` (which collapsed 1.5x pauses to 82 ms!)
+        with 6 learned boundary-class exponents `[consonant, vowel, comma_short, sentence_long,
+        paragraph, breath_sil]` plus a rate-conditioned post-elastic duration head.
+        Exact identity when `abs(dur_scale - 1.0) <= 1e-6`.
+        """
+        from xsr.g2p import (
+            B_COLON_ID, B_COMMA_ID, B_ELLIPSIS_ID, B_PARAGRAPH_ID, B_SEMI_ID,
+            BREATH_ID, BREATH_SOFT_ID, EXCLAMATION_ID, LIST_ITEM_ID, QUESTION_ID,
+            SIL_ID, SP_LONG_ID, SP_SHORT_ID, SYMBOLS, VOCAB_SIZE,
+        )
+        vowel_ids = [i for i, p in enumerate(SYMBOLS) if p and p[-1] in ("0", "1", "2")]
+        is_vowel = torch.zeros_like(phone_ids, dtype=torch.bool)
+        for vid in vowel_ids:
+            is_vowel = is_vowel | (phone_ids == vid)
+
+        if self.rate_pause_exponents is not None:
+            exps = self.rate_pause_exponents.float().clamp(0.25, 1.50)
+            is_comma_short = (
+                (phone_ids == SP_SHORT_ID) | (phone_ids == B_COMMA_ID)
+                | (phone_ids == B_SEMI_ID) | (phone_ids == B_COLON_ID) | (phone_ids == LIST_ITEM_ID)
+            )
+            is_sent_long = (
+                (phone_ids == SP_LONG_ID) | (phone_ids == QUESTION_ID)
+                | (phone_ids == EXCLAMATION_ID) | (phone_ids == B_ELLIPSIS_ID)
+            )
+            is_para = phone_ids == B_PARAGRAPH_ID
+            is_breath_sil = (
+                (phone_ids == BREATH_ID) | (phone_ids == BREATH_SOFT_ID)
+                | (phone_ids == SIL_ID) | (phone_ids >= VOCAB_SIZE)
+            ) & (~is_comma_short) & (~is_sent_long) & (~is_para)
+
+            cls_id = torch.zeros_like(phone_ids, dtype=torch.long)
+            cls_id = torch.where(is_vowel, torch.full_like(cls_id, 1), cls_id)
+            cls_id = torch.where(is_comma_short, torch.full_like(cls_id, 2), cls_id)
+            cls_id = torch.where(is_sent_long, torch.full_like(cls_id, 3), cls_id)
+            cls_id = torch.where(is_para, torch.full_like(cls_id, 4), cls_id)
+            cls_id = torch.where(is_breath_sil, torch.full_like(cls_id, 5), cls_id)
+            alpha = exps[cls_id]
+            d_el = d_raw * (float(dur_scale) ** alpha)
+            if self.rate_dur_head is not None and log_speed_val != 0.0:
+                ctx_delta = (log_speed_val * 0.25 * torch.tanh(self.rate_dur_head(h_txt.float()).squeeze(-1))).clamp(-0.5, 0.5)
+                d_el = d_el * torch.exp(ctx_delta)
+        else:
+            alpha = torch.full_like(d_raw, 0.72)
+            is_pause = (phone_ids == SIL_ID) | (phone_ids == SP_SHORT_ID) | (phone_ids == SP_LONG_ID) | (phone_ids >= VOCAB_SIZE)
+            alpha = torch.where(is_vowel, torch.full_like(alpha, 1.15), alpha)
+            alpha = torch.where(is_pause, torch.full_like(alpha, 1.35), alpha)
+            d_el = d_raw * (float(dur_scale) ** alpha)
+
+        valid_m = valid_mask.float()
+        tgt_tot = (d_raw * valid_m).sum(dim=1, keepdim=True) * float(dur_scale)
+        cur_tot = (d_el * valid_m).sum(dim=1, keepdim=True).clamp(min=1e-4)
+        return d_el * (tgt_tot / cur_tot)
+
+    def _inject_breath_timbre(
+        self,
+        h_txt: torch.Tensor,
+        phone_ids: torch.Tensor,
+        txt_pad: torch.Tensor,
+        *,
+        temp: float = 1.0,
+        seed: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Inject independent 4-dim stochastic breath-timbre latents ONLY at breath tokens."""
+        if self.breath_timbre_proj is None:
+            return h_txt, None
+        from xsr.g2p import BREATH_ID, BREATH_SOFT_ID
+        B, U, _ = h_txt.shape
+        is_breath = ((phone_ids == BREATH_ID) | (phone_ids == BREATH_SOFT_ID)) & (~txt_pad)
+        scale = 1.0 if self.training else float(temp)
+        z_breath = _seeded_randn(
+            (B, U, self.cfg.breath_timbre_dim), h_txt.device, h_txt.dtype,
+            seed=(None if self.training else seed),
+        ) * scale
+        h_out = h_txt + self.breath_timbre_proj(z_breath) * is_breath.unsqueeze(-1).to(h_txt.dtype)
+        return h_out, z_breath
+
     def forward(
         self,
         phone_ids: torch.Tensor,
@@ -1167,6 +1340,12 @@ class XsrAcousticModel(nn.Module):
                 z_use = z_plan_pred
             h_txt = self.clause_plan_flow.apply_film(h_txt, z_use, txt_pad)
 
+        h_txt, z_breath = self._inject_breath_timbre(
+            h_txt, phone_ids, txt_pad,
+            temp=prosody_temp,
+            seed=(None if seed is None else seed + 5),
+        )
+
         if self.dur_flow is not None and (durs_100 is None or self.dur_pred is None):
             dur_t = (0.40 * prosody_temp) if self.cfg.v4_textplan else prosody_temp
             log_dur_pred = self.dur_flow.sample(
@@ -1179,27 +1358,15 @@ class XsrAcousticModel(nn.Module):
         if durs_100 is None:
             from xsr.g2p import (
                 CONTRAST_ID, EMPH_ID, EOS_ID, PT_DECL_ID, PT_UNK_ID,
-                QUOTE_CLOSE_ID, QUOTE_OPEN_ID, SIL_ID, SP_LONG_ID, SP_SHORT_ID,
-                SYMBOLS, VOCAB_SIZE,
+                QUOTE_CLOSE_ID, QUOTE_OPEN_ID, VOCAB_SIZE,
             )
             # Inference: exact Rust engine parity (0 dur on meta tags; min 0 on non-spoken punct; >=1 on spoken phones)
             d_raw = torch.expm1(log_dur_pred.float().clamp(-2.0, 4.8)).clamp(min=0.0)
-            if self.cfg.rate_aware_elastic and abs(float(dur_scale) - 1.0) > 1e-6:
-                # Phoneme-class elastic duration compression: protect consonants (0.72), compress vowels (1.15) & pauses (1.35)
-                alpha = torch.full_like(d_raw, 0.72)
-                is_pause = (phone_ids == SIL_ID) | (phone_ids == SP_SHORT_ID) | (phone_ids == SP_LONG_ID) | (phone_ids >= VOCAB_SIZE)
-                vowel_ids = [i for i, p in enumerate(SYMBOLS) if p and p[-1] in ("0", "1", "2")]
-                is_vowel = torch.zeros_like(is_pause)
-                for vid in vowel_ids:
-                    is_vowel = is_vowel | (phone_ids == vid)
-                alpha = torch.where(is_vowel, torch.full_like(alpha, 1.15), alpha)
-                alpha = torch.where(is_pause, torch.full_like(alpha, 1.35), alpha)
-                d_el = d_raw * (float(dur_scale) ** alpha)
-                # Normalize per utterance so total duration hits exact target dur_scale (<1% error)
-                valid_m = (~txt_pad).float()
-                tgt_tot = (d_raw * valid_m).sum(dim=1, keepdim=True) * float(dur_scale)
-                cur_tot = (d_el * valid_m).sum(dim=1, keepdim=True).clamp(min=1e-4)
-                d_pred = torch.round(d_el * (tgt_tot / cur_tot)).long()
+            if (self.cfg.rate_aware_elastic or self.cfg.learned_rate_elastic) and abs(float(dur_scale) - 1.0) > 1e-6:
+                d_scaled = self._apply_elastic_dur_scale(
+                    d_raw, phone_ids, h_txt, ~txt_pad, dur_scale, log_speed_val
+                )
+                d_pred = torch.round(d_scaled).long()
             else:
                 d_pred = torch.round(d_raw * dur_scale).long()
             is_zero = txt_pad.clone()
@@ -1307,6 +1474,8 @@ class XsrAcousticModel(nn.Module):
         }
         if z_plan_pred is not None:
             res["z_plan_pred"] = z_plan_pred
+        if z_breath is not None:
+            res["breath_timbre_z"] = z_breath
         if film_cond is not None:
             res["film_cond"] = film_cond
         if ap_pred is not None:
@@ -1347,6 +1516,7 @@ class XsrAcousticModel(nn.Module):
         if self.clause_plan_flow is not None:
             z_plan = self.clause_plan_flow.sample(h_txt, txt_pad, temp=0.80, seed=None)
             h_txt = self.clause_plan_flow.apply_film(h_txt, z_plan, txt_pad)
+        h_txt, z_breath = self._inject_breath_timbre(h_txt, phone_ids, txt_pad, temp=1.0, seed=None)
         if self.dur_flow is not None:
             log_dur_pred = self.dur_flow.sample(h_txt, txt_pad, temp=(0.32 if self.cfg.v4_textplan else 0.80), seed=None)
         else:
@@ -1354,7 +1524,7 @@ class XsrAcousticModel(nn.Module):
             log_dur_pred = self.dur_pred(h_txt, txt_pad)
         from xsr.g2p import (
             CONTRAST_ID, EMPH_ID, PT_DECL_ID, PT_UNK_ID, QUOTE_CLOSE_ID, QUOTE_OPEN_ID,
-            SIL_ID, SP_LONG_ID, SP_SHORT_ID, SYMBOLS, VOCAB_SIZE,
+            SIL_ID,
         )
         zero_dur_mask = torch.zeros_like(txt_pad)
         if self.cfg.v3_textplan or self.cfg.v4_textplan:
@@ -1363,22 +1533,12 @@ class XsrAcousticModel(nn.Module):
             zero_dur_mask = zero_dur_mask | (phone_ids == QUOTE_OPEN_ID) | (phone_ids == QUOTE_CLOSE_ID) | (phone_ids == EMPH_ID) | (phone_ids == CONTRAST_ID)
         pred_durs = torch.expm1(log_dur_pred.float().clamp(min=-2.0, max=4.4)).clamp(min=0.5, max=80.0)
         if abs(float(dur_scale) - 1.0) > 1e-6:
-            if self.cfg.rate_aware_elastic:
-                alpha = torch.full_like(pred_durs, 0.72)
-                is_pause = (phone_ids == SIL_ID) | (phone_ids == SP_SHORT_ID) | (phone_ids == SP_LONG_ID) | (phone_ids >= VOCAB_SIZE)
-                vowel_ids = [i for i, p in enumerate(SYMBOLS) if p and p[-1] in ("0", "1", "2")]
-                is_vowel = torch.zeros_like(is_pause)
-                for vid in vowel_ids:
-                    is_vowel = is_vowel | (phone_ids == vid)
-                alpha = torch.where(is_vowel, torch.full_like(alpha, 1.15), alpha)
-                alpha = torch.where(is_pause, torch.full_like(alpha, 1.35), alpha)
-                d_el = pred_durs * (float(dur_scale) ** alpha)
-                valid_m = (~txt_pad & ~zero_dur_mask).float()
-                tgt_tot = (pred_durs * valid_m).sum(dim=1, keepdim=True) * float(dur_scale)
-                cur_tot = (d_el * valid_m).sum(dim=1, keepdim=True).clamp(min=1e-4)
-                pred_durs = (d_el * (tgt_tot / cur_tot)).clamp(min=0.5, max=80.0)
+            if self.cfg.rate_aware_elastic or self.cfg.learned_rate_elastic:
+                pred_durs = self._apply_elastic_dur_scale(
+                    pred_durs, phone_ids, h_txt, (~txt_pad & ~zero_dur_mask), dur_scale, log_speed_val
+                ).clamp(min=0.25, max=80.0)
             else:
-                pred_durs = (pred_durs * float(dur_scale)).clamp(min=0.5, max=80.0)
+                pred_durs = (pred_durs * float(dur_scale)).clamp(min=0.25, max=80.0)
         pred_durs = pred_durs.masked_fill(zero_dur_mask, 0.0)
 
         if max_lead_sil_frames:
@@ -1433,6 +1593,8 @@ class XsrAcousticModel(nn.Module):
         }
         if voc_ap is not None:
             res["vocoder_ap"] = voc_ap
+        if z_breath is not None:
+            res["breath_timbre_z"] = z_breath
         return res
 
     def losses(
@@ -1537,3 +1699,203 @@ class XsrAcousticModel(nn.Module):
 
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())
+
+
+@torch.no_grad()
+def warmstart_acoustic_v6_from_v5(
+    ac_v6: XsrAcousticModel,
+    v5_state_dict: dict[str, torch.Tensor],
+) -> dict[str, int]:
+    """Warm-start `XSR_V6_48K_STUDIO` cleanly from `XSR_V5_48K_STUDIO` champion weights.
+
+    - Exact copy for all shape-aligned modules (`text_encoder`, `bidir_clause_enc`, `clause_plan_flow`,
+      `dur_flow`, `lr`, `prosody_flow`, `prosody_proj`, `rate_txt_proj`, `rate_dec_proj`, `up_stem`,
+      decoder attention/conv/norms/pair/restore, `cmvn`/`inv_cmvn`, `wh_*`).
+    - Structured magnitude-importance pruning for narrowed decoder FFNs (`ffn_mult: 4 -> 3`, 1536 -> 1152):
+      ranks paired `(w1[j, :], w2[:, j])` neurons by `||w1[j]||_2 * ||w2[:, j]||_2` and copies top-1152!
+    - Zero-shock widening for `FlowMelRefiner` (`d_flow: 192 -> 256`), properly splitting chunked FiLM
+      `(gamma, beta)` channels and zeroing `out_proj[:, 192:]` + `pw2[:, 384:]`.
+    - Keeps safe v6 initialization on new parameters (`rate_pause_exponents`, `rate_dur_head`, `breath_timbre_proj`).
+    """
+    dst_sd = ac_v6.state_dict()
+    exact = 0
+    pruned_ffn = 0
+    widened_flow = 0
+    fresh = 0
+    handled: set[str] = set()
+
+    # 1. Paired structured neuron pruning for decoder FFNs (ffn_mult 4 -> 3)
+    for k in list(dst_sd.keys()):
+        if not (k.startswith("decoder.") and k.endswith(".w1.weight")):
+            continue
+        if k not in v5_state_dict:
+            continue
+        src_w1 = v5_state_dict[k]
+        dst_w1 = dst_sd[k]
+        if src_w1.shape == dst_w1.shape:
+            continue
+        base = k[: -len(".w1.weight")]
+        k_b1 = f"{base}.w1.bias"
+        k_w2 = f"{base}.w2.weight"
+        k_b2 = f"{base}.w2.bias"
+        if k_w2 in v5_state_dict and k_w2 in dst_sd and src_w1.shape[0] > dst_w1.shape[0]:
+            src_w2 = v5_state_dict[k_w2]
+            dst_w2 = dst_sd[k_w2]
+            keep_n = dst_w1.shape[0]
+            imp = src_w1.float().norm(dim=1) * src_w2.float().norm(dim=0)
+            top_idx = torch.topk(imp, k=keep_n, largest=True, sorted=False).indices
+            top_idx, _ = torch.sort(top_idx)
+            dst_w1.copy_(src_w1.index_select(0, top_idx).to(device=dst_w1.device, dtype=dst_w1.dtype))
+            handled.add(k)
+            if k_b1 in v5_state_dict and k_b1 in dst_sd:
+                dst_sd[k_b1].copy_(v5_state_dict[k_b1].index_select(0, top_idx).to(device=dst_sd[k_b1].device, dtype=dst_sd[k_b1].dtype))
+                handled.add(k_b1)
+            dst_w2.copy_(src_w2.index_select(1, top_idx).to(device=dst_w2.device, dtype=dst_w2.dtype))
+            handled.add(k_w2)
+            if k_b2 in v5_state_dict and k_b2 in dst_sd:
+                dst_sd[k_b2].copy_(v5_state_dict[k_b2].to(device=dst_sd[k_b2].device, dtype=dst_sd[k_b2].dtype))
+                handled.add(k_b2)
+            pruned_ffn += 1
+
+    # 2. Remaining tensors: exact copy or FlowMelRefiner widening
+    for k, dst in dst_sd.items():
+        if k in handled:
+            continue
+        if k not in v5_state_dict:
+            fresh += 1
+            continue
+        src = v5_state_dict[k].detach().to(device=dst.device, dtype=dst.dtype)
+        if src.shape == dst.shape:
+            dst.copy_(src)
+            exact += 1
+            continue
+
+        if k.startswith("flow_refiner."):
+            # Special chunked FiLM layout: [2*d_flow, 7] -> (gamma[d_flow], beta[d_flow])
+            if k.endswith(".film.weight") and src.ndim == 2 and dst.ndim == 2:
+                d_s, d_d = src.shape[0] // 2, dst.shape[0] // 2
+                d_cp = min(d_s, d_d)
+                c_cp = min(src.shape[1], dst.shape[1])
+                dst.zero_()
+                dst[:d_cp, :c_cp].copy_(src[:d_cp, :c_cp])
+                dst[d_d : d_d + d_cp, :c_cp].copy_(src[d_s : d_s + d_cp, :c_cp])
+                widened_flow += 1
+                continue
+            if k.endswith(".film.bias") and src.ndim == 1 and dst.ndim == 1:
+                d_s, d_d = src.shape[0] // 2, dst.shape[0] // 2
+                d_cp = min(d_s, d_d)
+                dst.zero_()
+                dst[:d_cp].copy_(src[:d_cp])
+                dst[d_d : d_d + d_cp].copy_(src[d_s : d_s + d_cp])
+                widened_flow += 1
+                continue
+            if dst.ndim == 1 and src.ndim == 1:
+                n_cp = min(src.shape[0], dst.shape[0])
+                if k.endswith(".norm.weight") or k == "flow_refiner.final_norm.weight":
+                    dst.fill_(1.0)
+                else:
+                    dst.zero_()
+                dst[:n_cp].copy_(src[:n_cp])
+                widened_flow += 1
+                continue
+            if dst.ndim == 2 and src.ndim == 2:
+                r_cp = min(src.shape[0], dst.shape[0])
+                c_cp = min(src.shape[1], dst.shape[1])
+                if k.endswith(".pw1.weight") or k in ("flow_refiner.cond_proj.weight", "flow_refiner.in_proj.weight"):
+                    nn.init.normal_(dst, mean=0.0, std=0.02)
+                    if c_cp < dst.shape[1]:
+                        dst[:, c_cp:].zero_()
+                    dst[:r_cp, :c_cp].copy_(src[:r_cp, :c_cp])
+                else:
+                    dst.zero_()
+                    dst[:r_cp, :c_cp].copy_(src[:r_cp, :c_cp])
+                widened_flow += 1
+                continue
+            if dst.ndim == 3 and src.ndim == 3:
+                c0 = min(src.shape[0], dst.shape[0])
+                c1 = min(src.shape[1], dst.shape[1])
+                ck = min(src.shape[2], dst.shape[2])
+                dst.zero_()
+                dst[:c0, :c1, :ck].copy_(src[:c0, :c1, :ck])
+                widened_flow += 1
+                continue
+
+        fresh += 1
+
+    return {"exact": exact, "pruned_ffn": pruned_ffn, "widened_flow": widened_flow, "fresh": fresh}
+
+
+def estimate_acoustic_macs_per_sec(
+    cfg: AcousticConfig,
+    *,
+    tokens_per_sec: float = 13.0,
+) -> dict[str, float]:
+    """Analytical MACs/second breakdown for `XsrAcousticModel` (at 100 Hz mel / 25 Hz decoder / 12.5 Hz mid)."""
+    def _conformer_block_macs(c: ConformerConfig) -> float:
+        d = c.d_model
+        ffn = d * c.ffn_mult
+        dh = d // c.n_heads
+        kvh = c.kv_heads if c.kv_heads > 0 else c.n_heads
+        qkv_out = (c.n_heads + 2 * kvh) * dh
+        # 2x FFN (w1+w2) + QKV + att_out + conv(pw1 2d, dw d*k, pw2 d)
+        return float(4 * d * ffn + d * qkv_out + d * d + 2 * d * d + d * c.conv_kernel + d * d)
+
+    # Text encoder (~13 tokens/sec)
+    txt_macs = tokens_per_sec * cfg.text_enc.n_blocks * _conformer_block_macs(cfg.text_enc)
+    if cfg.use_bidir_clause_enc:
+        dm = cfg.bidir_clause_dim
+        txt_macs += tokens_per_sec * (
+            2 * cfg.text_enc.d_model * dm + cfg.bidir_clause_layers * (4 * dm * dm + 4 * dm * dm)
+        )
+
+    # Multirate / Dense decoder (25 Hz lower+final, 12.5 Hz middle)
+    dec_blk = _conformer_block_macs(cfg.decoder)
+    if cfg.decoder.family == "multirate":
+        d = cfg.decoder.d_model
+        dec_macs = (
+            25.0 * (cfg.decoder.lower_blocks + cfg.decoder.final_blocks) * dec_blk
+            + 12.5 * cfg.decoder.middle_blocks * dec_blk
+            + 12.5 * (2 * d * d + 2 * d * d)  # pair + restore
+        )
+    else:
+        dec_macs = 25.0 * cfg.decoder.n_blocks * dec_blk
+
+    # Upsampling stem (25 -> 50 -> 100 Hz)
+    d_dec, d_up = cfg.decoder.d_model, cfg.d_up
+    up_mul = 1 if cfg.anti_checkerboard else 2
+    up_macs = (
+        25.0 * d_dec * (up_mul * d_up)
+        + 50.0 * (d_up * 5 + d_up * (up_mul * d_up))
+        + 100.0 * (d_up * 5 + d_up * cfg.n_mels)
+    )
+
+    # FlowMelRefiner (100 Hz * flow_steps)
+    flow_macs = 0.0
+    if cfg.use_flow_refiner and cfg.flow_dim > 0 and cfg.flow_layers > 0:
+        df = cfg.flow_dim
+        in_extra = 3 if cfg.use_shortcut_flow else 2
+        cond_m = 100.0 * d_up * df
+        per_step = 100.0 * (
+            (cfg.n_mels + in_extra) * df
+            + cfg.flow_layers * (df * 5 + 4 * df * df + (7 * 2 * df if cfg.use_acoustic_film else 0))
+            + df * cfg.n_mels
+        )
+        flow_macs = cond_m + cfg.flow_steps * per_step
+
+    # Prosody / Duration flows (~13 Hz + 25 Hz)
+    pros_macs = 0.0
+    if cfg.use_prosody_flow:
+        df = cfg.prosody_flow_dim
+        p_out = 28 if cfg.predict_ap_4band else 12
+        pros_macs += 25.0 * (d_dec * df + cfg.prosody_flow_steps * (3 * 4 * df * df + (p_out + 2) * df + df * p_out))
+        pros_macs += tokens_per_sec * (cfg.text_enc.d_model * df + cfg.prosody_flow_steps * (2 * 4 * df * df))
+
+    tot = txt_macs + dec_macs + up_macs + flow_macs + pros_macs
+    return {
+        "text_enc_macs_m": round(txt_macs / 1e6, 2),
+        "decoder_macs_m": round(dec_macs / 1e6, 2),
+        "up_stem_macs_m": round(up_macs / 1e6, 2),
+        "flow_refiner_macs_m": round(flow_macs / 1e6, 2),
+        "prosody_flows_macs_m": round(pros_macs / 1e6, 2),
+        "total_macs_m": round(tot / 1e6, 2),
+    }

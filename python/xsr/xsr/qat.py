@@ -76,7 +76,14 @@ def _should_quantize_rust_exact(
 ) -> bool:
     """Exact 1:1 mirror of `crates/xsr-engine/src/layers.rs::should_quantize_key`."""
     if is_vocos:
-        return name not in ("head", "exc_in", "exc_mid", "glottal_mod_head", "burst_head")
+        return name not in (
+            "head",
+            "exc_in",
+            "exc_mid",
+            "glottal_mod_head",
+            "burst_head",
+            "source_ctrl_head",
+        )
     if (
         name.endswith(".spk_film")
         or name.endswith(".film")
@@ -84,6 +91,10 @@ def _should_quantize_rust_exact(
             "dur_pred.out",
             "prosody_pred.out",
             "prosody_proj",
+            "rate_txt_proj",
+            "rate_dec_proj",
+            "rate_dur_head",
+            "breath_timbre_proj",
             "up_stem.mel_proj",
             "flow_refiner.out_proj",
         )
@@ -95,7 +106,7 @@ def _should_quantize_rust_exact(
         ))
     ):
         return False
-    # Note: In v4, flow_refiner inner blocks (cond_proj, in_proj, blocks.*.pw1/pw2) ARE trained
+    # Note: In v4/v5/v6, flow_refiner inner blocks (cond_proj, in_proj, blocks.*.pw1/pw2) ARE trained
     # with Rust-exact Int8Linear QAT (keeping out_proj & blocks.*.film FP32) so 1-core M3 Ultra
     # stays >= 48x RT & <= 9.0 ms TTFA with <= 0.004 MOS quantization tax!
     _ = v4_mixed_precision
