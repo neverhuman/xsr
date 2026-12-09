@@ -1798,7 +1798,7 @@ def main() -> None:
                     ck["lvl4_ema_norms"] = dict(lvl4_voc.balancer.ema_norms)
                 tag = f"s{args.stage}{'_qat' if (args.qat or args.qat_vocos) else ''}"
                 torch.save(ck, out_dir / f"acoustic_v5_{tag}_latest.pt")
-                if step % (args.save_every * 2) == 0 or step == args.steps:
+                if step % args.save_every == 0 or step == args.steps:
                     torch.save(ck, out_dir / f"acoustic_v5_{tag}_step{step}.pt")
 
                 health_path = write_training_health_receipt(
