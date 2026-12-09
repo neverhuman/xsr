@@ -138,4 +138,24 @@ for _name in LANE2_MODULES:
         pass
 globals().update(AVAILABLE_LANE2)
 
-__all__ = LANE1_EXPORTS + ["LANE1_EXPORTS", "LANE2_MODULES", "AVAILABLE_LANE2"] + list(AVAILABLE_LANE2)
+# Re-export core Lane-2 classes & helpers at package top level when available
+_LANE2_REEXPORTS: list[str] = []
+for _mod_name, _syms in (
+    ("controller", (
+        "NOMINAL_FAMILY_SHARES", "CoreOnlyAdamWController", "ControllerStep",
+        "FullParameterBudgetController", "GradientAccumulator", "LossLedger",
+        "RhoSchedule", "all_generator_grads", "project_cone", "project_cone_lists",
+    )),
+    ("content", ("CompleteSpanLatticeCTCLoss", "ContentLossResult")),
+    ("production_loss", ("HplV6ProductionLoss", "Hvo6WaveformFamilySuite", "ProductionLossOutput")),
+    ("reference_bank", ("ReferenceBankV6",)),
+    ("audit", ("AntiGoodhartSentinelAuditor", "CorruptionBank")),
+):
+    _mod = AVAILABLE_LANE2.get(_mod_name)
+    if _mod is not None:
+        for _sym in _syms:
+            if hasattr(_mod, _sym):
+                globals()[_sym] = getattr(_mod, _sym)
+                _LANE2_REEXPORTS.append(_sym)
+
+__all__ = LANE1_EXPORTS + ["LANE1_EXPORTS", "LANE2_MODULES", "AVAILABLE_LANE2"] + list(AVAILABLE_LANE2) + _LANE2_REEXPORTS

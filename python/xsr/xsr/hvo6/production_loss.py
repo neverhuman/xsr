@@ -276,7 +276,90 @@ class HplV6ProductionLoss(nn.Module):
         return step
 
 
+class Hvo6WaveformFamilySuite(nn.Module):
+    """Differentiable F1..F8 physiological waveform loss suite backed by Lane-1 ``hvo6`` modules.
+
+    Runs strictly in FP32 with a shared STFT cache and returns per-family scalars keyed by
+    ``F1..F8`` (matching ``NOMINAL_FAMILY_SHARES`` 1:1) so gradients pass exclusively through
+    ``FullParameterBudgetController`` + ``project_cone`` (zero bypassed scalar sum!).
+    """
+
+    def __init__(self, sr: int = 48_000):
+        super().__init__()
+        from .auditory import SharedFP32STFTCache
+        from .coupling import ProductionCouplingLoss
+        from .events import BreathAndRespiratoryLoss, PerEventConsonantTransportLoss
+        from .phase import GuardedCircularPhaseLoss
+        from .source import GlottalSourceLoss
+        from .stochastic import (
+            FricationAirLoss,
+            MaskedCyclicClockExcessLoss,
+            TargetAnchoredTwoDrawKernelLoss,
+            stochastic_texture_embedding,
+        )
+        from .tract import VocalTractLoss
+
+        self.sr = int(sr)
+        self._stft_cache_cls = SharedFP32STFTCache
+        self._tex_emb = stochastic_texture_embedding
+        self.f1_source = GlottalSourceLoss(use_cycle=True, mvf_hz=12_000.0)
+        self.f2_fric = FricationAirLoss()
+        self.f2_two_draw = TargetAnchoredTwoDrawKernelLoss(dim=94)
+        self.f3_events = PerEventConsonantTransportLoss()
+        self.f4_tract = VocalTractLoss()
+        self.f5_coupling = ProductionCouplingLoss()
+        self.f6_phase = GuardedCircularPhaseLoss()
+        self.f7_breath = BreathAndRespiratoryLoss()
+        self.f8_clock = MaskedCyclicClockExcessLoss()
+
+    def forward(
+        self,
+        wav_syn: torch.Tensor,
+        wav_gt: torch.Tensor,
+        *,
+        f0_hz: torch.Tensor | None = None,
+        vuv: torch.Tensor | None = None,
+        wav_syn_draw2: torch.Tensor | None = None,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
+        y_hat = wav_syn.float()
+        y_ref = wav_gt.float()
+        cache = self._stft_cache_cls()
+
+        l_f1, _ = self.f1_source(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv, cache=cache)
+        l_f2, _ = self.f2_fric(y_hat, y_ref, voicing_ref=vuv, cache=cache)
+        if wav_syn_draw2 is not None:
+            z1 = self._tex_emb(y_hat)
+            z2 = self._tex_emb(wav_syn_draw2.float())
+            zr = self._tex_emb(y_ref).detach()
+            l_td, _ = self.f2_two_draw(z1, z2, zr)
+            l_f2 = l_f2 + 0.5 * l_td
+        l_f3, _ = self.f3_events(y_hat, y_ref)
+        l_f4, _ = self.f4_tract(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv, cache=cache)
+        l_f5, _ = self.f5_coupling(y_hat, y_ref, cache=cache)
+        l_f6, _ = self.f6_phase(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv)
+        l_f7, _ = self.f7_breath(y_hat, y_ref, voicing_ref=vuv)
+        l_f8, _ = self.f8_clock(y_hat, y_ref, cache=cache)
+
+        raw = {
+            "F1": l_f1,
+            "F2": l_f2,
+            "F3": l_f3,
+            "F4": l_f4,
+            "F5": l_f5,
+            "F6": l_f6,
+            "F7": l_f7,
+            "F8": l_f8,
+        }
+        fams: dict[str, torch.Tensor] = {}
+        diag: dict[str, float] = {}
+        for k, v in raw.items():
+            if isinstance(v, torch.Tensor) and torch.isfinite(v).all():
+                fams[k] = v
+                diag[k] = float(v.detach().item())
+        return fams, diag
+
+
 __all__ = [
     "HPL_VERSION", "Route", "PairingType", "ROUTE_PAIRINGS", "CORE_GROUPS", "PROTECTED_GROUPS", "PairingError",
-    "LossPiece", "ProductionLossOutput", "HplV6ProductionLoss",
+    "LossPiece", "ProductionLossOutput", "HplV6ProductionLoss", "Hvo6WaveformFamilySuite",
 ]

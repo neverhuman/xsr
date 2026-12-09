@@ -60,10 +60,12 @@ from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_g
 # Clean v6 hvo6 imports (Lanes 1 & 2) — imported at module level with explicit diagnostic on missing merge
 try:
     from xsr.hvo6 import (
+        NOMINAL_FAMILY_SHARES,
         AperiodicityAwareERBSpectralLoss,
         BandSplitSpectralDiscriminator48k,
         FullParameterBudgetController,
         HplV6ProductionLoss,
+        Hvo6WaveformFamilySuite,
         assert_train_eval_disjoint,
         load_and_verify_splits,
         project_cone,
@@ -373,14 +375,19 @@ def dump_dev_copy_synth_v6(
 
 def _build_band_split_disc(sr: int) -> nn.Module:
     if BandSplitSpectralDiscriminator48k is not None:
-        return BandSplitSpectralDiscriminator48k(
-            sample_rate=sr,
-            band_edges_hz=(0.0, 3000.0, 6000.0, 12000.0, 18000.0, 24000.0),
-        )
+        return BandSplitSpectralDiscriminator48k(sr=sr)
     return TriDiscriminatorV4(sr=sr)
 
 
 def _call_disc(disc: nn.Module, wav_real: torch.Tensor, wav_fake: torch.Tensor, *, no_grad_real: bool = False):
+    if BandSplitSpectralDiscriminator48k is not None and isinstance(disc, BandSplitSpectralDiscriminator48k):
+        if no_grad_real:
+            with torch.no_grad():
+                yr, fmr = disc(wav_real)
+        else:
+            yr, fmr = disc(wav_real)
+        yf, fmg = disc(wav_fake)
+        return yr, yf, fmr, fmg
     try:
         return disc(wav_real, wav_fake, no_grad_real=no_grad_real)
     except TypeError:
@@ -552,15 +559,9 @@ def main() -> None:
 
     # Core & v6 Physics Losses (all run strictly in FP32 inside hvo6!)
     ms_mel = MultiScaleMelLoss(V2_48K).to(device)
-    erb_ap_loss = AperiodicityAwareERBSpectralLoss(sample_rate=cfg.sample_rate).to(device)
+    erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=cfg.sample_rate).to(device)
     lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=cfg.win_samples).to(device)
-    hpl_v6 = HplV6ProductionLoss(
-        sr=cfg.sample_rate,
-        hop=cfg.hop_samples,
-        win=cfg.win_samples,
-        n_fft=cfg.fft_size,
-        f_harm_max_hz=10_000.0,
-    ).to(device)
+    hpl_v6 = Hvo6WaveformFamilySuite(sr=cfg.sample_rate).to(device)
 
     wavlm: FrozenWavLMCritic | None = None
     if not args.no_wavlm:
@@ -570,18 +571,11 @@ def main() -> None:
         except Exception as exc:
             print(f"[Stage1-v6] WARNING: WavLM unavailable ({exc}); continuing without WavLM", flush=True)
 
-    # FullParameterBudgetController + earned RhoSchedule over all generator params
+    # FullParameterBudgetController + earned RhoSchedule over all generator params (F1..F8 nominal shares)
     gen_params = [p for p in voc.parameters() if p.requires_grad]
     rho_levels = tuple(float(x) for x in args.rho_levels.split(",") if x.strip())
     rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
-    fam_shares = {
-        "clock_texture": 0.22,
-        "frication_48k": 0.22,
-        "consonant_timing": 0.18,
-        "voiced_source": 0.16,
-        "two_draw_diversity": 0.12,
-        "lvl4_phys": 0.10,
-    }
+    fam_shares = dict(NOMINAL_FAMILY_SHARES)
     controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
 
     if use_diff_lr:
@@ -738,8 +732,12 @@ def main() -> None:
             # 3. Core objective + hvo6 physics families strictly in FP32!
             with torch.autocast(device_type=device.type, enabled=False):
                 l_mel = ms_mel(wav_syn_s, wav_gt_s)
-                l_erb = erb_ap_loss(wav_syn_s, wav_gt_s, ap_4band=ap, vuv=vuv)
-                l_core = 10.0 * l_mel + 4.0 * l_erb + 0.05 * l_bal
+                l_erb, _ = erb_ap_loss(wav_syn_s, wav_gt_s)
+                l_lvl4, _ = lvl4_loss(
+                    wav_gt_s, wav_syn_s, f0_hz, vuv,
+                    v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
+                )
+                l_core = 10.0 * l_mel + 4.0 * l_erb + 0.5 * l_lvl4 + 0.05 * l_bal
 
                 if res1.source_aux is not None and "b_depth" in res1.source_aux:
                     l_core = l_core + F.relu(res1.source_aux["b_depth"].mean() - 0.03) * 4.0
@@ -762,32 +760,21 @@ def main() -> None:
                 # Protected auditory gradient (for 2-normal cone projection: core + auditory)
                 l_aud = l_mel + l_erb
 
-                # Auxiliary v6 production families (per-call res1.source_aux / res1.anchor — NEVER overwritten by draw 2!)
-                l_hpl, hpl_diag = hpl_v6(
+                # Auxiliary v6 F1..F8 production families (per-call res1 — NEVER overwritten by draw 2!)
+                fam_losses, hpl_diag = hpl_v6(
                     wav_syn_s,
                     wav_gt_s,
+                    f0_hz=f0_hz,
                     vuv=vuv,
-                    y_pred_seed2=wav_syn_2s,
-                    source_aux=res1.source_aux,
-                    return_family_losses=True,
+                    wav_syn_draw2=wav_syn_2s,
                 )
-                l_lvl4, _ = lvl4_loss(
-                    wav_gt_s, wav_syn_s, f0_hz, vuv,
-                    v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
-                )
+                l_hpl_log = sum(fam_shares[k] * v for k, v in hpl_diag.items() if k in fam_shares)
 
                 # Collect exact full-parameter gradients WITHOUT writing to param.grad!
                 g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
                 g_aud = all_generator_grads(l_aud, gen_params, retain_graph=True)
                 grad_acc.add("core", g_core)
                 grad_acc.add("auditory", g_aud)
-
-                fam_losses: dict[str, torch.Tensor] = {}
-                if isinstance(hpl_diag, dict) and isinstance(hpl_diag.get("family_losses"), dict):
-                    fam_losses.update(hpl_diag["family_losses"])
-                else:
-                    fam_losses["clock_texture"] = l_hpl
-                fam_losses["lvl4_phys"] = l_lvl4
 
                 active_fams = [(k, v) for k, v in fam_losses.items() if k in fam_shares and isinstance(v, torch.Tensor) and v.requires_grad]
                 for idx_f, (fk, fv) in enumerate(active_fams):
@@ -802,7 +789,7 @@ def main() -> None:
 
                 acc_mel += float(l_mel.item()) / float(args.grad_accum)
                 acc_erb += float(l_erb.item()) / float(args.grad_accum)
-                acc_hpl += float(l_hpl.item()) / float(args.grad_accum)
+                acc_hpl += float(l_hpl_log) / float(args.grad_accum)
 
         # 4. FullParameterBudgetController combine + cone projection + apply
         reduced = grad_acc.finalize(mean_over_micro=True)
