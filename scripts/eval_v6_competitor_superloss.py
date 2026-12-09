@@ -121,6 +121,10 @@ DEFAULT_CLIP_MANIFEST_DIR = Path("/mnt/xbabe3-external/xsr/v6_studio/bench/clip_
 DEFAULT_JPC = Path("/mnt/xbabe3-external/xsr/v5_studio/refbank/jpc_frozen_v5.joblib")
 DEFAULT_SENTINEL = Path("/mnt/xbabe3-external/xsr/v6_studio/refbank/sentinel_common_v6.joblib")
 
+# RT-41: Pinned 40-speaker LOCO /v3 human anchor bank SHAs (fail-closed on load; NEVER silently rebuilt).
+V3_ANCHOR_BANK_FILE_SHA256 = "130edad77290ea9b1d545bff4acabf47276ddac770a3e1ca319053f428ef2411"
+V3_ANCHOR_BANK_FULL_SHA256 = "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2"
+
 SHARD_MANIFEST_COLS: tuple[str, ...] = (
     "engine_id",
     "stage",
@@ -179,6 +183,54 @@ TRUE_NATIVE_SR_MAP: dict[str, int] = {
     "nano_edge_v23": 24_000,
     "pivo_1_4m": 16_000,
 }
+
+# C-5: Canonical metadata fixups applied identically during waveform scoring & v5 migration
+METADATA_FIXUPS: dict[str, dict[str, Any]] = {
+    "kokoro_v1_sherpa": {
+        "display_name": "Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz)",
+        "architecture": {
+            "source_id": "k2-fsa/sherpa-onnx:kokoro-multi-lang-v1_0",
+        },
+    },
+    "phonon_31m": {
+        "display_name": "Phonon-31M (Q8 GGUF)",
+        "architecture": {
+            "precision": "Q8 GGUF",
+        },
+    },
+}
+
+
+def _normalize_cpu_label(label: str | None) -> str | None:
+    """C-5: Ensure Threadripper PRO 3995WX is always labeled Zen 2 (never Zen 3)."""
+    if not isinstance(label, str):
+        return label
+    out = re.sub(r"(3995WX[^)]*)\bZen\s*3\b", r"\1Zen 2", label, flags=re.IGNORECASE)
+    if "3995WX" in out and "zen 2" not in out.lower():
+        out = out.replace("3995WX 64-Cores", "3995WX (Zen 2)")
+        if "zen 2" not in out.lower():
+            out = out.replace("3995WX", "3995WX (Zen 2)")
+    return out
+
+
+def _apply_metadata_fixups(
+    engine_id: str,
+    display_name: str,
+    arch: dict[str, Any],
+    perf: dict[str, Any],
+) -> str:
+    fx = METADATA_FIXUPS.get(engine_id)
+    if fx:
+        if "display_name" in fx:
+            display_name = str(fx["display_name"])
+        for ak, av in (fx.get("architecture") or {}).items():
+            arch[ak] = av
+    if isinstance(perf.get("host_device"), str):
+        perf["host_device"] = _normalize_cpu_label(perf["host_device"])
+    if isinstance(perf.get("speed_host_cpu_model"), str):
+        perf["speed_host_cpu_model"] = _normalize_cpu_label(perf["speed_host_cpu_model"])
+    return display_name
+
 
 EXTRA_CATALOG: dict[str, dict[str, Any]] = {
     "real_human_hifitts_44k": {
@@ -435,12 +487,245 @@ def can_resume_skip(
 # Pure-NumPy / SciPy Core Signal Physics (Full 100-Clip Coverage — RT-4)
 # ---------------------------------------------------------------------------
 
+def _sigmoid_np(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -40.0, 40.0)))
+
+
 def _bandpass_sos(y: np.ndarray, lo: float, hi: float, sr: int = SR, order: int = 6) -> np.ndarray:
     nyq = 0.5 * sr
     sos = sig.butter(order // 2, [max(1e-4, lo / nyq), min(0.999, hi / nyq)], btype="bandpass", output="sos")
     if len(y) < 3 * (len(sos) * 6 + 1):
         return np.zeros_like(y, dtype=np.float64)
     return sig.sosfiltfilt(sos, y).astype(np.float64)
+
+
+def _extract_onset_sharpness_16k(y16: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """SR-fair stop-release 0.25 ms fast-envelope 20 dB rise time & 8 ms pre-echo in 1.5-7.0 kHz (on 16 kHz copy)."""
+    if len(y16) < int(0.30 * SR16):
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    yb = _bandpass_sos(y16, 1500.0, 7000.0, SR16, order=6)
+    win = 4  # 0.25 ms @ 16 kHz
+    sq = yb * yb
+    pad_l = win // 2
+    pad_r = win - 1 - pad_l
+    sq_pad = np.pad(sq, (pad_l, pad_r), mode="reflect")
+    cs = np.concatenate(([0.0], np.cumsum(sq_pad)))
+    e_fast = (cs[win:] - cs[:-win]) / float(win)
+    L = 10.0 * np.log10(np.maximum(e_fast, 1e-14))
+
+    step_1ms = 16  # 1 ms @ 16 kHz
+    n_ms = len(e_fast) // step_1ms
+    if n_ms < 120:
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    L1 = 10.0 * np.log10(np.maximum(np.mean(e_fast[: n_ms * step_1ms].reshape(n_ms, step_1ms), axis=1), 1e-14))
+
+    closure_db = -54.0
+    jump_db = 26.0
+    pos: list[int] = []
+    last = -10**9
+    for i in range(60, n_ms - 40):
+        clo = L1[i - 45 : i - 5]
+        med = float(np.median(clo))
+        if (
+            med < closure_db
+            and float(np.max(clo)) < med + 8.0
+            and float(np.max(L1[i : i + 6])) > med + jump_db
+            and L1[i - 1] < med + 12.0 <= L1[i]
+            and i * step_1ms - last >= 1600
+        ):
+            pos.append(i * step_1ms)
+            last = i * step_1ms
+
+    if not pos:
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    onsets = np.asarray(pos, dtype=np.int64)
+    ok = (onsets > 800) & (onsets + 340 < len(L))
+    onsets = onsets[ok]
+    if len(onsets) == 0:
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+
+    seg = L[onsets[:, None] + np.arange(-160, 240)[None, :]]            # -10..+15 ms
+    floor = np.mean(L[onsets[:, None] + np.arange(-720, -320)[None, :]], axis=-1)  # -45..-20 ms
+    # 8 ms pre-onset pre-echo window (-12..-4 ms = -192..-64 samples = 128 samples = 8.0 ms)
+    pre_echo = np.mean(L[onsets[:, None] + np.arange(-192, -64)[None, :]], axis=-1) - floor
+
+    above = seg >= (floor[:, None] + 26.0)
+    t26 = np.where(np.any(above, axis=-1), np.argmax(above, axis=-1), seg.shape[1] - 17)
+    tgrid = np.arange(seg.shape[1])[None, :]
+    wwin = (tgrid <= (t26[:, None] + 16)).astype(np.float64)
+    lo = _sigmoid_np((seg - (floor[:, None] + 6.0)) / 1.0)
+    hi = _sigmoid_np((seg - (floor[:, None] + 26.0)) / 1.0)
+    rise20_ms = np.sum(lo * (1.0 - hi) * wwin, axis=-1) / float(step_1ms)
+    return rise20_ms.astype(np.float64), pre_echo.astype(np.float64)
+
+
+def _extract_cycle_jitter_shimmer_16k(
+    y16: np.ndarray,
+    lags_10ms: np.ndarray,
+    v_strong_10ms: np.ndarray,
+) -> tuple[float, float]:
+    """SR-fair detrended cycle-level jitter (%) & shimmer (dB) on 16 kHz voiced runs."""
+    if len(y16) < 3200 or np.sum(v_strong_10ms) < 8:
+        return float("nan"), float("nan")
+    sos_lp = sig.butter(4, 3000.0 / (0.5 * SR16), btype="lowpass", output="sos")
+    y_lp = sig.sosfiltfilt(sos_lp, y16)
+    hop, t0 = 160, 320
+    f0_frames = SR16 / np.clip(lags_10ms.astype(np.float64), 33.0, 267.0)
+    idx_s = np.clip(np.round((np.arange(len(y16)) - t0) / float(hop)).astype(np.int64), 0, len(f0_frames) - 1)
+    f_s = f0_frames[idx_s]
+    v_s = v_strong_10ms[idx_s]
+    ph = np.cumsum(f_s / float(SR16))
+    marks = np.where((np.floor(ph[1:]) > np.floor(ph[:-1])) & v_s[1:])[0] + 1
+    if len(marks) < 16:
+        return float("nan"), float("nan")
+    per0 = SR16 / f_s[marks]
+    wc = max(24, min(int(round(float(np.median(per0)))), 280))
+    lmax = int(float(np.max(per0)) * 1.25) + 3
+    keep = (marks + wc + lmax + 2) < len(y_lp)
+    marks, per0 = marks[keep], per0[keep]
+    if len(marks) < 12:
+        return float("nan"), float("nan")
+
+    seg = y_lp[marks[:, None] + np.arange(wc + lmax)[None, :]]
+    ref = seg[:, :wc]
+    nfft = 1 << int(math.ceil(math.log2(2 * wc + lmax)))
+    cc = np.fft.irfft(
+        np.conj(np.fft.rfft(ref, n=nfft, axis=1)) * np.fft.rfft(seg, n=nfft, axis=1),
+        n=nfft,
+        axis=1,
+    )[:, :lmax]
+    cs = np.pad(np.cumsum(seg * seg, axis=1), ((0, 0), (1, 0)))
+    e0 = (cs[:, wc] - cs[:, 0])[:, None]
+    el = cs[:, wc : wc + lmax] - cs[:, :lmax]
+    c = cc / np.sqrt(np.maximum(e0 * el, 1e-16))
+    lags_grid = np.arange(lmax)[None, :]
+    ok = (lags_grid >= 0.8 * per0[:, None]) & (lags_grid <= 1.25 * per0[:, None])
+    k = np.clip(np.argmax(np.where(ok, c, -2.0), axis=1), 1, lmax - 2)
+    rows_idx = np.arange(len(marks))
+    a, b, d = c[rows_idx, k - 1], c[rows_idx, k], c[rows_idx, k + 1]
+    denom = a - 2.0 * b + d
+    offset = np.where(np.abs(denom) > 1e-9, 0.5 * (a - d) / np.where(np.abs(denom) > 1e-9, denom, 1.0), 0.0)
+    period = k.astype(np.float64) + np.clip(offset, -0.5, 0.5)
+
+    xs = y16[marks[:, None] + np.arange(wc)[None, :]]
+    amp_db = 20.0 * np.log10(np.sqrt(np.mean(xs * xs, axis=1) + 1e-12))
+
+    gap = (marks[1:] - marks[:-1]).astype(np.float64)
+    contig = gap < 1.6 * per0[:-1]
+    good = contig[:-3] & contig[1:-2] & contig[2:-1] & contig[3:] & (b[2:-2] > 0.5)
+    if np.sum(good) < 5:
+        return float("nan"), float("nan")
+    kern = np.array([3.0, -12.0, 18.0, -12.0, 3.0], dtype=np.float64) / 35.0
+    rt = (np.convolve(period, kern, mode="valid") / np.maximum(period[2:-2], 1.0))[good]
+    ra_db = np.convolve(amp_db, kern, mode="valid")[good]
+    return float(100.0 * np.median(np.abs(rt))), float(np.median(np.abs(ra_db)))
+
+
+_MOD_ERB_16K_CACHE: np.ndarray | None = None
+
+
+def _get_mod_erb_16k_fb() -> np.ndarray:
+    global _MOD_ERB_16K_CACHE
+    if _MOD_ERB_16K_CACHE is None:
+        n_fft = 160  # 10 ms @ 16 kHz
+        freqs = np.fft.rfftfreq(n_fft, d=1.0 / SR16)
+        hz_to_erb = lambda f: 21.4 * np.log10(1.0 + 0.00437 * np.asarray(f, dtype=np.float64))
+        e_f = hz_to_erb(freqs)
+        edges = np.linspace(float(hz_to_erb(TIER_A_BAND_HZ[0])), float(hz_to_erb(TIER_A_BAND_HZ[1])), 10)
+        fb = np.zeros((len(freqs), 8), dtype=np.float64)
+        for k in range(8):
+            lo, ce, hi = edges[k], edges[k + 1], edges[k + 2]
+            w = np.clip(np.minimum((e_f - lo) / (ce - lo + 1e-8), (hi - e_f) / (hi - ce + 1e-8)), 0.0, 1.0)
+            sw = float(w.sum())
+            if sw > 0:
+                fb[:, k] = w / sw
+        _MOD_ERB_16K_CACHE = fb
+    return _MOD_ERB_16K_CACHE
+
+
+def _extract_mod_gt_12_5hz_share_16k(y16: np.ndarray) -> float:
+    """SR-fair envelope modulation power share >12.5 Hz in the common 4.0-7.0 kHz band (on 16 kHz copy)."""
+    n_fft, hop = 160, 40  # 10 ms win, 2.5 ms hop -> 400 Hz envelope rate
+    if len(y16) < n_fft + hop * 64:
+        return float("nan")
+    n_frames = 1 + (len(y16) - n_fft) // hop
+    s0 = y16.strides[0]
+    frames = np.lib.stride_tricks.as_strided(y16, shape=(n_frames, n_fft), strides=(hop * s0, s0))
+    hann = np.hanning(n_fft + 1)[:-1]
+    P = np.abs(np.fft.rfft(frames * hann[None, :], n=n_fft, axis=1)) ** 2
+    E = P @ _get_mod_erb_16k_fb()
+    S = 10.0 * np.log10(E + 1e-10)
+    S = S - np.mean(S, axis=0, keepdims=True)
+    seg_len = min(256, n_frames)
+    seg_hop = max(16, seg_len // 4)
+    n_seg = 1 + (n_frames - seg_len) // seg_hop
+    if n_seg < 1:
+        return float("nan")
+    w_seg = np.hanning(seg_len + 1)[:-1]
+    Pm_acc = np.zeros(seg_len // 2 + 1, dtype=np.float64)
+    for s_i in range(n_seg):
+        blk = S[s_i * seg_hop : s_i * seg_hop + seg_len]
+        blk = blk - np.mean(blk, axis=0, keepdims=True)
+        spec_m = np.fft.rfft(blk * w_seg[:, None], axis=0)
+        Pm_acc += np.mean(spec_m.real * spec_m.real + spec_m.imag * spec_m.imag, axis=1)
+    Pm = Pm_acc / float(n_seg)
+    fm = np.fft.rfftfreq(seg_len, d=hop / float(SR16))
+    num = float(np.sum(Pm[(fm >= 12.5) & (fm < 60.0)]))
+    den = float(np.sum(Pm[(fm >= 1.0) & (fm < 60.0)])) + 1e-12
+    return float(np.clip(num / den, 0.0, 1.0))
+
+
+_PCT_BP_SOS_CACHE: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def _get_pct_bandpass_sos() -> tuple[np.ndarray, np.ndarray]:
+    """2nd-order Butterworth bandpass SOS filters at fs_track = 100 Hz: slow (2-9 Hz) & fast (9-28 Hz)."""
+    global _PCT_BP_SOS_CACHE
+    if _PCT_BP_SOS_CACHE is None:
+        sos_slow = sig.butter(2, [2.0 / 50.0, 9.0 / 50.0], btype="bandpass", output="sos")
+        sos_fast = sig.butter(2, [9.0 / 50.0, 28.0 / 50.0], btype="bandpass", output="sos")
+        _PCT_BP_SOS_CACHE = (sos_slow, sos_fast)
+    return _PCT_BP_SOS_CACHE
+
+
+def _extract_pct_bandpass_velocities(T12: np.ndarray, act: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute slow (2-9 Hz) and fast (9-28 Hz) bandpass-filtered track velocities on active frames."""
+    if len(T12) < 24:
+        return np.zeros((0, 12), dtype=np.float64), np.zeros((0, 12), dtype=np.float64)
+    sos_slow, sos_fast = _get_pct_bandpass_sos()
+    t_slow = sig.sosfiltfilt(sos_slow, T12, axis=0)
+    t_fast = sig.sosfiltfilt(sos_fast, T12, axis=0)
+    v_slow = np.diff(t_slow, axis=0)
+    v_fast = np.diff(t_fast, axis=0)
+    act_v = act[1:] & act[:-1]
+    if np.sum(act_v) < 8:
+        return np.zeros((0, 12), dtype=np.float64), np.zeros((0, 12), dtype=np.float64)
+    return v_slow[act_v], v_fast[act_v]
+
+
+def _pct_bandpass_vec_from_velocities(
+    vs_list: list[np.ndarray],
+    vf_list: list[np.ndarray],
+) -> list[float]:
+    """Build 156-dim slow/fast bandpass PCT manifold vector: 66 slow triu + 66 fast triu + 12 cross diag + 12 log std ratio."""
+    if not vs_list or not vf_list:
+        return [0.0] * 156
+    Vs = np.concatenate(vs_list, axis=0)
+    Vf = np.concatenate(vf_list, axis=0)
+    if len(Vs) < 8 or len(Vf) != len(Vs):
+        return [0.0] * 156
+    mu_s, mu_f = Vs.mean(axis=0, keepdims=True), Vf.mean(axis=0, keepdims=True)
+    sd_s, sd_f = Vs.std(axis=0, keepdims=True) + 1e-8, Vf.std(axis=0, keepdims=True) + 1e-8
+    Z_s = (Vs - mu_s) / sd_s
+    Z_f = (Vf - mu_f) / sd_f
+    n = float(len(Vs))
+    C_s = np.clip((Z_s.T @ Z_s) / n, -1.0, 1.0)
+    C_f = np.clip((Z_f.T @ Z_f) / n, -1.0, 1.0)
+    triu = np.triu_indices(12, k=1)
+    cross_d = np.clip(np.mean(Z_s * Z_f, axis=0), -1.0, 1.0)
+    e_ratio = np.log((sd_f[0] + 1e-6) / (sd_s[0] + 1e-6))
+    vec = np.concatenate([C_s[triu], C_f[triu], cross_d, e_ratio], axis=0)
+    return [round(float(x), 5) for x in vec]
 
 
 def _clock_texture_score(y_band: np.ndarray, hop: int = HOP_10MS, lags: tuple[int, ...] = DEFAULT_LAGS, m_max: int = 32) -> float:
@@ -533,9 +818,16 @@ def _envelope_prominence_from_segs(segs: list[np.ndarray]) -> dict[str, float]:
     }
 
 
-def _batch_lpc_residual_kurtosis(y16: np.ndarray, win: int = 400, hop: int = 160, order: int = 18) -> tuple[np.ndarray, np.ndarray]:
+def _batch_lpc_residual_kurtosis(
+    y16: np.ndarray,
+    win: int = 400,
+    hop: int = 160,
+    order: int = 18,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return per-frame (log1p_kurtosis, crest, hilbert_phase_var, glottal_asym) of LPC-18 residual on 16 kHz audio."""
     if len(y16) < win + hop:
-        return np.zeros(0), np.zeros(0)
+        z = np.zeros(0, dtype=np.float64)
+        return z, z, z, z
     yp = np.empty_like(y16, dtype=np.float64)
     yp[0] = y16[0]
     yp[1:] = y16[1:] - 0.97 * y16[:-1]
@@ -567,8 +859,21 @@ def _batch_lpc_residual_kurtosis(y16: np.ndarray, win: int = 400, hop: int = 160
 
     d = res - np.mean(res, axis=1, keepdims=True)
     v = np.mean(d * d, axis=1) + 1e-14
+    sd = np.sqrt(v)
     k_ex = np.mean((d * d) ** 2, axis=1) / (v * v) - 3.0
-    return np.log1p(np.maximum(0.0, k_ex)), np.max(np.abs(res), axis=1) / np.sqrt(v)
+    lk = np.log1p(np.maximum(0.0, k_ex))
+    cr = np.max(np.abs(res), axis=1) / sd
+
+    # Analytic Hilbert phase variance of LP residual (amplitude-weighted circular dispersion of dphi)
+    z_an = sig.hilbert(d, axis=1)
+    prod = z_an[:, 1:] * np.conj(z_an[:, :-1])
+    u_ph = prod / (np.abs(prod) + 1e-14)
+    w_an = np.abs(z_an[:, 1:]) + 1e-12
+    phase_var = np.clip(1.0 - np.abs(np.sum(u_ph * w_an, axis=1)) / np.sum(w_an, axis=1), 0.0, 1.0)
+
+    # Polarity-invariant glottal open/close asymmetry: standardized |skewness| of LP residual
+    glottal_asym = np.abs(np.mean((d / sd[:, None]) ** 3, axis=1))
+    return lk, cr, phase_var, glottal_asym
 
 
 _ERB_CACHE: tuple[np.ndarray, np.ndarray] | None = None
@@ -768,11 +1073,22 @@ def _analyze_clip_v6_worker(path_str: str) -> dict[str, Any] | None:
     mid_sh = float("nan")
     lpr_lk = np.zeros(0, dtype=np.float64)
     lpr_cr = np.zeros(0, dtype=np.float64)
+    lpr_pvar = np.zeros(0, dtype=np.float64)
+    lpr_asym = np.zeros(0, dtype=np.float64)
+    onset_r20 = np.zeros(0, dtype=np.float64)
+    onset_pre = np.zeros(0, dtype=np.float64)
+    cycle_jitter_pct = float("nan")
+    cycle_shimmer_db = float("nan")
+    mod_gt_12_5hz = float("nan")
     t_act = np.zeros((0, 12), dtype=np.float64)
     t_prev = np.zeros((0, 12), dtype=np.float64)
     t_next = np.zeros((0, 12), dtype=np.float64)
+    bp_vs = np.zeros((0, 12), dtype=np.float64)
+    bp_vf = np.zeros((0, 12), dtype=np.float64)
 
     y16 = soxr.resample(yn_orig, sr_orig, SR16, quality="HQ").astype(np.float64) if sr_orig != SR16 else yn_orig
+    onset_r20, onset_pre = _extract_onset_sharpness_16k(y16)
+    mod_gt_12_5hz = _extract_mod_gt_12_5hz_share_16k(y16)
     n_fft, hop, win = 1024, 160, 640
     if len(y16) >= win + hop * 10:
         hann = np.hanning(win)
@@ -840,14 +1156,17 @@ def _analyze_clip_v6_worker(path_str: str) -> dict[str, Any] | None:
         v_strong = voiced_mask & (f0_per >= 0.45)
         if np.sum(v_strong) >= 6:
             psht = float(np.median(mid_per[v_strong]))
+        cycle_jitter_pct, cycle_shimmer_db = _extract_cycle_jitter_shimmer_16k(y16, lags, v_strong)
 
-        lk_f, cr_f = _batch_lpc_residual_kurtosis(y16, win=400, hop=160, order=18)
+        lk_f, cr_f, pvar_f, gasym_f = _batch_lpc_residual_kurtosis(y16, win=400, hop=160, order=18)
         m_len = min(n_frames, len(lk_f))
         if m_len >= 12:
             vm = v_strong[:m_len] & (lk_f[:m_len] > 0)
             if np.sum(vm) >= 6:
                 lpr_lk = lk_f[:m_len][vm]
                 lpr_cr = cr_f[:m_len][vm]
+                lpr_pvar = pvar_f[:m_len][vm]
+                lpr_asym = gasym_f[:m_len][vm]
             log_pc = np.log(P[:m_len, m_comm] + eps)
             flux = np.zeros(m_len, dtype=np.float64)
             flux[1:] = np.sqrt(np.mean((log_pc[1:] - log_pc[:-1]) ** 2, axis=1))
@@ -874,6 +1193,7 @@ def _analyze_clip_v6_worker(path_str: str) -> dict[str, Any] | None:
             if np.sum(both) >= 8:
                 t_prev = T12[:-1][both]
                 t_next = T12[1:][both]
+            bp_vs, bp_vf = _extract_pct_bandpass_velocities(T12, act)
 
     return {
         "path": path_str,
@@ -895,9 +1215,18 @@ def _analyze_clip_v6_worker(path_str: str) -> dict[str, Any] | None:
         "mid_sh": mid_sh,
         "lpr_lk": lpr_lk,
         "lpr_cr": lpr_cr,
+        "lpr_pvar": lpr_pvar,
+        "lpr_asym": lpr_asym,
+        "onset_r20": onset_r20,
+        "onset_pre": onset_pre,
+        "cycle_jitter_pct": cycle_jitter_pct,
+        "cycle_shimmer_db": cycle_shimmer_db,
+        "mod_gt_12_5hz": mod_gt_12_5hz,
         "t_act": t_act,
         "t_prev": t_prev,
         "t_next": t_next,
+        "bp_vs": bp_vs,
+        "bp_vf": bp_vf,
     }
 
 
@@ -906,14 +1235,74 @@ def compute_anchor_set_sha256(anchor_speakers: dict[str, dict[str, Any]]) -> str
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def load_pinned_anchor_bank(
+    ref_path: Path,
+    *,
+    expected_file_sha256: str = V3_ANCHOR_BANK_FILE_SHA256,
+    expected_anchor_set_sha256: str = V3_ANCHOR_BANK_FULL_SHA256,
+) -> dict[str, Any]:
+    """RT-41: Fail-closed loader for the frozen 40-speaker /v3 human anchor bank.
+
+    NEVER silently rebuilds or overwrites `ref_path` on error. Any missing file, parse
+    failure, schema mismatch, or SHA-256 drift raises `SystemExit` immediately so fleet
+    shards can never diverge mid-run.
+    """
+    if not ref_path.is_file():
+        raise SystemExit(
+            f"[eval_v6] RT-41 FATAL: pinned anchor bank missing at {ref_path}. "
+            "Pass --rebuild-refbank / --rebuild-anchors explicitly to construct a new bank."
+        )
+    try:
+        raw = ref_path.read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"[eval_v6] RT-41 FATAL: failed reading anchor bank {ref_path}: {exc}") from exc
+    actual_file_sha = hashlib.sha256(raw).hexdigest()
+    if expected_file_sha256 and actual_file_sha != expected_file_sha256:
+        raise SystemExit(
+            f"[eval_v6] RT-41 FATAL: anchor bank file SHA-256 mismatch at {ref_path}: "
+            f"got {actual_file_sha}, expected {expected_file_sha256}"
+        )
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise SystemExit(f"[eval_v6] RT-41 FATAL: invalid JSON in anchor bank {ref_path}: {exc}") from exc
+    if (
+        not isinstance(loaded, dict)
+        or loaded.get("anchor_protocol") != "per_speaker_q05_q95_no_jenny"
+        or not isinstance(loaded.get("hinge_floors_4_7khz"), dict)
+        or not isinstance(loaded.get("physiology_anchors_v3"), dict)
+        or not isinstance(loaded.get("speakers"), dict)
+        or len(loaded["speakers"]) < 10
+    ):
+        raise SystemExit(f"[eval_v6] RT-41 FATAL: anchor bank schema/protocol invalid at {ref_path}")
+    actual_set_sha = compute_anchor_set_sha256(loaded["speakers"])
+    if expected_anchor_set_sha256 and actual_set_sha != expected_anchor_set_sha256:
+        raise SystemExit(
+            f"[eval_v6] RT-41 FATAL: anchor_set_sha256 mismatch at {ref_path}: "
+            f"got {actual_set_sha}, expected {expected_anchor_set_sha256}"
+        )
+    return loaded
+
+
 def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> dict[str, Any] | None:
-    """Compute one speaker's physiological profile (FRIC + TRACT + 12-track PCT + LPR) AND 4-7 kHz Tier-A stats (RT-27)."""
+    """Compute one speaker's physiological profile (FRIC + TRACT + PCT + BP-PCT + LPR/Glottal + Onset + Mod) AND 4-7 kHz Tier-A stats."""
     ft_list: list[dict[str, Any]] = []
     t_act_list: list[np.ndarray] = []
     t_prev_list: list[np.ndarray] = []
     t_next_list: list[np.ndarray] = []
+    bp_vs_list: list[np.ndarray] = []
+    bp_vf_list: list[np.ndarray] = []
     lk_list: list[np.ndarray] = []
     cr_list: list[np.ndarray] = []
+    pvar_list: list[np.ndarray] = []
+    asym_list: list[np.ndarray] = []
+    psht_list: list[float] = []
+    msh_list: list[float] = []
+    onset_r20_list: list[np.ndarray] = []
+    onset_pre_list: list[np.ndarray] = []
+    jitter_list: list[float] = []
+    shimmer_list: list[float] = []
+    mod_list: list[float] = []
     clk_48_rows: list[dict[str, float]] = []
     env_48_segs: list[np.ndarray] = []
     tiles_48_by_hop: dict[str, list[np.ndarray]] = {str(hm): [] for hm, _ in TILE_HOPS_MS}
@@ -958,6 +1347,13 @@ def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> di
         if ft:
             ft_list.append(ft)
         y16 = soxr.resample(yn, sr_orig, SR16, quality="HQ").astype(np.float64) if sr_orig != SR16 else yn
+        r20, pre = _extract_onset_sharpness_16k(y16)
+        if len(r20) > 0:
+            onset_r20_list.append(r20)
+            onset_pre_list.append(pre)
+        ms_v = _extract_mod_gt_12_5hz_share_16k(y16)
+        if math.isfinite(ms_v):
+            mod_list.append(ms_v)
         if len(y16) < win + hop * 10:
             continue
         n_frames = 1 + (len(y16) - win) // hop
@@ -977,6 +1373,8 @@ def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> di
         cep = np.fft.irfft(0.5 * np.log(P + eps), n=n_fft, axis=1)
         env_mid = np.fft.rfft(cep * full_lifter[None, :], n=n_fft, axis=1).real[:, m_mid2]
         mid_sharp_f = np.std(env_mid, axis=1) * (20.0 / math.log(10.0))
+        if np.sum(voiced_mask) >= 6:
+            msh_list.append(float(np.median(mid_sharp_f[voiced_mask])))
 
         y_lo = _bandpass_sos(y16, 80.0, 1000.0, SR16)
         y_mid = _bandpass_sos(y16, 2000.0, 4000.0, SR16)
@@ -999,8 +1397,15 @@ def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> di
         win_corr = win / np.maximum(win - lags.astype(np.float64), 1.0)
         mid_per = np.clip(np.max(acm_norm[np.arange(n_frames)[:, None], idx_lags], axis=1) * win_corr, 0.0, 1.0)
         v_strong = voiced_mask & (f0_per >= 0.45)
+        if np.sum(v_strong) >= 6:
+            psht_list.append(float(np.median(mid_per[v_strong])))
+        jit_v, shim_v = _extract_cycle_jitter_shimmer_16k(y16, lags, v_strong)
+        if math.isfinite(jit_v):
+            jitter_list.append(jit_v)
+        if math.isfinite(shim_v):
+            shimmer_list.append(shim_v)
 
-        lk_f, cr_f = _batch_lpc_residual_kurtosis(y16, win=400, hop=160, order=18)
+        lk_f, cr_f, pvar_f, gasym_f = _batch_lpc_residual_kurtosis(y16, win=400, hop=160, order=18)
         m_len = min(n_frames, len(lk_f))
         if m_len < 12:
             continue
@@ -1008,6 +1413,8 @@ def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> di
         if np.sum(vm) >= 6:
             lk_list.append(lk_f[:m_len][vm])
             cr_list.append(cr_f[:m_len][vm])
+            pvar_list.append(pvar_f[:m_len][vm])
+            asym_list.append(gasym_f[:m_len][vm])
         log_pc = np.log(P[:m_len, m_comm] + eps)
         flux = np.zeros(m_len, dtype=np.float64)
         flux[1:] = np.sqrt(np.mean((log_pc[1:] - log_pc[:-1]) ** 2, axis=1))
@@ -1025,6 +1432,10 @@ def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> di
         if np.sum(both) >= 8:
             t_prev_list.append(T12[:-1][both])
             t_next_list.append(T12[1:][both])
+        bvs, bvf = _extract_pct_bandpass_velocities(T12, act)
+        if len(bvs) > 0:
+            bp_vs_list.append(bvs)
+            bp_vf_list.append(bvf)
 
     if not ft_list or not t_act_list or not lk_list:
         return None
@@ -1039,6 +1450,7 @@ def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> di
     Xns = (Xn - Xn.mean(axis=0, keepdims=True)) / (Xn.std(axis=0, keepdims=True) + 1e-8)
     C1 = np.clip((Xps.T @ Xns) / max(len(Xps), 1), -1.0, 1.0)
     prof["pct_c1_flat"] = [round(float(v), 5) for v in C1.ravel()]
+    prof["pct_bandpass_slow_fast"] = _pct_bandpass_vec_from_velocities(bp_vs_list, bp_vf_list)
     lk_all = np.concatenate(lk_list)
     cr_all = np.concatenate(cr_list)
     prof["lpr_vec"] = [
@@ -1047,6 +1459,15 @@ def _speaker_profile_from_audio_items(items: list[tuple[np.ndarray, int]]) -> di
         round(float(np.quantile(lk_all, 0.90)), 4),
         round(float(np.median(cr_all)), 4),
     ]
+    prof["psht_periodicity_2_4k"] = round(float(np.median(psht_list)), 4) if psht_list else None
+    prof["midband_cepstral_sharpness"] = round(float(np.median(msh_list)), 4) if msh_list else None
+    prof["onset_rise20_ms"] = round(float(np.median(np.concatenate(onset_r20_list))), 4) if onset_r20_list else None
+    prof["onset_pre_echo_db"] = round(float(np.median(np.concatenate(onset_pre_list))), 4) if onset_pre_list else None
+    prof["lpc_phase_var"] = round(float(np.median(np.concatenate(pvar_list))), 4) if pvar_list else None
+    prof["glottal_asym"] = round(float(np.median(np.concatenate(asym_list))), 4) if asym_list else None
+    prof["cycle_jitter_pct"] = round(float(np.median(jitter_list)), 4) if jitter_list else None
+    prof["cycle_shimmer_db"] = round(float(np.median(shimmer_list)), 4) if shimmer_list else None
+    prof["mod_gt_12_5hz_share"] = round(float(np.median(mod_list)), 4) if mod_list else None
     if clk_48_rows:
         clk_meds = {str(hm): float(np.median([r[str(hm)] for r in clk_48_rows])) for hm, _ in CLOCK_HOPS_MS}
         env_spk = _envelope_prominence_from_segs(env_48_segs)
@@ -1146,8 +1567,46 @@ def build_multispeaker_anchor_bank(
             "clock_s": round(float(np.quantile(clks_arr, 0.50)), 5) if len(clks_arr) else None,
         },
     }
+    # /v3 Calibrated Speech-Authenticity Physiology Anchors (40 held-out speakers, 0 Jenny)
+    def _q_summary(key: str) -> dict[str, Any]:
+        vals = [
+            float(v[key]) for v in speakers.values()
+            if v.get(key) is not None and math.isfinite(float(v[key]))
+        ]
+        if not vals:
+            return {"n": 0}
+        arr = np.asarray(vals, dtype=np.float64)
+        p05, p10, p25, p50, p75, p90, p95 = [float(np.quantile(arr, q)) for q in (0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95)]
+        return {
+            "n": len(vals),
+            "p05": round(p05, 4),
+            "p10": round(p10, 4),
+            "p25": round(p25, 4),
+            "p50": round(p50, 4),
+            "p75": round(p75, 4),
+            "p90": round(p90, 4),
+            "p95": round(p95, 4),
+            "iqr": round(max(p75 - p25, 1e-4), 4),
+            "std": round(float(np.std(arr)), 4),
+        }
+
+    physiology_anchors_v3 = {
+        k: _q_summary(k)
+        for k in (
+            "psht_periodicity_2_4k",
+            "midband_cepstral_sharpness",
+            "onset_rise20_ms",
+            "onset_pre_echo_db",
+            "lpc_phase_var",
+            "glottal_asym",
+            "cycle_jitter_pct",
+            "cycle_shimmer_db",
+            "mod_gt_12_5hz_share",
+        )
+    }
+
     print(
-        f"[eval_v6] Built RT-11/RT-27 anchor bank: {len(speakers)} spk (librittsr={n_libri}, hifitts={n_hifi}, jenny=0) "
+        f"[eval_v6] Built RT-11/RT-27/v3 anchor bank: {len(speakers)} spk (librittsr={n_libri}, hifitts={n_hifi}, jenny=0) "
         f"4-7kHz P90 floors: tile={tile_p90}%, env={env_p90}dB, clk={clk_p90} "
         f"(n>floor={hinge_floors['speakers_above_zero']}) in {time.perf_counter()-t0:.1f}s",
         flush=True,
@@ -1157,17 +1616,46 @@ def build_multispeaker_anchor_bank(
         "excluded_corpora": ["real_human_jenny_l0_48k"],
         "n_speakers": len(speakers),
         "hinge_floors_4_7khz": hinge_floors,
+        "physiology_anchors_v3": physiology_anchors_v3,
         "speakers": speakers,
     }
 
 
-def compute_human_distances_q05_q95(
+def _build_whitened_pct_bandpass_metric(human_profiles: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Precompute ridge-shrunk whitened joint correlation parameters for 156-dim slow/fast bandpass PCT."""
+    vecs = [h["pct_bandpass_slow_fast"] for h in human_profiles if h.get("pct_bandpass_slow_fast")]
+    if len(vecs) < 3:
+        return None
+    H = np.asarray(vecs, dtype=np.float64)
+    n_spk, dim = H.shape
+    q05 = np.quantile(H, 0.05, axis=0)
+    q95 = np.quantile(H, 0.95, axis=0)
+    mu = np.mean(H, axis=0)
+    sigma = np.maximum(np.std(H, axis=0), 0.05)
+    Z_h = (H - mu[None, :]) / sigma[None, :]
+    C_h = (Z_h.T @ Z_h) / max(n_spk - 1, 1)
+    alpha = max(0.35, min(0.85, 10.0 / float(n_spk + 10)))
+    sigma_reg = (1.0 - alpha) * C_h + alpha * np.eye(dim, dtype=np.float64)
+    sigma_inv = np.linalg.inv(sigma_reg)
+    return {"q05": q05, "q95": q95, "sigma": sigma, "sigma_inv": sigma_inv, "dim": dim}
+
+
+def _eval_whitened_pct_bandpass(vec: list[float], metric: dict[str, Any]) -> float:
+    arr = np.asarray(vec, dtype=np.float64)
+    excess = arr - np.clip(arr, metric["q05"], metric["q95"])
+    z_e = excess / metric["sigma"]
+    q_form = max(0.0, float(z_e @ (metric["sigma_inv"] @ z_e)))
+    return round(float(math.sqrt(q_form / float(metric["dim"]))), 4)
+
+
+def compute_human_distances_v3(
     prof: dict[str, Any],
     anchor_bank: dict[str, Any],
     *,
     exclude_corpus: str | None = None,
-) -> tuple[float, float, float, float, list[str], int, str]:
-    """RT-11: Per-speaker 5-95% quantile band distances (EXCLUDING Jenny, LOCO for LibriTTS-R/HiFi-TTS)."""
+    _bp_metric_cache: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """RT-11 + /v3: Per-speaker 5-95% quantile distances + whitened bandpass PCT + glottal micro-source distance (LOCO, 0 Jenny)."""
     all_spks: dict[str, dict[str, Any]] = anchor_bank["speakers"]
     anchor_spks = {
         k: v for k, v in sorted(all_spks.items())
@@ -1187,6 +1675,21 @@ def compute_human_distances_q05_q95(
             return (lo - val) / max(scale, 1e-6)
         if val > hi:
             return (val - hi) / max(scale, 1e-6)
+        return 0.0
+
+    def _q_excess_iqr(val: float | None, hvals: list[float], min_scale: float = 1e-3) -> float:
+        if val is None or not math.isfinite(float(val)) or len(hvals) < 3:
+            return 0.0
+        arr_h = np.asarray(hvals, dtype=np.float64)
+        lo = float(np.quantile(arr_h, 0.05))
+        hi = float(np.quantile(arr_h, 0.95))
+        iqr = float(np.quantile(arr_h, 0.75) - np.quantile(arr_h, 0.25))
+        scale = max(iqr, float(np.std(arr_h)), min_scale)
+        fv = float(val)
+        if fv < lo:
+            return (lo - fv) / scale
+        if fv > hi:
+            return (fv - hi) / scale
         return 0.0
 
     def _vec_q_excess(vec: list[float], hvecs: list[list[float]], scale: float) -> float:
@@ -1217,7 +1720,60 @@ def compute_human_distances_q05_q95(
     pct_dist = round(max(0.0, 0.60 * d_c0 + 0.40 * d_c1), 4)
 
     lpr_dist = round(max(0.0, _vec_q_excess(prof["lpr_vec"], [h["lpr_vec"] for h in human_profiles], scale=0.35)), 4)
-    return fric_dist, tract_dist, pct_dist, lpr_dist, anchor_corpora, len(anchor_spks), anchor_sha
+
+    # /v3 Whitened slow (2-9 Hz) / fast (9-28 Hz) bandpass PCT joint manifold distance
+    bp_metric = _bp_metric_cache if _bp_metric_cache is not None else _build_whitened_pct_bandpass_metric(human_profiles)
+    if bp_metric is not None and prof.get("pct_bandpass_slow_fast"):
+        pct_bp_dist = _eval_whitened_pct_bandpass(prof["pct_bandpass_slow_fast"], bp_metric)
+    else:
+        pct_bp_dist = pct_dist
+
+    # /v3 Combined Glottal Micro-Source Distance (LPR kurtosis + Hilbert phase var + glottal asym + cycle jitter/shimmer)
+    micro_terms: list[float] = []
+    for fk, mscale in (
+        ("lpc_phase_var", 0.02),
+        ("glottal_asym", 0.10),
+        ("cycle_jitter_pct", 0.03),
+        ("cycle_shimmer_db", 0.02),
+    ):
+        h_vals = [float(h[fk]) for h in human_profiles if h.get(fk) is not None and math.isfinite(float(h[fk]))]
+        if len(h_vals) >= 3 and prof.get(fk) is not None:
+            micro_terms.append(_q_excess_iqr(prof.get(fk), h_vals, min_scale=mscale))
+    if micro_terms:
+        glottal_micro_dist = round(max(0.0, 0.40 * lpr_dist + 0.60 * float(np.mean(micro_terms))), 4)
+    else:
+        glottal_micro_dist = lpr_dist
+
+    return {
+        "fric_erb_dist": fric_dist,
+        "tract_slope_dist": tract_dist,
+        "pct_joint_coupling_dist": pct_dist,
+        "glottal_lpr_kurtosis_dist": lpr_dist,
+        "glottal_micro_dist": glottal_micro_dist,
+        "pct_bandpass_dist": pct_bp_dist,
+        "anchor_corpus_ids": anchor_corpora,
+        "n_anchor_speakers": len(anchor_spks),
+        "anchor_set_sha256": anchor_sha,
+    }
+
+
+def compute_human_distances_q05_q95(
+    prof: dict[str, Any],
+    anchor_bank: dict[str, Any],
+    *,
+    exclude_corpus: str | None = None,
+) -> tuple[float, float, float, float, list[str], int, str]:
+    """Backward-compatible RT-11 tuple wrapper over `compute_human_distances_v3`."""
+    d = compute_human_distances_v3(prof, anchor_bank, exclude_corpus=exclude_corpus)
+    return (
+        d["fric_erb_dist"],
+        d["tract_slope_dist"],
+        d["pct_joint_coupling_dist"],
+        d["glottal_lpr_kurtosis_dist"],
+        d["anchor_corpus_ids"],
+        d["n_anchor_speakers"],
+        d["anchor_set_sha256"],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1257,8 +1813,11 @@ def _load_transcripts_for_dir(wav_dir: Path) -> dict[str, str]:
 
 _UTMOS_LOCK = threading.Lock()
 _WHISPER_INIT_LOCK = threading.Lock()
+_WHISPER_TRANSCRIBE_LOCK = threading.Lock()
 _UTMOS_SINGLETON: Any = None
 _WHISPER_SINGLETON: Any = None
+PINNED_WHISPER_CPU_THREADS = 4
+PINNED_WHISPER_NUM_WORKERS = 1
 
 
 def score_perceptual_pinned(
@@ -1316,38 +1875,68 @@ def score_perceptual_pinned(
                 else:
                     mos_per_clip.append(None)
 
-    # 2. WER (mobiuslabsgmbh/faster-whisper-large-v3-turbo, CPU int8; thread-safe multi-worker CTranslate2 pool)
+    # 2. WER (mobiuslabsgmbh/faster-whisper-large-v3-turbo, pinned HF revision & deterministic CPU threads=4, num_workers=1 — C-1)
     wer_pct: float | None = None
     wer_per_clip: list[tuple[int, int] | None] = []
     if transcripts:
         with _WHISPER_INIT_LOCK:
             if _WHISPER_SINGLETON is None:
-                _WHISPER_SINGLETON = WhisperModel(
-                    DEFAULT_WER_JUDGE,
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=max(2, min(cpu_threads, 4)),
-                    num_workers=max(1, min(whisper_workers, 6)),
-                )
+                model_source = DEFAULT_WER_JUDGE
+                try:
+                    import inspect as _insp
+
+                    sig_params = _insp.signature(WhisperModel.__init__).parameters
+                    if "revision" in sig_params:
+                        _WHISPER_SINGLETON = WhisperModel(
+                            model_source,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=PINNED_WHISPER_CPU_THREADS,
+                            num_workers=PINNED_WHISPER_NUM_WORKERS,
+                            revision=PINNED_WHISPER_HF_REVISION,
+                        )
+                    else:
+                        from huggingface_hub import snapshot_download  # type: ignore
+
+                        snap_dir = snapshot_download(model_source, revision=PINNED_WHISPER_HF_REVISION)
+                        _WHISPER_SINGLETON = WhisperModel(
+                            snap_dir,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=PINNED_WHISPER_CPU_THREADS,
+                            num_workers=PINNED_WHISPER_NUM_WORKERS,
+                        )
+                except TypeError:
+                    from huggingface_hub import snapshot_download  # type: ignore
+
+                    snap_dir = snapshot_download(model_source, revision=PINNED_WHISPER_HF_REVISION)
+                    _WHISPER_SINGLETON = WhisperModel(
+                        snap_dir,
+                        device="cpu",
+                        compute_type="int8",
+                        cpu_threads=PINNED_WHISPER_CPU_THREADS,
+                        num_workers=PINNED_WHISPER_NUM_WORKERS,
+                    )
         wmodel = _WHISPER_SINGLETON
         tot_edits = 0
         tot_words = 0
-        for p in wav_paths:
-            ref_txt = transcripts.get(p.stem)
-            if not ref_txt:
-                wer_per_clip.append(None)
-                continue
-            segs, _ = wmodel.transcribe(str(p), language="en", beam_size=1, vad_filter=False)
-            hyp_txt = " ".join(seg.text for seg in segs)
-            rw = _norm_words(ref_txt)
-            hw = _norm_words(hyp_txt)
-            if rw:
-                ed = _edit_dist(rw, hw)
-                tot_edits += ed
-                tot_words += len(rw)
-                wer_per_clip.append((ed, len(rw)))
-            else:
-                wer_per_clip.append(None)
+        with _WHISPER_TRANSCRIBE_LOCK:
+            for p in wav_paths:
+                ref_txt = transcripts.get(p.stem)
+                if not ref_txt:
+                    wer_per_clip.append(None)
+                    continue
+                segs, _ = wmodel.transcribe(str(p), language="en", beam_size=1, vad_filter=False)
+                hyp_txt = " ".join(seg.text for seg in segs)
+                rw = _norm_words(ref_txt)
+                hw = _norm_words(hyp_txt)
+                if rw:
+                    ed = _edit_dist(rw, hw)
+                    tot_edits += ed
+                    tot_words += len(rw)
+                    wer_per_clip.append((ed, len(rw)))
+                else:
+                    wer_per_clip.append(None)
         if tot_words > 0:
             wer_pct = round(float(np.clip(100.0 * tot_edits / float(tot_words), 0.0, 100.0)), 3)
     else:
@@ -1448,6 +2037,8 @@ def evaluate_engine_audio_v6(
 
     lk_list = [r["lpr_lk"] for r in clip_res if len(r["lpr_lk"]) > 0]
     cr_list = [r["lpr_cr"] for r in clip_res if len(r["lpr_cr"]) > 0]
+    pvar_list = [r["lpr_pvar"] for r in clip_res if len(r["lpr_pvar"]) > 0]
+    asym_list = [r["lpr_asym"] for r in clip_res if len(r["lpr_asym"]) > 0]
     if lk_list and cr_list:
         lk_all = np.concatenate(lk_list)
         cr_all = np.concatenate(cr_list)
@@ -1460,6 +2051,26 @@ def evaluate_engine_audio_v6(
     else:
         lpr_vec = [0.0, 0.0, 0.0, 0.0]
 
+    lpc_phase_var_med = round(float(np.median(np.concatenate(pvar_list))), 4) if pvar_list else None
+    glottal_asym_med = round(float(np.median(np.concatenate(asym_list))), 4) if asym_list else None
+
+    r20_list = [r["onset_r20"] for r in clip_res if len(r["onset_r20"]) > 0]
+    pre_list = [r["onset_pre"] for r in clip_res if len(r["onset_pre"]) > 0]
+    onset_rise20_ms_med = round(float(np.median(np.concatenate(r20_list))), 4) if r20_list else None
+    onset_pre_echo_db_med = round(float(np.median(np.concatenate(pre_list))), 4) if pre_list else None
+
+    jit_vals = [r["cycle_jitter_pct"] for r in clip_res if math.isfinite(r["cycle_jitter_pct"])]
+    shim_vals = [r["cycle_shimmer_db"] for r in clip_res if math.isfinite(r["cycle_shimmer_db"])]
+    cycle_jitter_pct_med = round(float(np.median(jit_vals)), 4) if jit_vals else None
+    cycle_shimmer_db_med = round(float(np.median(shim_vals)), 4) if shim_vals else None
+
+    mod_vals = [r["mod_gt_12_5hz"] for r in clip_res if math.isfinite(r["mod_gt_12_5hz"])]
+    mod_gt_12_5hz_share = round(float(np.clip(np.median(mod_vals), 0.0, 1.0)), 4) if mod_vals else None
+
+    bp_vs_list = [r["bp_vs"] for r in clip_res if len(r["bp_vs"]) > 0]
+    bp_vf_list = [r["bp_vf"] for r in clip_res if len(r["bp_vf"]) > 0]
+    pct_bp_vec = _pct_bandpass_vec_from_velocities(bp_vs_list, bp_vf_list)
+
     # Single-pass parallel aggregation across ALL clips (ZERO duplicate sequential reads/resampling!)
     env_48 = _envelope_prominence_from_segs([r["env_48_seg"] for r in clip_res])
     tile_by_hop = {
@@ -1471,7 +2082,17 @@ def evaluate_engine_audio_v6(
     profile = _aggregate_fric_tract([r["fric_tract"] for r in clip_res])
     profile["pct_c0_triu"] = c0_triu
     profile["pct_c1_flat"] = c1_flat
+    profile["pct_bandpass_slow_fast"] = pct_bp_vec
     profile["lpr_vec"] = lpr_vec
+    profile["psht_periodicity_2_4k"] = psht_med
+    profile["midband_cepstral_sharpness"] = mid_sh_med
+    profile["onset_rise20_ms"] = onset_rise20_ms_med
+    profile["onset_pre_echo_db"] = onset_pre_echo_db_med
+    profile["lpc_phase_var"] = lpc_phase_var_med
+    profile["glottal_asym"] = glottal_asym_med
+    profile["cycle_jitter_pct"] = cycle_jitter_pct_med
+    profile["cycle_shimmer_db"] = cycle_shimmer_db_med
+    profile["mod_gt_12_5hz_share"] = mod_gt_12_5hz_share
 
     # RT-9: Tier B gated strictly on effective_sr = min(native_sr, archive_sr)
     tier_b: dict[str, Any] | None = None
@@ -1522,17 +2143,35 @@ def evaluate_engine_audio_v6(
         except Exception as exc:
             print(f"[eval_v6] JPC-frozen warning for {name}: {exc}", flush=True)
 
+    sent_eval_protocol: str | None = None
+    sent_out_of_sample: bool | None = None
     if sentinel_joblib and sentinel_joblib.exists():
         try:
-            import joblib  # type: ignore
+            try:
+                from build_sentinel_common_v6 import score_wavs_sentinel_common
 
-            model = joblib.load(str(sentinel_joblib))
-            if hasattr(model, "score_wavs"):
-                sr_out = model.score_wavs([str(p) for p in paths])
-                val = float(sr_out["p_human_mean"] if isinstance(sr_out, dict) else sr_out)
+                sr_out = score_wavs_sentinel_common(
+                    [str(p) for p in paths],
+                    sentinel_joblib,
+                    workers=min(workers, 4),
+                    engine_id=name,
+                )
+                val = float(sr_out["p_human_mean"])
                 if math.isfinite(val):
                     frozen_sent = round(float(np.clip(val, 0.0, 1.0)), 4)
-                    sent_ver_parts.append("sentinel_common_v6")
+                    sent_ver_parts.append(str(sr_out.get("sentinel_version") or "sentinel_common_v6"))
+                    sent_eval_protocol = sr_out.get("sentinel_eval_protocol")
+                    sent_out_of_sample = sr_out.get("sentinel_out_of_sample")
+            except ImportError:
+                import joblib  # type: ignore
+
+                model = joblib.load(str(sentinel_joblib))
+                if hasattr(model, "score_wavs"):
+                    sr_out = model.score_wavs([str(p) for p in paths])
+                    val = float(sr_out["p_human_mean"] if isinstance(sr_out, dict) else sr_out)
+                    if math.isfinite(val):
+                        frozen_sent = round(float(np.clip(val, 0.0, 1.0)), 4)
+                        sent_ver_parts.append("sentinel_common_v6")
         except Exception as exc:
             print(f"[eval_v6] Common sentinel warning for {name}: {exc}", flush=True)
 
@@ -1540,8 +2179,8 @@ def evaluate_engine_audio_v6(
     print(
         f"[eval_v6] {name:26s} n={len(clip_res):3d} nat={native_sr:5d} arch={archive_sr:5d} "
         f"maxEnv={env_48['max_env_prom_db']:5.2f}dB maxTile={tile_by_hop[best_tile_hop]:5.1f}% "
-        f"psht={str(psht_med):>6s} midSh={str(mid_sh_med):>5s}dB "
-        f"air12={str(tier_b['air_12khz_ridge_db'] if tier_b else None):>6s} ({elapsed_s:.1f}s)",
+        f"psht={str(psht_med):>6s} midSh={str(mid_sh_med):>5s}dB rise20={str(onset_rise20_ms_med):>5s}ms "
+        f"mod12.5={str(mod_gt_12_5hz_share):>5s} sent={str(frozen_sent):>6s} ({elapsed_s:.1f}s)",
         flush=True,
     )
 
@@ -1566,20 +2205,31 @@ def evaluate_engine_audio_v6(
             "peak_env_freq_hz": env_48["peak_env_freq_hz"],
             "tile_8pc_10ms_pct": tile_by_hop["10.0"],
             "max_tile_8pc_hop_sweep_pct": tile_by_hop[best_tile_hop],
-            "fric_erb_dist": 0.0,
-            "tract_slope_dist": 0.0,
+            "fric_erb_dist": None,
+            "tract_slope_dist": None,
             "gci_r_med": gci_r_med,
             "pause_grid_db": pause_grid_db,
             "psht_periodicity_2_4k": psht_med,
             "midband_cepstral_sharpness": mid_sh_med,
-            "pct_joint_coupling_dist": 0.0,
-            "glottal_lpr_kurtosis_dist": 0.0,
+            "pct_joint_coupling_dist": None,
+            "glottal_lpr_kurtosis_dist": None,
+            "onset_rise20_ms_med": onset_rise20_ms_med,
+            "onset_pre_echo_db_med": onset_pre_echo_db_med,
+            "lpc_phase_var_med": lpc_phase_var_med,
+            "glottal_asym_med": glottal_asym_med,
+            "cycle_jitter_pct_med": cycle_jitter_pct_med,
+            "cycle_shimmer_db_med": cycle_shimmer_db_med,
+            "glottal_micro_dist": None,
+            "pct_bandpass_dist": None,
+            "mod_gt_12_5hz_share": mod_gt_12_5hz_share,
         },
         "tier_b": tier_b,
         "anti_goodhart_sentinel": {
             "excluded_from_training_target": True,
             "sentinel_version": "+".join(sent_ver_parts) if sent_ver_parts else None,
             "frozen_sentinel_p_human": frozen_sent,
+            "sentinel_eval_protocol": sent_eval_protocol,
+            "sentinel_out_of_sample": sent_out_of_sample,
             "jpc_frozen_p_human_mean": jpc_mean,
             "jpc_frozen_p_human_median": jpc_med,
         },
@@ -1600,21 +2250,36 @@ def compute_bootstrap_ci_v6(
     n_boot: int = BOOTSTRAP_N_BOOT,
     seed: int = BOOTSTRAP_SEED,
 ) -> tuple[list[float] | None, list[float] | None]:
-    """RT-22: Exact clip-level bootstrap (n_boot=200, fixed seed=20260601) across ALL 11 super-loss inputs."""
+    """RT-22: Exact clip-level bootstrap (n_boot=200, fixed seed=20260601) across ALL /v3 super-loss inputs."""
     n = len(clip_res)
     if n < 2:
         return None, None
+
+    # Precompute anchor whitened bandpass PCT metric once
+    all_spks: dict[str, dict[str, Any]] = anchor_bank["speakers"]
+    anc_profiles = [
+        v for k, v in sorted(all_spks.items())
+        if "jenny" not in k.lower() and (not exclude_corpus or not k.startswith(f"{exclude_corpus}:"))
+    ]
+    bp_metric_cache = _build_whitened_pct_bandpass_metric(anc_profiles)
 
     # Precompute compact per-clip sufficient statistics for O(1) bootstrap aggregation
     clk_mat = np.asarray([[r["clk_48"][str(hm)] for hm, _ in CLOCK_HOPS_MS] for r in clip_res], dtype=np.float64)
     psht_arr = np.asarray([r["psht"] for r in clip_res], dtype=np.float64)
     msh_arr = np.asarray([r["mid_sh"] for r in clip_res], dtype=np.float64)
+    jit_arr = np.asarray([r.get("cycle_jitter_pct", float("nan")) for r in clip_res], dtype=np.float64)
+    shim_arr = np.asarray([r.get("cycle_shimmer_db", float("nan")) for r in clip_res], dtype=np.float64)
+    mod_arr = np.asarray([r.get("mod_gt_12_5hz", float("nan")) for r in clip_res], dtype=np.float64)
     env_segs = [r["env_48_seg"] for r in clip_res]
     ft_clips = [r["fric_tract"] for r in clip_res]
     lpr_lk_clips = [r["lpr_lk"] for r in clip_res]
     lpr_cr_clips = [r["lpr_cr"] for r in clip_res]
+    lpr_pvar_clips = [r.get("lpr_pvar", np.zeros(0, dtype=np.float64)) for r in clip_res]
+    lpr_asym_clips = [r.get("lpr_asym", np.zeros(0, dtype=np.float64)) for r in clip_res]
+    onset_r20_clips = [r.get("onset_r20", np.zeros(0, dtype=np.float64)) for r in clip_res]
+    onset_pre_clips = [r.get("onset_pre", np.zeros(0, dtype=np.float64)) for r in clip_res]
 
-    # Exact PCT sufficient stats per clip: (n_frames, sum_vec[12], XtX[12,12]) for C0 & C1
+    # Exact PCT & slow/fast bandpass PCT sufficient stats per clip
     c0_n = np.zeros(n, dtype=np.float64)
     c0_s = np.zeros((n, 12), dtype=np.float64)
     c0_g = np.zeros((n, 12, 12), dtype=np.float64)
@@ -1624,6 +2289,12 @@ def compute_bootstrap_ci_v6(
     c1_qp = np.zeros((n, 12), dtype=np.float64)
     c1_qn = np.zeros((n, 12), dtype=np.float64)
     c1_g = np.zeros((n, 12, 12), dtype=np.float64)
+    bp_n = np.zeros(n, dtype=np.float64)
+    bp_ss = np.zeros((n, 12), dtype=np.float64)
+    bp_sf = np.zeros((n, 12), dtype=np.float64)
+    bp_gss = np.zeros((n, 12, 12), dtype=np.float64)
+    bp_gff = np.zeros((n, 12, 12), dtype=np.float64)
+    bp_dsf = np.zeros((n, 12), dtype=np.float64)
     for i, r in enumerate(clip_res):
         Xa = r["t_act"].astype(np.float64)
         if len(Xa) > 0:
@@ -1639,13 +2310,21 @@ def compute_bootstrap_ci_v6(
             c1_qp[i] = (Xp * Xp).sum(axis=0)
             c1_qn[i] = (Xn * Xn).sum(axis=0)
             c1_g[i] = Xp.T @ Xn
+        Vs = r.get("bp_vs", np.zeros((0, 12), dtype=np.float64)).astype(np.float64)
+        Vf = r.get("bp_vf", np.zeros((0, 12), dtype=np.float64)).astype(np.float64)
+        if len(Vs) > 0 and len(Vf) == len(Vs):
+            bp_n[i] = float(len(Vs))
+            bp_ss[i] = Vs.sum(axis=0)
+            bp_sf[i] = Vf.sum(axis=0)
+            bp_gss[i] = Vs.T @ Vs
+            bp_gff[i] = Vf.T @ Vf
+            bp_dsf[i] = (Vs * Vf).sum(axis=0)
 
     # Precompute bootstrap draw indices once (deterministic seed)
     rng = np.random.default_rng(int(seed))
     boot_indices = rng.integers(0, n, size=(int(n_boot), n))
 
     # Exact 8-PC tile variance per hop via Gram matrix cyclic-trace identity + parallel BLAS/LAPACK threads:
-    # mean(||X_ev @ V8||^2) == Tr(V8^T @ C_ev @ V8) == sum(V8 * (C_ev @ V8))
     half = max(1, n // 2)
     nb = int(n_boot)
     w_fit = np.zeros((nb, n), dtype=np.float32)
@@ -1700,6 +2379,21 @@ def compute_bootstrap_ci_v6(
         ms_sub = ms_sub[np.isfinite(ms_sub)]
         msh_b = max(0.0, float(np.median(ms_sub))) if len(ms_sub) else None
 
+        jit_sub = jit_arr[idx]
+        jit_sub = jit_sub[np.isfinite(jit_sub)]
+        jit_b = float(np.median(jit_sub)) if len(jit_sub) else None
+        shim_sub = shim_arr[idx]
+        shim_sub = shim_sub[np.isfinite(shim_sub)]
+        shim_b = float(np.median(shim_sub)) if len(shim_sub) else None
+        mod_sub = mod_arr[idx]
+        mod_sub = mod_sub[np.isfinite(mod_sub)]
+        mod_b = float(np.clip(np.median(mod_sub), 0.0, 1.0)) if len(mod_sub) else None
+
+        r20_sub = [onset_r20_clips[i] for i in idx if len(onset_r20_clips[i]) > 0]
+        pre_sub = [onset_pre_clips[i] for i in idx if len(onset_pre_clips[i]) > 0]
+        r20_b = float(np.median(np.concatenate(r20_sub))) if r20_sub else None
+        pre_b = float(np.median(np.concatenate(pre_sub))) if pre_sub else None
+
         prof_b = _aggregate_fric_tract([ft_clips[i] for i in idx])
         n0 = float(c0_n[idx].sum())
         if n0 > 1.0:
@@ -1727,6 +2421,22 @@ def compute_bootstrap_ci_v6(
         else:
             prof_b["pct_c1_flat"] = [0.0] * 144
 
+        nbp = float(bp_n[idx].sum())
+        if nbp > 1.0:
+            mus = bp_ss[idx].sum(axis=0) / nbp
+            muf = bp_sf[idx].sum(axis=0) / nbp
+            covs = bp_gss[idx].sum(axis=0) / nbp - np.outer(mus, mus)
+            covf = bp_gff[idx].sum(axis=0) / nbp - np.outer(muf, muf)
+            sds = np.sqrt(np.maximum(np.diag(covs), 0.0)) + 1e-8
+            sdf = np.sqrt(np.maximum(np.diag(covf), 0.0)) + 1e-8
+            Cs = np.clip(covs / np.outer(sds, sds), -1.0, 1.0)
+            Cf = np.clip(covf / np.outer(sdf, sdf), -1.0, 1.0)
+            cross_d = np.clip((bp_dsf[idx].sum(axis=0) / nbp - mus * muf) / (sds * sdf), -1.0, 1.0)
+            e_ratio = np.log((sdf + 1e-6) / (sds + 1e-6))
+            prof_b["pct_bandpass_slow_fast"] = np.concatenate([Cs[triu_idx], Cf[triu_idx], cross_d, e_ratio]).tolist()
+        else:
+            prof_b["pct_bandpass_slow_fast"] = [0.0] * 156
+
         lk_sub = [lpr_lk_clips[i] for i in idx if len(lpr_lk_clips[i]) > 0]
         cr_sub = [lpr_cr_clips[i] for i in idx if len(lpr_cr_clips[i]) > 0]
         if lk_sub and cr_sub:
@@ -1740,9 +2450,15 @@ def compute_bootstrap_ci_v6(
             ]
         else:
             prof_b["lpr_vec"] = [0.0, 0.0, 0.0, 0.0]
+        pv_sub = [lpr_pvar_clips[i] for i in idx if len(lpr_pvar_clips[i]) > 0]
+        as_sub = [lpr_asym_clips[i] for i in idx if len(lpr_asym_clips[i]) > 0]
+        prof_b["lpc_phase_var"] = float(np.median(np.concatenate(pv_sub))) if pv_sub else None
+        prof_b["glottal_asym"] = float(np.median(np.concatenate(as_sub))) if as_sub else None
+        prof_b["cycle_jitter_pct"] = jit_b
+        prof_b["cycle_shimmer_db"] = shim_b
 
-        fric_b, tract_b, pct_b, lpr_b, _, _, _ = compute_human_distances_q05_q95(
-            prof_b, anchor_bank, exclude_corpus=exclude_corpus,
+        dist_b = compute_human_distances_v3(
+            prof_b, anchor_bank, exclude_corpus=exclude_corpus, _bp_metric_cache=bp_metric_cache,
         )
 
         if mos_per_clip is not None and len(mos_per_clip) == n:
@@ -1763,12 +2479,17 @@ def compute_bootstrap_ci_v6(
                 "max_tile_8pc_hop_sweep_pct": tile_b,
                 "max_env_prom_db_60_250hz": env_b,
                 "max_clock_s_hop_sweep": max_clk_b,
-                "pct_joint_coupling_dist": pct_b,
+                "pct_joint_coupling_dist": dist_b["pct_joint_coupling_dist"],
+                "pct_bandpass_dist": dist_b["pct_bandpass_dist"],
                 "psht_periodicity_2_4k": psht_b,
                 "midband_cepstral_sharpness": msh_b,
-                "glottal_lpr_kurtosis_dist": lpr_b,
-                "fric_erb_dist": fric_b,
-                "tract_slope_dist": tract_b,
+                "glottal_lpr_kurtosis_dist": dist_b["glottal_lpr_kurtosis_dist"],
+                "glottal_micro_dist": dist_b["glottal_micro_dist"],
+                "onset_rise20_ms_med": r20_b,
+                "onset_pre_echo_db_med": pre_b,
+                "fric_erb_dist": dist_b["fric_erb_dist"],
+                "tract_slope_dist": dist_b["tract_slope_dist"],
+                "mod_gt_12_5hz_share": mod_b,
             },
             "perceptual": {
                 "utmos22_mean": utmos_b,
@@ -1906,6 +2627,10 @@ def build_v6_entry_from_waveform(
     perf.setdefault("speed_protocol", spd_proto)
     perf.setdefault("foreign_load_pct", None)
     perf.setdefault("speed_run_id", None)
+    if not ov.get("display_name"):
+        display_name = _apply_metadata_fixups(engine_id, display_name, arch, perf)
+    else:
+        _apply_metadata_fixups(engine_id, display_name, arch, perf)
     # RT-31: Uniform -40 dBFS lead silence + explicit compute_ttfa_ms vs audible_ttfa_ms on EVERY engine (including XSR!)
     meas_ls = ev.get("lead_silence_ms_med")
     if category == "real_human":
@@ -2076,6 +2801,15 @@ def migrate_v5_entry_to_v6(
         "midband_cepstral_sharpness": None,
         "pct_joint_coupling_dist": None,
         "glottal_lpr_kurtosis_dist": None,
+        "onset_rise20_ms_med": None,
+        "onset_pre_echo_db_med": None,
+        "lpc_phase_var_med": None,
+        "glottal_asym_med": None,
+        "cycle_jitter_pct_med": None,
+        "cycle_shimmer_db_med": None,
+        "glottal_micro_dist": None,
+        "pct_bandpass_dist": None,
+        "mod_gt_12_5hz_share": None,
     }
     tb = None
     if eff_sr >= 32_000 and v5_tb is not None:
@@ -2131,12 +2865,14 @@ def migrate_v5_entry_to_v6(
     af["archive_sr_hz"] = archive_sr
 
     orig_prov = v5_entry["provenance"]
+    arch_mig = dict(v5_entry["architecture"])
+    disp_mig = _apply_metadata_fixups(eid, str(v5_entry["display_name"]), arch_mig, perf)
     entry = {
         "schema_version": SCHEMA_VERSION,
         "engine_id": eid,
-        "display_name": v5_entry["display_name"],
+        "display_name": disp_mig,
         "category": v5_entry["category"],
-        "architecture": dict(v5_entry["architecture"]),
+        "architecture": arch_mig,
         "audio_format": af,
         "performance": perf,
         "v6_super_loss": {
@@ -2196,6 +2932,7 @@ def main() -> int:
     ap.add_argument("--jpc-joblib", default=str(DEFAULT_JPC))
     ap.add_argument("--sentinel-joblib", default=str(DEFAULT_SENTINEL))
     ap.add_argument("--recompute-jpc", action="store_true")
+    ap.add_argument("--rebuild-refbank", "--rebuild-anchors", dest="rebuild_refbank", action="store_true", help="Explicitly rebuild 40-speaker LOCO human_ref_profiles_v6.json and exit (RT-41)")
     ap.add_argument("--validate", action="store_true")
     ap.add_argument("--skip-paper-tex", action="store_true")
     ap.add_argument("--add-engine", default="")
@@ -2250,6 +2987,21 @@ def main() -> int:
     measured_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     v5_entries = load_v5_entries()
 
+    # Rebuild 40-speaker LOCO human anchor bank (capped to --workers, 0 Jenny)
+    if args.rebuild_refbank:
+        bank_new = build_multispeaker_anchor_bank(workers=args.workers)
+        _atomic_write_json(ref_path, bank_new)
+        full_sha = compute_anchor_set_sha256(bank_new["speakers"])
+        libri_only = {k: v for k, v in bank_new["speakers"].items() if not k.startswith("hifitts:")}
+        hifi_only = {k: v for k, v in bank_new["speakers"].items() if not k.startswith("librittsr:")}
+        print(f"[eval_v6] Wrote rebuilt anchor bank -> {ref_path}", flush=True)
+        print(f"  anchor_set_sha256 (full 40 spk):          {full_sha}", flush=True)
+        print(f"  anchor_set_sha256 (LOCO excl hifitts 37): {compute_anchor_set_sha256(libri_only)}", flush=True)
+        print(f"  anchor_set_sha256 (LOCO excl librittsr 3):{compute_anchor_set_sha256(hifi_only)}", flush=True)
+        print(f"  hinge_floors_4_7khz: {json.dumps(bank_new['hinge_floors_4_7khz'], indent=2)}", flush=True)
+        print(f"  physiology_anchors_v3: {json.dumps(bank_new['physiology_anchors_v3'], indent=2)}", flush=True)
+        return 0
+
     # Incremental drop-in mode
     if args.add_engine:
         if not args.add_dir or not os.path.isdir(args.add_dir) or args.add_dir.startswith("/tmp/"):
@@ -2264,13 +3016,14 @@ def main() -> int:
         )
         ev["wav_dir"] = args.add_dir
         excl_c = "librittsr" if "librittsr" in args.add_engine else ("hifitts" if "hifitts" in args.add_engine else None)
-        fric_d, tract_d, pct_d, lpr_d, anchor_ids, n_anc_spk, anchor_sha = compute_human_distances_q05_q95(
-            ev["profile"], anchor_bank, exclude_corpus=excl_c,
-        )
-        ev["tier_a"]["fric_erb_dist"] = fric_d
-        ev["tier_a"]["tract_slope_dist"] = tract_d
-        ev["tier_a"]["pct_joint_coupling_dist"] = pct_d
-        ev["tier_a"]["glottal_lpr_kurtosis_dist"] = lpr_d
+        dists = compute_human_distances_v3(ev["profile"], anchor_bank, exclude_corpus=excl_c)
+        ev["tier_a"]["fric_erb_dist"] = dists["fric_erb_dist"]
+        ev["tier_a"]["tract_slope_dist"] = dists["tract_slope_dist"]
+        ev["tier_a"]["pct_joint_coupling_dist"] = dists["pct_joint_coupling_dist"]
+        ev["tier_a"]["glottal_lpr_kurtosis_dist"] = dists["glottal_lpr_kurtosis_dist"]
+        ev["tier_a"]["glottal_micro_dist"] = dists["glottal_micro_dist"]
+        ev["tier_a"]["pct_bandpass_dist"] = dists["pct_bandpass_dist"]
+        anchor_ids, n_anc_spk, anchor_sha = dists["anchor_corpus_ids"], dists["n_anchor_speakers"], dists["anchor_set_sha256"]
         perc_fresh = score_perceptual_pinned(ev["selected_paths"], Path(args.add_dir), cpu_threads=args.workers) if args.score_perceptual else None
         comp_ci, held_ci = compute_bootstrap_ci_v6(
             ev.pop("_clip_res", []), anchor_bank, exclude_corpus=excl_c,
@@ -2331,22 +3084,8 @@ def main() -> int:
     else:
         shard_filter = None
 
-    # RT-11 & RT-27: Load or build per-speaker multi-speaker 5-95% quantile anchor bank + 4-7 kHz P90 floors (EXCLUDING Jenny!)
-    anchor_bank: dict[str, Any] | None = None
-    if ref_path.exists():
-        try:
-            loaded = json.loads(ref_path.read_text(encoding="utf-8"))
-            if (
-                loaded.get("anchor_protocol") == "per_speaker_q05_q95_no_jenny"
-                and isinstance(loaded.get("hinge_floors_4_7khz"), dict)
-                and len(loaded.get("speakers", {})) >= 10
-            ):
-                anchor_bank = loaded
-        except Exception:
-            anchor_bank = None
-    if anchor_bank is None:
-        anchor_bank = build_multispeaker_anchor_bank(workers=args.workers)
-        _atomic_write_json(ref_path, anchor_bank)
+    # RT-11 & RT-27 & RT-41 & /v3: Fail-closed load of pinned 40-speaker anchor bank (NEVER silently rebuild!)
+    anchor_bank = load_pinned_anchor_bank(ref_path)
 
     def _needs_jpc(eid: str) -> bool:
         if args.recompute_jpc:
@@ -2362,13 +3101,14 @@ def main() -> int:
 
     def _emit_engine(eid: str, ev: dict[str, Any], started_mt: str = "") -> None:
         excl_c = "librittsr" if eid == "real_human_librittsr_24k" else ("hifitts" if eid == "real_human_hifitts_44k" else None)
-        fric_d, tract_d, pct_d, lpr_d, anchor_ids, n_anc_spk, anchor_sha = compute_human_distances_q05_q95(
-            ev["profile"], anchor_bank, exclude_corpus=excl_c,
-        )
-        ev["tier_a"]["fric_erb_dist"] = fric_d
-        ev["tier_a"]["tract_slope_dist"] = tract_d
-        ev["tier_a"]["pct_joint_coupling_dist"] = pct_d
-        ev["tier_a"]["glottal_lpr_kurtosis_dist"] = lpr_d
+        dists = compute_human_distances_v3(ev["profile"], anchor_bank, exclude_corpus=excl_c)
+        ev["tier_a"]["fric_erb_dist"] = dists["fric_erb_dist"]
+        ev["tier_a"]["tract_slope_dist"] = dists["tract_slope_dist"]
+        ev["tier_a"]["pct_joint_coupling_dist"] = dists["pct_joint_coupling_dist"]
+        ev["tier_a"]["glottal_lpr_kurtosis_dist"] = dists["glottal_lpr_kurtosis_dist"]
+        ev["tier_a"]["glottal_micro_dist"] = dists["glottal_micro_dist"]
+        ev["tier_a"]["pct_bandpass_dist"] = dists["pct_bandpass_dist"]
+        anchor_ids, n_anc_spk, anchor_sha = dists["anchor_corpus_ids"], dists["n_anchor_speakers"], dists["anchor_set_sha256"]
 
         perc_fresh = None
         if args.score_perceptual:

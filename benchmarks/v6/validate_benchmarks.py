@@ -34,7 +34,12 @@ SUMMARY_DIR = V6_DIR / "summary"
 PAPER_DATA_DIR = REPO_ROOT / "docs" / "paper" / "data"
 
 SCHEMA_VERSION = "xsr.tts_benchmark_entry/v6"
-FORMULA_VERSION = "xsr.hpl_v6_superloss/v2"
+FORMULA_VERSION = "xsr.hpl_v6_superloss/v3"
+
+# Pinned legacy formula hash permitted ONLY on unranked `v5_migrated_pending_wav_rescore` rows awaiting fleet rescore
+LEGACY_PENDING_FORMULA_HASHES: dict[str, str] = {
+    "xsr.hpl_v6_superloss/v2": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
+}
 
 VALID_CATEGORIES = {"real_human", "xsr", "oss_cpu", "oss_gpu"}
 VALID_HW = {"ground_truth", "cpu_1core", "gpu_cuda", "gpu_metal"}
@@ -62,6 +67,21 @@ RT27_TILE_8PC_FLOOR_PCT = 36.98
 RT27_ENV_PROM_FLOOR_DB = 2.123
 RT27_CLOCK_S_FLOOR = 0.03207
 
+# /v3 Speech-Authenticity Physiology Anchors calibrated directly from the exact same 40 held-out speakers (0 Jenny; ZERO magic numbers!)
+V3_ANCHOR_BANK_FULL_SHA256 = "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2"
+V3_PSHT_P10_LO = 0.1927
+V3_PSHT_P90_HI = 0.4917
+V3_PSHT_IQR_SCALE = 0.1784
+V3_MIDBAND_SHARP_P10_FLOOR_DB = 3.5792
+V3_MIDBAND_SHARP_IQR_SCALE_DB = 0.8653
+V3_ONSET_RISE20_P90_CEIL_MS = 2.5003
+V3_ONSET_RISE20_SCALE_MS = 0.9732  # empirical p90 - p10 (2.5003 - 1.5271)
+V3_ONSET_PRE_ECHO_P90_CEIL_DB = 1.1357
+V3_ONSET_PRE_ECHO_SCALE_DB = 1.6069  # empirical p90 - p10 (1.1357 - (-0.4712))
+V3_MOD_GT_12_5HZ_P05_LO = 0.0883
+V3_MOD_GT_12_5HZ_P95_HI = 0.1402
+V3_MOD_GT_12_5HZ_SCALE = 0.0519  # empirical p95 - p05 (0.1402 - 0.0883)
+
 
 def assert_pinned_runtime_versions(*, check_perceptual: bool = False) -> None:
     """RT-25: Fail-closed startup assertion ensuring scorer runtime matches hard-coded FORMULA_SPEC pins."""
@@ -83,30 +103,34 @@ def assert_pinned_runtime_versions(*, check_perceptual: bool = False) -> None:
                 f"RT-25 pin mismatch: faster-whisper=={getattr(_fw, '__version__', '')} != pinned {PINNED_FASTER_WHISPER_VERSION}"
             )
 
-# Exact convex weights (sum = 1.00) for `xsr.hpl_v6_superloss/v1`
+# Exact convex weights (sum = 1.00) for `xsr.hpl_v6_superloss/v3`
 V6_WEIGHTS: dict[str, float] = {
-    "term_tile": 0.18,
-    "term_env_clock": 0.18,
-    "term_cyc_clock": 0.09,
-    "term_pct_coupling": 0.12,
-    "term_midband_clarity": 0.07,
-    "term_glottal_lpr": 0.05,
-    "term_fric_erb": 0.05,
-    "term_tract": 0.03,
-    "term_utmos": 0.09,
+    # Pillar 1: Vocoder Clock & Tiling Hygiene (0.24, down from 0.45)
+    "term_tile": 0.10,
+    "term_env_clock": 0.08,
+    "term_cyc_clock": 0.06,
+    # Pillar 2: Speech-Authenticity Physiology (0.48, up from 0.27)
+    "term_glottal_micro": 0.10,
+    "term_onset_sharp": 0.08,
+    "term_pct_bandpass": 0.10,
+    "term_psht": 0.06,
+    "term_midband_sharp": 0.06,
+    "term_frication_air_mod": 0.08,
+    # Pillar 3: Pinned Perceptual (0.28, unchanged)
+    "term_utmos": 0.14,
     "term_wer": 0.14,
 }
 
-# RT-13 & RT-34: Strictly UNTRAINED Goodhart-free sub-score weights (ONLY tile_8pc + UTMOS22 + WER; env & clock are trained by hvo6 F8!)
+# RT-13 & RT-34: Strictly UNTRAINED Goodhart-free sub-score weights (ONLY tile_8pc + UTMOS22 + WER; raw sum = 0.38 -> renorm 1.00)
 HELDOUT_TERM_KEYS: tuple[str, ...] = (
     "term_tile",
     "term_utmos",
     "term_wer",
 )
-_HELDOUT_RAW_SUM = sum(V6_WEIGHTS[k] for k in HELDOUT_TERM_KEYS)  # 0.41
+_HELDOUT_RAW_SUM = sum(V6_WEIGHTS[k] for k in HELDOUT_TERM_KEYS)  # 0.38
 V6_HELDOUT_WEIGHTS: dict[str, float] = {k: V6_WEIGHTS[k] / _HELDOUT_RAW_SUM for k in HELDOUT_TERM_KEYS}
 
-# Canonical machine-readable formula specification & pinned SHA-256 (RT-1..RT-27)
+# Canonical machine-readable formula specification & pinned SHA-256 (RT-1..RT-38, /v3)
 FORMULA_SPEC: dict[str, Any] = {
     "formula_version": FORMULA_VERSION,
     "missing_input_policy": "fail_closed_return_none",
@@ -128,6 +152,7 @@ FORMULA_SPEC: dict[str, Any] = {
         "ci_level": 0.95,
     },
     "human_calibration_protocol": "per_speaker_q05_q95_no_jenny_loco",
+    "anchor_bank_full_sha256": V3_ANCHOR_BANK_FULL_SHA256,
     "hinge_floor_calibration": {
         "rule": "p90_over_heldout_multispeaker_human_anchors_4_7khz_no_jenny",
         "band_hz": [TIER_A_CLOCK_TILE_ENV_BAND_HZ[0], TIER_A_CLOCK_TILE_ENV_BAND_HZ[1]],
@@ -135,6 +160,14 @@ FORMULA_SPEC: dict[str, Any] = {
         "max_clips_per_speaker": 64,
         "min_clips_per_speaker": 10,
         "speakers_above_zero": {"tile_8pc": 4, "env_prom_db": 4, "clock_s": 4},
+    },
+    "physiology_anchor_calibration": {
+        "rule": "empirical_quantiles_over_40_heldout_multispeaker_human_anchors_no_jenny",
+        "n_speakers": 40,
+        "psht_band_rule": "p10_p90_with_iqr_scale",
+        "midband_sharp_rule": "p10_floor_with_iqr_scale",
+        "onset_rule": "p90_ceiling_with_p90_minus_p10_scale",
+        "mod_gt_12_5hz_rule": "p05_p95_band_with_p95_minus_p05_scale",
     },
     "weights": V6_WEIGHTS,
     "heldout_terms": list(HELDOUT_TERM_KEYS),
@@ -146,13 +179,22 @@ FORMULA_SPEC: dict[str, Any] = {
         "env_prom_scale_db": 3.0,
         "clock_s_floor": RT27_CLOCK_S_FLOOR,
         "clock_s_scale": 0.028,
-        "psht_band_lo": 0.21,
-        "psht_band_hi": 0.39,
-        "psht_scale": 0.20,
-        "psht_subweight": 0.55,
-        "midband_sharpness_floor_db": 3.40,
-        "midband_sharpness_scale_db": 1.40,
-        "midband_sharpness_subweight": 0.45,
+        "psht_band_lo": V3_PSHT_P10_LO,
+        "psht_band_hi": V3_PSHT_P90_HI,
+        "psht_scale": V3_PSHT_IQR_SCALE,
+        "midband_sharpness_floor_db": V3_MIDBAND_SHARP_P10_FLOOR_DB,
+        "midband_sharpness_scale_db": V3_MIDBAND_SHARP_IQR_SCALE_DB,
+        "onset_rise20_ceil_ms": V3_ONSET_RISE20_P90_CEIL_MS,
+        "onset_rise20_scale_ms": V3_ONSET_RISE20_SCALE_MS,
+        "onset_rise20_subweight": 0.60,
+        "onset_pre_echo_ceil_db": V3_ONSET_PRE_ECHO_P90_CEIL_DB,
+        "onset_pre_echo_scale_db": V3_ONSET_PRE_ECHO_SCALE_DB,
+        "onset_pre_echo_subweight": 0.40,
+        "fric_erb_subweight": 0.55,
+        "mod_gt_12_5hz_lo": V3_MOD_GT_12_5HZ_P05_LO,
+        "mod_gt_12_5hz_hi": V3_MOD_GT_12_5HZ_P95_HI,
+        "mod_gt_12_5hz_scale": V3_MOD_GT_12_5HZ_SCALE,
+        "mod_gt_12_5hz_subweight": 0.45,
         "utmos_ceiling": 4.35,
         "utmos_scale": 0.80,
         "wer_floor_pct": 3.5,
@@ -162,12 +204,14 @@ FORMULA_SPEC: dict[str, Any] = {
         "max_tile_8pc_hop_sweep_pct",
         "max_env_prom_db_60_250hz",
         "max_clock_s_hop_sweep",
-        "pct_joint_coupling_dist",
+        "glottal_micro_dist",
+        "onset_rise20_ms_med",
+        "onset_pre_echo_db_med",
+        "pct_bandpass_dist",
         "psht_periodicity_2_4k",
         "midband_cepstral_sharpness",
-        "glottal_lpr_kurtosis_dist",
         "fric_erb_dist",
-        "tract_slope_dist",
+        "mod_gt_12_5hz_share",
         "utmos22_mean",
         "wer_pct",
     ],
@@ -186,9 +230,9 @@ FORMULA_VERSION_SHA256: str = hashlib.sha256(
 
 
 def compute_v6_super_loss(metrics: dict[str, Any]) -> tuple[float | None, dict[str, float] | None]:
-    """Canonical fail-closed `xsr.hpl_v6_superloss/v1` composite loss & term breakdown.
+    """Canonical fail-closed `xsr.hpl_v6_superloss/v3` composite loss & term breakdown.
 
-    RT-1: Returns `(None, None)` if ANY of the 11 required input metrics is `None` or non-finite.
+    RT-1: Returns `(None, None)` if ANY of the 13 required input metrics is `None` or non-finite.
     NEVER substitutes `0.0` (perfect score!) for an unmeasured term.
     NEVER consumes `tier_b_studio_fullband` or `anti_goodhart_sentinel`.
     """
@@ -208,51 +252,63 @@ def compute_v6_super_loss(metrics: dict[str, Any]) -> tuple[float | None, dict[s
     tile_pct = _req_float(ta, "max_tile_8pc_hop_sweep_pct")
     env_db = _req_float(ta, "max_env_prom_db_60_250hz")
     clk_s = _req_float(ta, "max_clock_s_hop_sweep")
-    pct_d = _req_float(ta, "pct_joint_coupling_dist")
+    glottal_d = _req_float(ta, "glottal_micro_dist")
+    rise20_ms = _req_float(ta, "onset_rise20_ms_med")
+    pre_echo_db = _req_float(ta, "onset_pre_echo_db_med")
+    pct_bp_d = _req_float(ta, "pct_bandpass_dist")
     psht = _req_float(ta, "psht_periodicity_2_4k")
     mid_sh = _req_float(ta, "midband_cepstral_sharpness")
-    lpr_d = _req_float(ta, "glottal_lpr_kurtosis_dist")
     fric_d = _req_float(ta, "fric_erb_dist")
-    tract_d = _req_float(ta, "tract_slope_dist")
+    mod_share = _req_float(ta, "mod_gt_12_5hz_share")
     utmos = _req_float(pc, "utmos22_mean")
     wer = _req_float(pc, "wer_pct")
 
-    if any(v is None for v in (tile_pct, env_db, clk_s, pct_d, psht, mid_sh, lpr_d, fric_d, tract_d, utmos, wer)):
+    if any(
+        v is None
+        for v in (
+            tile_pct, env_db, clk_s, glottal_d, rise20_ms, pre_echo_db,
+            pct_bp_d, psht, mid_sh, fric_d, mod_share, utmos, wer,
+        )
+    ):
         return None, None
 
     assert tile_pct is not None and env_db is not None and clk_s is not None
-    assert pct_d is not None and psht is not None and mid_sh is not None and lpr_d is not None
-    assert fric_d is not None and tract_d is not None and utmos is not None and wer is not None
+    assert glottal_d is not None and rise20_ms is not None and pre_echo_db is not None
+    assert pct_bp_d is not None and psht is not None and mid_sh is not None
+    assert fric_d is not None and mod_share is not None and utmos is not None and wer is not None
 
-    # Pillar 1: Hop-agnostic vocoder clock & frication tiling hygiene (0.45) — RT-27 P90 4-7 kHz human floors
+    # Pillar 1: Vocoder Clock & Tiling Hygiene (0.24) — RT-27 P90 4-7 kHz human floors
     t_tile = max(0.0, (tile_pct - RT27_TILE_8PC_FLOOR_PCT) / 20.0)
     t_env = max(0.0, (env_db - RT27_ENV_PROM_FLOOR_DB) / 3.0)
     t_clk = max(0.0, (clk_s - RT27_CLOCK_S_FLOOR) / 0.028)
 
-    # Pillar 2: Physiological vocal-tract, midband & glottal coupling (0.32)
-    t_pct = max(0.0, pct_d)
-    t_psht = (max(0.0, 0.21 - psht) + max(0.0, psht - 0.39)) / 0.20
-    t_midsh = max(0.0, (3.40 - mid_sh) / 1.40)
-    t_midband = 0.55 * t_psht + 0.45 * t_midsh
-    t_lpr = max(0.0, lpr_d)
-    t_fric = max(0.0, fric_d)
-    t_tract = max(0.0, tract_d)
+    # Pillar 2: Speech-Authenticity Physiology (0.48) — 100% calibrated from 40 held-out speakers (0 Jenny)
+    t_glottal_micro = max(0.0, glottal_d)
+    t_rise20 = max(0.0, (rise20_ms - V3_ONSET_RISE20_P90_CEIL_MS) / V3_ONSET_RISE20_SCALE_MS)
+    t_pre_echo = max(0.0, (pre_echo_db - V3_ONSET_PRE_ECHO_P90_CEIL_DB) / V3_ONSET_PRE_ECHO_SCALE_DB)
+    t_onset = 0.60 * t_rise20 + 0.40 * t_pre_echo
+    t_pct_bp = max(0.0, pct_bp_d)
+    t_psht = (max(0.0, V3_PSHT_P10_LO - psht) + max(0.0, psht - V3_PSHT_P90_HI)) / V3_PSHT_IQR_SCALE
+    t_midsh = max(0.0, (V3_MIDBAND_SHARP_P10_FLOOR_DB - mid_sh) / V3_MIDBAND_SHARP_IQR_SCALE_DB)
+    t_mod = (
+        max(0.0, V3_MOD_GT_12_5HZ_P05_LO - mod_share) + max(0.0, mod_share - V3_MOD_GT_12_5HZ_P95_HI)
+    ) / V3_MOD_GT_12_5HZ_SCALE
+    t_fric_mod = 0.55 * max(0.0, fric_d) + 0.45 * t_mod
 
-    # Pillar 3: Perceptual naturalness (0.09)
+    # Pillar 3: Pinned Perceptual (0.28)
     t_utmos = max(0.0, (4.35 - utmos) / 0.80)
-
-    # Pillar 4: Intelligibility / WER penalty (0.14)
     t_wer = max(0.0, (wer - 3.5) / 5.0)
 
     raw_terms = {
         "term_tile": V6_WEIGHTS["term_tile"] * t_tile,
         "term_env_clock": V6_WEIGHTS["term_env_clock"] * t_env,
         "term_cyc_clock": V6_WEIGHTS["term_cyc_clock"] * t_clk,
-        "term_pct_coupling": V6_WEIGHTS["term_pct_coupling"] * t_pct,
-        "term_midband_clarity": V6_WEIGHTS["term_midband_clarity"] * t_midband,
-        "term_glottal_lpr": V6_WEIGHTS["term_glottal_lpr"] * t_lpr,
-        "term_fric_erb": V6_WEIGHTS["term_fric_erb"] * t_fric,
-        "term_tract": V6_WEIGHTS["term_tract"] * t_tract,
+        "term_glottal_micro": V6_WEIGHTS["term_glottal_micro"] * t_glottal_micro,
+        "term_onset_sharp": V6_WEIGHTS["term_onset_sharp"] * t_onset,
+        "term_pct_bandpass": V6_WEIGHTS["term_pct_bandpass"] * t_pct_bp,
+        "term_psht": V6_WEIGHTS["term_psht"] * t_psht,
+        "term_midband_sharp": V6_WEIGHTS["term_midband_sharp"] * t_midsh,
+        "term_frication_air_mod": V6_WEIGHTS["term_frication_air_mod"] * t_fric_mod,
         "term_utmos": V6_WEIGHTS["term_utmos"] * t_utmos,
         "term_wer": V6_WEIGHTS["term_wer"] * t_wer,
     }
@@ -402,16 +458,28 @@ def validate_entry(data: dict[str, Any], filename: str, schema: dict[str, Any]) 
             errs.append(f"{filename}: {k}={val} out of [0, 100]")
 
     # RT-26: Exact formula version string & hash check
-    if sl.get("formula_version") != FORMULA_VERSION:
-        errs.append(
-            f"{filename}: RT-26: v6_super_loss.formula_version={sl.get('formula_version')!r} "
-            f"!= pinned {FORMULA_VERSION!r}"
+    # Ranked `waveform_measured` entries MUST strictly match pinned `/v3` FORMULA_VERSION & FORMULA_VERSION_SHA256.
+    # Unranked `v5_migrated_pending_wav_rescore` entries awaiting fleet rescore may carry either `/v3` or the exact pinned legacy `/v2` hash.
+    fv = sl.get("formula_version")
+    fsha = sl.get("formula_version_sha256")
+    if mode == "waveform_measured":
+        if fv != FORMULA_VERSION:
+            errs.append(
+                f"{filename}: RT-26: v6_super_loss.formula_version={fv!r} != pinned {FORMULA_VERSION!r}"
+            )
+        if fsha != FORMULA_VERSION_SHA256:
+            errs.append(
+                f"{filename}: RT-26: v6_super_loss.formula_version_sha256={fsha!r} != pinned {FORMULA_VERSION_SHA256}"
+            )
+    else:
+        valid_pending_pair = (fv == FORMULA_VERSION and fsha == FORMULA_VERSION_SHA256) or (
+            isinstance(fv, str) and LEGACY_PENDING_FORMULA_HASHES.get(fv) == fsha
         )
-    if sl.get("formula_version_sha256") != FORMULA_VERSION_SHA256:
-        errs.append(
-            f"{filename}: RT-26: v6_super_loss.formula_version_sha256={sl.get('formula_version_sha256')!r} "
-            f"!= pinned {FORMULA_VERSION_SHA256}"
-        )
+        if not valid_pending_pair:
+            errs.append(
+                f"{filename}: RT-26: pending v6_super_loss (formula_version={fv!r}, sha={fsha!r}) "
+                f"does not match pinned {FORMULA_VERSION!r} ({FORMULA_VERSION_SHA256}) or pinned legacy pending hash"
+            )
 
     # RT-22: Enforce exact canonical clip counts (153 for Jenny test_153; 100 for all other ranked entries)
     if mode == "waveform_measured":
@@ -685,6 +753,9 @@ def compile_outputs(
         "fric_erb_dist", "tract_slope_dist", "gci_r_med", "pause_grid_db",
         "psht_periodicity_2_4k", "midband_cepstral_sharpness",
         "pct_joint_coupling_dist", "glottal_lpr_kurtosis_dist",
+        "onset_rise20_ms_med", "onset_pre_echo_db_med",
+        "lpc_phase_var_med", "glottal_asym_med", "cycle_jitter_pct_med", "cycle_shimmer_db_med",
+        "glottal_micro_dist", "pct_bandpass_dist", "mod_gt_12_5hz_share",
         "air_12khz_ridge_db", "tile_8pc_8_12k_pct", "tile_8pc_12_16k_pct",
         "frozen_sentinel_p_human", "jpc_frozen_p_human_mean",
         "utmos22_mean", "utmos22_median", "utmos_judge", "wer_pct", "wer_judge",
@@ -752,6 +823,15 @@ def compile_outputs(
                 "midband_cepstral_sharpness": ta["midband_cepstral_sharpness"],
                 "pct_joint_coupling_dist": ta["pct_joint_coupling_dist"],
                 "glottal_lpr_kurtosis_dist": ta["glottal_lpr_kurtosis_dist"],
+                "onset_rise20_ms_med": ta.get("onset_rise20_ms_med"),
+                "onset_pre_echo_db_med": ta.get("onset_pre_echo_db_med"),
+                "lpc_phase_var_med": ta.get("lpc_phase_var_med"),
+                "glottal_asym_med": ta.get("glottal_asym_med"),
+                "cycle_jitter_pct_med": ta.get("cycle_jitter_pct_med"),
+                "cycle_shimmer_db_med": ta.get("cycle_shimmer_db_med"),
+                "glottal_micro_dist": ta.get("glottal_micro_dist"),
+                "pct_bandpass_dist": ta.get("pct_bandpass_dist"),
+                "mod_gt_12_5hz_share": ta.get("mod_gt_12_5hz_share"),
                 "air_12khz_ridge_db": tb.get("air_12khz_ridge_db"),
                 "tile_8pc_8_12k_pct": tb.get("tile_8pc_8_12k_pct"),
                 "tile_8pc_12_16k_pct": tb.get("tile_8pc_12_16k_pct"),
@@ -801,7 +881,8 @@ def compile_outputs(
             else (f"**{cs:.3f}**" if cs is not None else "_pending_")
         )
         hl_s = f"{hl_cs:.3f}" if hl_cs is not None else "—"
-        pct_s = _fmt(ta.get("pct_joint_coupling_dist"), ".3f", "—")
+        pct_val = ta.get("pct_bandpass_dist") if ta.get("pct_bandpass_dist") is not None else ta.get("pct_joint_coupling_dist")
+        pct_s = _fmt(pct_val, ".3f", "—")
         psht_s = _fmt(ta.get("psht_periodicity_2_4k"), ".3f", "—")
         air_s = f"{_fmt(tb.get('air_12khz_ridge_db'), '.1f')} dB" if tb.get("air_12khz_ridge_db") is not None else "—"
         wer_s = f"{_fmt(pc['wer_pct'], '.2f')}%" if pc["wer_pct"] is not None else "—"
@@ -882,7 +963,8 @@ def compile_outputs(
             ttfa = f"{p['true_ttfa_ms_med']:.1f}\\,ms" if p["true_ttfa_ms_med"] is not None else "---"
             utmos = _fmt(pc["utmos22_mean"], ".2f", "---")
             wer_tex = f"{pc['wer_pct']:.2f}\\%" if pc["wer_pct"] is not None else "---"
-            pct_tex = _fmt(ta.get("pct_joint_coupling_dist"), ".2f", "---")
+            pct_val_tex = ta.get("pct_bandpass_dist") if ta.get("pct_bandpass_dist") is not None else ta.get("pct_joint_coupling_dist")
+            pct_tex = _fmt(pct_val_tex, ".2f", "---")
             pwr_v = econ.get("continuous_1x_rt_power_mw")
             pwr_tex = (f"{pwr_v / 1000.0:.2f}\\,W" if pwr_v >= 1000.0 else f"{pwr_v:.0f}\\,mW") if pwr_v is not None else "---"
             cost_v = econ.get("cost_usd_per_1m_chars")
@@ -914,10 +996,19 @@ def compile_outputs(
                 macro_lines.append(f"\\newcommand{{\\{m}HeldoutLoss}}{{{float(hl_cs):.3f}}}")
             macro_lines.append(f"\\newcommand{{\\{m}MaxClockDb}}{{{ta['max_env_prom_db_60_250hz']:.2f}}}")
             macro_lines.append(f"\\newcommand{{\\{m}TileEightPc}}{{{ta['max_tile_8pc_hop_sweep_pct']:.1f}}}")
-            macro_lines.append(f"\\newcommand{{\\{m}PctDist}}{{{ta['pct_joint_coupling_dist']:.3f}}}")
+            if ta.get("pct_bandpass_dist") is not None:
+                macro_lines.append(f"\\newcommand{{\\{m}PctDist}}{{{ta['pct_bandpass_dist']:.3f}}}")
+            elif ta.get("pct_joint_coupling_dist") is not None:
+                macro_lines.append(f"\\newcommand{{\\{m}PctDist}}{{{ta['pct_joint_coupling_dist']:.3f}}}")
+            if ta.get("glottal_micro_dist") is not None:
+                macro_lines.append(f"\\newcommand{{\\{m}GlottalMicroDist}}{{{ta['glottal_micro_dist']:.3f}}}")
+            if ta.get("onset_rise20_ms_med") is not None:
+                macro_lines.append(f"\\newcommand{{\\{m}OnsetRiseMs}}{{{ta['onset_rise20_ms_med']:.2f}}}")
             macro_lines.append(f"\\newcommand{{\\{m}PshtMid}}{{{ta['psht_periodicity_2_4k']:.3f}}}")
             if tb.get("air_12khz_ridge_db") is not None:
                 macro_lines.append(f"\\newcommand{{\\{m}AirRidgeDb}}{{{tb['air_12khz_ridge_db']:.2f}}}")
+            if sent.get("frozen_sentinel_p_human") is not None:
+                macro_lines.append(f"\\newcommand{{\\{m}FrozenSentinel}}{{{sent['frozen_sentinel_p_human']:.3f}}}")
             if sent.get("jpc_frozen_p_human_mean") is not None:
                 macro_lines.append(f"\\newcommand{{\\{m}JpcFrozen}}{{{sent['jpc_frozen_p_human_mean']:.3f}}}")
             if pc["utmos22_mean"] is not None:
