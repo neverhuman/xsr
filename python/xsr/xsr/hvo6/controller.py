@@ -746,6 +746,142 @@ class ControllerStep:
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
+# ======================================================================================
+# Opt-in Gram-matrix controller path (``FullParameterBudgetController(gram=True)``)
+# ======================================================================================
+# Everything ``combine`` needs is a function of the K x K Gram matrix of the K gradient vectors
+# {g0, protected normals, family gradients}: norms, h_raw = sum_f w_f g_f, the cone projection
+# x = h + sum_j mu_j n_j (a linear combination of the same vectors), the radial ceiling and the cosines.
+# Parameter-sized work is therefore reduced to (i) building one [K, D] float32 matrix on the device,
+# (ii) one chunked Gram product, (iii) two [K]@[K,D] products that form ``h*`` and ``g0 + h*``.
+# Only the K x K Gram ever reaches the host; the small cone problem is solved there in float64.
+#
+# Precision / error model (all quantities are relative to the vectors' norms, i.e. |dG_ij| <= e * ||v_i|| ||v_j||):
+#   fp64 mode (CPU/CUDA): chunks of m = 8192 elements promoted to float64, per-chunk Gram, chunk sums in float64.
+#       rigorous worst case e = m * 2^-53 + (#chunks) * 2^-53  ~ 1e-12; measured 2e-13 on adversarial near-parallel, 1e-8..1e6-scaled sets
+#   fp32 mode (MPS has no float64): chunks of m = 512 elements accumulated in float32, groups of 16 chunk-Grams summed in
+#       float32 on the device, remaining sums on the host in float64.
+#       rigorous worst case e = (m + 16) * 2^-24 ~ 3.2e-5 ; typical ~ sqrt(m) * 2^-24 ~ 1.4e-6.  We use e = 5e-6 as the
+#       *operating* bound; measured 2e-8 on the same adversarial sets (tests/test_hvo6_controller_gram.py::test_gram_error_bounds).
+# Rows are scaled by an exact power of two (max|v| in [0.5, 1)) before the product, so the float32 product can neither
+# overflow nor underflow, and the scaling is bit-exact.
+_GRAM_PAD = 8192
+_GRAM_M = {"fp64": 8192, "fp32": 512}
+_GRAM_BLOCK = 1 << 18
+_GRAM_ERR = {"fp64": 1e-12, "fp32": 5e-6}
+_GRAM_AMP_MAX = {"fp64": 1e6, "fp32": 20.0}   # max error amplification A = sum_k |c_k| ||v_k|| / ||h*|| before falling back
+
+
+def _gram_resolve_mode(precision: str, device: torch.device) -> str:
+    if precision not in ("auto", "fp64", "fp32"):
+        raise ValueError("gram_precision must be one of auto|fp64|fp32")
+    if precision == "auto":
+        return "fp32" if device.type == "mps" else "fp64"
+    if precision == "fp64" and device.type == "mps":
+        raise ValueError("MPS has no float64: use gram_precision='fp32' (or 'auto')")
+    return precision
+
+
+@torch.no_grad()
+def gram_flatten(vectors: Sequence[Sequence[torch.Tensor]]) -> tuple[torch.Tensor, int]:
+    """Stack K gradient lists into one zero-padded ``[K, Dp]`` float32 matrix on their own device (no host transfer)."""
+    K = len(vectors)
+    D = sum(t.numel() for t in vectors[0])
+    Dp = -(-D // _GRAM_PAD) * _GRAM_PAD
+    F = torch.zeros(K, Dp, dtype=torch.float32, device=vectors[0][0].device)
+    for k, v in enumerate(vectors):
+        torch.cat([t.detach().reshape(-1).to(torch.float32) for t in v], out=F[k, :D])
+    return F, D
+
+
+@torch.no_grad()
+def gram_row_stats(F: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
+    """(finite[K] bool, max|v|[K]) -- one small device->host transfer."""
+    fin = torch.isfinite(F).all(dim=1)
+    mx = torch.maximum(F.amax(dim=1), -F.amin(dim=1))
+    out = torch.stack([fin.to(torch.float32), mx]).cpu().numpy()
+    return out[0] > 0.5, out[1].astype(np.float64)
+
+
+@torch.no_grad()
+def gram_matrix(F: torch.Tensor, mode: str) -> np.ndarray:
+    """Gram ``F F^T`` of the (already power-of-two scaled) rows as a host float64 ``[K, K]`` array."""
+    K, Dp = F.shape
+    m = _GRAM_M[mode]
+    if mode == "fp64":
+        G = torch.zeros(K, K, dtype=torch.float64, device=F.device)
+        for s in range(0, Dp, _GRAM_BLOCK):
+            blk = F[:, s:s + _GRAM_BLOCK].to(torch.float64).reshape(K, -1, m)
+            G += torch.einsum("kbm,lbm->bkl", blk, blk).sum(0)
+        return G.cpu().numpy()
+    blk = F.reshape(K, -1, m)
+    gc = torch.einsum("kcm,lcm->ckl", blk, blk)                      # [nch, K, K] float32, per-chunk
+    gc = gc.reshape(-1, 16, K, K).sum(1)                              # float32 group sums (nch is a multiple of 16)
+    return gc.cpu().to(torch.float64).sum(0).numpy()
+
+
+@torch.no_grad()
+def gram_combine(F: torch.Tensor, coefs: np.ndarray, mode: str) -> torch.Tensor:
+    """``coefs[m] @ F`` -> ``[M, Dp]`` float32 on the device of ``F`` (``coefs`` are host float64 ``[M, K]``).
+
+    fp64 mode forms each block of 2^18 columns in float64 and rounds once (error ~ one float32 rounding, like the reference's
+    float64 -> float32 cast; the float64 transient is block-sized, never parameter-sized).  fp32 mode (MPS) accumulates in
+    float32: relative error <= 2^-24 * A with A = sum_k |c_k| ||v_k|| / ||h*|| (the controller enforces A <= 20)."""
+    M, K = coefs.shape
+    dev = F.device
+    if mode == "fp64":
+        c = torch.tensor(coefs, dtype=torch.float64, device=dev)
+        out = torch.empty(M, F.shape[1], dtype=torch.float32, device=dev)
+        for s in range(0, F.shape[1], _GRAM_BLOCK):
+            out[:, s:s + _GRAM_BLOCK] = (c @ F[:, s:s + _GRAM_BLOCK].to(torch.float64)).to(torch.float32)
+        return out
+    return torch.tensor(coefs, dtype=torch.float32, device=dev) @ F
+
+
+def _pow2_scale(mx: float) -> tuple[float, float]:
+    """(scale, 1/scale) with scale = 2^e, mx/scale in [0.5, 1); (0, 1) for an all-zero vector."""
+    if mx == 0.0:
+        return 0.0, 1.0
+    _, e = math.frexp(mx)
+    return math.ldexp(1.0, e), math.ldexp(1.0, -e)
+
+
+def _cone_solve_gram(Kmat: np.ndarray, b: np.ndarray, live: list[int], tol: float, rcond: float):
+    """Active-set dual QP over all subsets of ``live`` exactly as in ``project_cone_lists`` (same formulas, same tie-breaks).
+
+    Returns ``(lam, active, ok)``.  ``Kmat`` is the unit-normal Gram (diag 1 for live normals), ``b = <u_j, h/|h|>``.
+    """
+    k = len(b)
+    candidates = []
+    for n_active in range(len(live) + 1):
+        for active_t in combinations(live, n_active):
+            active = list(active_t)
+            lam = np.zeros(k)
+            if active:
+                Ka = Kmat[np.ix_(active, active)]
+                la = np.linalg.lstsq(Ka, -b[active], rcond=rcond)[0]
+                if not np.all(np.isfinite(la)) or np.min(la) < -tol:
+                    continue
+                lam[active] = np.maximum(la, 0.0)
+            slack = b + Kmat @ lam
+            xnorm2 = 1.0 + 2.0 * float(b @ lam) + float(lam @ Kmat @ lam)
+            if not (np.all(np.isfinite(slack)) and math.isfinite(xnorm2)):
+                continue
+            complementarity = float(np.max(np.abs(lam * slack))) if k else 0.0
+            primal = max(0.0, -float(np.min(slack[live])))
+            objective = 0.5 * float(lam @ Kmat @ lam)
+            dual_value = -0.5 * float(lam @ Kmat @ lam) - float(b @ lam)
+            gap = abs(objective - dual_value)
+            err = max(complementarity, primal, gap)
+            if err > tol or xnorm2 > (1.0 + tol) ** 2:
+                continue
+            candidates.append((objective, lam, err, active_t))
+    if not candidates:
+        return None
+    _, lam, _, active_t = min(candidates, key=lambda c: c[0])
+    return lam, active_t
+
+
 class FullParameterBudgetController:
     """Budgeted, projected auxiliary-gradient controller over the full trainable union.
 
@@ -768,6 +904,8 @@ class FullParameterBudgetController:
         max_trust_step: float = 0.05,
         cone_tol: float = 2e-10,
         ledger: LossLedger | None = None,
+        gram: bool = False,
+        gram_precision: str = "auto",
     ):
         if self.renormalize_active_families is not False:
             raise ValueError("renormalize_active_families must stay False (missing budget stays unused)")
@@ -792,6 +930,10 @@ class FullParameterBudgetController:
         self.ledger = ledger
         self.trust_log: list[dict[str, Any]] = []
         self.step_count = 0
+        # opt-in Gram path (default OFF; the reference path below is untouched and authoritative)
+        self.gram = bool(gram)
+        self._gram_mode = _gram_resolve_mode(gram_precision, self.params[0].device) if (self.gram and self.params) else "fp64"
+        self.gram_stats: dict[str, Any] = {"calls": 0, "fallbacks": 0, "reasons": {}}
 
     def __setattr__(self, key: str, value: Any) -> None:
         if key == "renormalize_active_families" and value is not False:
@@ -883,6 +1025,10 @@ class FullParameterBudgetController:
         update_ema: bool = True,
     ) -> ControllerStep:
         """Allocate without renormalizing, project onto the protected cone, apply ceiling."""
+        if self.gram:
+            gstep = self._combine_gram(g0, family_grads, protected, update_ema)
+            if gstep is not None:
+                return gstep
         self.step_count += 1
         g0l = self._zero_fill(g0)
         diag: dict[str, Any] = {"rho": self.rho, "controller_version": CONTROLLER_VERSION}
@@ -991,6 +1137,202 @@ class FullParameterBudgetController:
             self._log(diag, skip=False)
             return ControllerStep([g.clone() for g in g0l], zero_h, False, False, "final_check_failed", diag)
         total = [g + h for g, h in zip(g0l, h_final)]
+        self._log(diag, skip=False)
+        return ControllerStep(total, h_final, True, False, "ok", diag)
+
+    # -- opt-in Gram path -------------------------------------------------------------------
+    def _gram_fallback(self, reason: str) -> None:
+        self.gram_stats["fallbacks"] += 1
+        self.gram_stats["reasons"][reason] = self.gram_stats["reasons"].get(reason, 0) + 1
+        return None
+
+    @torch.no_grad()
+    def _combine_gram(self, g0, family_grads, protected, update_ema: bool) -> "ControllerStep | None":
+        """Gram-matrix implementation of :meth:`combine` (see the module section above for the error model).
+
+        Handles the normal outcome and the benign early exits (``small_anchor``/``rho_zero``/``zero_budget``).  Anything
+        unusual -- non-finite data, a rank-ambiguous or ill-conditioned normal set, a failed KKT/feasibility check, an
+        error amplification above the mode's limit -- returns ``None`` *without having mutated any controller state*;
+        ``combine`` then runs the reference path, which is authoritative.  Fallbacks are counted in ``gram_stats``.
+        """
+        self.gram_stats["calls"] += 1
+        unknown = set(family_grads) - set(self.families)
+        if unknown:
+            raise ValueError(f"unknown families {sorted(unknown)}")
+        mode, e_g = self._gram_mode, _GRAM_ERR[self._gram_mode]
+        g0l = self._zero_fill(g0)
+        fam_names = list(family_grads)
+        cols: list[GradList] = [g0l]
+        prot_raw = dict(protected or {})
+        names = list(prot_raw)
+        name_col: list[int] = []
+        for name in names:
+            if prot_raw[name] is g0:
+                name_col.append(0)
+            else:
+                cols.append(self._zero_fill(prot_raw[name]))
+                name_col.append(len(cols) - 1)
+        if "core" not in names:
+            names.append("core")
+            name_col.append(0)
+        if len(names) > 3:
+            raise ValueError("at most three protected normals (content, auditory, core)")
+        fam_col: dict[str, int] = {}
+        for f in fam_names:
+            cols.append(self._zero_fill(family_grads[f]))
+            fam_col[f] = len(cols) - 1
+        K = len(cols)
+        F, D = gram_flatten(cols)
+        finite, mx = gram_row_stats(F)
+        if not finite.all():
+            return self._gram_fallback("nonfinite_input")
+        sc = np.array([_pow2_scale(m)[0] for m in mx])
+        inv = np.array([_pow2_scale(m)[1] for m in mx])
+        F.mul_(torch.tensor(inv, dtype=torch.float32, device=F.device)[:, None])
+        G = gram_matrix(F, mode) * np.outer(sc, sc)
+        if not np.all(np.isfinite(G)):
+            return self._gram_fallback("nonfinite_gram")
+        nrm = np.sqrt(np.maximum(np.diag(G), 0.0))
+
+        diag: dict[str, Any] = {"rho": self.rho, "controller_version": CONTROLLER_VERSION}
+        zero_h = zeros_like_list(self.params)
+        g0n = float(nrm[0])
+        diag["g0_norm"] = g0n
+        coeff = self.coefficients()
+        B = sum(coeff.values())
+        allowance = self.rho * B * g0n
+        diag.update({"B": B, "allowance": allowance, "coefficients": coeff})
+
+        if g0n < self.anchor_floor or self.rho == 0.0 or B == 0.0:
+            reason = "small_anchor" if g0n < self.anchor_floor else ("rho_zero" if self.rho == 0.0 else "zero_budget")
+            self.step_count += 1
+            if update_ema:
+                for f in fam_names:
+                    self._update_ema(f, float(nrm[fam_col[f]]))
+            diag["h_norm"] = 0.0
+            self._log(diag, skip=False)
+            return ControllerStep([g.clone() for g in g0l], zero_h, True, False, reason, diag)
+
+        # allocation h_raw = sum_f w_f g_f,  w_f = rho ||g0|| c_f / d_f
+        w = np.zeros(K)
+        sum_hf = 0.0
+        diag["families"] = {}
+        ema_updates: list[tuple[str, float]] = []
+        for f in fam_names:
+            nf = float(nrm[fam_col[f]])
+            ema_prev = self.ema_norm[f]
+            d_f = max(nf, ema_prev if ema_prev is not None else 0.0, self.d_min[f])
+            ema_updates.append((f, nf))
+            c_f = coeff[f]
+            if c_f == 0.0 or nf == 0.0:
+                diag["families"][f] = {"norm": nf, "d": d_f, "c": c_f, "h_norm": 0.0}
+                continue
+            scale = self.rho * g0n * c_f / d_f
+            w[fam_col[f]] += scale
+            hf_norm = scale * nf
+            sum_hf += hf_norm
+            diag["families"][f] = {"norm": nf, "d": d_f, "c": c_f, "h_norm": hf_norm}
+        diag["sum_family_h_norm"] = sum_hf
+        hn = math.sqrt(max(float(w @ G @ w), 0.0))
+        diag["h_raw_norm"] = hn
+        if not math.isfinite(hn) or (np.any(w != 0.0) and hn == 0.0):
+            return self._gram_fallback("h_raw_degenerate")
+
+        # intersection-cone projection from the Gram alone
+        k = len(names)
+        nn = [float(nrm[c]) for c in name_col]
+        live = [j for j in range(k) if nn[j] > 0.0]
+        if not np.any(w != 0.0):
+            c_p = np.zeros(K)
+            cone = {"ok": True, "reason": "zero_input", "kkt_error": 0.0, "active": (), "protected": names}
+        elif not live:
+            c_p = w.copy()
+            cone = {"ok": True, "reason": "no_constraints", "kkt_error": 0.0, "active": (), "protected": names}
+        else:
+            Kmat = np.eye(k)
+            for j in range(k):
+                if j not in live:
+                    Kmat[j, j] = 0.0
+            b = np.zeros(k)
+            for j in live:
+                b[j] = float(G[name_col[j]] @ w) / (nn[j] * hn)
+                for l in live:
+                    if l > j:
+                        Kmat[j, l] = Kmat[l, j] = G[name_col[j], name_col[l]] / (nn[j] * nn[l])
+            ev = np.linalg.eigvalsh(Kmat[np.ix_(live, live)])
+            if not np.all(np.isfinite(ev)) or ev[0] <= max(1e-12, len(live) * e_g) * ev[-1]:
+                return self._gram_fallback("rank_ambiguous_or_ill_conditioned")
+            sol = _cone_solve_gram(Kmat, b, live, self.cone_tol, 1e-13)
+            if sol is None:
+                return self._gram_fallback("no_verified_kkt_candidate")
+            lam, active_t = sol
+            xn = math.sqrt(max(1.0 + 2.0 * float(b @ lam) + float(lam @ Kmat @ lam), 0.0))
+            sx = max(1.0, xn)
+            slack = (b + Kmat @ lam) / sx
+            moreau = abs((1.0 + float(b @ lam)) / sx - (xn / sx) ** 2)
+            primal = max(0.0, -float(np.min(slack[live])))
+            dual = max(0.0, -float(np.min(lam)))
+            compl = float(np.max(np.abs(lam * slack)))
+            gap = abs(float(lam @ Kmat @ lam) + float(b @ lam))
+            err = max(primal, dual, compl, gap)
+            if err > 4 * self.cone_tol or moreau > 1e-10 or xn / sx > 1.0 + 4e-15:
+                return self._gram_fallback("cone_verification")
+            c_p = w.copy()
+            for j in live:
+                c_p[name_col[j]] += lam[j] * hn / nn[j]
+            c_p /= sx
+            cone = {"ok": True, "reason": "projected", "kkt_error": max(err, moreau), "active": tuple(active_t),
+                    "protected": names}
+        diag["cone"] = cone
+
+        # ceiling-only radial clip, then the same final checks as the reference (on the Gram-implied vector)
+        pn = math.sqrt(max(float(c_p @ G @ c_p), 0.0))
+        if not math.isfinite(pn) or allowance <= 0.0:
+            return self._gram_fallback("ceiling_degenerate")
+        if pn <= allowance:
+            clip = 1.0
+        else:
+            clip = allowance / pn * (1.0 - 8 * np.finfo(float).eps)
+            while clip * pn > allowance and clip > 0:
+                clip *= 1.0 - 1e-12
+        diag["radial_factor"] = clip
+        c_h = c_p * clip
+        h_n = math.sqrt(max(float(c_h @ G @ c_h), 0.0))
+        ok = math.isfinite(h_n) and h_n <= allowance * (1 + 1e-12)
+        if h_n > allowance * (1.0 - 1e-6):
+            # The reference measures ||h|| on its float32-rounded h* (relative perturbation ~1e-8) against allowance*(1+1e-12);
+            # within 1e-6 of the ceiling its verdict depends on that rounding, so let it decide.
+            return self._gram_fallback("near_allowance")
+        min_cos = math.inf
+        dtype_eps = max(float(torch.finfo(p.dtype).eps) for p in self.params)
+        for j in range(k):
+            if nn[j] == 0 or h_n == 0:
+                continue
+            c = float(G[name_col[j]] @ c_h) / (nn[j] * h_n)
+            min_cos = min(min_cos, c)
+            if c < -max(self.cone_tol, 64 * dtype_eps):
+                ok = False
+        if not ok:
+            return self._gram_fallback("final_check")
+        amp = float(np.sum(np.abs(c_h) * nrm) / h_n) if h_n > 0 else 0.0
+        if amp > _GRAM_AMP_MAX[mode]:
+            return self._gram_fallback("error_amplification")
+        diag["min_protected_cos"] = min_cos
+        diag["h_norm"] = h_n
+        diag["gram"] = {"mode": mode, "amplification": amp, "err_bound": e_g}
+
+        # commit state, then materialise h* and g0 + h* on the device as linear combinations of the K vectors
+        self.step_count += 1
+        if update_ema:
+            for f, nf in ema_updates:
+                self._update_ema(f, nf)
+        c_tot = c_h.copy()
+        c_tot[0] += 1.0
+        sizes = [p.numel() for p in self.params]
+        out = gram_combine(F, np.stack([c_h * sc, c_tot * sc]), mode)[:, :D]
+        h_flat, t_flat = out[0], out[1]
+        h_final = [x.view(p.shape).to(p.dtype) for x, p in zip(torch.split(h_flat, sizes), self.params)]
+        total = [x.view(p.shape).to(p.dtype) for x, p in zip(torch.split(t_flat, sizes), self.params)]
         self._log(diag, skip=False)
         return ControllerStep(total, h_final, True, False, "ok", diag)
 
@@ -1137,6 +1479,6 @@ def stable_hash(obj: Any) -> str:
 __all__ = [
     "CONTROLLER_VERSION", "FAMILY_IDS", "NOMINAL_FAMILY_SHARES", "MAX_FAMILY_SHARE", "ConeResult", "project_cone",
     "project_cone_lists", "radial_ceiling", "LedgerEntry", "LossLedger", "UnregisteredLossError", "GradientBypassError",
-    "all_generator_grads", "GradientAccumulator", "FamilyControl", "need_from_deficit", "support_from_count",
+    "all_generator_grads", "GradientAccumulator", "gram_flatten", "gram_row_stats", "gram_matrix", "gram_combine", "FamilyControl", "need_from_deficit", "support_from_count",
     "RhoSchedule", "ControllerStep", "FullParameterBudgetController", "CoreOnlyAdamWController", "list_dot", "list_norm",
 ]

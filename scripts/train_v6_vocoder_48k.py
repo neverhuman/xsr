@@ -453,6 +453,11 @@ def main() -> None:
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
     ap.add_argument("--refbank-v6", default="", help="Frozen ReferenceBankV6 (.npz or prefix) for signed z-offsets, r_f, & frozen coupling scale")
     ap.add_argument("--core-only-adamw", action="store_true", help="Use CoreOnlyAdamWController (Adam moments see core gradients only)")
+    ap.add_argument("--controller-gram", action="store_true",
+                    help="Opt-in Gram-matrix FullParameterBudgetController.combine (no parameter-sized FP64 / host transfers; "
+                         "falls back to the reference path, counted, on any doubt). Default OFF = reference path.")
+    ap.add_argument("--controller-gram-precision", default="auto", choices=["auto", "fp64", "fp32"],
+                    help="Gram accumulation: auto = fp64 on CPU/CUDA, float32 (chunked) on MPS")
     ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
     ap.add_argument("--resume", default="")
     ap.add_argument("--seed", type=int, default=20260601)
@@ -607,7 +612,10 @@ def main() -> None:
     rho_levels = tuple(float(x) for x in args.rho_levels.split(",") if x.strip())
     rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
     fam_shares = dict(NOMINAL_FAMILY_SHARES)
-    controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
+    controller = FullParameterBudgetController(
+        gen_params, shares=fam_shares, rho=rho_sched,
+        gram=args.controller_gram, gram_precision=args.controller_gram_precision,
+    )
     if refbank_v6 is not None:
         fam_rel = {f: float(refbank_v6.family_reliability(f)) for f in fam_shares}
         controller.set_step_factors(reliability=fam_rel)
@@ -992,6 +1000,9 @@ def main() -> None:
                 "nan_drops": dict(hpl_v6.nonfinite_drops),
                 "sps": round(sps, 2),
             }
+            if args.controller_gram:
+                rec["ctrl_gram"] = {"calls": controller.gram_stats["calls"], "fallbacks": controller.gram_stats["fallbacks"],
+                                    "reasons": dict(controller.gram_stats["reasons"])}
             log_f.write(json.dumps(rec) + "\n")
             log_f.flush()
             print(
