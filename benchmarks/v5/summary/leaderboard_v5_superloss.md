@@ -9,11 +9,11 @@ _Auto-compiled from `benchmarks/v5/engines/*.json` (30 systems, schema `xsr.tts_
 | Coqui VITS-LJSpeech (22.05 kHz) | `oss_cpu` | 22.1 kHz | 1.5x | 4185.8 ms | 6.56 W | $0.51 | **0.031** | +1.33 dB | 16.7% | 4.372 | 4.03% | — |
 | VITS-LJSpeech (Sherpa-ONNX, 22.05 kHz) | `oss_cpu` | 22.1 kHz | 1.3x | 4921.1 ms | 7.82 W | $0.61 | **0.047** | +1.28 dB | 17.8% | 4.303 | 5.14% | — |
 | Piper en_US-amy-medium (VITS, 22.05 kHz) | `oss_cpu` | 22.1 kHz | 9.5x | 747.7 ms | 1.05 W | $0.0820 | **0.104** | +2.37 dB | 18.8% | 4.453 | 4.03% | — |
+| **XSR v5.0.0 (Pure-Rust INT8, 48 kHz)** | `xsr` | 48 kHz | 72.0x | 9.8 ms | 76 mW | $0.0088 | **0.130** | +1.78 dB | 19.6% | 3.924 | 3.55% | 0.992 |
 | Parler-TTS Mini v1 (DAC Codec, 44.1 kHz) | `oss_cpu` | 44.1 kHz | 0.0x | 398531.6 ms | 1111.11 W | $86.74 | **0.152** | +2.49 dB | 19.6% | 4.108 | 6.93% | 0.930 |
 | Kokoro-82M (INT8 ONNX CPU) | `oss_cpu` | 16 kHz | 4.7x | 1290.3 ms | 964 mW | $0.14 | **0.161** | +2.42 dB | 21.0% | 4.483 | 1.80% | — |
 | Matcha-TTS + Vocos (Sherpa-ONNX, 22.05 kHz) | `oss_cpu` | 22.1 kHz | 12.5x | 554.7 ms | 801 mW | $0.0625 | **0.178** | +1.91 dB | 16.3% | 3.731 | 3.97% | — |
 | Piper VITS lessac-medium (ONNX) | `oss_cpu` | 16 kHz | 18.4x | 355.9 ms | 245 mW | $0.0347 | **0.237** | +1.70 dB | 31.4% | 4.318 | 2.75% | — |
-| **XSR v5.0.0 (Stage 1B Vocoder Preview, Copy-Synth)** | `xsr` | 48 kHz | 64.6x | 10.6 ms | 85 mW | $0.0099 | **0.248** | +3.00 dB | 17.9% | 3.902 | — | 0.985 |
 | Kokoro v0.19 FP32 (Sherpa-ONNX, 24 kHz) | `oss_cpu` | 24 kHz | 1.1x | 5344.6 ms | 8.86 W | $0.69 | **0.268** | +2.41 dB | 24.8% | 4.119 | 7.73% | — |
 | Piper en_US-ryan-high (VITS, 22.05 kHz) | `oss_cpu` | 22.1 kHz | 1.6x | 3335.1 ms | 6.43 W | $0.50 | **0.270** | +1.94 dB | 26.3% | 4.316 | 5.72% | — |
 | Facebook MMS-TTS eng (VITS, 16 kHz) | `oss_cpu` | 16 kHz | 1.8x | 4080.1 ms | 5.58 W | $0.44 | **0.300** | +3.89 dB | 18.9% | 4.112 | 9.80% | — |

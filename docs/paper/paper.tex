@@ -1,7 +1,7 @@
-% XSR v4.0.0 Technical Report — NEVERHUMAN DOPE v3 house style.
+% XSR v5.0.0 Technical Report — NEVERHUMAN DOPE v3 house style.
 % Main file: docs/paper/paper.tex -> docs/xsr-whitepaper.pdf (committed).
-% Every empirical result comes from SHA-256-pinned receipts (models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json,
-% tests/semiotic_1000.json, and docs/paper/data/metrics.tex).
+% Every empirical result comes from SHA-256-pinned receipts (models/xsr-v5.0.0-jenny-48k/hsi_v5_receipt.json,
+% benchmarks/v5/summary/leaderboard_v5_superloss.json, tests/semiotic_1000.json, and docs/paper/data/metrics.tex).
 \documentclass[10pt,letterpaper,twocolumn]{article}
 \pdfminorversion=7
 \input{house.tex}
@@ -11,13 +11,14 @@
 \definecolor{phred}{RGB}{200,0,0}
 \newcommand{\PH}[1]{\textcolor{phred}{\textbf{??}}}
 \IfFileExists{data/metrics.tex}{\input{data/metrics.tex}}{}
+\IfFileExists{data/v5_superloss_macros.tex}{\input{data/v5_superloss_macros.tex}}{}
 \IfFileExists{sections/fallbacks.tex}{\input{sections/fallbacks.tex}}{}
 
 \hypersetup{
   pdftitle={\PaperTitle},
   pdfauthor={Jepson Taylor, Ricky Ray Butler, Jordan Morrow, Alton Alexander, Jordan Hildebrandt, and Besterlyne Jirongo},
-  pdfsubject={XSR v4.0.0: Living Human Voice at 48 kHz in Pure Rust via 4-Component Glottal Synthesis, LivingVoiceLoss v4, Hybrid Mixed-Precision QAT, and 4-Round Iterative Heterogeneous DiLoCo},
-  pdfkeywords={text-to-speech, 48 kHz studio TTS, streaming TTS, glottal vocoder, Hybrid INT8 QAT, DiLoCo, LivingVoiceLoss, bit-exact inference, Rust, Conformer, Vocos, CPU}
+  pdfsubject={XSR v5.0.0: Source-True Living Speech at 48 kHz in Pure Rust via Continuous-Time Stochastic Vocoding, v5 Super-Loss Forensics, ARMv8.6 i8mm SIMD, and a 30-System Open-Source Benchmark},
+  pdfkeywords={text-to-speech, 48 kHz studio TTS, streaming TTS, source-true vocoder, v5 Super-Loss, ARMv8.6 i8mm, Pure Convex SWA, DiLoCo, bit-exact inference, Rust, Conformer, Vocos, CPU}
 }
 
 % Notation helpers

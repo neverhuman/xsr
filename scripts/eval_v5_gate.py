@@ -135,10 +135,13 @@ def score_whisper_wer(
     items: list[tuple[str, str, Path]],
     model_id: str = "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     threads: int = 12,
+    device: str = "cpu",
 ) -> tuple[float, dict[str, Any]]:
     from faster_whisper import WhisperModel
 
-    wm = WhisperModel(model_id, device="cpu", compute_type="int8", cpu_threads=threads)
+    dev = "cuda" if (device.startswith("cuda") and torch.cuda.is_available()) else "cpu"
+    ctype = "float16" if dev == "cuda" else "int8"
+    wm = WhisperModel(model_id, device=dev, compute_type=ctype, cpu_threads=threads)
     tot_err, tot_ref = 0, 0
     details: dict[str, Any] = {}
     for uid, ref, wp in items:
@@ -434,8 +437,8 @@ def main() -> int:
     wer_err_count = None
     if not args.skip_whisper:
         print("[Gate-v5] 7/8 Scoring Whisper-v3-turbo WER (test-153 + tech)...", flush=True)
-        wer_test, wer_details = score_whisper_wer(test_items, model_id=args.whisper_model)
-        wer_tech, _ = score_whisper_wer(tech_items, model_id=args.whisper_model)
+        wer_test, wer_details = score_whisper_wer(test_items, model_id=args.whisper_model, device=args.device)
+        wer_tech, _ = score_whisper_wer(tech_items, model_id=args.whisper_model, device=args.device)
         wer_err_count = len(wer_details)
 
     # 8. semiotic_v4 + semiotic_1000
@@ -448,7 +451,7 @@ def main() -> int:
         from build_v5_refbank import score_wavs_jpc_frozen
 
         print(f"[Gate-v5] Scoring sealed JPC-frozen auditor ({args.jpc_frozen})...", flush=True)
-        jpc_res = score_wavs_jpc_frozen([p for _, _, p in test_items], args.jpc_frozen, workers=4)
+        jpc_res = score_wavs_jpc_frozen([p for _, _, p in test_items], args.jpc_frozen, workers=1)
 
     # ------------------------------------------------------------------
     # Fail-Closed Gate Evaluation Table

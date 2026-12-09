@@ -160,9 +160,9 @@ def plot_1_pareto(entries: list[dict[str, Any]], theme: str, out_path: Path) -> 
     ax.axhline(h_lo, color=c["human"], linestyle=":", linewidth=1.3, zorder=2)
     ax.axhline(h_hi, color=c["human"], linestyle="--", linewidth=1.2, zorder=2)
     ax.text(
-        0.0052, h_hi + 0.04,
+        0.0052, h_hi + 0.032,
         f"Real Human Speech Band (Jenny 48k = {h_lo:.3f}, LibriTTS-R 24k = {h_hi:.3f})",
-        fontsize=8.3, fontweight="bold", color=c["human"], va="top",
+        fontsize=8.1, fontweight="bold", color=c["human"], va="top",
     )
 
     label_ids = {
@@ -173,14 +173,14 @@ def plot_1_pareto(entries: list[dict[str, Any]], theme: str, out_path: Path) -> 
         "supertonic_3", "bark_small", "pivo_1_4m",
     }
     offsets = {
-        "xsr_v5_0_0_int8": (12, -24),
-        "xsr_v5_s1b_preview": (12, -24),
+        "xsr_v5_0_0_int8": (-24, -36),
+        "xsr_v5_s1b_preview": (-24, -36),
         "xsr_v4_0_0": (10, 4),
         "xsr_v3_0_0": (-92, -3),
         "coqui_vits_ljs": (8, 6),
         "piper_amy_medium": (-18, 12),
         "piper_lessac_med": (-24, -14),
-        "parler_mini_v1": (8, 5),
+        "parler_mini_v1": (8, -14),
         "kokoro_82m": (-72, 10),
         "kokoro_82m_gpu": (10, -2),
         "matcha_vocos": (9, 8),
@@ -247,7 +247,7 @@ def plot_1_pareto(entries: list[dict[str, Any]], theme: str, out_path: Path) -> 
             )
 
     ax.set_xscale("log")
-    ax.set_xlim(0.004, 650.0)
+    ax.set_xlim(0.004, 1100.0)
     ax.set_ylim(-0.04, 1.92)
     ax.invert_yaxis()  # Lower v5 Super-Loss = HIGHER (top-right = Pareto ideal!)
     ax.grid(True, which="both", alpha=0.45)
