@@ -1,0 +1,119 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "kokoro_82m_gpu",
+  "display_name": "Kokoro-82M (FP32 RTX 4090 GPU)",
+  "category": "oss_gpu",
+  "architecture": {
+    "family": "StyleTTS2-Derived Non-AR",
+    "vocoder_type": "ISTFTNet (24 kHz)",
+    "params_m": 82.0,
+    "precision": "FP32 CUDA",
+    "license": "Apache-2.0",
+    "source_id": "hexgrad/Kokoro-82M"
+  },
+  "audio_format": {
+    "native_sr_hz": 24000,
+    "archive_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 100,
+    "total_audio_sec": 655.4
+  },
+  "performance": {
+    "hardware_class": "gpu_cuda",
+    "host_device": "NVIDIA RTX 4090",
+    "threads": null,
+    "streaming": false,
+    "rtfx_med": 67.13,
+    "rtfx_pooled": 65.87,
+    "ttfb_ms_med": 99.17,
+    "lead_silence_ms_med": 321.85,
+    "true_ttfa_ms_med": 421.02,
+    "peak_rss_mb": 2623.6,
+    "artifact_mb": 327.0,
+    "speed_host_cpu_model": "NVIDIA RTX 4090",
+    "speed_protocol": "CUDA single-stream",
+    "foreign_load_pct": null,
+    "speed_run_id": null,
+    "compute_ttfa_ms": 99.17,
+    "audible_ttfa_ms": 421.02
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v2",
+    "formula_version_sha256": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
+    "composite_score": null,
+    "composite_ci95": null,
+    "heldout_composite_score": null,
+    "heldout_ci95": null,
+    "term_breakdown": null,
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.01181,
+      "max_clock_s_hop_sweep": 0.02047,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.431,
+      "env_200hz_db": 4.135,
+      "env_300hz_db": 0.429,
+      "max_env_prom_db_60_250hz": 4.135,
+      "peak_env_freq_hz": 199.95,
+      "tile_8pc_10ms_pct": 25.88,
+      "max_tile_8pc_hop_sweep_pct": 28.83,
+      "fric_erb_dist": 0.3104,
+      "tract_slope_dist": 0.3741,
+      "gci_r_med": 0.4111,
+      "pause_grid_db": 0.764,
+      "psht_periodicity_2_4k": 0.3151,
+      "midband_cepstral_sharpness": 4.865,
+      "pct_joint_coupling_dist": 0.1143,
+      "glottal_lpr_kurtosis_dist": 0.0
+    },
+    "tier_b_studio_fullband": null
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.5099,
+    "utmos22_median": 4.5174,
+    "utmos22_p10": 4.4795,
+    "utmos22_max": 4.5435,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": "tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": null,
+    "wer_judge": null,
+    "wer_judge_version": null
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T21:42:02Z",
+    "git_sha": "0131003",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "v5_migrated_pending_wav_rescore",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_gpu/kokoro_82m_gpu/dev_clean100_cased",
+    "wav_manifest_sha256": "eca8059539ac91e9cd954616117954c15deb600b17467c7e50f69f77152ae089",
+    "uid_list_sha256": "3cfc50cfe5544ee94de2dab6942ba2b17d19e66e1db1e985ea637f1cec9a9a80",
+    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/kokoro_82m_gpu.sha256.tsv",
+    "anchor_set_sha256": "8b430faf547e1d2fbc6861e56e799d2df1182a277fa52521c0ce317fa03cec0b",
+    "anchor_corpus_ids": [
+      "hifitts",
+      "librittsr"
+    ],
+    "n_anchor_speakers": 40,
+    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (655.4s) on host 'xbabe3' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
+  },
+  "economics": {
+    "economics_method": "modelled_assumed_platform_tdp_w",
+    "active_duty_pct": 1.49,
+    "active_power_profile_w": 190.0,
+    "continuous_1x_rt_power_mw": 2830.33,
+    "energy_mj_per_audio_sec": 2830.33,
+    "est_70wh_battery_hours": null,
+    "cloud_instance_type": "AWS g5.xlarge (1 GPU)",
+    "cloud_hourly_usd": 1.006,
+    "cost_usd_per_1m_chars": 0.2629,
+    "cost_usd_per_1000_audio_hrs": 14.99,
+    "economics_note": null
+  }
+}

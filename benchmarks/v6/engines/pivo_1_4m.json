@@ -1,0 +1,119 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "pivo_1_4m",
+  "display_name": "Pivo 1.4M (ONNX, 16 kHz)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "Ultra-Tiny Non-AR",
+    "vocoder_type": "Compact Vocoder (16 kHz)",
+    "params_m": 1.4,
+    "precision": "FP32 ONNX",
+    "license": "Apache-2.0",
+    "source_id": "pivo-1.4m"
+  },
+  "audio_format": {
+    "native_sr_hz": 16000,
+    "archive_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 67,
+    "total_audio_sec": 342.97
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "Apple M4 Max",
+    "threads": 1,
+    "streaming": true,
+    "rtfx_med": 39.58,
+    "rtfx_pooled": 39.49,
+    "ttfb_ms_med": 1.6,
+    "lead_silence_ms_med": 63.25,
+    "true_ttfa_ms_med": 64.85,
+    "peak_rss_mb": 268.9,
+    "artifact_mb": 5.57,
+    "speed_host_cpu_model": "Apple M4 Max",
+    "speed_protocol": "1-thread taskset pinned core",
+    "foreign_load_pct": null,
+    "speed_run_id": null,
+    "compute_ttfa_ms": 1.6,
+    "audible_ttfa_ms": 64.85
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v2",
+    "formula_version_sha256": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
+    "composite_score": null,
+    "composite_ci95": null,
+    "heldout_composite_score": null,
+    "heldout_ci95": null,
+    "term_breakdown": null,
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.06271,
+      "max_clock_s_hop_sweep": 0.10919,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 8.048,
+      "env_200hz_db": 9.254,
+      "env_300hz_db": 13.113,
+      "max_env_prom_db_60_250hz": 12.167,
+      "peak_env_freq_hz": 250.0,
+      "tile_8pc_10ms_pct": 64.87,
+      "max_tile_8pc_hop_sweep_pct": 64.87,
+      "fric_erb_dist": 0.1743,
+      "tract_slope_dist": 0.4884,
+      "gci_r_med": 0.422,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.5212,
+      "midband_cepstral_sharpness": 4.994,
+      "pct_joint_coupling_dist": 0.3179,
+      "glottal_lpr_kurtosis_dist": 0.4737
+    },
+    "tier_b_studio_fullband": null
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.3241,
+    "utmos22_median": 4.361,
+    "utmos22_p10": 4.1561,
+    "utmos22_max": 4.4414,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": "tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": null,
+    "wer_judge": null,
+    "wer_judge_version": null
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T21:42:02Z",
+    "git_sha": "0131003",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "v5_migrated_pending_wav_rescore",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_m4max_cased/pivo_1_4m/dev_clean100_cased",
+    "wav_manifest_sha256": "ab38e55207cf549d22549d91bcef829f54ae270c533f673bc287f11cf0f0812f",
+    "uid_list_sha256": "b55abd7f277cf7d84cc1ef2a9c6ec26152f2250bc0131eb553a69921056b8012",
+    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/pivo_1_4m.sha256.tsv",
+    "anchor_set_sha256": "8b430faf547e1d2fbc6861e56e799d2df1182a277fa52521c0ce317fa03cec0b",
+    "anchor_corpus_ids": [
+      "hifitts",
+      "librittsr"
+    ],
+    "n_anchor_speakers": 40,
+    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 67 clips (343.0s) on host 'xbabe3' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
+  },
+  "economics": {
+    "economics_method": "modelled_assumed_platform_tdp_w",
+    "active_duty_pct": 2.527,
+    "active_power_profile_w": 4.5,
+    "continuous_1x_rt_power_mw": 113.69,
+    "energy_mj_per_audio_sec": 113.69,
+    "est_70wh_battery_hours": 615.7,
+    "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+    "cloud_hourly_usd": 0.0363,
+    "cost_usd_per_1m_chars": 0.0161,
+    "cost_usd_per_1000_audio_hrs": 0.92,
+    "economics_note": null
+  }
+}
