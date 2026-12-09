@@ -233,31 +233,26 @@ def _build_speecht5(cache_dir: Path) -> tuple[Callable[[str], tuple[np.ndarray, 
     model = SpeechT5ForTextToSpeech.from_pretrained(repo).to("cpu").eval()
     vocoder = SpeechT5HifiGan.from_pretrained(voc_repo).to("cpu").eval()
 
-    # Load a clean standard CMU-ARCTIC female speaker embedding directly from HF (no datasets script!)
-    xvec_path = None
-    for candidate in [
-        ("Matthijs/cmu-arctic-xvectors", "spkrec-xvect/cmu_us_slt_arctic-wav-arctic_a0001.npy"),
-        ("Matthijs/cmu-arctic-xvectors", "cmu_us_slt_arctic-wav-arctic_a0001.npy"),
-    ]:
-        try:
-            xvec_path = hf_hub_download(candidate[0], candidate[1], repo_type="dataset")
-            break
-        except Exception:
-            pass
-    if xvec_path and os.path.exists(xvec_path):
-        spk = torch.from_numpy(np.load(xvec_path).astype(np.float32)).unsqueeze(0)
-    else:
-        # Fallback: download a small known xvector from HF SpeechT5 demo or use unit-norm seeded embedding
+    # RT-28 fail-closed: require verified real CMU-ARCTIC slt speaker x-vector (ZERO random fallback!)
+    import hashlib as _hl
+
+    xvec_local = cache_dir / "cmu_us_slt_arctic_xvec.npy"
+    if not xvec_local.is_file():
         try:
             from datasets import load_dataset
 
             ds = load_dataset("Matthijs/cmu-arctic-xvectors", split="validation")
-            spk = torch.tensor(ds[7306]["xvector"], dtype=torch.float32).unsqueeze(0)
-        except Exception:
-            # Deterministic normalized speaker vector (SpeechT5 expects 512-d L2-norm ~1.0 xvector)
-            g = torch.Generator().manual_seed(7306)
-            v = torch.randn(1, 512, generator=g)
-            spk = v / v.norm(dim=-1, keepdim=True) * 0.85
+            arr = np.asarray(ds[7306]["xvector"], dtype=np.float32)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            np.save(str(xvec_local), arr)
+        except Exception as exc:
+            raise FileNotFoundError(
+                f"RT-28 fail-closed: real CMU-ARCTIC x-vector missing at {xvec_local} "
+                f"and HF datasets fetch failed ({exc}); refusing random fallback"
+            ) from exc
+    xvec_sha = _hl.sha256(xvec_local.read_bytes()).hexdigest()
+    spk = torch.from_numpy(np.load(str(xvec_local)).astype(np.float32)).unsqueeze(0)
+    print(f"[speecht5] Loaded REAL CMU-ARCTIC slt xvector {xvec_local} sha256={xvec_sha}", flush=True)
 
     @torch.no_grad()
     def synth(text: str) -> tuple[np.ndarray, int]:
@@ -271,6 +266,8 @@ def _build_speecht5(cache_dir: Path) -> tuple[Callable[[str], tuple[np.ndarray, 
         "artifact_mb": round(mb, 2) if mb > 0 else 585.0,
         "license": "MIT",
         "runtime": "HF transformers SpeechT5 + HiFi-GAN (16 kHz, 1T CPU)",
+        "speaker_source": "Matthijs/cmu-arctic-xvectors:validation[7306]:cmu_us_slt_arctic-wav-arctic_a0508",
+        "speaker_xvec_sha256": xvec_sha,
         "streaming": False,
     }
 
