@@ -131,6 +131,10 @@ Text (batch, --stdin, or UTF-8 safe incremental stream: currencies, dates, units
   → 48 kHz PCM16     4-Way 0-ULP SHA-256 Bit-Identical across x86-64 AVX2, Scalar, ARM64 NEON/i8mm & --stdin
 ```
 
+> **Strict Runtime Boundary — Pure-Rust SafeTensors Inference Only (Python Training-Only):**
+> - **All inference (`crates/`):** 100% Pure Rust (`xsr speak`, `xsr stream`, `xsr tui`, `xsr bench`, `xsr verify`, `xsr prepare-int8`) loading `.safetensors` bundles directly via our zero-unsafe Rust parser ([`crates/xsr-core/src/safetensors.rs`](crates/xsr-core/src/safetensors.rs)). Zero Python, PyTorch, ONNX Runtime, or C/C++ FFI at runtime.
+> - **Deep learning training only (`python/xsr/`):** Strictly for PyTorch training, differentiable training-only losses (`hvo4`/`hvo5`), QAT, and exporting `.safetensors` weights (`python3 -m xsr.export`) consumed by Rust.
+
 ---
 
 ## Developer & Verification Commands
