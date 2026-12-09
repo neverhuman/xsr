@@ -1,0 +1,70 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v5",
+  "engine_id": "pivo_1_4m",
+  "display_name": "Pivo 1.4M (ONNX, 16 kHz)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "Ultra-Tiny Non-AR",
+    "vocoder_type": "Compact Vocoder (16 kHz)",
+    "params_m": 1.4,
+    "precision": "FP32 ONNX",
+    "license": "Apache-2.0",
+    "source_id": "pivo-1.4m"
+  },
+  "audio_format": {
+    "native_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 67,
+    "total_audio_sec": 342.97
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "Apple M4 Max",
+    "threads": 1,
+    "streaming": true,
+    "rtfx_med": 39.58,
+    "rtfx_pooled": 39.49,
+    "ttfb_ms_med": 1.6,
+    "lead_silence_ms_med": 60.0,
+    "true_ttfa_ms_med": 62.14,
+    "peak_rss_mb": 268.9,
+    "artifact_mb": 5.57
+  },
+  "v5_super_loss": {
+    "formula_version": "xsr.hpl_v5_superloss/v1",
+    "composite_score": 1.7472,
+    "tier_a_common_band_4_8k": {
+      "clock_s_10ms": 0.07109,
+      "max_clock_s_hop_sweep": 0.11548,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 9.092,
+      "env_200hz_db": 9.619,
+      "env_300hz_db": 13.302,
+      "max_env_prom_db_60_250hz": 12.53,
+      "peak_env_freq_hz": 250.0,
+      "tile_8pc_10ms_pct": 65.57,
+      "max_tile_8pc_hop_sweep_pct": 65.57,
+      "fric_erb_dist": 0.3018,
+      "tract_slope_dist": 0.4831,
+      "gci_r_med": 0.4267,
+      "pause_grid_db": 0.77
+    },
+    "tier_b_studio_fullband": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.3241,
+    "utmos22_median": 4.361,
+    "utmos22_p10": 4.1561,
+    "utmos22_max": 4.4414,
+    "wer_pct": 1.273,
+    "wer_judge": "openai/whisper-large-v3-turbo"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-08T23:06:42Z",
+    "git_sha": "6099585",
+    "host_os_arch": "Linux/x86_64",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+    "wav_manifest_sha256": "ab38e55207cf549d22549d91bcef829f54ae270c533f673bc287f11cf0f0812f",
+    "notes": "Evaluated on 67 clips (343.0s) with CPU-only v5 Super-Loss evaluator."
+  }
+}

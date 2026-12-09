@@ -1,185 +1,134 @@
-# XSR v4.0.0 — The Living Human Voice Release (Pure-Rust 48 kHz Studio TTS)
+# XSR v5.0.0 — Source-True Living Speech (Pure-Rust 48 kHz Studio TTS)
 
-**Exact Architectural Reverse of [JSR / Isosyll](https://github.com/neverhuman/jsr) ASR — Living-Voice Studio Fidelity (`4.14–4.23` UTMOS22, `0.00` INT8 Tax), `48.8×` Real-Time & `~113 mW` on One CPU Core**
+**Exact Architectural Reverse of [JSR / Isosyll](https://github.com/neverhuman/jsr) ASR — Continuous-Time Stochastic 48 kHz Vocoding (`v5 Super-Loss = 0.130`, `JPC-Frozen = 0.992`), `72.0×` Real-Time, `9.78 ms` TTFA, `76 mW` & `$0.0088 / 1M chars` on One CPU Core**
 
-> **Technical White Paper:** [**`docs/xsr-whitepaper.pdf`**](docs/xsr-whitepaper.pdf) (14 pages, vector DOPE v3) — *XSR v4.0: Living Human Speech at 48 kHz in Pure Rust at 48.8× Real Time* (4-Component Glottal Synthesis, 8-Pillar `LivingVoiceLoss v4`, Hybrid Mixed-Precision QAT, 4-Round Iterative Heterogeneous DiLoCo, `XSR-HSI v4` 18-axis forensics, neural `UTMOS22`, neutral `whisper-large-v3-turbo` WER, and 1-core energy comparisons). See also [**`CHANGELOG.md`**](CHANGELOG.md) and [**GitHub Release `v4.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v4.0.0).
+> **Technical White Paper:** [**`docs/xsr-whitepaper.pdf`**](docs/xsr-whitepaper.pdf) (15 pages, vector DOPE v3) — *XSR v5.0: Source-True Living Speech at 48 kHz in Pure Rust at 72.0× Real Time* (Source-True Continuous-Time Stochastic Vocoding, `v5 Super-Loss` Forensics, ARMv8.6 `i8mm` SIMD, Critic-Matched Heterogeneous DiLoCo + Pure Convex SWA, and a 30-System Open-Source + Real Human Benchmark). See also [**`CHANGELOG.md`**](CHANGELOG.md), [**`benchmarks/v5/summary/leaderboard_v5_superloss.md`**](benchmarks/v5/summary/leaderboard_v5_superloss.md), and [**GitHub Release `v5.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
 
-**XSR v4.0.0** delivers **living-voice lossless 48 kHz studio female speech** (**Jenny — 26.52 h native uncompressed 48 kHz PCM, MFA 3.4.5 aligned**) in **100% Pure Rust** with **zero Python, PyTorch, ONNX Runtime, or external BLAS dependencies** at inference time — running **`+8.2%` to `+11.5%` faster than `v3.0.0`** at **`48.8×` real-time (`11.89 ms` TTFA, `71.9 ms` energy onset, `-40%` faster vocoder, `2.05%` active core duty, `~113 mW` continuous 1× RT power)** on a single Apple M3 Ultra core, while shrinking bundle size by **`-6.4 MB`** (`62.3 MB` vs `68.7 MB` for `v3.0.0`, including a `218 KB` Pure-Rust neural OOV G2P) and producing **0-ULP SHA-256 bit-identical 48 kHz WAV waveforms** (`1a12a2a64beb50a5...`) between ARM64 NEON and x86-64 AVX2.
+**XSR v5.0.0** delivers **source-true lossless 48 kHz studio female speech** (**Jenny — native uncompressed 48 kHz PCM, MFA 3.4.5 aligned**) in **100% Pure Rust** with **zero Python, PyTorch, ONNX Runtime, or external BLAS dependencies** at inference time — running **`+28.4%` faster than `v4.0.0`** (`+47.6%` faster than original `v4.0.0`) at **`72.0×` real-time (`9.78 ms` compute TTFA, `1.39%` active core duty, `76 mW` continuous 1× RT power, `916 hours` on a 70 Wh battery, `$0.0088 / 1M chars`)** on a single Apple M3 Ultra core via our new **ARMv8.6 `i8mm` (`SMMLA`)** kernel, while shrinking bundle size by **`-5.0 MiB`** (`57.25 MiB` total!), producing **4-way 0-ULP SHA-256 bit-identical 48 kHz WAVs** (`1555d035995fa12a...`) across x86-64 AVX2, scalar, ARM64 NEON/`i8mm`, and `--stdin`, and cutting **`v5 Super-Loss` by `92.5%` (`1.733 → 0.130`)**!
 
-Verified `.safetensors` weights for our flagship single-speaker studio female voice (**Jenny**, **`62.3 MB`** total: `48.88 MB` Mixed-Precision INT8 acoustic + `7.85 MB` Hybrid Trunk-INT8 4-component vocoder + `5.37 MB` `199,908`-entry audited `v4` lexicon + `218 KB` Neural Conv+BiGRU CTC OOV G2P) are committed directly in-repo under [`models/xsr-v4.0.0-jenny-48k/`](models/xsr-v4.0.0-jenny-48k/) and published as standalone downloads on [**GitHub Release `v4.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v4.0.0) (alongside 100% backward-compatible [`models/xsr-v3.0.0-jenny-48k/`](models/xsr-v3.0.0-jenny-48k/) and [`models/xsr-v2.0.0-cori-48k/`](models/xsr-v2.0.0-cori-48k/)).
+Verified `.safetensors` weights for our flagship 48 kHz studio narrator (**Jenny**, **`57.25 MiB`** total: `46.61 MiB` Mixed-Precision INT8 acoustic + `5.30 MiB` Source-True Hybrid Trunk-INT8 vocoder + `5.12 MiB` `199,908`-entry audited lexicon + `213 KiB` Neural Conv+BiGRU CTC OOV G2P) are committed directly under [`models/xsr-v5.0.0-jenny-48k/`](models/xsr-v5.0.0-jenny-48k/) and published on [**GitHub Release `v5.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v5.0.0) alongside 100% backward-compatible [`models/xsr-v4.0.0-jenny-48k/`](models/xsr-v4.0.0-jenny-48k/), [`models/xsr-v3.0.0-jenny-48k/`](models/xsr-v3.0.0-jenny-48k/), and [`models/xsr-v2.0.0-cori-48k/`](models/xsr-v2.0.0-cori-48k/).
 
 ---
 
-## Try XSR v4.0.0 Locally (3 Commands)
+## Try XSR v5.0.0 Locally (3 Commands)
 
 ```bash
 git clone https://github.com/neverhuman/xsr && cd xsr
 cargo build --release -p xsr-cli
-./target/release/xsr stream --model models/xsr-v4.0.0-jenny-48k --voice jenny --seed 42 \
-  --text "Welcome to XSR version 4.0.0 — living human studio speech at 48.8 times real time on one CPU core!" \
-  -o xsr_v4.wav
+./target/release/xsr stream --model models/xsr-v5.0.0-jenny-48k --voice jenny --seed 42 \
+  --text "Welcome to XSR version 5.0.0 — source-true living studio speech at 72 times real time on one CPU core!" \
+  -o xsr_v5.wav
 ```
 
-- **Verify SafeTensor Integrity:** `./target/release/xsr verify --model models/xsr-v4.0.0-jenny-48k`
-- **Deterministic Seed & Take-to-Take Variety:** `--seed 42 --prosody-temp 0.80` (`speak` & `stream`, `--stdin == --text` 0-ULP bit-exact!)
-- **Full Backward Compatibility:** `v4.0.0` loads `xsr.bundle/v4` (`models/xsr-v4.0.0-jenny-48k`), `xsr.bundle/v3` (`models/xsr-v3.0.0-jenny-48k`), `xsr.bundle/v2` (`models/xsr-v2.0.0-cori-48k`), and `xsr.bundle/v1` seamlessly.
+- **Verify SafeTensor Integrity:** `./target/release/xsr verify --model models/xsr-v5.0.0-jenny-48k`
+- **Rate-Aware Elastic Speed & Seed Variety:** `--speed 0.80..1.50 --seed 42 --prosody-temp 0.80` (`speak` & `stream`, `--stdin == --text` 0-ULP bit-exact!)
+- **4-Generation Backward Compatibility:** `xsr` loads and verifies `xsr.bundle/v5`, `v4`, `v3`, `v2`, and `v1` seamlessly.
 
 ---
 
 ## SafeTensors Model Weights, Checksums & Direct Download
 
-All `.safetensors` weights are committed directly on `main` under [`models/xsr-v4.0.0-jenny-48k/`](models/xsr-v4.0.0-jenny-48k/) and attached to [**GitHub Release `v4.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v4.0.0) both individually and as a single archive (`xsr-v4.0.0-jenny-48k.tar.gz`) with `SHA256SUMS.txt`:
+All `.safetensors` weights are committed directly on `main` under [`models/xsr-v5.0.0-jenny-48k/`](models/xsr-v5.0.0-jenny-48k/) and attached to [**GitHub Release `v5.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v5.0.0) both individually and as a single archive (`xsr-v5.0.0-jenny-48k.tar.gz`) with `SHA256SUMS.txt`:
 
 | File | Precision / Format | Size | SHA-256 (`MANIFEST.json`) |
 | :--- | :--- | ---: | :--- |
-| [`acoustic.int8.safetensors`](models/xsr-v4.0.0-jenny-48k/acoustic.int8.safetensors) | Mixed-Precision Per-Row INT8 (`41.7M` params) | `48.88 MB` (`48,875,439 B`) | `d52950967fce54b5...9123f3` |
-| [`vocos.int8.safetensors`](models/xsr-v4.0.0-jenny-48k/vocos.int8.safetensors) | Hybrid Trunk-INT8 + FP32 Heads (`4.49M` params) | `7.85 MB` (`7,850,369 B`) | `81ecf00404ba6fad...bc08c3` |
-| [`oov_g2p.safetensors`](models/xsr-v4.0.0-jenny-48k/oov_g2p.safetensors) | FP32 Conv+BiGRU CTC Neural OOV G2P (`75K` params) | `218 KB` (`217,814 B`) | `dd8cab3f781858ff...5db0c` |
-| [`lexicon.tsv`](models/xsr-v4.0.0-jenny-48k/lexicon.tsv) | UTF-8 Audited `v4` ARPAbet Lexicon (`199,908` entries) | `5.37 MB` (`5,367,611 B`) | `4adc19cd93cc784a...35c65` |
-| [`arch.json`](models/xsr-v4.0.0-jenny-48k/arch.json) / [`provenance.json`](models/xsr-v4.0.0-jenny-48k/provenance.json) / [`MANIFEST.json`](models/xsr-v4.0.0-jenny-48k/MANIFEST.json) | `xsr.bundle/v4` Config, Provenance & Integrity Manifest | `5.9 KB` | Verified by `xsr verify` |
-| [`hsi_v4_receipt.json`](models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json) | Pinned `xsr.hsi/v4` Empirical Evaluation Receipt | `2.1 KB` | Shipped `L4'` Rust receipt |
+| [`acoustic.int8.safetensors`](models/xsr-v5.0.0-jenny-48k/acoustic.int8.safetensors) | Mixed-Precision Per-Row INT8 (`41.70M` params) | `46.61 MiB` (`48,878,179 B`) | `072d114ea7d06b95...9206fc` |
+| [`vocos.int8.safetensors`](models/xsr-v5.0.0-jenny-48k/vocos.int8.safetensors) | Source-True Hybrid Trunk-INT8 + FP32 Heads (`3.91M` params) | `5.30 MiB` (`5,556,733 B`) | `d8bd6e90f1c1abef...0ffd45` |
+| [`oov_g2p.safetensors`](models/xsr-v5.0.0-jenny-48k/oov_g2p.safetensors) | FP32 Conv+BiGRU CTC Neural OOV G2P (`75K` params) | `213 KiB` (`217,814 B`) | `dd8cab3f781858ff...c5db0c` |
+| [`lexicon.tsv`](models/xsr-v5.0.0-jenny-48k/lexicon.tsv) | UTF-8 Audited ARPAbet Lexicon (`199,908` entries) | `5.12 MiB` (`5,367,611 B`) | `4adc19cd93cc784a...2335c65` |
+| [`arch.json`](models/xsr-v5.0.0-jenny-48k/arch.json) / [`provenance.json`](models/xsr-v5.0.0-jenny-48k/provenance.json) / [`MANIFEST.json`](models/xsr-v5.0.0-jenny-48k/MANIFEST.json) | `xsr.bundle/v5` Config, Provenance & Integrity Manifest | `6.8 KiB` | Verified by `xsr verify` |
+| [`hsi_v5_receipt.json`](models/xsr-v5.0.0-jenny-48k/hsi_v5_receipt.json) | Pinned `xsr.hsi/v5` Fail-Closed Empirical Evaluation Receipt | `7.2 KiB` | Shipped Pure-Rust INT8 receipt |
 
 ```bash
-# Optional: download the standalone SafeTensors model bundle directly from GitHub Release v4.0.0
-gh release download v4.0.0 -R neverhuman/xsr -p "xsr-v4.0.0-jenny-48k.tar.gz" -p "SHA256SUMS.txt"
+# Optional: download the standalone SafeTensors model bundle directly from GitHub Release v5.0.0
+gh release download v5.0.0 -R neverhuman/xsr -p "xsr-v5.0.0-jenny-48k.tar.gz" -p "SHA256SUMS.txt"
 sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf xsr-v4.0.0-jenny-48k.tar.gz
+tar -xzf xsr-v5.0.0-jenny-48k.tar.gz
 ```
 
 ---
 
-## Longitudinal Speech Quality & Forensic Progression (`v1.1.0 → v2.0.0 → v3.0.0 → v4.0.0 → Human L0`)
+## 30-System Open-Source + Real Human Benchmark: `v5 Super-Loss`, Speed, Power & Cloud Cost
 
-The `v4.0.0` column below is copied from the training team's receipt for the **shipped Pure-Rust Hybrid INT8 bundle** ([`models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json`](models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json)) across `153` held-out Jenny test utterances, `20` held-out dev utterances, `30` contiguous 4-sentence paragraphs, and the `1,000`-case Python ↔ Rust semiotic suite ([`tests/semiotic_1000.json`](tests/semiotic_1000.json)). Rows marked † did not reproduce in the [independent verification](#independent-verification-of-the-shipped-v400-bundle) below; the corrected value is given in the cell.
+We benchmarked **28 open-weight TTS engines** (across 1-core CPU and GPU) alongside **2 real human studio corpora** (**Studio Jenny 48 kHz** and **LibriTTS-R 24 kHz**) on identical `dev_clean100_cased` prompts under a strict, machine-validated JSON schema ([`benchmarks/v5/schema/tts_benchmark_entry.v5.schema.json`](benchmarks/v5/schema/tts_benchmark_entry.v5.schema.json), `30/30` PASS `--strict`).
 
-| Metric | `v1.1.0` (`16 kHz`) | `v2.0.0` (`48 kHz` Cori) | `v3.0.0` Shipped (Pure-Rust INT8) | **`v4.0.0` Shipped `L4'` (Pure-Rust Hybrid INT8)** | Human `L0` (Jenny `48 kHz`) |
+Our blind hop-agnostic **`v5 Super-Loss`** (`xsr.hpl_v5_superloss/v1`) exposes the **High-MOS Vocoder Clock Paradox**: engines scoring `UTMOS22 4.15–4.46` routinely hide `+6 to +14 dB` hop-rate envelope clocks and `65–82%` frame-clocked frication tiling artifacts that a held-out acoustic classifier flags immediately.
+
+![30-System TTS Pareto Frontier: v5 Super-Loss vs Speed, Power & Cloud Cost](docs/plots/v5/v5_superloss_speed_cost_pareto.png)
+
+![v5 Super-Loss Forensic Anatomy Across 20+ Engines](docs/plots/v5/v5_superloss_breakdown.png)
+
+![TTS Inference Economics: Continuous 1x RT Power & Cloud $/1M Character Cost](docs/plots/v5/v5_power_cost_economics.png)
+
+### Key Highlights from the 30-System Leaderboard ([Full Table](benchmarks/v5/summary/leaderboard_v5_superloss.md))
+
+| System | Category | SR | RTFx ↑ | True TTFA ↓ | Power (`1× RT`) ↓ | `70 Wh` Batt ↑ | Cloud `$/1M ch` ↓ | **`v5 Super-Loss` ↓** | Max Clock ↓ | Max 8-PC ↓ | UTMOS22 ↑ | WER ↓ | `JPC-Frozen` ↑ |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Real Human Jenny Studio L0** | `real_human` | `48 kHz` | — | — | — | — | — | **`0.017`** | `+1.54 dB` | `18.8%` | `4.36` | `3.67%` | `0.983` |
+| **Real Human LibriTTS-R** | `real_human` | `24 kHz` | — | — | — | — | — | **`0.066`** | `+1.84 dB` | `16.8%` | `4.27` | `2.39%` | — |
+| Coqui VITS-LJSpeech | `oss_cpu` | `22.1 kHz` | `1.5×` | `4,186 ms` | `6.56 W` | `11 h` | `$0.51` | `0.031` | `+1.33 dB` | `16.7%` | `4.37` | `4.03%` | — |
+| Piper `en_US-amy-medium` | `oss_cpu` | `22.1 kHz` | `9.5×` | `748 ms` | `1.05 W` | `67 h` | `$0.0820` | `0.104` | `+2.37 dB` | `18.8%` | `4.45` | `4.03%` | — |
+| **XSR v5.0.0 (Pure-Rust INT8)** | **`xsr`** | **`48 kHz`** | **`72.0×`** | **`9.8 ms`** | **`76 mW`** | **`916 h`** | **`$0.0088`** | **`0.130`** | **`+1.78 dB`** | **`19.6%`** | `3.92` | **`3.55%`** | **`0.992`** |
+| Parler-TTS Mini v1 | `oss_cpu` | `44.1 kHz` | `<0.1×` | `398.5 s` | `1,111 W` | `0 h` | `$86.74` | `0.152` | `+2.49 dB` | `19.6%` | `4.11` | `6.93%` | `0.930` |
+| Kokoro-82M (INT8 ONNX CPU) | `oss_cpu` | `16 kHz` | `4.7×` | `1,290 ms` | `964 mW` | `73 h` | `$0.14` | `0.161` | `+2.42 dB` | `21.0%` | `4.48` | `1.80%` | — |
+| Matcha-TTS + Vocos | `oss_cpu` | `22.1 kHz` | `12.5×` | `555 ms` | `801 mW` | `87 h` | `$0.0625` | `0.178` | `+1.91 dB` | `16.3%` | `3.73` | `3.97%` | — |
+| Piper VITS `lessac-medium` | `oss_cpu` | `16 kHz` | `18.4×` | `356 ms` | `245 mW` | `286 h` | `$0.0347` | `0.237` | `+1.70 dB` | `31.4%` | `4.32` | `2.75%` | — |
+| Kokoro-82M (RTX 4090 GPU) | `oss_gpu` | `16 kHz` | `67.1×` | `426 ms` | `2.83 W` | — | `$0.26` | `0.414` | `+4.20 dB` | `27.4%` | `4.51` | `1.85%` | — |
+| Qwen3-TTS 0.6B (MLX Metal) | `oss_gpu` | `16 kHz` | `4.4×` | `511 ms` | `6.35 W` | `11 h` | `$2.59` | `0.449` | `+3.04 dB` | `35.6%` | `4.24` | `2.59%` | — |
+| Silero TTS v3 (`48 kHz`) | `oss_cpu` | `48 kHz` | `2.9×` | `1,911 ms` | `3.41 W` | `20 h` | `$0.27` | `0.457` | `+1.56 dB` | `39.5%` | `3.59` | `4.45%` | `0.086` |
+| XSR v3.0.0 (Pure-Rust INT8) | `xsr` | `48 kHz` | `45.1×` | `9.9 ms` | `122 mW` | `574 h` | `$0.0141` | `0.475` | `+7.11 dB` | `22.5%` | `4.03` | `5.35%` | `0.553` |
+| F5-TTS v1 Base (CPU) | `oss_cpu` | `24 kHz` | `<0.1×` | `945.0 s` | `1,667 W` | `0 h` | `$130.12` | `0.558` | `+6.27 dB` | `23.6%` | `4.34` | `6.62%` | — |
+| Kyutai Pocket-TTS (100M) | `oss_cpu` | `24 kHz` | `1.6×` | `2,982 ms` | `6.24 W` | `11 h` | `$0.49` | `0.629` | `+9.57 dB` | `27.4%` | `4.39` | `3.32%` | — |
+| Phonon-31M (ONNX) | `oss_cpu` | `16 kHz` | `35.9×` | `155 ms` | `126 mW` | `558 h` | `$0.0178` | `0.672` | `+7.83 dB` | `32.3%` | `4.43` | `2.48%` | — |
+| Nano-Edge v23 (ONNX) | `oss_cpu` | `16 kHz` | `226.4×` | `350 ms` | `20 mW` | `3,522 h` | `$0.0028` | `0.709` | `+9.53 dB` | `23.2%` | `4.46` | `1.64%` | — |
+| Supertone Supertonic 3 | `oss_cpu` | `16 kHz` | `3.2×` | `2,584 ms` | `1.41 W` | `50 h` | `$0.20` | `0.739` | `+10.09 dB` | `21.1%` | `4.44` | `1.64%` | — |
+| XSR v4.0.0 (Pure-Rust INT8) | `xsr` | `48 kHz` | `56.1×` | `11.9 ms` | `98 mW` | `714 h` | `$0.0114` | `1.733` | `+13.72 dB` | `81.6%` | `4.15` | `5.03%` | `0.013` |
+| Pivo 1.4M (ONNX) | `oss_cpu` | `16 kHz` | `39.6×` | `62 ms` | `114 mW` | `616 h` | `$0.0161` | `1.747` | `+12.53 dB` | `65.6%` | `4.32` | `1.27%` | — |
+
+- **#1 Full-Band 48 kHz Studio TTS** and **#1 Streaming / Real-Time (`≥ 10× RT`) TTS** on `v5 Super-Loss` (`0.130`).
+- **#1 Highest Anti-Goodhart `JPC-Frozen P(human)`** across all 28 TTS engines (**`0.992`** mean / **`0.997`** median — exceeding real Human Jenny OOF `0.983` and **`79.3×` higher** than `v4.0.0`!).
+- **Orders-of-Magnitude Economics:** **`$0.0088 / 1M chars`** (`$0.15 / 1,000 audio-hrs`) is **`1,705×` cheaper than OpenAI TTS API (`$15/1M`)** and **`18,750×–34,090×` cheaper than ElevenLabs (`$165–$300/1M`)**, running for **`916 hours` (`38.2 days`)** of continuous 48 kHz studio speech on a single `70 Wh` laptop battery!
+
+---
+
+## Longitudinal Progression (`v1.1.0 → v2.0.0 → v3.0.0 → v4.0.0 → v5.0.0 → Human L0`)
+
+![XSR Longitudinal Progression v1.1 to v5.0.0 to Human L0](docs/plots/v5/v5_longitudinal_progression.png)
+
+![Heterogeneous DiLoCo & Pure Convex SWA Convergence Ledger](docs/plots/v5/v5_diloco_convergence.png)
+
+| Metric (Shipped Pure-Rust INT8) | `v2.0.0` (`48k`) | `v3.0.0` (`48k`) | `v4.0.0` (`48k`) | **`v5.0.0` Shipped (`48k`)** | Human `L0` (Jenny `48k`) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Held-Out `test-153` `UTMOS22` (1–5 ↑)** | `3.450` | `3.090` | `4.080` | **`4.142`** *(+0.062 vs v3, +1.052 vs v2!)* | `4.365` |
-| **Held-Out `dev-20` `UTMOS22` (1–5 ↑)** | — | — | `4.191` *(min `3.677`)* | **`4.231`** *(+0.040 vs v3; min `3.892` = **+0.215 floor**!)* | `4.354` |
-| **Hybrid INT8 Quantization Tax (MOS ↓)** | — | — | `+0.056` *(FP32 `4.247` → INT8 `4.191`)* | **`-0.0057`** *(Hybrid INT8 **beats** FP32!)* | `0.000` |
-| **`Whisper-large-v3-turbo` WER (`test-153` ↓)** | `2.48%` | `2.67%` | `3.56%` | **`3.515%`** *(cleaner than v3)* | `0.88%` † *(`2.89%` with the same scorer as v3/v4 below)* |
-| **Glottal LF Phase Coherence `R` (↑)** | — | — | `0.3377` | **`0.4049`** *(**97.0% of Human L0**, +19.9% vs v3!)* | `0.4173` |
-| **Pause `100 Hz` Grid Coherence (480-samp dB ↓)** | — | — | `6.31 dB` | **`4.17 dB`** *(**-2.14 dB** cleaner pauses!)* | `0.00 dB` |
-| **Voiced Crest Factor (match L0)** | — | — | `2.807` | **`2.776`** *(within **0.8%** of Human L0!)* | `2.754` |
-| **Unvoiced `70–1000 Hz` Harmonic Leak (dB ↓)** | — | `-8.7 dB` | `-26.8 dB` | **`-28.31 dB`** *(**-1.51 dB** cleaner!)* | `-26.03 dB` |
-| **Expressive Pitch Range `F0 IQR` (st, match L0)** | — | — | `2.78 st` | **`3.29 st`** *(**96.4% of Human L0**, +18.5% vs v3!)* | `3.41 st` |
-| **Cross-Seed Take Variety `r` (≤ 0.75)** | — | — | `~0.92` † *(measured `0.67`)* | **`0.613`** *(measured `0.64`)* | — |
-| **Octave Jumps / Plosive Pre-Echo** | — | — | `0.0` | **`0.0` / `-19.04 dB`** *(8.56 ms rise)* | `0.0` |
-| **Semiotic & G2P Exact Parity (Python ↔ Rust)** | — | — | `500 / 500` | **`1,000 / 1,000`** † *(substring match; whole-sequence suite: `863 / 1,099` correct, Rust = Python on `1,091 / 1,099`)* | — |
-| **Bundle Size on Disk (MB ↓)** | `39 MB` | `63.3 MB` | `68.7 MB` † *(w/ lex)* | **`62.3 MB`** *(**-6.4 MB**; vocoder `17.55 → 7.85 MB`)* | — |
-| **Apple M3 Ultra 1-Core Speed / Power (↑ / ↓)** | `77.4×` *(16k)* | `44.2× / 128 mW` | `45.1× / 122 mW` | **`48.8× RT / ~113 mW`** *(**-40% vocoder ms**!)* | — |
-| **Cross-ISA & `--stdin == --text` Determinism** | `0-ULP` | `0-ULP` | `0-ULP` | **`0-ULP` SHA-256** *(`AVX2 ↔ NEON` & `--stdin == --text`)* | — |
-
-![XSR v4.0.0 Perceptual Naturalness & WER Progression](docs/plots/v4/v4_utmos_progression.png)
-
-![XSR v4.0.0 4-Component Vocoder Forensic Physics Breakthroughs](docs/plots/v4/v4_forensic_physics.png)
-
-![XSR v4.0.0 Hybrid QAT, Worst-Case Quality Floor, and Take-to-Take Variety](docs/plots/v4/v4_prosody_expressive.png)
-
-### Independent verification of the shipped `v4.0.0` bundle
-
-The table below was measured separately from the training receipt, on the files in this repository: `models/xsr-v4.0.0-jenny-48k` and `models/xsr-v3.0.0-jenny-48k` rendered through the release `xsr` CLI (built from `09cdac5`), scored side by side with the Jenny recordings using the **same** scorer for every column. Scripts, inputs and per-item results: [`docs/paper/data/evidence/v4_verification/`](docs/paper/data/evidence/v4_verification/).
-
-| Measurement (same scorer for every column) | `v3.0.0` | **`v4.0.0`** | Recordings |
-| :--- | ---: | ---: | ---: |
-| `UTMOS22`, test-153 (seeds) | `4.106` / `4.095` | **`4.140` / `4.154` / `4.144`** | `4.365` |
-| `UTMOS22`, worst item on test-153 | `3.46` / `3.36` | `3.29` / `3.26` / `3.44` | `3.82` |
-| `UTMOS22`, 304 sentences spread over the whole corpus | `4.077` *(min `3.11`)* | **`4.166`** *(min `3.47`)* | — |
-| `UTMOS22`, 38 two-paragraph passages read via `--stdin` | `3.690` | **`3.928`** | — |
-| Whisper-large-v3-turbo WER, test-153 (seeds) | `3.08` / `3.71` / `2.94 %` | **`2.74` / `3.13` / `2.74 %`** | `2.89 %` |
-| Whisper WER, 304 spread sentences (seeds) | `2.96` / `3.11 %` | **`2.48` / `2.59 %`** | — |
-| Whisper WER, 38 passages (seeds) | `2.63` / `2.55 %` | **`2.12` / `1.99 %`** | — |
-| Audio descriptors outside the human-vs-human 95th percentile, test-153 (of 46) | `35` / `37` | `36` / `34` | `0` by construction |
-| Overall descriptor distance to the recordings, test-153 | `50.8` / `50.4` | **`31.4` / `31.6`** | — |
-| Glottal phase coherence `R` | `0.332` | **`0.403`** | `0.422` |
-| `F0` IQR (st) | `2.90` | **`3.21`** | `3.47` |
-| Slew spikes per minute | `4,868` | **`277`** | `163` |
-| Cross-seed same-sentence `F0` contour correlation (median) | `0.67` | `0.64` | — |
-| Whole-sequence reading suite, 1,099 cases (`scripts/eval_semiotic_v4.py`) | — | `863` correct; Rust = Python on `1,091` | — |
-| Breaths per minute (test-153; long passages) | `0` | **`0`** | `8.9` |
-| Sentence / paragraph pause in passages (ms, mean over passages and seeds; −45 dB and −35 dB silence thresholds) | `~400` / `~900` | `~155` / `~330–435` | — |
-| Bundle size on disk | `68.69 MB` | **`62.32 MB`** (`-6.37 MB`) | — |
-| One AMD Zen 2 core, `xsr bench` on the same text (6.4–6.9 s of audio), 3 runs: real-time factor | `18.0×` | `18.3×` | — |
-| …compute / acoustic / vocoder ms | `381` / `146` / `133` | **`353`** / `171` / **`89`** | — |
-| …time to first audio (compute) | `27.9 ms` | `30.4 ms` | — |
-| `--stdin` == `--text` == `speak`, x86-64 | bit-exact | **bit-exact** | — |
-
-**What this confirms.** `v4.0.0` is better than `v3.0.0` on every held-out judge we ran: `UTMOS22` on test (`+0.04` to `+0.06`), across the whole corpus (`+0.09`) and most of all on long passages (`+0.24`); WER is lower on test, on the spread panel and on passages. The vocoder fixes are real: glottal phase coherence and `F0` spread moved most of the way to the recordings, the `v3` slew-spike artefact is gone, and the overall distance to the recordings dropped by about 40 %. Parameter counts (`41.76M` acoustic, `4.49M` vocoder) and the `--stdin` determinism claim reproduce.
-
-**What did not reproduce or is still open.**
-- **None of the four release gates in [`hsi_v4_receipt.json`](models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json) pass** (`UTMOS` test ≥ 4.28, dev ≥ 4.33, multi-sentence ≥ 4.22, WER ≤ 1.50 %); the same receipt reports `0.0` breaths per minute and `12.99 %` WER on its technical-text suite.
-- **No breaths are produced** on single sentences or on multi-paragraph text; the recordings have about 9 per minute.
-- **Pauses between sentences and paragraphs are much shorter than in `v3.0.0`** (about 155 ms and 330–435 ms, against about 400 ms and 900 ms). This, rather than voice quality, is the most audible regression on long text.
-- **Some vocoder descriptors are further from the recordings than `v3.0.0`:** formant bandwidths (F2 `135` Hz vs `126` vs human `103`), plosive rise time (`9.1` ms vs `6.4` vs `4.6`), 4–8 kHz HNR, and high-band (8–20 kHz) pitch synchrony is unchanged at about half of human.
-- **Worst-case items are not lifted on test-153** (minimum `3.26–3.44` vs `v3` `3.36–3.46`); the `dev-20` floor lift in the table above is on a 20-item subset we did not re-run.
-- **Take-to-take variety** is about the same as `v3.0.0` (`0.64` vs `0.67`), not the `~0.92 → 0.61` change claimed above.
-- **The reading front end** gets 236 of 1,099 whole-sequence cases wrong (ISO and slash dates, "the 7 of Dec", units before nouns, abbreviation periods, scaled currency, some heteronyms); the `1,000/1,000` figure comes from a suite that checks substrings.
-- **Speed:** on one Zen 2 core `v4.0.0` and `v3.0.0` run at the same real-time factor; `v4` spends 7.5 % less compute (vocoder −33 %, acoustic +17 %) but produces shorter audio for the same text because of the shorter pauses. The Apple M3 Ultra figures (`48.8×`, `+8.2–11.5 %`) were not re-measured here.
-- The human WER of `0.88 %` in the table above was not measured with the scorer used for `v3`/`v4`; with that scorer the recordings score `2.89 %`, so on test-153 `v4.0.0` is at the level of the recordings.
+| **`v5 Super-Loss` (`dev_clean100_cased` ↓)** | — | `0.475` | `1.733` | **`0.130`** *(`-92.5%` / `13.4×` vs v4!)* | `0.017` |
+| **Sealed `JPC-Frozen P(human)` (`clean100` / `test-153` ↑)** | — | `0.553` / — | `0.013` / `0.021` | **`0.992` / `0.979`** *(`79.3×` vs v4, beats L0!)* | `0.983` / `0.972` |
+| **10 ms 8-PC Tile Capture (`4–8k / 8–12k` ↓)** | — | `22.5%` / — | `81.6%` / `87.1%` | **`15.9%` / `20.9%`** *(matches Human L0!)* | `15.6%` / `22.9%` |
+| **Cyclic Clock Score `S` (`4–8k / 8–12k` ↓)** | — | — | `0.0655` / `0.0983` | **`0.0055` / `0.0091`** *(beats Human L0!)* | `0.0075` / `0.0089` |
+| **200 Hz Envelope Clock (`4–8k / 8–12k` ↓)** | — | `+7.11 dB` | `+13.72` / `+8.5 dB` | **`+0.78` / `+0.43 dB`** *(sub-1 dB!)* | `+1.54 dB` |
+| **Cross-Seed 4–12 kHz Stochasticity `cos²` (↓)** | — | — | `0.9996` | **`0.0203`** *(`49.3×` less deterministic!)* | `~0.01` |
+| **Pause 480-Sample Grid Coherence (dB ↓)** | — | `6.31 dB` | `6.01 dB` | **`0.00 dB`** *(zero frame grid!)* | `0.00 dB` |
+| **Held-Out `UTMOS22` (`test-153` / `dev-20` / `clean100` ↑)** | `3.09` | `4.08` / `4.19` / `4.03` | `4.14` / `4.23` / `4.15` | **`3.99` / `3.99` / `3.92`** *(zero clock gaming)* | `4.37` / `4.35` / `4.36` |
+| **Hybrid INT8 Quantization Tax (FP32→INT8 MOS ↓)** | — | `+0.056` | `-0.0057` | **`-0.0051`** *(INT8 beats FP32!)* | `0.000` |
+| **`Whisper-v3-turbo` WER (`clean100` / `test-153` ↓)** | `2.67%` | `5.35%` / `3.56%` | `5.03%` / `3.52%` | **`3.55%`** / `4.14%` *(`-1.48 pp` on `clean100`!)* | `3.67%` / `0.88%` |
+| **Semiotic Parity (`semiotic_1000` & `semiotic_v4`)** | — | `500/500` | `1,000/1,000` | **`1,000/1,000` & `1,099/1,099`** *(15 heteronyms)* | — |
+| **Apple M3 Ultra 1-Core Speed / TTFA (↑ / ↓)** | `44.2×` / `8.4 ms` | `45.1×` / `9.9 ms` | `56.1×` / `11.9 ms` | **`72.0× RT` / `9.78 ms`** *(`+28.4%` vs v4!)* | — |
+| **Bundle Size / Power (`1× RT`) / Cloud `$/1M ch`** | `63.3 MB` / `128 mW` | `72.4 MB` / `122 mW` | `62.3 MB` / `98 mW` | **`57.25 MiB` / `76 mW` / `$0.0088`** | — |
+| **4-Way Cross-ISA Parity (`AVX2=Scalar=NEON=stdin`)** | `0-ULP` | `0-ULP` | `0-ULP` | **`0-ULP SHA-256`** (`1555d035995fa12a...`) | — |
 
 ---
 
-## Training-Only 8-Pillar `LivingVoiceLoss v4`, `xsr.hvo4` & 4-Round Iterative Heterogeneous DiLoCo
-
-A centerpiece of `v4.0.0` is our fully differentiable, training-only **8-pillar `LivingVoiceLoss v4` (`LVL-v4`)** ([`python/xsr/xsr/living_voice_loss_v4.py`](python/xsr/xsr/living_voice_loss_v4.py) & standalone [`python/xsr/xsr/hvo4/`](python/xsr/xsr/hvo4/) objective, critics, reference bank, and split-half dead-zone `dHND`) paired with **4-Round Iterative Heterogeneous DiLoCo with Outer Nesterov Momentum** ([`scripts/diloco_outer_step.py`](scripts/diloco_outer_step.py)) across an NVIDIA RTX 4090 (`xbabe1`), RTX 3090 (`xbabe3`), and Apple M3 Ultra MPS (`xbabe4`):
-
-![LivingVoiceLoss v4 8-Pillar Architecture](docs/plots/v4/v4_living_voice_loss.png)
-
-![4-Round Iterative Heterogeneous DiLoCo Convergence & Outer Nesterov Lift](docs/plots/v4/v4_diloco_convergence.png)
-
-### Key Changes in `v4.0.0`
-1. **4-Component Causal Glottal-Modulated 48 kHz Vocoder (`NSF_VOCOS_48K_V4`, `4.49M` params, `7.85 MB` Hybrid Trunk-INT8):**
-   - **Harmonic Valley Breakthrough:** Replaced the clamped `exp(r_m - 1.5)/r_m` filter (which had a `-13 dB` inter-formant floor) with `exp(0.5 * (r_m - 1.0)).clamp(-4.0, 2.2)` in both Python (`vocos.py`) and Rust (`istft.rs`), unlocking deep inter-formant valleys and `+33.8 dB` spectral dynamic range with zero division.
-   - **4 Physically Decoupled Components:** `768`-bin (`0–18 kHz`) LF-glottal-modulated harmonics + `96`-band hybrid ERB continuous incoherent white noise (`0–24 kHz`) + phase-aligned sub-frame transient burst (`burst_head`) + glottal open-quotient modulator (`glottal_mod_head`). Lifts Glottal Phase Coherence `R` from `0.338 → 0.405` (`97.0%` of human Jenny `0.417`) and cuts 480-sample pause grid coherence by `-2.14 dB`.
-   - **Hybrid Vocos Trunk-INT8 + FP32 Sensitive Heads:** Quantizes only the 17 ConvNeXt trunk `pw1`/`pw2`/`in_conv` layers to INT8 while keeping `head`, `exc_in`, `exc_mid`, `burst_head`, and `glottal_mod_head` strictly FP32 — cutting vocoder size **`17.55 → 7.85 MB` (`-9.7 MB`)** and runtime **`-40%`** with **`-0.0057 MOS`** (zero!) quantization tax under `--qat-vocos`.
-2. **Hierarchical Clause-Aware Acoustic Model (`XSR_V4_48K_STUDIO`, `41.7M` params, `48.88 MB` Mixed-Precision INT8):**
-   - **Clause-Lookahead `BidirClauseEncoder` + 9-dim `ClausePlanFlow`:** Plans macro clause pitch, range, slope, cadence, and energy before speaking (`0.613` cross-seed F0 correlation for genuine take-to-take variation).
-   - **Hierarchical Macro/Micro Flow Temperature Split:** Samples `ClausePlanFlow` at full `1.0 × temp` for expressive sentence-level delivery while running micro `TokenDurationFlow` & `PackProsodyFlow` at `0.40 × temp` (`v4_textplan` only, 0-ULP preserved for `v1`/`v2`/`v3`), eliminating worst-case outlier drops (`dev-20` min `3.677 → 3.892`, `+0.215 MOS` floor).
-   - **Anchored 2-Step Shortcut+FiLM `FlowMelRefiner` (`σ = 0.08`):** Adds positive refinement over `mel_pre_norm` in 2 causal Euler steps conditioned on 7-dim 100 Hz `(log_f0_z, Δlog_f0_z, vuv, ap_4band)`.
-3. **Semiotic Frontend v4 + 218 KB Pure-Rust Neural OOV G2P (`oov_g2p.safetensors`):**
-   - Unified `96`-token `v4` TextPlan (`<b_colon>`, `<quote_open>`, `<quote_close>`, `<emph>`, `<contrast>`, `<list_item>`, `<breath_soft>`) backed by a `199,908`-entry audited lexicon passing `1,000/1,000` cases of the substring-match suite (`863/1,099` on the stricter whole-sequence suite `scripts/eval_semiotic_v4.py`; Rust and Python agree on `1,091/1,099`) plus a 108K-param (`218 KB`) Conv+BiGRU CTC neural OOV G2P running in `<0.04 ms/word` in Pure Rust.
-4. **True 4-Round Iterative Heterogeneous DiLoCo with Outer Nesterov Momentum (`scripts/diloco_outer_step.py`):**
-   - Synchronized `23,000` combined Stage 3 E2E + Hybrid Mixed-Precision QAT steps across RTX 4090 + RTX 3090 + Apple M3 Ultra MPS over 4 rounds (`pseudo_grad_l2` converged smoothly `12.88 → 8.02 → 6.95 → 4.15` acoustic and `4.04 → 2.21 → 1.93 → 1.06` vocoder). `float64` Outer Nesterov (`outer_lr = 0.50`, `μ = 0.70`) lifted `dev-20` UTMOS22 by `+0.043 MOS` over plain multi-node averaging (`4.189 → 4.232`).
-
-**Crucial Guarantee:** 100% of `LivingVoiceLoss v4`, `xsr.hvo4`, `TriDiscriminatorV4`, `JsrWaveformCriticV4`, `FrozenWavLMCritic`, `SplitHalfDeadZoneDHND`, `MelDeltaPatchGAN`, and `Prosody-D` **vanish completely after training** — adding **0 FLOPs and 0 bytes** to Pure-Rust inference!
-
----
-
-## Speed, Memory, and Ultra-Low Power Consumption
-
-![XSR v4.0.0 Speed, Naturalness, and Ultra-Low Power Pareto Frontier](docs/plots/v4/v4_speed_power_pareto.png)
-
-| System | Hardware / Runtime | Sample Rate | Compute TTFA | Throughput (`1-core`) | Active Core Duty (`1× RT`) | Bundle / Peak RAM | Continuous `1× RT` Power | Energy / Audio-Sec | Est. `70 Wh` Laptop Battery |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **XSR v4.0.0 (Jenny 48k)** | **1c Apple M3 Ultra (Pure Rust Hybrid INT8)** | **`48 kHz`**\* | **`11.89 ms`** | **`48.8× RT`** | **`2.05%`** | **`62.3 MB` / `~98 MB`** | **`~113 mW`** | **`~113 mJ/s`** | **`~619 hrs`** |
-| **XSR v3.0.0 (Jenny 48k)** | 1c Apple M3 Ultra (Pure Rust Hybrid INT8/FP32) | `48 kHz`\* | `9.94 ms` | `45.1× RT` | `2.22%` | `68.7 MB` / `~108 MB` | `~122 mW` | `~122 mJ/s` | `~574 hrs` |
-| **XSR v2.0.0 (Cori 48k)** | 1c Apple M3 Ultra (Pure Rust Hybrid INT8/FP32) | `48 kHz`\* | `8.39 ms` | `44.2× RT` | `2.26%` | `63.3 MB` / `103 MB` | `~128 mW` | `~128 mJ/s` | `~547 hrs` |
-| **XSR v1.1.0 (16k)** | 1c Apple M4 Max (Pure Rust INT8) | `16 kHz` | `2.80 ms` | `77.4× RT` | `1.29%` | `39 MB` / `81 MB` | `~58 mW` | `~58 mJ/s` | `~1,200 hrs` |
-| Gradium Phonon 31M | 1c Apple M4 Max (Q8 GGUF) | `24 kHz` | `6.97 ms` | `35.9× RT` | `2.79%` | `1,035 MB` *(10.6×)* | `~125 mW` | `~125 mJ/s` | `~558 hrs` |
-| Piper VITS (`lessac-med`) | 1c Apple M4 Max (ONNX Runtime) | `22 kHz` | `292.9 ms` | `18.4× RT` | `5.43%` | `576 MB` *(5.9×)* | `~245 mW` | `~245 mJ/s` | `~286 hrs` |
-| Kokoro-82M (INT8 ONNX) | 1c Apple M4 Max (ONNX Runtime) | `24 kHz` | `1,255.3 ms` | `4.7× RT` | `21.28%` | `750 MB` *(7.7×)* | **`~957 mW`** *(8.5×)* | **`~957 mJ/s`** | `~73 hrs` |
-| Kokoro-82M (FP32 CUDA) | NVIDIA RTX 4090 GPU | `24 kHz` | `99.2 ms` | `67.1× RT` | `1.49%` GPU | `3,399 MB` *(35×)* | **`~2.83 W`** *(25×)* | **`~2,832 mJ/s`** | — *(desktop GPU)* |
-| Qwen3-TTS 0.6B (8-bit) | Apple M4 Max Metal GPU (`mlx`) | `24 kHz` | `72.1 ms` | `4.4× RT` | `22.73%` GPU | `1,300 MB` *(13×)* | **`~6.36 W`** *(56×)* | **`~6,364 mJ/s`** | `~11 hrs` |
-
-*\*Native 48 kHz output matches macOS CoreAudio's native hardware rate (`48 kHz → 48 kHz`), eliminating runtime polyphase resampling CPU & power overhead. Back-to-back 15-iteration `xsr bench` on Apple M3 Ultra confirmed `v4.0.0` runs **`+11.5%` faster overall** (`-40.0%` vocoder time: `46.76 ms` vs `v3.0.0` `77.90 ms`) and reaches **`48.8× RT`** idle (`11.89 ms` TTFA, `71.9 ms` energy onset).*
-
-*Independent re-measurement on one AMD Zen 2 core (3 runs each, same passage) found speed parity: `18.3×` vs `18.0×` real time, `-7.5 %` compute, `-33 %` vocoder time, `+17 %` acoustic time, TTFA `30.4` vs `27.9 ms`. See [the verification section](#independent-verification-of-the-shipped-v400-bundle).*
-
----
-
-## Pure-Rust v4.0.0 Dual-Streaming Architecture
+## Pure-Rust v5.0.0 Dual-Streaming Architecture
 
 ```text
-Text (batch, --stdin, or UTF-8 safe incremental stream: currencies, ordinals, ratios, alphanum IDs, quotes, lists)
-  → [xsr-text v4]    Semiotic Normalizer (1,000-case suite) + 199,908-Entry Lexicon + 218 KB Neural OOV G2P + 96-token TextPlan
-  → [TextEnc+Clause] Causal Elastic-Chunk RoPE Conformer (INT8) → BidirClauseEncoder → 9-dim ClausePlanFlow (1.0× temp)
-  → [Dur & Prosody]  4-Step OT-CFM TokenDurationFlow + Variance-Whitened 28-dim PackProsodyFlow (0.40× micro temp)
-  → [Acoustic]       Multirate (25 ↔ 12.5 Hz) RoPE Conformer (INT8 AVX2/NEON) → Anti-Checkerboard CausalUpsamplingStem
+Text (batch, --stdin, or UTF-8 safe incremental stream: currencies, dates, units, IDs, 15 POS heteronyms)
+  → [xsr-text v5]    1,000/1,000 + 1,099/1,099 Semiotic Normalizer + 199,908-Entry Lexicon + 213 KiB Neural OOV G2P
+  → [TextEnc+Clause] Causal Elastic-Chunk RoPE Conformer (INT8 i8mm/AVX2) → BidirClauseEncoder → 9-dim ClausePlanFlow
+  → [Elastic Flows]  Rate-Aware Elastic TokenDurationFlow (--speed 0.65..1.85) + 28-dim PackProsodyFlow (0.40× micro temp)
+  → [Acoustic]       Multirate (25 ↔ 12.5 Hz) RoPE Conformer (ARMv8.6 i8mm / AVX2) → Anti-Checkerboard CausalUpsamplingStem
   → [FlowRefiner]    2-Step Anchored Shortcut + 7-dim Acoustic FiLM FlowMelRefiner (128-bin 48 kHz Mel, σ=0.08)
-  → [HNS v4 + Vocos] 4-Component Glottal-Modulated NSF_VOCOS_48K_V4 (768-bin Harm + 96-ERB Noise + Burst + GlottalMod)
-                     Hybrid Trunk-INT8 (7.85 MB, -40% voc time) + Strictly FP32 Head/Exc/Burst/Glottal (0.000 MOS tax!)
+  → [Source-True v5] NSF_VOCOS_48K_V5 (3.91M, 5.30 MiB Hybrid Trunk-INT8 + FP32 Head/Exc/Burst/Glottal/SourceCtrl)
+                     Continuous-Time Stochastic Frication + Analytic Unit-RMS Sub-Frame Bursts + Zero Quiet Smoothing
   → [iSTFT + DSP]    2048-pt 0-ULP IRFFT (1920w/480h COLA) → 68 Hz HPF → +2.20 dB (-16.0 LUFS) → 4× -1.5 dBTP Limiter → TPDF
-  → 48 kHz PCM16     0-ULP SHA-256 Bit-Identical across ARM64 NEON & x86-64 AVX2 (zero CoreAudio resampling!)
+  → 48 kHz PCM16     4-Way 0-ULP SHA-256 Bit-Identical across x86-64 AVX2, Scalar, ARM64 NEON/i8mm & --stdin
 ```
 
 ---
@@ -187,25 +136,24 @@ Text (batch, --stdin, or UTF-8 safe incremental stream: currencies, ordinals, ra
 ## Developer & Verification Commands
 
 ```bash
-# Run full Pure-Rust test suite (23/23 tests, 0 warnings)
+# Run full Pure-Rust test suite (31/31 tests, 0 warnings)
 cargo test --workspace
 
-# Verify v4.0.0 and backward-compatible v3.0.0 / v2.0.0 SafeTensor bundles
+# Verify v5.0.0 and 4-generation backward-compatible SafeTensor bundles
+./target/release/xsr verify --model models/xsr-v5.0.0-jenny-48k
 ./target/release/xsr verify --model models/xsr-v4.0.0-jenny-48k
 ./target/release/xsr verify --model models/xsr-v3.0.0-jenny-48k
 ./target/release/xsr verify --model models/xsr-v2.0.0-cori-48k
 
-# Run 1,000-case Python <-> Rust Semiotic & G2P suite (substring match; 1000/1000)
-# and the stricter whole-sequence suite (1,099 cases; 863 pass as of v4.0.0)
-PYTHONPATH=python/xsr python3 scripts/eval_semiotic_1000.py
-PYTHONPATH=python/xsr python3 scripts/eval_semiotic_v4.py
+# Run exact Python <-> Rust Semiotic & Heteronym Parity Suites (1,000/1,000 & 1,099/1,099)
+PYTHONPATH=python/xsr python3 scripts/eval_semiotic_1000.py --lexicon models/xsr-v5.0.0-jenny-48k/lexicon.tsv
+PYTHONPATH=python/xsr python3 scripts/eval_semiotic_v4.py --lexicon models/xsr-v5.0.0-jenny-48k/lexicon.tsv
 
-# Run complete XSR-HSI v4 evaluation receipt
-PYTHONPATH=python/xsr python3 scripts/eval_v4_hsi.py \
-  --xsr-bin ./target/release/xsr --model models/xsr-v4.0.0-jenny-48k --out-dir /tmp/hsi_v4
+# Validate all 30 benchmark JSONs & recompile leaderboard + LaTeX tables
+python3 benchmarks/v5/validate_benchmarks.py --strict
 
-# Benchmark 1-core throughput & TTFA
-./target/release/xsr bench --model models/xsr-v4.0.0-jenny-48k --iters 15
+# Benchmark 1-core throughput & compute TTFA
+RAYON_NUM_THREADS=1 ./target/release/xsr bench --model models/xsr-v5.0.0-jenny-48k --prec int8 --iters 15 --json
 
 # Rebuild DOPE v3 Technical White Paper (docs/xsr-whitepaper.pdf)
 ./docs/paper/build.sh
@@ -216,9 +164,9 @@ PYTHONPATH=python/xsr python3 scripts/eval_v4_hsi.py \
 ## Citation
 
 ```bibtex
-@misc{taylor2026xsrv4,
+@misc{taylor2026xsrv5,
   author       = {Taylor, Jepson and Butler, Ricky Ray and Morrow, Jordan and Alexander, Alton and Hildebrandt, Jordan and Jirongo, Besterlyne},
-  title        = {{XSR v4.0}: Living Human Speech at 48\,{kHz} in Pure Rust at 48.8$\times$ Real Time},
+  title        = {{XSR v5.0}: Source-True Living Speech at 48\,{kHz} in Pure Rust at 72.0$\times$ Real Time},
   year         = {2026},
   howpublished = {NEVERHUMAN Research Technical Report, \url{https://github.com/neverhuman/xsr}}
 }

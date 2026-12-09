@@ -2,6 +2,30 @@
 
 All notable changes to **XSR** are documented in this file.
 
+## [5.0.0] — 2026-12-09
+
+### Major Breakthroughs (*Source-True Living Speech Release*)
+- **Source-True Continuous-Time 48 kHz Vocoder (`NSF_VOCOS_48K_V5`, `3.91M` params, `5.30 MiB` Hybrid Trunk-INT8 — `-32.5%` Smaller Than `v4.0.0`)**: Eliminated the *High-MOS Vocoder Clock Paradox* exposed in `v4.0.0` via continuous-time stochastic frication, analytic unit-RMS sub-frame bursts, FP32 `source_ctrl_head`, and zero quiet-frame phase smoothing (`no_quiet_smooth=true`):
+  - **`v5 Super-Loss` (`dev_clean100_cased`):** **`0.130`** vs `v4.0.0` `1.733` (**`-92.5%` / `13.4×` reduction**; **#1 among all 48 kHz studio and `≥ 10× RT` streaming engines** across our 30-system open-source + real human benchmark!).
+  - **Sealed 30% Hold-Out `JPC-Frozen P(human)`:** **`0.992`** mean / **`0.997`** median on `dev_clean100_cased` (`0.979` / `0.997` on `test-153`) — **`79.3×` higher than `v4.0.0`** (`0.013`) and exceeding real Human Jenny OOF (`0.983`)!
+  - **10 ms 8-PC Frication Tile Capture (`4–8k / 8–12k`):** **`15.9% / 20.9%`** (down from `81.6% / 87.1%` in `v4.0.0`, matching Human Jenny `15.6% / 22.9%`).
+  - **Cyclic Clock Score `S` (`4–8k / 8–12k`):** **`0.00552 / 0.00910`** (both beating real Human Jenny `0.00753 / 0.00889`, `11.9×` cleaner than `v4.0.0`).
+  - **200 Hz Envelope Clock Prominence (`4–8k / 8–12k`):** **`+0.78 / +0.43 dB`** (down from `+13.72 / +8.5 dB` in `v4.0.0`), with **`0.00 dB`** 480-sample pause grid coherence and **`0.0203`** cross-seed 4–12 kHz $\cos^2$ (`49.3×` less deterministic than `v4.0.0`'s `0.9996`).
+- **ARMv8.6 `i8mm` (`SMMLA 4×8×4`) Pure-Rust SIMD Kernel (`72.0× RT`, `9.78 ms` TTFA, `76 mW`, `$0.0088 / 1M chars`)**:
+  - Shipped [`models/xsr-v5.0.0-jenny-48k/`](models/xsr-v5.0.0-jenny-48k/) totals **`57.25 MiB`** (`-5.0 MiB` smaller than `v4.0.0`) and streams at **`72.01× RT`** median (peak `72.46× RT`, **`+28.4%` faster than `v4.0.0` `56.1× RT`**) with **`9.78 ms` compute TTFA** (`9.69 ms` TTFB), **`160.3 MiB` peak RSS**, **`76.4 mW` continuous `1× RT` core power** (**`916 h` on a `70 Wh` battery**), and **`$0.0088 / 1M chars`** self-hosted cloud cost (**`1,705×` cheaper than OpenAI TTS API**, **`18,750×–34,090×` cheaper than ElevenLabs**).
+  - **Zero INT8 Quantization Tax**: **`-0.0051 MOS`** (Pure-Rust INT8 beats FP32 on `dev-20`).
+  - **4-Way 0-ULP Cross-ISA Bit-Exactness**: Identical SHA-256 (`1555d035995fa12a36c3765c62680717c3e035a9718a0cede4207bd45d704b9a`) across `x86_64 AVX2`, `x86_64 scalar`, `aarch64 NEON/i8mm`, and `xsr stream --stdin`.
+- **Rate-Aware Elastic Acoustic Model (`XSR_V5_48K_STUDIO`) & Semiotic Frontend v5**:
+  - Strictly monotonic `--speed` control (`0.80× → 4.79s`, `1.00× → 3.86s`, `1.25× → 3.08s`, `1.50× → 2.55s`) with FP32-protected `rate_txt_proj` / `rate_dec_proj`.
+  - Lowered `dev_clean100_cased` `Whisper-large-v3-turbo` WER by **`-1.48 pp`** vs `v4.0.0` (`5.03% → 3.55%`, beating human Jenny `3.67%`).
+  - **`1,000/1,000 (100%)`** `semiotic_1000` + **`1,099/1,099 (100%)`** `semiotic_v4` Python ↔ Rust exact parity including 15 POS-contextual heteronyms.
+- **Standardized 30-System Benchmark (`benchmarks/v5/`) & Dual-Theme Publication Plots (`docs/plots/v5/`)**:
+  - Machine-validated `xsr.tts_benchmark_entry/v5` JSON schema (`30/30` PASS `--strict`) scoring 28 open-source CPU/GPU TTS engines + 2 real human studio corpora on `v5 Super-Loss`, throughput, True TTFA, `1× RT` power, 70 Wh battery life, and cloud `$/1M chars`.
+  - 5 dual-theme publication plots (dark PNGs for README, white vector PDFs for DOPE v3 white paper `docs/xsr-whitepaper.pdf`).
+- **4-Generation Backward Compatibility & Verification**: `31/31` Pure-Rust workspace tests PASS; `xsr verify` PASS on `v5.0.0`, `v4.0.0`, `v3.0.0`, and `v2.0.0`.
+
+---
+
 ## [4.0.0] — 2026-12-08
 
 ### Major Breakthroughs (*The Living Human Voice Release*)

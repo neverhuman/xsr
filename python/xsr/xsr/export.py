@@ -29,6 +29,7 @@ SCHEMA = "xsr.bundle/v1"
 SCHEMA_V2 = "xsr.bundle/v2"
 SCHEMA_V3 = "xsr.bundle/v3"
 SCHEMA_V4 = "xsr.bundle/v4"
+SCHEMA_V5 = "xsr.bundle/v5"
 
 
 def sha256_file(path: str) -> str:
@@ -94,9 +95,10 @@ def export_bundle(
 ) -> dict:
     if acoustic.cfg.n_mels != vocos.cfg.n_mels:
         raise ValueError("acoustic and vocoder mel dimensions must match")
-    is_v4 = bool(getattr(acoustic.cfg, "v4_textplan", False) or getattr(vocos.cfg, "four_comp_v4", False))
+    is_v5 = bool(getattr(vocos.cfg, "source_true_v5", False) or getattr(acoustic.cfg, "rate_aware_elastic", False))
+    is_v4 = bool(is_v5 or getattr(acoustic.cfg, "v4_textplan", False) or getattr(vocos.cfg, "four_comp_v4", False))
     is_v3 = bool(acoustic.cfg.v3_textplan or vocos.cfg.three_comp_v3)
-    schema = SCHEMA_V4 if is_v4 else (SCHEMA_V3 if is_v3 else (SCHEMA_V2 if voice_catalog is not None else SCHEMA))
+    schema = SCHEMA_V5 if is_v5 else (SCHEMA_V4 if is_v4 else (SCHEMA_V3 if is_v3 else (SCHEMA_V2 if voice_catalog is not None else SCHEMA)))
     if voice_catalog is not None:
         from xsr.audio_profile import NATIVE_V2, V2_24K, V2_48K
 
@@ -171,8 +173,14 @@ def export_bundle(
             for fn in files
         },
     }
-    with open(os.path.join(out_dir, "MANIFEST.json"), "w", encoding="utf-8") as fh:
+    manifest_path = os.path.join(out_dir, "MANIFEST.json")
+    with open(manifest_path, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=2, sort_keys=True)
+    # Enforce world-readable 0644 permissions on all bundle files (prevents 0600 umask leaks!)
+    for fn in [*files, "MANIFEST.json"]:
+        fp = os.path.join(out_dir, fn)
+        if os.path.exists(fp):
+            os.chmod(fp, 0o644)
     return manifest
 
 

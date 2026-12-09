@@ -211,6 +211,50 @@ fn sym_id(s: &str) -> Option<usize> {
     SYMBOLS.iter().position(|&x| x == s)
 }
 
+const MONTH_NAMES: [&str; 12] = [
+    "JANUARY",
+    "FEBRUARY",
+    "MARCH",
+    "APRIL",
+    "MAY",
+    "JUNE",
+    "JULY",
+    "AUGUST",
+    "SEPTEMBER",
+    "OCTOBER",
+    "NOVEMBER",
+    "DECEMBER",
+];
+
+fn decade_pl(lo: u64) -> &'static str {
+    match lo {
+        0 => "HUNDREDS",
+        10 => "TENS",
+        20 => "TWENTIES",
+        30 => "THIRTIES",
+        40 => "FORTIES",
+        50 => "FIFTIES",
+        60 => "SIXTIES",
+        70 => "SEVENTIES",
+        80 => "EIGHTIES",
+        90 => "NINETIES",
+        _ => "",
+    }
+}
+
+fn is_tld(w: &str) -> bool {
+    matches!(
+        w,
+        "COM" | "ORG" | "NET" | "EDU" | "GOV" | "IO" | "AI" | "CO" | "DEV" | "APP"
+            | "UK" | "US" | "DE" | "FR" | "JP" | "GG" | "ME" | "TV" | "INFO" | "BIZ"
+            | "XYZ" | "RS" | "PY"
+    )
+}
+
+fn is_ordinal_word(w: &str) -> bool {
+    ORD_ONES.contains(&w) || ORD_TENS.contains(&w)
+}
+
 pub fn int_to_words(n: u64) -> String {
     if n < 20 {
         ONES[n as usize].to_string()
@@ -241,6 +285,13 @@ pub fn int_to_words(n: u64) -> String {
             format!("{} MILLION", int_to_words(m))
         } else {
             format!("{} MILLION {}", int_to_words(m), int_to_words(r))
+        }
+    } else if n < 1_000_000_000_000 {
+        let (b, r) = (n / 1_000_000_000, n % 1_000_000_000);
+        if r == 0 {
+            format!("{} BILLION", int_to_words(b))
+        } else {
+            format!("{} BILLION {}", int_to_words(b), int_to_words(r))
         }
     } else {
         n.to_string()
@@ -274,10 +325,13 @@ pub fn ordinal_to_words(n: u64) -> String {
 }
 
 pub fn year_to_words(y: u64) -> String {
+    if y % 1000 == 0 {
+        return int_to_words(y);
+    }
     let (hi, lo) = (y / 100, y % 100);
     if lo == 0 {
-        int_to_words(y)
-    } else if y >= 2000 && lo < 10 {
+        format!("{} HUNDRED", int_to_words(hi))
+    } else if (2001..2010).contains(&y) {
         format!("TWO THOUSAND {}", ONES[lo as usize])
     } else if lo < 10 {
         format!("{} OH {}", int_to_words(hi), ONES[lo as usize])
@@ -286,13 +340,20 @@ pub fn year_to_words(y: u64) -> String {
     }
 }
 
+pub fn decade_to_words(y: u64) -> String {
+    if y == 2000 {
+        return "TWO THOUSANDS".to_string();
+    }
+    let (hi, lo) = (y / 100, y % 100);
+    format!("{} {}", int_to_words(hi), decade_pl(lo))
+}
+
 fn expand_abbrev(u: &str) -> Option<&'static str> {
     match u {
         "MR" => Some("MISTER"),
         "MRS" => Some("MISSUS"),
         "MS" => Some("MIZ"),
         "DR" => Some("DOCTOR"),
-        "ST" => Some("SAINT"),
         "JR" => Some("JUNIOR"),
         "SR" => Some("SENIOR"),
         "PROF" => Some("PROFESSOR"),
@@ -309,6 +370,10 @@ fn expand_post_number_unit(raw: &str, plural: bool) -> Option<&'static str> {
         "us" | "µs" | "μs" => Some(if plural { "MICROSECONDS" } else { "MICROSECOND" }),
         "ns" => Some(if plural { "NANOSECONDS" } else { "NANOSECOND" }),
         "s" | "sec" | "secs" => Some(if plural { "SECONDS" } else { "SECOND" }),
+        "min" | "mins" => Some(if plural { "MINUTES" } else { "MINUTE" }),
+        "h" | "hr" | "hrs" => Some(if plural { "HOURS" } else { "HOUR" }),
+        "tsp" => Some(if plural { "TEASPOONS" } else { "TEASPOON" }),
+        "tbsp" => Some(if plural { "TABLESPOONS" } else { "TABLESPOON" }),
         "Hz" | "hz" | "HZ" => Some("HERTZ"),
         "kHz" | "khz" | "KHZ" => Some("KILOHERTZ"),
         "MHz" | "mhz" | "MHZ" => Some("MEGAHERTZ"),
@@ -319,6 +384,7 @@ fn expand_post_number_unit(raw: &str, plural: bool) -> Option<&'static str> {
         "mW" | "mw" => Some(if plural { "MILLIWATTS" } else { "MILLIWATT" }),
         "W" => Some(if plural { "WATTS" } else { "WATT" }),
         "kW" | "kw" => Some(if plural { "KILOWATTS" } else { "KILOWATT" }),
+        "V" => Some(if plural { "VOLTS" } else { "VOLT" }),
         "KB" | "kB" => Some(if plural { "KILOBYTES" } else { "KILOBYTE" }),
         "MB" => Some(if plural { "MEGABYTES" } else { "MEGABYTE" }),
         "GB" => Some(if plural { "GIGABYTES" } else { "GIGABYTE" }),
@@ -357,7 +423,29 @@ fn is_predicative_stopword(w: &str) -> bool {
             | "BUT" | "YET" | "NOR" | "WHEN" | "WHILE" | "IF" | "THEN" | "HERE" | "THERE"
             | "NOW" | "ABOVE" | "BELOW" | "OVER" | "UNDER" | "AROUND" | "ABOUT" | "INTO"
             | "ONTO" | "OFF" | "OUT" | "UP" | "DOWN" | "NOT" | "ACROSS" | "DURING"
+            | "TODAY" | "TONIGHT" | "YESTERDAY" | "TOMORROW" | "DAILY" | "WEEKLY"
+            | "MONTHLY" | "YEARLY" | "AGO" | "LATER" | "EARLIER" | "AWAY" | "LONG"
+            | "WIDE" | "TALL" | "HIGH" | "DEEP" | "THICK" | "HEAVY" | "FAST" | "SLOW"
+            | "MORE" | "LESS" | "APART" | "OUTSIDE" | "INSIDE" | "LEFT" | "REMAINING"
+            | "EACH" | "EVERY" | "ALL" | "BOTH" | "FASTER" | "SLOWER" | "HIGHER"
+            | "LOWER" | "LONGER" | "SHORTER" | "OVERALL" | "AVERAGE" | "MAX" | "MIN"
+            | "PLUS" | "MINUS" | "TIMES" | "STILL" | "EVEN" | "AGAIN" | "ALREADY"
+            | "JUST" | "VERY" | "QUITE" | "ALWAYS" | "NEVER" | "OFTEN" | "AMBIENT"
+            | "LUFS" | "RMS" | "PEAK" | "BEFORE" | "AFTER" | "SINCE" | "UNTIL"
+            | "BECAUSE" | "ALTHOUGH" | "THOUGH" | "HOWEVER" | "THEREFORE" | "INSTEAD"
+            | "SEEMS" | "TAKES" | "LASTS" | "REMAINS" | "WORKS" | "MAKES" | "GIVES"
+            | "COSTS" | "NEEDS" | "MEANS" | "LOOKS" | "FEELS" | "SOUNDS" | "RUNS"
+            | "GOES" | "DOES" | "HAS" | "GETS" | "BECOMES" | "EQUALS" | "EXCEEDS"
+            | "REQUIRES" | "DEPENDS" | "ALLOWS" | "PROVIDES" | "CONTAINS" | "INCLUDES"
     )
+}
+
+fn is_year_pre_cue(w: &str) -> bool {
+    matches!(
+        w,
+        "IN" | "SINCE" | "UNTIL" | "YEAR" | "YEARS" | "CIRCA" | "BEFORE" | "AFTER"
+            | "DURING" | "BY" | "AROUND" | "THROUGH"
+    ) || is_full_month(w)
 }
 
 fn peek_next_alpha_word(chars: &[char], mut k: usize) -> Option<String> {
@@ -374,6 +462,92 @@ fn peek_next_alpha_word(chars: &[char], mut k: usize) -> Option<String> {
     } else {
         None
     }
+}
+
+fn peek_is_unit_or_pct(chars: &[char], i: usize) -> bool {
+    let n = chars.len();
+    if i < n && chars[i] == '%' {
+        return true;
+    }
+    let mut j = i;
+    if j < n && chars[j] == ' ' {
+        j += 1;
+    }
+    if j < n && chars[j] == '\u{00B0}' {
+        return true;
+    }
+    let ustart = j;
+    while j < n && (chars[j].is_ascii_alphabetic() || matches!(chars[j], '\u{00B5}' | '\u{03BC}')) {
+        j += 1;
+    }
+    if j > ustart {
+        let raw: String = chars[ustart..j].iter().collect();
+        if raw == "Ms" && j < n && chars[j] == '.' {
+            return false;
+        }
+        return expand_post_number_unit(&raw, true).is_some();
+    }
+    false
+}
+
+fn try_consume_ampm(chars: &[char], i: usize, out: &mut Vec<String>) -> usize {
+    let n = chars.len();
+    let mut k = i;
+    if k < n && chars[k] == ' ' {
+        k += 1;
+    }
+    if k + 1 < n && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P') {
+        let ap = chars[k].to_ascii_uppercase();
+        if chars[k + 1].to_ascii_uppercase() == 'M'
+            && (k + 2 == n || !chars[k + 2].is_ascii_alphabetic())
+        {
+            out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
+            return k + 2;
+        }
+        if k + 2 < n
+            && chars[k + 1] == '.'
+            && chars[k + 2].to_ascii_uppercase() == 'M'
+            && (k + 3 == n || !chars[k + 3].is_ascii_alphabetic())
+        {
+            out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
+            let mut end = k + 3;
+            if end < n && chars[end] == '.' {
+                end += 1;
+            }
+            return end;
+        }
+    }
+    i
+}
+
+fn is_domain_dot(chars: &[char], i: usize) -> bool {
+    let n = chars.len();
+    if i == 0 || !chars[i - 1].is_ascii_alphanumeric() {
+        return false;
+    }
+    if i + 1 >= n || !chars[i + 1].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut k = i + 1;
+    let mut last_start = k;
+    while k < n && (chars[k].is_ascii_alphanumeric() || matches!(chars[k], '.' | '-')) {
+        if chars[k] == '.' {
+            if k + 1 >= n || !chars[k + 1].is_ascii_alphabetic() {
+                break;
+            }
+            last_start = k + 1;
+        }
+        k += 1;
+    }
+    let mut end = k;
+    while end > last_start && chars[end - 1] == '.' {
+        end -= 1;
+    }
+    let tld: String = chars[last_start..end]
+        .iter()
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    is_tld(&tld)
 }
 
 fn try_consume_unit(
@@ -423,16 +597,22 @@ fn try_consume_unit(
     }
     if j > ustart {
         let raw: String = chars[ustart..j].iter().collect();
-        // Do NOT swallow title "Ms." if followed by '.' and capitalized word!
+        // Do NOT swallow title "Ms." if followed by '.'
         if raw == "Ms" && j < n && chars[j] == '.' {
             return i;
         }
-        // Attributive/prenominal unit singularization: e.g., "a 10 ms analysis hop", "the 1.5 kg parcel"
+        // Attributive/prenominal unit singularization (with determiner or before plural head noun)
         let next_w = peek_next_alpha_word(chars, j);
-        let attributive = preceded_by_det
-            && next_w
-                .as_deref()
-                .is_some_and(|w| !is_predicative_stopword(w));
+        let attributive = next_w.as_deref().is_some_and(|w| {
+            !is_predicative_stopword(w)
+                && !(w.len() > 4 && w.ends_with("LY"))
+                && (preceded_by_det
+                    || (w.len() >= 4
+                        && w.ends_with('S')
+                        && !w.ends_with("SS")
+                        && !w.ends_with("IS")
+                        && !w.ends_with("US")))
+        });
         let eff_plural = plural && !attributive;
         if let Some(exp) = expand_post_number_unit(&raw, eff_plural) {
             for p in exp.split_whitespace() {
@@ -507,6 +687,72 @@ fn expand_currency_amount(
     let n = chars.len();
     let (major, next_i, _) = parse_int_with_commas(chars, i);
     i = next_i;
+    let mut fstr: Option<String> = None;
+    if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+        i += 1;
+        let fstart = i;
+        while i < n && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        fstr = Some(chars[fstart..i].iter().collect());
+    }
+
+    // Check scaled currency: $1.5B, $2M, $10K, $3.2 million, €4.5 billion
+    let mut scale_word: Option<&'static str> = None;
+    if i < n
+        && matches!(chars[i], 'K' | 'k' | 'M' | 'm' | 'B' | 'b' | 'T' | 't')
+        && (i + 1 == n || !chars[i + 1].is_ascii_alphabetic())
+    {
+        scale_word = match chars[i].to_ascii_uppercase() {
+            'K' => Some("THOUSAND"),
+            'M' => Some("MILLION"),
+            'B' => Some("BILLION"),
+            'T' => Some("TRILLION"),
+            _ => None,
+        };
+        i += 1;
+    } else if i < n && chars[i] == ' ' {
+        let mut k = i + 1;
+        let wstart = k;
+        while k < n && chars[k].is_ascii_alphabetic() {
+            k += 1;
+        }
+        let cand: String = chars[wstart..k]
+            .iter()
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let matched = match cand.as_str() {
+            "THOUSAND" => Some("THOUSAND"),
+            "MILLION" => Some("MILLION"),
+            "BILLION" => Some("BILLION"),
+            "TRILLION" => Some("TRILLION"),
+            _ => None,
+        };
+        if let Some(sw) = matched {
+            scale_word = Some(sw);
+            i = k;
+        }
+    }
+
+    if let Some(sw) = scale_word {
+        for p in int_to_words(major).split_whitespace() {
+            out.push(p.to_string());
+        }
+        if let Some(ref fs) = fstr {
+            out.push("POINT".to_string());
+            for dch in fs.chars() {
+                if let Some(d) = dch.to_digit(10) {
+                    out.push(ONES[d as usize].to_string());
+                }
+            }
+        }
+        out.push(sw.to_string());
+        for p in spec.major_pl.split_whitespace() {
+            out.push(p.to_string());
+        }
+        return i;
+    }
+
     for p in int_to_words(major).split_whitespace() {
         out.push(p.to_string());
     }
@@ -514,19 +760,13 @@ fn expand_currency_amount(
     for p in maj_w.split_whitespace() {
         out.push(p.to_string());
     }
-    if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-        i += 1;
-        let fstart = i;
-        while i < n && chars[i].is_ascii_digit() {
-            i += 1;
-        }
-        let fstr: String = chars[fstart..i].iter().collect();
+    if let Some(fs) = fstr {
         if let (Some(min_sg), Some(min_pl)) = (spec.minor_sg, spec.minor_pl) {
-            if fstr.len() <= 2 {
-                let padded = if fstr.len() == 1 {
-                    format!("{fstr}0")
+            if fs.len() <= 2 {
+                let padded = if fs.len() == 1 {
+                    format!("{fs}0")
                 } else {
-                    fstr
+                    fs
                 };
                 let minor = padded.parse::<u64>().unwrap_or(0);
                 if minor > 0 {
@@ -540,7 +780,7 @@ fn expand_currency_amount(
             }
         }
         out.push("POINT".to_string());
-        for dch in fstr.chars() {
+        for dch in fs.chars() {
             if let Some(d) = dch.to_digit(10) {
                 out.push(ONES[d as usize].to_string());
             }
@@ -817,14 +1057,66 @@ fn normalize_with_mode_ex(
                 }
             }
 
-            // Version tags: "v2" / "v2.0.0" ("VEE TWO POINT ZERO POINT ZERO")
+            // Version tags: "v2" / "v2.0.0"
             // Deduplicate "version v2.0.0" -> "VERSION TWO POINT ZERO POINT ZERO"
             if punctuation_prosody && word == "V" && i < n && chars[i].is_ascii_digit() {
                 if out.last().map(|s| s.as_str()) != Some("VERSION") {
-                    if out.last().is_some_and(|prev| is_known_acronym(prev)) {
-                        out.push(",".to_string());
+                    if v4_mode {
+                        out.push("VERSION".to_string());
+                    } else {
+                        if out.last().is_some_and(|prev| is_known_acronym(prev)) {
+                            out.push(",".to_string());
+                        }
+                        out.push("VEE".to_string());
                     }
-                    out.push("VEE".to_string());
+                }
+            } else if raw_word.len() == 1
+                && i + 1 < n
+                && chars[i] == '.'
+                && chars[i + 1].is_ascii_alphabetic()
+                && (i + 2 == n || chars[i + 2] == '.' || !chars[i + 2].is_ascii_alphabetic())
+            {
+                let nxt_ch = chars[i + 1].to_ascii_uppercase();
+                if word == "E" && nxt_ch == 'G' {
+                    out.push("FOR".to_string());
+                    out.push("EXAMPLE".to_string());
+                    i += 2;
+                    if i < n && chars[i] == '.' && i + 1 < n {
+                        i += 1;
+                    }
+                } else if word == "I" && nxt_ch == 'E' {
+                    out.push("THAT".to_string());
+                    out.push("IS".to_string());
+                    i += 2;
+                    if i < n && chars[i] == '.' && i + 1 < n {
+                        i += 1;
+                    }
+                } else if (word == "A" || word == "P") && nxt_ch == 'M' {
+                    out.push(if word == "A" { "A_M" } else { "P_M" }.to_string());
+                    i += 2;
+                    if i < n && chars[i] == '.' && i + 1 < n {
+                        i += 1;
+                    }
+                } else if raw_word.chars().all(|ch| ch.is_ascii_uppercase())
+                    && chars[i + 1].is_ascii_uppercase()
+                {
+                    let mut letters = vec![word.chars().next().unwrap()];
+                    while i + 1 < n
+                        && chars[i] == '.'
+                        && chars[i + 1].is_ascii_uppercase()
+                        && (i + 2 == n || chars[i + 2] == '.' || !chars[i + 2].is_ascii_alphabetic())
+                    {
+                        letters.push(chars[i + 1]);
+                        i += 2;
+                    }
+                    if i < n && chars[i] == '.' && i + 1 < n {
+                        i += 1;
+                    }
+                    for ch in letters {
+                        out.push(format!("LET_{ch}"));
+                    }
+                } else {
+                    out.push(word);
                 }
             } else if raw_word.len() <= 3
                 && raw_word.bytes().all(|b| b.is_ascii_alphabetic())
@@ -838,27 +1130,84 @@ fn normalize_with_mode_ex(
             } else if word == "MS" && raw_word == "ms" {
                 // Lowercase standalone "ms" is milliseconds, NEVER "MIZ"!
                 out.push("MILLISECONDS".to_string());
-            } else if raw_word == "AM" {
+            } else if raw_word == "UN" {
+                out.push("U_N".to_string());
+            } else if raw_word == "AM"
+                && (out.last().map(|s| s.as_str()) == Some("O'CLOCK")
+                    || (i + 2 < n
+                        && matches!(
+                            (
+                                chars[i],
+                                chars[i + 1].to_ascii_uppercase(),
+                                chars[i + 2].to_ascii_uppercase()
+                            ),
+                            ('/' | ' ', 'F', 'M')
+                        )))
+            {
                 out.push("A_M".to_string());
             } else if raw_word == "PM" {
                 out.push("P_M".to_string());
             } else if raw_word == "ID" {
                 out.push("I_D".to_string());
             } else if let Some(full_m) = expand_month_abbrev(&word) {
-                if peek_day_1_to_31(&chars, i) {
+                let is_day_after = peek_day_1_to_31(&chars, i);
+                let is_prev_ordinal_of = out.len() >= 2
+                    && out[out.len() - 1] == "OF"
+                    && is_ordinal_word(&out[out.len() - 2]);
+                if is_day_after || is_prev_ordinal_of {
                     out.push(full_m.to_string());
-                    if i < n && chars[i] == '.' {
+                    if i < n && chars[i] == '.' && (is_day_after || i + 1 < n) {
                         i += 1;
                     }
                 } else {
                     out.push(word);
                 }
+            } else if word == "NO" && i < n && chars[i] == '.' {
+                let mut k = i + 1;
+                while k < n && chars[k] == ' ' {
+                    k += 1;
+                }
+                if k < n && chars[k].is_ascii_digit() {
+                    out.push("NUMBER".to_string());
+                    i += 1;
+                } else {
+                    out.push(word);
+                }
+            } else if word == "GEN" && i < n && chars[i] == '.' {
+                out.push("GENERAL".to_string());
+                if i + 1 < n {
+                    i += 1;
+                }
+            } else if word == "ST" && i < n && chars[i] == '.' {
+                let mut k = i + 1;
+                while k < n && chars[k] == ' ' {
+                    k += 1;
+                }
+                if k < n && chars[k].is_ascii_uppercase() {
+                    out.push("SAINT".to_string());
+                    i += 1;
+                } else {
+                    out.push("STREET".to_string());
+                    if k < n && (chars[k].is_ascii_lowercase() || matches!(chars[k], ',' | ';' | ':')) {
+                        i += 1;
+                    }
+                }
             } else if let Some(exp) = expand_abbrev(&word) {
                 for p in exp.split_whitespace() {
                     out.push(p.to_string());
                 }
-                if i < n && chars[i] == '.' && word != "ETC" {
-                    i += 1;
+                if i < n && chars[i] == '.' {
+                    if word == "ETC" {
+                        let mut k = i + 1;
+                        while k < n && chars[k] == ' ' {
+                            k += 1;
+                        }
+                        if k < n && (chars[k].is_ascii_lowercase() || matches!(chars[k], ',' | ';' | ':')) {
+                            i += 1;
+                        }
+                    } else if i + 1 < n {
+                        i += 1;
+                    }
                 }
             } else {
                 out.push(word);
@@ -869,10 +1218,109 @@ fn normalize_with_mode_ex(
                 .map(|s| s.as_str())
                 .is_some_and(is_determiner_before_num);
             let prev_tok = out.last().cloned();
+            let dstart = i;
             let (val, next_i, has_comma) = parse_int_with_commas(&chars, i);
             i = next_i;
+            let dlen = i - dstart;
 
-            // Colon after integer: Ratio/Aspect (3:2, 16:9, ratio 12:10) vs Time of Day (3:45 PM, 12:05 AM)
+            // 1. ISO date: YYYY-MM-DD
+            if !has_comma
+                && dlen == 4
+                && (1000..=2999).contains(&val)
+                && i + 6 <= n
+                && chars[i] == '-'
+                && chars[i + 1].is_ascii_digit()
+                && chars[i + 2].is_ascii_digit()
+                && chars[i + 3] == '-'
+                && chars[i + 4].is_ascii_digit()
+                && chars[i + 5].is_ascii_digit()
+                && (i + 6 == n || (!chars[i + 6].is_ascii_digit() && chars[i + 6] != '-'))
+            {
+                let mm: usize = chars[i + 1..i + 3]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0);
+                let dd: u64 = chars[i + 4..i + 6]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0);
+                if (1..=12).contains(&mm) && (1..=31).contains(&dd) {
+                    out.push(MONTH_NAMES[mm - 1].to_string());
+                    for p in ordinal_to_words(dd).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    for p in year_to_words(val).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    i += 6;
+                    continue;
+                }
+            }
+
+            // 2. Slash date (M/D/YYYY) and fractions (1/2, 3/4)
+            if !has_comma && i + 1 < n && chars[i] == '/' && chars[i + 1].is_ascii_digit() {
+                let m2start = i + 1;
+                let mut m2end = m2start;
+                while m2end < n && chars[m2end].is_ascii_digit() {
+                    m2end += 1;
+                }
+                let m2len = m2end - m2start;
+                let m2val: u64 = chars[m2start..m2end]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0);
+                if (1..=2).contains(&dlen)
+                    && (1..=12).contains(&val)
+                    && (1..=2).contains(&m2len)
+                    && (1..=31).contains(&m2val)
+                    && m2end + 5 <= n
+                    && chars[m2end] == '/'
+                    && chars[m2end + 1..m2end + 5].iter().all(|ch| ch.is_ascii_digit())
+                    && (m2end + 5 == n || (!chars[m2end + 5].is_ascii_digit() && chars[m2end + 5] != '/'))
+                {
+                    let yyyy: u64 = chars[m2end + 1..m2end + 5]
+                        .iter()
+                        .collect::<String>()
+                        .parse()
+                        .unwrap_or(0);
+                    if (1000..=2999).contains(&yyyy) {
+                        out.push(MONTH_NAMES[(val as usize) - 1].to_string());
+                        for p in ordinal_to_words(m2val).split_whitespace() {
+                            out.push(p.to_string());
+                        }
+                        for p in year_to_words(yyyy).split_whitespace() {
+                            out.push(p.to_string());
+                        }
+                        i = m2end + 5;
+                        continue;
+                    }
+                }
+                if m2end == n || chars[m2end] != '/' {
+                    for p in int_to_words(val).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    if m2val == 2 {
+                        out.push(if val == 1 { "HALF" } else { "HALVES" }.to_string());
+                    } else if m2val == 4 {
+                        out.push(if val == 1 { "QUARTER" } else { "QUARTERS" }.to_string());
+                    } else if matches!(m2val, 3 | 5 | 6 | 7 | 8 | 9 | 10 | 12 | 16 | 100) {
+                        let ow = ordinal_to_words(m2val);
+                        out.push(if val == 1 { ow } else { format!("{ow}S") });
+                    } else {
+                        out.push("OVER".to_string());
+                        for p in int_to_words(m2val).split_whitespace() {
+                            out.push(p.to_string());
+                        }
+                    }
+                    i = m2end;
+                    continue;
+                }
+            }
+
+            // 3. Colon after integer: Ratio/Aspect (3:2, 16:9, ratio 12:10) vs Time of Day (3:45 PM, 12:05 AM)
             if !has_comma && i + 1 < n && chars[i] == ':' && chars[i + 1].is_ascii_digit() {
                 let rstart = i + 1;
                 let mut rend = rstart;
@@ -923,34 +1371,91 @@ fn normalize_with_mode_ex(
                             out.push(p.to_string());
                         }
                     }
-                    // Consume optional AM / PM / A.M. / P.M. -> emit explicit A_M / P_M!
-                    let mut k = i;
-                    if k < n && chars[k] == ' ' {
-                        k += 1;
-                    }
-                    if k + 1 < n && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P') {
-                        let ap = chars[k].to_ascii_uppercase();
-                        if chars[k + 1].to_ascii_uppercase() == 'M'
-                            && (k + 2 == n || !chars[k + 2].is_ascii_alphabetic())
-                        {
-                            out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
-                            i = k + 2;
-                        } else if k + 2 < n
-                            && chars[k + 1] == '.'
-                            && chars[k + 2].to_ascii_uppercase() == 'M'
-                        {
-                            out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
-                            i = k + 3;
-                            if i < n && chars[i] == '.' {
-                                i += 1;
-                            }
+                    i = try_consume_ampm(&chars, i, &mut out);
+                    continue;
+                }
+            }
+
+            // 4. Phone numbers (555-1234, 800-555-1234) and numeric ranges (10-20, 3–5)
+            if !has_comma
+                && i + 1 < n
+                && matches!(chars[i], '-' | '\u{2013}')
+                && chars[i + 1].is_ascii_digit()
+            {
+                let dash_ch = chars[i];
+                let rstart = i + 1;
+                let mut rend = rstart;
+                while rend < n && chars[rend].is_ascii_digit() {
+                    rend += 1;
+                }
+                let rlen = rend - rstart;
+                let rval: u64 = chars[rstart..rend]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0);
+                if dash_ch == '-'
+                    && dlen == 3
+                    && rlen == 3
+                    && rend + 5 <= n
+                    && chars[rend] == '-'
+                    && chars[rend + 1..rend + 5].iter().all(|ch| ch.is_ascii_digit())
+                    && (rend + 5 == n || !chars[rend + 5].is_ascii_digit())
+                {
+                    for &dch in chars[dstart..i]
+                        .iter()
+                        .chain(chars[rstart..rend].iter())
+                        .chain(chars[rend + 1..rend + 5].iter())
+                    {
+                        if let Some(d) = dch.to_digit(10) {
+                            out.push(ONES[d as usize].to_string());
                         }
+                    }
+                    i = rend + 5;
+                    continue;
+                }
+                let is_phone_cue = matches!(
+                    prev_tok.as_deref(),
+                    Some("CALL" | "DIAL" | "PHONE" | "TEXT" | "FAX" | "TEL" | "NUMBER")
+                );
+                if dash_ch == '-'
+                    && dlen == 3
+                    && rlen == 4
+                    && (rend == n || !chars[rend].is_ascii_digit())
+                    && (is_phone_cue || (val >= 200 && rval % 100 != 0))
+                {
+                    for &dch in chars[dstart..i].iter().chain(chars[rstart..rend].iter()) {
+                        if let Some(d) = dch.to_digit(10) {
+                            out.push(ONES[d as usize].to_string());
+                        }
+                    }
+                    i = rend;
+                    continue;
+                }
+                if rend == n || !matches!(chars[rend], '-' | '\u{2013}') {
+                    let both_years = (1900..=2099).contains(&val) && (1900..=2099).contains(&rval);
+                    let lw = if both_years { year_to_words(val) } else { int_to_words(val) };
+                    let rw = if both_years { year_to_words(rval) } else { int_to_words(rval) };
+                    for p in lw.split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    out.push("TO".to_string());
+                    for p in rw.split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                    i = rend;
+                    if i < n && chars[i] == '%' {
+                        i += 1;
+                        out.push("PERCENT".to_string());
+                    } else {
+                        i = try_consume_unit(&chars, i, true, preceded_by_det, &mut out);
                     }
                     continue;
                 }
             }
 
             let mut is_plural = val != 1;
+            let mut is_decimal = false;
             // Multi-dotted semver / IP / decimal: e.g. 2.0.0 or 3.14159 (consume ALL .digits groups!)
             if i + 1 < n && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
                 for p in int_to_words(val).split_whitespace() {
@@ -970,6 +1475,7 @@ fn normalize_with_mode_ex(
                     }
                 }
                 is_plural = true;
+                is_decimal = true;
             } else if i + 2 <= n
                 && matches!(
                     (
@@ -986,6 +1492,18 @@ fn normalize_with_mode_ex(
                 }
                 is_plural = false;
             } else if !has_comma
+                && (1000..=2099).contains(&val)
+                && val % 10 == 0
+                && i < n
+                && chars[i] == 's'
+                && (i + 1 == n || !chars[i + 1].is_ascii_alphabetic())
+            {
+                i += 1;
+                for p in decade_to_words(val).split_whitespace() {
+                    out.push(p.to_string());
+                }
+                continue;
+            } else if !has_comma
                 && (1..=31).contains(&val)
                 && (prev_tok.as_deref().is_some_and(is_full_month)
                     || (prev_tok.as_deref() == Some("THE") && peek_of_month(&chars, i)))
@@ -995,30 +1513,62 @@ fn normalize_with_mode_ex(
                     out.push(p.to_string());
                 }
                 is_plural = false;
-            } else if !has_comma && (1900..=2099).contains(&val) {
-                for p in year_to_words(val).split_whitespace() {
-                    out.push(p.to_string());
-                }
             } else {
-                for p in int_to_words(val).split_whitespace() {
-                    out.push(p.to_string());
+                let is_date_comma_year = out.len() >= 2
+                    && out[out.len() - 1] == ","
+                    && (is_ordinal_word(&out[out.len() - 2]) || is_full_month(&out[out.len() - 2]));
+                let has_year_pre =
+                    prev_tok.as_deref().is_some_and(is_year_pre_cue) || is_date_comma_year;
+                let follows_unit = peek_is_unit_or_pct(&chars, i);
+                let nxt_w = peek_next_alpha_word(&chars, i);
+                let is_year = !has_comma
+                    && !follows_unit
+                    && ((has_year_pre && (1000..=2199).contains(&val))
+                        || ((1900..=2099).contains(&val)
+                            && nxt_w
+                                .as_deref()
+                                .is_none_or(is_predicative_stopword)));
+                if is_year {
+                    for p in year_to_words(val).split_whitespace() {
+                        out.push(p.to_string());
+                    }
+                } else {
+                    for p in int_to_words(val).split_whitespace() {
+                        out.push(p.to_string());
+                    }
                 }
             }
             if i < n && chars[i] == '%' {
                 i += 1;
                 out.push("PERCENT".to_string());
+            } else if !has_comma && !is_decimal && (1..=12).contains(&val) {
+                let next_i = try_consume_ampm(&chars, i, &mut out);
+                if next_i != i {
+                    i = next_i;
+                } else {
+                    i = try_consume_unit(&chars, i, is_plural, preceded_by_det, &mut out);
+                }
             } else {
                 i = try_consume_unit(&chars, i, is_plural, preceded_by_det, &mut out);
             }
+        } else if c == '+' {
+            out.push("PLUS".to_string());
+            i += 1;
+        } else if c == '@' {
+            out.push("AT".to_string());
+            i += 1;
+        } else if c == '.' && is_domain_dot(&chars, i) {
+            out.push("DOT".to_string());
+            i += 1;
         } else if c == '-' {
-            let prev_alpha = i > 0 && chars[i - 1].is_ascii_alphabetic();
-            let next_alpha = i + 1 < n && chars[i + 1].is_ascii_alphabetic();
+            let prev_alnum = i > 0 && chars[i - 1].is_ascii_alphanumeric();
+            let next_alnum = i + 1 < n && chars[i + 1].is_ascii_alphanumeric();
             if i + 1 < n && chars[i + 1] == '-' {
                 out.push(if v3_mode || v4_mode { ";" } else { "," }.to_string());
                 i += 2;
                 continue;
             }
-            if !(prev_alpha && next_alpha) {
+            if !(prev_alnum && next_alnum) {
                 out.push(",".to_string());
             }
             i += 1;
@@ -1117,7 +1667,7 @@ fn is_known_acronym(w: &str) -> bool {
             | "CSS" | "XML" | "SDK" | "IDE" | "VRAM" | "SSD" | "HDD" | "NVME" | "SQL" | "URL"
             | "CLI" | "TUI" | "GUI" | "LLM" | "MFA" | "ISA" | "AVX" | "ULP" | "IEEE" | "ITU"
             | "EBU" | "UI" | "UX" | "OS" | "IO" | "AI" | "ML" | "NLP" | "RL" | "PR" | "CI"
-            | "CD" | "QA" | "IP" | "VIP" | "USA" | "UK" | "EU" | "UN" | "BBC" | "CNN" | "FBI"
+            | "CD" | "QA" | "IP" | "VIP" | "USA" | "UK" | "EU" | "U_N" | "BBC" | "CNN" | "FBI"
             | "CIA" | "DIY" | "ETA" | "ASAP" | "FYI" | "TBD" | "TBA" | "PTO" | "HR" | "BMW"
             | "RGB"
     )
@@ -1141,6 +1691,7 @@ fn builtin_modern_phones(w: &str) -> Option<&'static [&'static str]> {
         "A_M" => Some(&["EY1", "EH1", "M"]),
         "P_M" => Some(&["P", "IY1", "EH1", "M"]),
         "U_S" => Some(&["Y", "UW1", "EH1", "S"]),
+        "U_N" => Some(&["Y", "UW1", "EH1", "N"]),
         "I_D" => Some(&["AY1", "D", "IY1"]),
         "AS" => Some(&["AE1", "Z"]),
         "API" => Some(&["EY1", "P", "IY1", "AY1"]),
@@ -1420,6 +1971,8 @@ fn disambiguate_context_word(
     tok: &str,
     next: Option<&str>,
     next_first_is_vowel: bool,
+    clause_before: &[&str],
+    clause_after: &[&str],
 ) -> Option<&'static [&'static str]> {
     let p = prev.unwrap_or("");
     let nx = next.unwrap_or("");
@@ -1432,8 +1985,34 @@ fn disambiguate_context_word(
             }
         }
         "READ" => {
-            if matches!(p, "HAD" | "HAVE" | "HAS" | "WAS" | "WERE" | "BEEN" | "ALREADY" | "JUST" | "YESTERDAY")
-                || matches!(nx, "YESTERDAY" | "LAST" | "BEFORE")
+            if matches!(
+                p,
+                "HAD" | "HAVE" | "HAS" | "WAS" | "WERE" | "BEEN" | "ALREADY" | "JUST"
+                    | "YESTERDAY" | "PREVIOUSLY" | "RECENTLY" | "ONCE" | "WELL" | "WIDELY"
+            ) || matches!(nx, "YESTERDAY" | "LAST" | "BEFORE" | "AGO" | "EARLIER")
+            {
+                return Some(&["R", "EH1", "D"]);
+            }
+            let tail_start = clause_before.len().saturating_sub(3);
+            let has_future_or_modal = matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "WOULD" | "MUST" | "MAY" | "MIGHT"
+                    | "DO" | "DOES" | "DID" | "DON'T" | "DIDN'T" | "PLEASE" | "LET'S"
+            ) || clause_before[tail_start..].iter().any(|&w| {
+                matches!(
+                    w,
+                    "WILL" | "SHALL" | "WOULD" | "CAN" | "COULD" | "SHOULD" | "MUST" | "MAY"
+                        | "MIGHT" | "TO" | "PLEASE"
+                )
+            });
+            if !has_future_or_modal
+                && clause_after.iter().any(|&w| {
+                    matches!(
+                        w,
+                        "YESTERDAY" | "LAST" | "BEFORE" | "AGO" | "EARLIER" | "PREVIOUSLY"
+                            | "ALREADY"
+                    )
+                })
             {
                 Some(&["R", "EH1", "D"])
             } else {
@@ -1461,14 +2040,60 @@ fn disambiguate_context_word(
             }
         }
         "CLOSE" => {
-            if matches!(p, "TO" | "WILL" | "CAN" | "PLEASE" | "DON'T" | "DIDN'T")
-                && !matches!(nx, "TO" | "BY" | "ENOUGH")
+            if (matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "WOULD" | "MUST" | "MAY"
+                    | "PLEASE" | "DON'T" | "DIDN'T" | "DO" | "DID" | "NOT" | "LET'S"
+                    | "WE" | "I" | "THEY" | "YOU"
+            ) && !matches!(nx, "TO" | "BY" | "ENOUGH"))
+                || (p.is_empty()
+                    && matches!(
+                        nx,
+                        "THE" | "A" | "AN" | "THIS" | "THAT" | "IT" | "THEM" | "YOUR" | "OUR"
+                            | "MY" | "HER" | "HIS" | "ALL" | "UP" | "DOWN" | "OUT"
+                    ))
             {
                 Some(&["K", "L", "OW1", "Z"])
-            } else if matches!(p, "VERY" | "SO" | "TOO" | "QUITE" | "STAY" | "STAND" | "IS" | "ARE" | "WAS")
-                || matches!(nx, "TO" | "BY" | "ENOUGH" | "FRIEND" | "CALL")
-            {
+            } else if matches!(
+                p,
+                "VERY" | "SO" | "TOO" | "QUITE" | "STAY" | "STAND" | "KEEP" | "GET" | "COME"
+                    | "IS" | "ARE" | "WAS" | "WERE" | "BE" | "BEEN" | "A" | "THE"
+            ) || matches!(
+                nx,
+                "TO" | "BY" | "ENOUGH" | "FRIEND" | "FRIENDS" | "CALL" | "CALLS" | "LOOK"
+                    | "MATCH" | "RANGE"
+            ) {
                 Some(&["K", "L", "OW1", "S"])
+            } else {
+                None
+            }
+        }
+        "TEAR" => {
+            if matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "PLEASE" | "DON'T" | "DIDN'T"
+                    | "DO" | "NOT" | "I" | "WE" | "YOU" | "THEY"
+            ) || (p.is_empty()
+                && matches!(
+                    nx,
+                    "THE" | "A" | "AN" | "IT" | "THIS" | "THAT" | "UP" | "DOWN" | "OUT"
+                        | "OFF" | "APART"
+                ))
+                || matches!(nx, "DOWN" | "UP" | "OUT" | "OFF" | "APART" | "AWAY" | "OPEN" | "THROUGH")
+            {
+                Some(&["T", "EH1", "R"])
+            } else if matches!(
+                p,
+                "A" | "THE" | "ONE" | "SINGLE" | "EACH" | "EVERY" | "HER" | "HIS" | "MY"
+                    | "YOUR" | "THEIR" | "SHED" | "SHEDS" | "WIPE" | "WIPED" | "FIRST"
+                    | "LAST" | "TINY" | "SMALL" | "BIG" | "HOT" | "WARM" | "SALT"
+                    | "SALTY" | "SILENT"
+            ) || matches!(
+                nx,
+                "FELL" | "ROLLED" | "DROPPED" | "RAN" | "STREAMED" | "GLISTENED" | "GAS"
+                    | "DUCT" | "DUCTS" | "STAINED" | "DROP" | "DROPS"
+            ) {
+                Some(&["T", "IH1", "R"])
             } else {
                 None
             }
@@ -1483,9 +2108,29 @@ fn disambiguate_context_word(
             }
         }
         "PRESENT" => {
-            if matches!(p, "TO" | "WILL" | "CAN" | "WE" | "I" | "THEY") {
+            if matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "WOULD" | "MUST" | "MAY" | "MIGHT"
+                    | "PLEASE" | "WE" | "I" | "THEY" | "YOU" | "LET'S" | "HELP"
+            ) || (p.is_empty()
+                && matches!(
+                    nx,
+                    "THE" | "A" | "AN" | "THIS" | "THAT" | "YOUR" | "OUR" | "MY" | "IT" | "THEM"
+                ))
+            {
                 Some(&["P", "R", "IY0", "Z", "EH1", "N", "T"])
-            } else if matches!(p, "THE" | "A" | "AT" | "IS" | "WAS" | "ARE" | "WERE" | "BIRTHDAY") {
+            } else if matches!(
+                p,
+                "THE" | "A" | "AT" | "IN" | "FOR" | "IS" | "WAS" | "ARE" | "WERE" | "BE"
+                    | "BEEN" | "BEING" | "STAY" | "REMAIN" | "BIRTHDAY" | "CHRISTMAS"
+                    | "WEDDING" | "NICE" | "LOVELY" | "SPECIAL" | "PERFECT" | "WONDERFUL"
+                    | "SMALL" | "BIG" | "GREAT" | "MY" | "YOUR" | "HIS" | "HER" | "THIS"
+                    | "THAT"
+            ) || matches!(
+                nx,
+                "DAY" | "TIME" | "MOMENT" | "TENSE" | "COMPANY" | "VALUE" | "STATE" | "FORM"
+                    | "SYSTEM" | "HERE" | "THERE" | "TODAY"
+            ) {
                 Some(&["P", "R", "EH1", "Z", "AH0", "N", "T"])
             } else {
                 None
@@ -1500,10 +2145,47 @@ fn disambiguate_context_word(
                 None
             }
         }
-        "LEAD" => {
-            if matches!(nx, "PIPE" | "PAINT" | "POISONING" | "WEIGHT" | "BATTERY" | "ACID")
-                || matches!(p, "HEAVY" | "SOLID" | "PURE")
+        "CONTENT" => {
+            if matches!(
+                p,
+                "IS" | "ARE" | "WAS" | "WERE" | "BE" | "BEEN" | "BEING" | "FEEL" | "FEELS"
+                    | "FELT" | "SEEM" | "SEEMS" | "SEEMED" | "LOOK" | "LOOKS" | "LOOKED"
+                    | "STAY" | "REMAIN" | "VERY" | "QUITE" | "SO" | "PERFECTLY" | "COMPLETELY"
+                    | "ENTIRELY" | "HAPPILY" | "NOT"
+            ) || matches!(nx, "WITH" | "TO" | "THERE" | "HERE")
             {
+                Some(&["K", "AH0", "N", "T", "EH1", "N", "T"])
+            } else if matches!(
+                p,
+                "THE" | "A" | "THIS" | "THAT" | "OUR" | "MY" | "YOUR" | "HIS" | "HER"
+                    | "THEIR" | "ITS" | "NEW" | "GOOD" | "GREAT" | "RICH" | "HIGH" | "LOW"
+                    | "MAIN" | "CORE" | "FULL" | "TOTAL" | "AUDIO" | "VIDEO" | "WEB" | "TEXT"
+                    | "MEDIA" | "DIGITAL" | "ORIGINAL" | "FRESH" | "LOCAL" | "OF" | "WITH"
+                    | "WITHOUT" | "NO" | "SOME" | "ALL" | "MORE" | "LESS" | "MUCH"
+            ) || matches!(
+                nx,
+                "IS" | "WAS" | "ARE" | "WERE" | "CREATOR" | "CREATORS" | "FILTER" | "DELIVERY"
+                    | "MANAGEMENT" | "WARNING" | "POLICY" | "TYPE" | "LENGTH" | "AREA"
+                    | "BLOCK" | "OF"
+            ) {
+                Some(&["K", "AA1", "N", "T", "EH0", "N", "T"])
+            } else {
+                None
+            }
+        }
+        "LEAD" => {
+            if matches!(
+                nx,
+                "PIPE" | "PIPES" | "PAINT" | "POISONING" | "WEIGHT" | "WEIGHTS" | "BATTERY"
+                    | "BATTERIES" | "ACID" | "SOLDER" | "BULLET" | "BULLETS" | "SHOT"
+                    | "PENCIL" | "PENCILS" | "BALLOON" | "LINED" | "FREE" | "SHIELD"
+                    | "SHIELDING" | "APRON" | "INGOT" | "ORE" | "SLAB" | "SHEET" | "SHEETS"
+                    | "BOX" | "GLASS" | "CRYSTAL" | "MELTS" | "IS" | "WAS"
+            ) || matches!(
+                p,
+                "HEAVY" | "SOLID" | "PURE" | "MOLTEN" | "LIQUID" | "TOXIC" | "OF" | "WITH"
+                    | "LIKE"
+            ) {
                 Some(&["L", "EH1", "D"])
             } else {
                 Some(&["L", "IY1", "D"])
@@ -1528,9 +2210,21 @@ fn disambiguate_context_word(
             }
         }
         "PRODUCE" => {
-            if matches!(p, "FRESH" | "LOCAL" | "ORGANIC" | "FARM") {
+            if matches!(
+                p,
+                "THE" | "THIS" | "THAT" | "OUR" | "FRESH" | "LOCAL" | "ORGANIC" | "FARM"
+                    | "SEASONAL" | "GREEN" | "GROCERY" | "BUY" | "SELL" | "SELLS"
+            ) || matches!(
+                nx,
+                "IS" | "WAS" | "SECTION" | "AISLE" | "MARKET" | "STAND" | "DEPARTMENT"
+            ) {
                 Some(&["P", "R", "OW1", "D", "UW0", "S"])
-            } else if matches!(p, "TO" | "WILL" | "CAN" | "MAY" | "WE" | "THEY") {
+            } else if matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "WOULD" | "MAY" | "MIGHT" | "MUST"
+                    | "WE" | "THEY" | "I" | "YOU" | "DO" | "DOES" | "DID" | "NOT" | "DON'T"
+                    | "HELP" | "HELPS"
+            ) {
                 Some(&["P", "R", "AH0", "D", "UW1", "S"])
             } else {
                 None
@@ -1546,10 +2240,123 @@ fn disambiguate_context_word(
             }
         }
         "MINUTE" => {
-            if matches!(p, "VERY" | "SO" | "EXTREMELY") || matches!(nx, "DETAIL" | "DETAILS" | "AMOUNT" | "PARTICLES") {
+            if matches!(
+                p,
+                "VERY" | "SO" | "TOO" | "EXTREMELY" | "QUITE" | "SUCH" | "MOST" | "INCREDIBLY"
+                    | "REALLY" | "FAIRLY" | "RATHER"
+            ) || matches!(
+                nx,
+                "DETAIL" | "DETAILS" | "AMOUNT" | "AMOUNTS" | "PARTICLE" | "PARTICLES"
+                    | "TRACE" | "TRACES" | "QUANTITY" | "QUANTITIES" | "DIFFERENCE"
+                    | "DIFFERENCES" | "FRACTION" | "CHANGES" | "CHANGE" | "CRACK" | "CRACKS"
+                    | "ORGANISM" | "ORGANISMS" | "SCALE" | "INSPECTION" | "EXAMINATION"
+                    | "DEGREE" | "MARGIN" | "ERROR" | "ERRORS" | "VARIATION" | "VARIATIONS"
+            ) {
                 Some(&["M", "AY0", "N", "UW1", "T"])
             } else {
                 Some(&["M", "IH1", "N", "AH0", "T"])
+            }
+        }
+        "BOW" => {
+            let tail_start = clause_before.len().saturating_sub(3);
+            let prev_slice: &[&str] = if !clause_before.is_empty() {
+                &clause_before[tail_start..]
+            } else if !p.is_empty() {
+                std::slice::from_ref(&p)
+            } else {
+                &[]
+            };
+            if matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "MUST" | "PLEASE" | "DON'T"
+                    | "I" | "WE" | "YOU" | "THEY" | "HE" | "SHE" | "DEEP" | "LOW" | "FINAL"
+                    | "QUICK" | "SLIGHT" | "POLITE" | "GRACEFUL" | "FORMAL" | "SOLEMN"
+            ) || (p.is_empty()
+                && matches!(
+                    nx,
+                    "DOWN" | "YOUR" | "HIS" | "HER" | "THEIR" | "TO" | "BEFORE" | "LOW"
+                ))
+                || matches!(nx, "DOWN" | "LOW" | "BEFORE" | "HEAD" | "HEADS" | "OF" | "TO")
+                || prev_slice.iter().any(|&w| {
+                    matches!(
+                        w,
+                        "TAKE" | "TAKES" | "TOOK" | "TAKEN" | "TAKING" | "MAKE" | "MAKES"
+                            | "MADE" | "GIVE" | "GIVES" | "GAVE" | "GIVEN"
+                    )
+                })
+            {
+                Some(&["B", "AW1"])
+            } else if matches!(
+                nx,
+                "TIE" | "TIES" | "STRING" | "AND" | "ARROW" | "ARROWS" | "HUNTER" | "LEGGED"
+            ) || prev_slice.iter().any(|&w| {
+                matches!(
+                    w,
+                    "TIE" | "TIED" | "TIES" | "TYING" | "UNTIE" | "RIBBON" | "RED" | "BLUE"
+                        | "PINK" | "SILK" | "SATIN" | "NEAT" | "PRETTY" | "NICE" | "LITTLE"
+                        | "BIG" | "ARCHER" | "ARCHERY" | "BENT" | "BEND" | "DRAW" | "DREW"
+                        | "DRAWN" | "PULL" | "PULLED" | "VIOLIN" | "CELLO" | "FIDDLE"
+                        | "WOODEN" | "LONG" | "CROSS" | "SHOOT" | "SHOT" | "HOLD" | "HELD"
+                        | "CARRY" | "CARRIED" | "STRUNG" | "STRING"
+                )
+            }) || matches!(p, "A" | "THE" | "THIS" | "THAT" | "HIS" | "HER" | "MY" | "YOUR")
+            {
+                Some(&["B", "OW1"])
+            } else {
+                None
+            }
+        }
+        "DESERT" => {
+            if matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "WOULD" | "MUST" | "MAY" | "MIGHT"
+                    | "NOT" | "DON'T" | "DIDN'T" | "WON'T" | "NEVER" | "PLEASE" | "I" | "WE"
+                    | "YOU" | "THEY"
+            ) || matches!(
+                nx,
+                "US" | "ME" | "HIM" | "HER" | "THEM" | "YOU" | "POST" | "THEIR" | "HIS" | "OUR"
+                    | "ITS"
+            ) {
+                Some(&["D", "IH0", "Z", "ER1", "T"])
+            } else if matches!(
+                p,
+                "THE" | "A" | "THIS" | "THAT" | "DRY" | "HOT" | "VAST" | "GREAT" | "SANDY"
+                    | "SAHARA" | "MOJAVE" | "GOBI" | "ARID" | "OPEN" | "EMPTY" | "BARREN"
+                    | "DEEP" | "ACROSS" | "THROUGH" | "IN" | "INTO" | "OF"
+            ) || matches!(
+                nx,
+                "IS" | "WAS" | "SAND" | "SANDS" | "SUN" | "HEAT" | "WIND" | "WINDS" | "STORM"
+                    | "ISLAND" | "FLOOR" | "AIR" | "NIGHT" | "SKY" | "LAND" | "REGION" | "AREA"
+                    | "CLIMATE" | "OASIS" | "FOX" | "ROSE"
+            ) {
+                Some(&["D", "EH1", "Z", "ER0", "T"])
+            } else {
+                None
+            }
+        }
+        "REFUSE" => {
+            if matches!(
+                p,
+                "THE" | "THIS" | "THAT" | "ALL" | "SOME" | "HOUSEHOLD" | "SOLID" | "MUNICIPAL"
+                    | "INDUSTRIAL" | "DOMESTIC" | "TOXIC" | "WET" | "DRY" | "OF" | "WITH"
+            ) || matches!(
+                nx,
+                "COLLECTION" | "COLLECTOR" | "TRUCK" | "BIN" | "BINS" | "HEAP" | "PILE"
+                    | "DUMP" | "DISPOSAL" | "CHUTE" | "SACK" | "BAG" | "BAGS" | "IS" | "WAS"
+            ) {
+                Some(&["R", "EH1", "F", "Y", "UW2", "S"])
+            } else if matches!(
+                p,
+                "TO" | "WILL" | "CAN" | "COULD" | "SHOULD" | "WOULD" | "MUST" | "MAY" | "I"
+                    | "WE" | "YOU" | "THEY" | "DO" | "DID" | "NOT" | "DON'T" | "DIDN'T"
+                    | "NEVER" | "ALWAYS" | "SIMPLY" | "FLATLY"
+            ) || matches!(
+                nx,
+                "TO" | "IT" | "THEM" | "HIM" | "HER" | "US" | "ME" | "ANY" | "ALL"
+            ) {
+                Some(&["R", "IH0", "F", "Y", "UW1", "Z"])
+            } else {
+                None
             }
         }
         _ => None,
@@ -1902,6 +2709,20 @@ impl LexiconG2P {
         add_edge_sil: bool,
         breath_rate: f32,
     ) -> Vec<usize> {
+        let mut words_since_breath = 0usize;
+        self.encode_with_breath_state(text, add_edge_sil, breath_rate, &mut words_since_breath, false)
+    }
+
+    /// Stateful clause-aware encoder that preserves `words_since_breath` across incremental
+    /// streaming clause commits and knows whether more spoken text follows this chunk.
+    pub fn encode_with_breath_state(
+        &self,
+        text: &str,
+        add_edge_sil: bool,
+        breath_rate: f32,
+        words_since_breath: &mut usize,
+        more_text_follows: bool,
+    ) -> Vec<usize> {
         let mut out = Vec::new();
         let mut last = None;
         if add_edge_sil {
@@ -1917,7 +2738,6 @@ impl LexiconG2P {
         if self.v3_textplan || self.v4_textplan {
             // Group tokens into clauses so each clause gets its deterministic phrase-type prefix!
             let mut idx = 0usize;
-            let mut words_since_breath = 0usize;
             let br = breath_rate.clamp(0.0, 2.5);
             let breath_thresh: usize = if br > 0.05 {
                 (18.0 / br).round().clamp(8.0, 48.0) as usize
@@ -1963,20 +2783,24 @@ impl LexiconG2P {
                         let prev = if wi > 0 { Some(words[wi - 1]) } else { None };
                         let next = words.get(wi + 1).copied();
                         let next_v = next.is_some_and(|nw| self.first_phone_is_vowel(nw));
-                        self.encode_token_ctx(words[wi], prev, next, next_v, &mut out, &mut last);
+                        self.encode_token_ctx_clause(
+                            words[wi],
+                            prev,
+                            next,
+                            next_v,
+                            &words[..wi],
+                            &words[wi + 1..],
+                            &mut out,
+                            &mut last,
+                        );
                     }
-                    words_since_breath += words.len();
+                    *words_since_breath += words.len();
                 }
                 if let Some(ep) = end_punct {
-                    // Detect short list-item continuation comma in v4_textplan (e.g. "CPU, GPU, USB, ...")
+                    // Detect conjunction list comma in v4_textplan (e.g. "apples, pears, and plums")
                     let is_list_comma = self.v4_textplan
                         && ep == ","
-                        && words.len() <= 3
-                        && idx + 2 < toks.len()
-                        && (toks.get(idx + 2).map(|s| s.as_str()) == Some(",")
-                            || toks.get(idx + 3).map(|s| s.as_str()) == Some(",")
-                            || toks.get(idx + 1).map(|s| s.as_str()) == Some("AND")
-                            || toks.get(idx + 1).map(|s| s.as_str()) == Some("OR"));
+                        && Self::is_list_comma_at(&toks, idx, words.len());
                     if is_list_comma {
                         out.push(LIST_ITEM_ID);
                         last = Some(LIST_ITEM_ID);
@@ -1984,12 +2808,13 @@ impl LexiconG2P {
                         self.encode_token(ep, &mut out, &mut last);
                     }
                     // Seeded natural breath insertion in v4_textplan at sentence/paragraph/long-clause boundaries
-                    let has_more_words = toks[idx + 1..]
-                        .iter()
-                        .any(|t| !Self::is_pause_tok(t) && !Self::is_meta_tok(t));
+                    let has_more_words = more_text_follows
+                        || toks[idx + 1..]
+                            .iter()
+                            .any(|t| !Self::is_pause_tok(t) && !Self::is_meta_tok(t));
                     if self.v4_textplan
                         && has_more_words
-                        && words_since_breath >= breath_thresh
+                        && *words_since_breath >= breath_thresh
                         && matches!(ep, "." | "?" | "!" | "\n\n" | ";" | ":")
                     {
                         let btok = if matches!(ep, "\n\n" | "." | "?" | "!") {
@@ -1999,7 +2824,7 @@ impl LexiconG2P {
                         };
                         out.push(btok);
                         last = Some(btok);
-                        words_since_breath = 0;
+                        *words_since_breath = 0;
                     }
                     idx += 1;
                 }
@@ -2025,17 +2850,59 @@ impl LexiconG2P {
         out
     }
 
-    pub fn encode_token_ctx(
+    fn is_list_comma_at(toks: &[String], comma_idx: usize, clause_word_count: usize) -> bool {
+        if clause_word_count == 0 || clause_word_count > 3 {
+            return false;
+        }
+        let mut k = comma_idx + 1;
+        if k >= toks.len() {
+            return false;
+        }
+        if matches!(toks[k].as_str(), "AND" | "OR") {
+            return true;
+        }
+        while k < toks.len() {
+            let mut item_len = 0usize;
+            while k < toks.len() && !Self::is_pause_tok(&toks[k]) && !Self::is_meta_tok(&toks[k]) {
+                item_len += 1;
+                k += 1;
+            }
+            if item_len == 0 || item_len > 3 {
+                return false;
+            }
+            if k < toks.len() && toks[k] == "," {
+                k += 1;
+                if k < toks.len() && matches!(toks[k].as_str(), "AND" | "OR") {
+                    return true;
+                }
+                continue;
+            }
+            return false;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_token_ctx_clause(
         &self,
         tok: &str,
         prev: Option<&str>,
         next: Option<&str>,
         next_first_is_vowel: bool,
+        clause_before: &[&str],
+        clause_after: &[&str],
         out: &mut Vec<usize>,
         last: &mut Option<usize>,
     ) {
         if !Self::is_pause_tok(tok) && !Self::is_meta_tok(tok) {
-            if let Some(ps) = disambiguate_context_word(prev, tok, next, next_first_is_vowel) {
+            if let Some(ps) = disambiguate_context_word(
+                prev,
+                tok,
+                next,
+                next_first_is_vowel,
+                clause_before,
+                clause_after,
+            ) {
                 let ids: Vec<usize> = ps.iter().copied().filter_map(sym_id).collect();
                 if !ids.is_empty() {
                     out.extend_from_slice(&ids);
@@ -2045,6 +2912,18 @@ impl LexiconG2P {
             }
         }
         self.encode_token(tok, out, last);
+    }
+
+    pub fn encode_token_ctx(
+        &self,
+        tok: &str,
+        prev: Option<&str>,
+        next: Option<&str>,
+        next_first_is_vowel: bool,
+        out: &mut Vec<usize>,
+        last: &mut Option<usize>,
+    ) {
+        self.encode_token_ctx_clause(tok, prev, next, next_first_is_vowel, &[], &[], out, last);
     }
 
     pub fn encode_token(&self, tok: &str, out: &mut Vec<usize>, last: &mut Option<usize>) {
@@ -2142,6 +3021,7 @@ pub struct IncrementalTextBuffer {
     last_emitted: Option<usize>,
     finished: bool,
     breath_rate_override: Option<f32>,
+    words_since_breath: usize,
 }
 
 impl IncrementalTextBuffer {
@@ -2193,8 +3073,7 @@ impl IncrementalTextBuffer {
 
     fn drain_complete_clauses(&mut self, g2p: &LexiconG2P) -> Vec<usize> {
         // Commit ONE complete sentence/clause at a time (exempting abbreviations, months, a.m./p.m.,
-        // open quotes, and unresolved comma lists) so `--text`, `--stdin`, and `--stdin-deltas`
-        // emit the EXACT same clause sequence and preserve `\n\n` paragraph breaks bit-identically!
+        // open quotes, and unresolved comma lists) while preserving `words_since_breath` across clauses!
         let mut out = Vec::new();
         loop {
             let bytes = self.pending.as_bytes();
@@ -2202,17 +3081,35 @@ impl IncrementalTextBuffer {
             let mut in_quote = false;
             let mut i = 0usize;
             while i < bytes.len() {
-                let b = bytes[i];
-                if b == b'"' {
+                // Handle ASCII '"' and UTF-8 curly quotes U+201C (E2 80 9C) / U+201D (E2 80 9D)
+                if bytes[i] == b'"' {
                     in_quote = !in_quote;
                     i += 1;
                     continue;
                 }
+                if i + 2 < bytes.len() && bytes[i] == 0xE2 && bytes[i + 1] == 0x80 {
+                    if bytes[i + 2] == 0x9C {
+                        in_quote = true;
+                        i += 3;
+                        continue;
+                    } else if bytes[i + 2] == 0x9D {
+                        in_quote = false;
+                        i += 3;
+                        continue;
+                    }
+                }
+                let b = bytes[i];
                 if !in_quote && matches!(b, b';' | b'?' | b'!' | b'.') {
-                    // Skip repeated dots (e.g. "...") and avoid splitting inside "3.14", "Dr.", "Dec. 7", "a.m."/"p.m."
-                    let mut j = i;
-                    while j < bytes.len() && bytes[j] == b'.' {
-                        j += 1;
+                    // Advance past repeated terminal punctuation ("...", "?!", "!!") so ';', '?', '!' actually commit!
+                    let mut j = i + 1;
+                    if b == b'.' {
+                        while j < bytes.len() && bytes[j] == b'.' {
+                            j += 1;
+                        }
+                    } else if matches!(b, b'?' | b'!') {
+                        while j < bytes.len() && matches!(bytes[j], b'?' | b'!') {
+                            j += 1;
+                        }
                     }
                     if j < bytes.len() && bytes[j].is_ascii_whitespace() {
                         if b == b'.' && j == i + 1 {
@@ -2222,9 +3119,10 @@ impl IncrementalTextBuffer {
                                 .find(|&(_, ch)| !ch.is_ascii_alphabetic())
                                 .map_or(0, |(p, ch)| p + ch.len_utf8());
                             let w_up = self.pending[prev_word_start..i].to_ascii_uppercase();
-                            // Exempt titles (Dr./Mr.), months (Dec./Jan.), and single-letter abbrevs (a.m./p.m./U.S.)
+                            // Exempt titles (Dr./Mr./St./Gen./No.), months (Dec./Jan.), and single-letter abbrevs (a.m./p.m./U.S.)
                             if expand_abbrev(&w_up).is_some()
                                 || expand_month_abbrev(&w_up).is_some()
+                                || matches!(w_up.as_str(), "ST" | "GEN" | "NO")
                                 || w_up.len() == 1
                             {
                                 i = j;
@@ -2240,7 +3138,7 @@ impl IncrementalTextBuffer {
                             break;
                         }
                     }
-                    i = j.max(i + 1);
+                    i = j;
                 } else {
                     i += 1;
                 }
@@ -2254,10 +3152,15 @@ impl IncrementalTextBuffer {
                 self.emitted_open_sil = true;
                 self.last_emitted = Some(SIL_ID);
             }
-            let encoded = match self.breath_rate_override {
-                Some(br) => g2p.encode_with_breath_rate(&committed, false, br),
-                None => g2p.encode(&committed, false),
-            };
+            let br = self.breath_rate_override.unwrap_or(g2p.breath_rate);
+            let more_follows = !self.pending.trim().is_empty();
+            let encoded = g2p.encode_with_breath_state(
+                &committed,
+                false,
+                br,
+                &mut self.words_since_breath,
+                more_follows,
+            );
             for id in encoded {
                 out.push(id);
                 self.last_emitted = Some(id);
@@ -2306,10 +3209,14 @@ impl IncrementalTextBuffer {
         if !self.pending.is_empty() {
             let rem = std::mem::take(&mut self.pending);
             if g2p.v3_textplan || g2p.v4_textplan {
-                let encoded = match self.breath_rate_override {
-                    Some(br) => g2p.encode_with_breath_rate(&rem, false, br),
-                    None => g2p.encode(&rem, false),
-                };
+                let br = self.breath_rate_override.unwrap_or(g2p.breath_rate);
+                let encoded = g2p.encode_with_breath_state(
+                    &rem,
+                    false,
+                    br,
+                    &mut self.words_since_breath,
+                    false,
+                );
                 for id in encoded {
                     out.push(id);
                     self.last_emitted = Some(id);
@@ -2520,5 +3427,92 @@ mod tests {
         assert!(enc.contains(&QUOTE_OPEN_ID), "expected <quote_open>");
         assert!(enc.contains(&QUOTE_CLOSE_ID), "expected <quote_close>");
         assert!(enc.contains(&LIST_ITEM_ID), "expected <list_item>");
+    }
+
+    #[test]
+    fn incremental_text_buffer_matches_batch_with_breath_across_multi_sentence_punct() {
+        let g2p = LexiconG2P::default().with_v4_textplan(true);
+        let text = concat!(
+            "Did the streaming buffer handle every single word cleanly across this very long first question? ",
+            "Yes, it really did keep track of every clause boundary and breath threshold without any drift! ",
+            "Now we test a long semicolon clause that has plenty of spoken words to trigger a soft breath; ",
+            "then we continue through a declarative sentence that also crosses the word count threshold cleanly. ",
+            "Finally we conclude with Dr. Smith in the U.S. at 9 a.m. on 2026-01-01!"
+        );
+        for rate in [1.0f32, 1.5f32, 2.0f32] {
+            let expected = g2p.encode_with_breath_rate(text, true, rate);
+            assert!(
+                expected.contains(&BREATH_ID),
+                "expected <breath> token in batch output for rate={rate}"
+            );
+            assert!(
+                expected.contains(&BREATH_SOFT_ID),
+                "expected <breath_soft> token in batch output for rate={rate}"
+            );
+            for step in [1usize, 2, 3, 5, 7, 13, 29, 64] {
+                let mut buf = IncrementalTextBuffer::new();
+                buf.set_breath_rate(rate);
+                let mut got = Vec::new();
+                for ch in text.as_bytes().chunks(step) {
+                    let s = std::str::from_utf8(ch).expect("ascii");
+                    got.extend(buf.push(s, &g2p));
+                }
+                got.extend(buf.finish(&g2p));
+                assert_eq!(
+                    got, expected,
+                    "v4 streaming breath mismatch at rate={rate}, step={step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v5_semiotic_and_heteronym_parity() {
+        // Volt / Watt singular vs plural
+        assert_eq!(
+            normalize_text_tokens_v4("0.75 V, 1 V, 3.8 W, and 1 W."),
+            vec![
+                "ZERO", "POINT", "SEVEN", "FIVE", "VOLTS", ",", "ONE", "VOLT", ",",
+                "THREE", "POINT", "EIGHT", "WATTS", ",", "AND", "ONE", "WATT", "."
+            ]
+        );
+        // Dates, decades, scaled currency, years, cardinals, ranges, phone, fractions
+        assert_eq!(
+            normalize_text_tokens_v4("On 2026-01-01 and 1/1/2026 in the 1990s, pay $1.5B for 2048 items."),
+            vec![
+                "ON", "JANUARY", "FIRST", "TWENTY", "TWENTY", "SIX", "AND",
+                "JANUARY", "FIRST", "TWENTY", "TWENTY", "SIX", "IN", "THE",
+                "NINETEEN", "NINETIES", ",", "PAY", "ONE", "POINT", "FIVE",
+                "BILLION", "DOLLARS", "FOR", "TWO", "THOUSAND", "FORTY", "EIGHT", "ITEMS", "."
+            ]
+        );
+        assert_eq!(
+            normalize_text_tokens_v4("I AM HERE. WHO AM I? At 9 a.m. call 555-1234 for 1/2 cup."),
+            vec![
+                "I", "AM", "HERE", ".", "WHO", "AM", "I", "?", "AT", "NINE", "A_M",
+                "CALL", "FIVE", "FIVE", "FIVE", "ONE", "TWO", "THREE", "FOUR",
+                "FOR", "ONE", "HALF", "CUP", "."
+            ]
+        );
+        // 5 v5 spec heteronym contrasts: present, bow, lead, minute, read
+        let g2p = LexiconG2P::default().with_v4_textplan(true);
+        let syms = |txt: &str| -> Vec<&'static str> {
+            g2p.encode(txt, false)
+                .into_iter()
+                .filter(|&id| id >= 6 && id < VOCAB_SIZE)
+                .map(|id| SYMBOLS[id])
+                .collect()
+        };
+        assert_ne!(syms("We present the gift."), syms("It was a present."));
+        assert!(syms("We present the gift.").windows(7).any(|w| w == ["P", "R", "IY0", "Z", "EH1", "N", "T"]));
+        assert!(syms("It was a present.").windows(7).any(|w| w == ["P", "R", "EH1", "Z", "AH0", "N", "T"]));
+        assert!(syms("He took a bow.").windows(2).any(|w| w == ["B", "AW1"]));
+        assert!(syms("Tie a bow now.").windows(2).any(|w| w == ["B", "OW1"]));
+        assert!(syms("The lead pipe broke.").windows(3).any(|w| w == ["L", "EH1", "D"]));
+        assert!(syms("They lead us home.").windows(3).any(|w| w == ["L", "IY1", "D"]));
+        assert!(syms("A minute passed.").windows(5).any(|w| w == ["M", "IH1", "N", "AH0", "T"]));
+        assert!(syms("It was a minute detail.").windows(5).any(|w| w == ["M", "AY0", "N", "UW1", "T"]));
+        assert!(syms("They read it yesterday.").windows(3).any(|w| w == ["R", "EH1", "D"]));
+        assert!(syms("I will read it soon.").windows(3).any(|w| w == ["R", "IY1", "D"]));
     }
 }

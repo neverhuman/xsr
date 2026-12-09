@@ -116,7 +116,7 @@ class RealBreathRoomBank:
 
 
 def _crossfade_concat_wavs(segs: list[np.ndarray], frame_counts: list[int], hop: int = 480, win: int = 1920) -> np.ndarray:
-    """Exact frame-aligned 48 kHz multi-sentence PCM stitcher (ZERO +30/+60 ms shift, smooth 10 ms Hann crossfade!)."""
+    """Exact frame-aligned 48 kHz multi-sentence PCM stitcher (ZERO +30/+60 ms shift, ZERO -4.27 dB dropout!)."""
     if len(segs) == 1:
         want = (frame_counts[0] - 1) * hop + win
         w = segs[0]
@@ -130,12 +130,13 @@ def _crossfade_concat_wavs(segs: list[np.ndarray], frame_counts: list[int], hop:
     cursor = 0
     for idx, (w, nf) in enumerate(zip(segs, frame_counts)):
         is_last = idx == len(segs) - 1
-        seg_len = ((nf - 1) * hop + win) if is_last else (nf * hop)
+        # Keep xf tail samples past nf*hop on non-final segments so the NEXT segment blends real audio!
+        seg_len = ((nf - 1) * hop + win) if is_last else (nf * hop + xf)
         if len(w) < seg_len:
             w = np.pad(w, (0, seg_len - len(w)))
         chunk = w[:seg_len].copy()
         if idx > 0 and seg_len >= xf:
-            # Blend overlapping 10 ms tail of previous clip with onset of current clip
+            # Blend real overlapping 10 ms tail of previous clip with onset of current clip
             out[cursor : cursor + xf] = out[cursor : cursor + xf] * fade_out + chunk[:xf] * fade_in
             out[cursor + xf : cursor + seg_len] = chunk[xf:]
         else:

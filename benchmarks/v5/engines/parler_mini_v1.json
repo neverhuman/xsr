@@ -1,0 +1,77 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v5",
+  "engine_id": "parler_mini_v1",
+  "display_name": "Parler-TTS Mini v1 (DAC Codec, 44.1 kHz)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "Autoregressive Text-Conditioned Codec LM",
+    "vocoder_type": "Descript Audio Codec (DAC 44.1 kHz)",
+    "params_m": 880.0,
+    "precision": "FP32 PyTorch",
+    "license": "Apache-2.0",
+    "source_id": "parler-tts/parler-tts-mini-v1"
+  },
+  "audio_format": {
+    "native_sr_hz": 44100,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 20,
+    "total_audio_sec": 119.15
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "threads": 1,
+    "streaming": false,
+    "rtfx_med": 0.009,
+    "rtfx_pooled": 0.01,
+    "ttfb_ms_med": 398121.63,
+    "lead_silence_ms_med": 60.0,
+    "true_ttfa_ms_med": 398531.63,
+    "peak_rss_mb": 5175.6,
+    "artifact_mb": 6703.83
+  },
+  "v5_super_loss": {
+    "formula_version": "xsr.hpl_v5_superloss/v1",
+    "composite_score": 0.1521,
+    "tier_a_common_band_4_8k": {
+      "clock_s_10ms": 0.00874,
+      "max_clock_s_hop_sweep": 0.0136,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.99,
+      "env_200hz_db": 0.982,
+      "env_300hz_db": 0.732,
+      "max_env_prom_db_60_250hz": 2.493,
+      "peak_env_freq_hz": 171.14,
+      "tile_8pc_10ms_pct": 15.21,
+      "max_tile_8pc_hop_sweep_pct": 19.64,
+      "fric_erb_dist": 0.0556,
+      "tract_slope_dist": 0.2073,
+      "gci_r_med": 0.3679,
+      "pause_grid_db": 0.0
+    },
+    "tier_b_studio_fullband": {
+      "tile_8pc_8_12k_pct": 16.34,
+      "tile_8pc_12_16k_pct": 38.96,
+      "clock_s_8_12k": 0.00983,
+      "env_100hz_8_12k_db": 0.716,
+      "jpc_frozen_p_human_mean": 0.9297,
+      "jpc_frozen_p_human_median": 0.9948
+    }
+  },
+  "perceptual": {
+    "utmos22_mean": 4.1081,
+    "utmos22_median": 4.1986,
+    "utmos22_p10": 3.6406,
+    "utmos22_max": 4.4616,
+    "wer_pct": 6.933,
+    "wer_judge": "Systran/faster-whisper-small.en"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-08T23:06:42Z",
+    "git_sha": "6099585",
+    "host_os_arch": "Linux/x86_64",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/parler_mini_v1__summary.json",
+    "wav_manifest_sha256": "5de35c31643f427e5045d10616fb913aee53e2eec4ad30cd272c9be28e86e1bb",
+    "notes": "Evaluated on 20 clips (119.2s) with CPU-only v5 Super-Loss evaluator."
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v5",
+  "engine_id": "qwen3_tts_06b_mlx",
+  "display_name": "Qwen3-TTS 0.6B (MLX Metal)",
+  "category": "oss_gpu",
+  "architecture": {
+    "family": "Autoregressive Audio Codec LLM",
+    "vocoder_type": "Neural Codec Decoder (24 kHz)",
+    "params_m": 600.0,
+    "precision": "BF16/4-bit MLX",
+    "license": "Apache-2.0",
+    "source_id": "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+  },
+  "audio_format": {
+    "native_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 100,
+    "total_audio_sec": 886.16
+  },
+  "performance": {
+    "hardware_class": "gpu_metal",
+    "host_device": "Apple M4 Max (MLX)",
+    "threads": null,
+    "streaming": true,
+    "rtfx_med": 4.41,
+    "rtfx_pooled": 4.41,
+    "ttfb_ms_med": 72.09,
+    "lead_silence_ms_med": 435.0,
+    "true_ttfa_ms_med": 510.47,
+    "peak_rss_mb": 1299.5,
+    "artifact_mb": 720.0
+  },
+  "v5_super_loss": {
+    "formula_version": "xsr.hpl_v5_superloss/v1",
+    "composite_score": 0.4485,
+    "tier_a_common_band_4_8k": {
+      "clock_s_10ms": 0.01118,
+      "max_clock_s_hop_sweep": 0.02007,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.617,
+      "env_200hz_db": 0.519,
+      "env_300hz_db": 1.633,
+      "max_env_prom_db_60_250hz": 3.035,
+      "peak_env_freq_hz": 250.0,
+      "tile_8pc_10ms_pct": 33.4,
+      "max_tile_8pc_hop_sweep_pct": 35.57,
+      "fric_erb_dist": 0.6905,
+      "tract_slope_dist": 0.598,
+      "gci_r_med": 0.4674,
+      "pause_grid_db": 0.0
+    },
+    "tier_b_studio_fullband": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.239,
+    "utmos22_median": 4.4295,
+    "utmos22_p10": 3.777,
+    "utmos22_max": 4.541,
+    "wer_pct": 2.59,
+    "wer_judge": "openai/whisper-large-v3-turbo"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-08T23:06:42Z",
+    "git_sha": "6099585",
+    "host_os_arch": "Linux/x86_64",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
+    "wav_manifest_sha256": "c1e934d05252dbafc3e4db65e04681ea87472071ecd909ad29fe2a3ccd29dd18",
+    "notes": "Evaluated on 100 clips (886.2s) with CPU-only v5 Super-Loss evaluator."
+  }
+}

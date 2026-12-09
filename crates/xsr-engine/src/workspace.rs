@@ -5,10 +5,48 @@
 
 use crate::conformer::ConformerWorkspace;
 
+/// Zero-allocation scratch buffers for `run_bidir_clause_enc` (reused across clauses).
+#[derive(Debug, Default)]
+pub struct BidirClauseScratch {
+    pub x: Vec<f32>,
+    pub xn: Vec<f32>,
+    pub qkv: Vec<f32>,
+    pub ctx: Vec<f32>,
+    pub ao: Vec<f32>,
+    pub ff_h: Vec<f32>,
+    pub ff_o: Vec<f32>,
+    pub scores: Vec<f32>,
+    pub delta: Vec<f32>,
+}
+
+/// Zero-allocation scratch buffers for `run_flow_block_stream` (reused across Euler steps).
+#[derive(Debug, Default)]
+pub struct FlowBlockScratch {
+    pub dw_out: Vec<f32>,
+    pub ln_out: Vec<f32>,
+    pub h_out: Vec<f32>,
+    pub y_out: Vec<f32>,
+}
+
+/// Zero-allocation scratch buffers for `clause_plan_flow` and `dur_flow` inside `encode_text_chunk`.
+#[derive(Debug, Default)]
+pub struct TextFlowScratch {
+    pub cond_h: Vec<f32>,
+    pub state: Vec<f32>,
+    pub f_in: Vec<f32>,
+    pub h: Vec<f32>,
+    pub ln: Vec<f32>,
+    pub vel: Vec<f32>,
+    pub film_gb: Vec<f32>,
+}
+
 #[derive(Debug, Default)]
 pub struct StreamWorkspace {
     pub conf: ConformerWorkspace,
     pub col: Vec<f32>,
+    pub bidir: BidirClauseScratch,
+    pub flow_blk: FlowBlockScratch,
+    pub txt_flow: TextFlowScratch,
 
     // Text encoder & duration predictor scratch
     pub txt_emb: Vec<f32>,
@@ -69,6 +107,7 @@ pub struct StreamWorkspace {
     pub v4_noise_mod_tmp: Vec<f32>,
     pub v4_burst_tmp: Vec<f32>,
     pub v4_g_sm_tmp: Vec<f32>,
+    pub v5_source_ctrl: Vec<f32>,
     pub pcm_f32: Vec<f32>,
     pub post_f32: Vec<f32>,
 }

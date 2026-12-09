@@ -464,6 +464,61 @@ fn glu_avx2(a: &[f32], d: usize, out: &mut [f32]) {
     }
 }
 
+pub(crate) fn apply_film_tanh(x: &mut [f32], gb: &[f32], d: usize) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { apply_film_tanh_avx2(x, gb, d) }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+fn tanh8_avx2(x: __m256) -> __m256 {
+    let one = _mm256_set1_ps(1.0);
+    let neg_one = _mm256_set1_ps(-1.0);
+    let ten = _mm256_set1_ps(10.0);
+    let neg_ten = _mm256_set1_ps(-10.0);
+    let e2 = exp8(_mm256_add_ps(x, x));
+    let t = _mm256_div_ps(_mm256_sub_ps(e2, one), _mm256_add_ps(e2, one));
+    let t = _mm256_blendv_ps(t, neg_one, _mm256_cmp_ps::<_CMP_LE_OQ>(x, neg_ten));
+    _mm256_blendv_ps(t, one, _mm256_cmp_ps::<_CMP_GE_OQ>(x, ten))
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn apply_film_tanh_avx2(x: &mut [f32], gb: &[f32], d: usize) {
+    let rows = x.len() / d;
+    assert_eq!(x.len(), rows * d);
+    assert_eq!(gb.len(), rows * 2 * d);
+    let one = _mm256_set1_ps(1.0);
+    let half = _mm256_set1_ps(0.5);
+    let main = d - d % 8;
+    for t in 0..rows {
+        let gp = unsafe { gb.as_ptr().add(t * 2 * d) };
+        let bp = unsafe { gb.as_ptr().add(t * 2 * d + d) };
+        let xp = unsafe { x.as_mut_ptr().add(t * d) };
+        let mut c = 0usize;
+        while c < main {
+            // SAFETY: c + 8 <= d; strict unfused mul+add matches scalar 0-ULP!
+            unsafe {
+                let g = _mm256_loadu_ps(gp.add(c));
+                let b = _mm256_loadu_ps(bp.add(c));
+                let r = _mm256_loadu_ps(xp.add(c));
+                let s = _mm256_add_ps(one, _mm256_mul_ps(half, tanh8_avx2(g)));
+                _mm256_storeu_ps(xp.add(c), _mm256_add_ps(_mm256_mul_ps(r, s), b));
+            }
+            c += 8;
+        }
+        while c < d {
+            // SAFETY: c < d.
+            unsafe {
+                let g = *gp.add(c);
+                let b = *bp.add(c);
+                let r = *xp.add(c);
+                *xp.add(c) = r * (1.0 + 0.5 * scalar::tanh_approx(g)) + b;
+            }
+            c += 1;
+        }
+    }
+}
+
 pub(crate) fn layer_norm(
     x: &[f32],
     d: usize,
@@ -581,6 +636,106 @@ fn attention_scores_tile8_avx2(q: &[f32], kt: &[f32], scale: f32, out: &mut [f32
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn attention_weighted_sum(
+    scores: &[f32],
+    inv_sum: f32,
+    v_ring_layer: &[f32],
+    k_start: usize,
+    cap: usize,
+    kv_dim: usize,
+    kh_off: usize,
+    out: &mut [f32],
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe {
+        attention_weighted_sum_avx2(
+            scores,
+            inv_sum,
+            v_ring_layer,
+            k_start,
+            cap,
+            kv_dim,
+            kh_off,
+            out,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn attention_weighted_sum_avx2(
+    scores: &[f32],
+    inv_sum: f32,
+    v_ring_layer: &[f32],
+    k_start: usize,
+    cap: usize,
+    kv_dim: usize,
+    kh_off: usize,
+    out: &mut [f32],
+) {
+    let dh = out.len();
+    assert!(cap > 0 && kh_off + dh <= kv_dim && v_ring_layer.len() >= cap * kv_dim);
+    let mut slot = k_start % cap;
+    let vp_base = v_ring_layer.as_ptr();
+    if dh == 64 {
+        let op = out.as_mut_ptr();
+        // SAFETY: out.len() == 64.
+        let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = unsafe {
+            (
+                _mm256_loadu_ps(op),
+                _mm256_loadu_ps(op.add(8)),
+                _mm256_loadu_ps(op.add(16)),
+                _mm256_loadu_ps(op.add(24)),
+                _mm256_loadu_ps(op.add(32)),
+                _mm256_loadu_ps(op.add(40)),
+                _mm256_loadu_ps(op.add(48)),
+                _mm256_loadu_ps(op.add(56)),
+            )
+        };
+        for &w_raw in scores {
+            let wt = _mm256_set1_ps(w_raw * inv_sum);
+            // SAFETY: slot < cap and kh_off + 64 <= kv_dim.
+            unsafe {
+                let vp = vp_base.add(slot * kv_dim + kh_off);
+                a0 = _mm256_fmadd_ps(_mm256_loadu_ps(vp), wt, a0);
+                a1 = _mm256_fmadd_ps(_mm256_loadu_ps(vp.add(8)), wt, a1);
+                a2 = _mm256_fmadd_ps(_mm256_loadu_ps(vp.add(16)), wt, a2);
+                a3 = _mm256_fmadd_ps(_mm256_loadu_ps(vp.add(24)), wt, a3);
+                a4 = _mm256_fmadd_ps(_mm256_loadu_ps(vp.add(32)), wt, a4);
+                a5 = _mm256_fmadd_ps(_mm256_loadu_ps(vp.add(40)), wt, a5);
+                a6 = _mm256_fmadd_ps(_mm256_loadu_ps(vp.add(48)), wt, a6);
+                a7 = _mm256_fmadd_ps(_mm256_loadu_ps(vp.add(56)), wt, a7);
+            }
+            slot += 1;
+            if slot == cap {
+                slot = 0;
+            }
+        }
+        // SAFETY: out.len() == 64.
+        unsafe {
+            _mm256_storeu_ps(op, a0);
+            _mm256_storeu_ps(op.add(8), a1);
+            _mm256_storeu_ps(op.add(16), a2);
+            _mm256_storeu_ps(op.add(24), a3);
+            _mm256_storeu_ps(op.add(32), a4);
+            _mm256_storeu_ps(op.add(40), a5);
+            _mm256_storeu_ps(op.add(48), a6);
+            _mm256_storeu_ps(op.add(56), a7);
+        }
+        return;
+    }
+    for &w_raw in scores {
+        let wt = w_raw * inv_sum;
+        let off = slot * kv_dim + kh_off;
+        add_scaled_avx2(out, &v_ring_layer[off..off + dh], wt);
+        slot += 1;
+        if slot == cap {
+            slot = 0;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn depthwise_conv_frame(
     out: &mut [f32],
     bias: &[f32],
@@ -607,7 +762,71 @@ fn dw_conv_avx2(
     kernel: usize,
     d: usize,
 ) {
+    assert_eq!(out.len(), d);
+    assert_eq!(bias.len(), d);
+    assert!(weight.len() >= kernel * d);
     let km1 = kernel - 1;
+    assert!(hist.len() >= km1 * d);
+
+    if kernel <= 16 {
+        let mut src_ptrs = [std::ptr::null::<f32>(); 16];
+        for (tap, slot) in src_ptrs.iter_mut().enumerate().take(kernel) {
+            if frame_idx + tap < km1 {
+                let off = (frame_idx + tap) * d;
+                assert!(off + d <= hist.len());
+                // SAFETY: bounds checked above.
+                *slot = unsafe { hist.as_ptr().add(off) };
+            } else {
+                let off = (frame_idx + tap - km1) * d;
+                assert!(off + d <= cur.len());
+                // SAFETY: bounds checked above.
+                *slot = unsafe { cur.as_ptr().add(off) };
+            }
+        }
+        let mut c = 0usize;
+        while c + 16 <= d {
+            // SAFETY: c + 16 <= d.
+            unsafe {
+                let mut o0 = _mm256_loadu_ps(bias.as_ptr().add(c));
+                let mut o1 = _mm256_loadu_ps(bias.as_ptr().add(c + 8));
+                for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                    let wp = weight.as_ptr().add(tap * d);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)), o0);
+                    o1 = _mm256_fmadd_ps(
+                        _mm256_loadu_ps(sp.add(c + 8)),
+                        _mm256_loadu_ps(wp.add(c + 8)),
+                        o1,
+                    );
+                }
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), o0);
+                _mm256_storeu_ps(out.as_mut_ptr().add(c + 8), o1);
+            }
+            c += 16;
+        }
+        while c + 8 <= d {
+            // SAFETY: c + 8 <= d.
+            unsafe {
+                let mut o0 = _mm256_loadu_ps(bias.as_ptr().add(c));
+                for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                    let wp = weight.as_ptr().add(tap * d);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)), o0);
+                }
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), o0);
+            }
+            c += 8;
+        }
+        while c < d {
+            let mut acc = bias[c];
+            for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                let sv = unsafe { *sp.add(c) };
+                acc = sv.mul_add(weight[tap * d + c], acc);
+            }
+            out[c] = acc;
+            c += 1;
+        }
+        return;
+    }
+
     out.copy_from_slice(bias);
     let main = d - d % 8;
     for tap in 0..kernel {
@@ -632,6 +851,135 @@ fn dw_conv_avx2(
         }
         for c in main..d {
             out[c] = src[c].mul_add(wt[c], out[c]);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn depthwise_conv_dilated_frame(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    dilation: usize,
+    d: usize,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { dw_conv_dilated_avx2(out, bias, hist, cur, weight, frame_idx, kernel, dilation, d) }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+fn dw_conv_dilated_avx2(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    frame_idx: usize,
+    kernel: usize,
+    dilation: usize,
+    d: usize,
+) {
+    assert_eq!(out.len(), d);
+    assert_eq!(bias.len(), d);
+    assert!(weight.len() >= kernel * d);
+    let hist_len = (kernel - 1) * dilation;
+    assert!(hist.len() >= hist_len * d);
+
+    // Fast register-resident path for common small kernels (e.g. FlowMelRefiner k=5):
+    // loads bias once, accumulates all `kernel` taps in 2x8=16-wide YMM registers using
+    // strict unfused IEEE-754 mul+add (0-ULP bit-identical to scalar!), stores out once.
+    if kernel <= 16 {
+        let mut src_ptrs = [std::ptr::null::<f32>(); 16];
+        for (tap, slot) in src_ptrs.iter_mut().enumerate().take(kernel) {
+            let pos = frame_idx + tap * dilation;
+            if pos < hist_len {
+                let off = pos * d;
+                assert!(off + d <= hist.len());
+                // SAFETY: bounds checked immediately above.
+                *slot = unsafe { hist.as_ptr().add(off) };
+            } else {
+                let off = (pos - hist_len) * d;
+                assert!(off + d <= cur.len());
+                // SAFETY: bounds checked immediately above.
+                *slot = unsafe { cur.as_ptr().add(off) };
+            }
+        }
+        let mut c = 0usize;
+        while c + 16 <= d {
+            // SAFETY: c + 16 <= d and every src_ptr / weight / bias / out has >= d elements.
+            unsafe {
+                let mut o0 = _mm256_loadu_ps(bias.as_ptr().add(c));
+                let mut o1 = _mm256_loadu_ps(bias.as_ptr().add(c + 8));
+                for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                    let wp = weight.as_ptr().add(tap * d);
+                    let p0 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)));
+                    let p1 = _mm256_mul_ps(
+                        _mm256_loadu_ps(sp.add(c + 8)),
+                        _mm256_loadu_ps(wp.add(c + 8)),
+                    );
+                    o0 = _mm256_add_ps(o0, p0);
+                    o1 = _mm256_add_ps(o1, p1);
+                }
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), o0);
+                _mm256_storeu_ps(out.as_mut_ptr().add(c + 8), o1);
+            }
+            c += 16;
+        }
+        while c + 8 <= d {
+            // SAFETY: c + 8 <= d.
+            unsafe {
+                let mut o0 = _mm256_loadu_ps(bias.as_ptr().add(c));
+                for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                    let wp = weight.as_ptr().add(tap * d);
+                    let p0 = _mm256_mul_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)));
+                    o0 = _mm256_add_ps(o0, p0);
+                }
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), o0);
+            }
+            c += 8;
+        }
+        while c < d {
+            let mut acc = bias[c];
+            for (tap, &sp) in src_ptrs.iter().enumerate().take(kernel) {
+                // SAFETY: c < d and bounds verified above.
+                let sv = unsafe { *sp.add(c) };
+                acc += sv * weight[tap * d + c];
+            }
+            out[c] = acc;
+            c += 1;
+        }
+        return;
+    }
+
+    out.copy_from_slice(bias);
+    let main = d - d % 8;
+    for tap in 0..kernel {
+        let pos = frame_idx + tap * dilation;
+        let src = if pos < hist_len {
+            &hist[pos * d..(pos + 1) * d]
+        } else {
+            let xi = pos - hist_len;
+            &cur[xi * d..(xi + 1) * d]
+        };
+        let wt = &weight[tap * d..(tap + 1) * d];
+        let mut c = 0;
+        while c < main {
+            // SAFETY: c + 8 <= d.
+            unsafe {
+                let sv = _mm256_loadu_ps(src.as_ptr().add(c));
+                let wv = _mm256_loadu_ps(wt.as_ptr().add(c));
+                let ov = _mm256_loadu_ps(out.as_ptr().add(c));
+                _mm256_storeu_ps(out.as_mut_ptr().add(c), _mm256_add_ps(ov, _mm256_mul_ps(sv, wv)));
+            }
+            c += 8;
+        }
+        for c in main..d {
+            out[c] += src[c] * wt[c];
         }
     }
 }

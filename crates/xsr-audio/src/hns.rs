@@ -7,7 +7,173 @@
 
 use std::f64::consts::{PI, TAU};
 
-use crate::portable_math::sin_cos_portable;
+use crate::portable_math::{exp_portable, exp_portable_x4, sin_cos_portable, sin_cos_portable_x4};
+
+/// 8-wide strict unfused coupled Chebyshev LF recurrence (0-ULP bit-identical across NEON/AVX2/scalar).
+#[inline]
+fn chebyshev_lf_block8(c1: [f32; 8], s1: [f32; 8], wc: &[f32], ws: &[f32]) -> [f32; 8] {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64.
+        return unsafe { chebyshev_lf_block8_neon(c1, s1, wc, ws) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 detected at runtime.
+            return unsafe { chebyshev_lf_block8_avx2(c1, s1, wc, ws) };
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let mut two_c1 = [0.0f32; 8];
+        for l in 0..8 {
+            two_c1[l] = 2.0 * c1[l];
+        }
+        let mut c_prev2 = [1.0f32; 8];
+        let mut c_prev1 = c1;
+        let mut s_prev2 = [0.0f32; 8];
+        let mut s_prev1 = s1;
+        let wc0 = wc[0];
+        let ws0 = ws[0];
+        let mut h = [0.0f32; 8];
+        for l in 0..8 {
+            h[l] = c_prev1[l] * wc0 - s_prev1[l] * ws0;
+        }
+        for (&wck, &wsk) in wc[1..].iter().zip(&ws[1..]) {
+            for l in 0..8 {
+                let ck = two_c1[l] * c_prev1[l] - c_prev2[l];
+                let sk = two_c1[l] * s_prev1[l] - s_prev2[l];
+                h[l] += ck * wck - sk * wsk;
+                c_prev2[l] = c_prev1[l];
+                c_prev1[l] = ck;
+                s_prev2[l] = s_prev1[l];
+                s_prev1[l] = sk;
+            }
+        }
+        h
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn chebyshev_lf_block8_neon(c1: [f32; 8], s1: [f32; 8], wc: &[f32], ws: &[f32]) -> [f32; 8] {
+    use std::arch::aarch64::*;
+    // SAFETY: local 8-element arrays; strict unfused vmulq/vsubq/vaddq matches scalar 0-ULP!
+    unsafe {
+        let mut c1_0 = vld1q_f32(c1.as_ptr());
+        let mut c1_1 = vld1q_f32(c1.as_ptr().add(4));
+        let mut s1_0 = vld1q_f32(s1.as_ptr());
+        let mut s1_1 = vld1q_f32(s1.as_ptr().add(4));
+        let two_c0 = vaddq_f32(c1_0, c1_0);
+        let two_c1 = vaddq_f32(c1_1, c1_1);
+        let mut c2_0 = vdupq_n_f32(1.0);
+        let mut c2_1 = vdupq_n_f32(1.0);
+        let mut s2_0 = vdupq_n_f32(0.0);
+        let mut s2_1 = vdupq_n_f32(0.0);
+        let wc0 = vdupq_n_f32(wc[0]);
+        let ws0 = vdupq_n_f32(ws[0]);
+        let mut h0 = vsubq_f32(vmulq_f32(c1_0, wc0), vmulq_f32(s1_0, ws0));
+        let mut h1 = vsubq_f32(vmulq_f32(c1_1, wc0), vmulq_f32(s1_1, ws0));
+        let n_k = wc.len();
+        let wcp = wc.as_ptr();
+        let wsp = ws.as_ptr();
+        let mut k = 1usize;
+        while k + 4 <= n_k {
+            let wcv = vld1q_f32(wcp.add(k));
+            let wsv = vld1q_f32(wsp.add(k));
+            macro_rules! step_h {
+                ($lane:literal) => {{
+                    let ck0 = vsubq_f32(vmulq_f32(two_c0, c1_0), c2_0);
+                    let ck1 = vsubq_f32(vmulq_f32(two_c1, c1_1), c2_1);
+                    let sk0 = vsubq_f32(vmulq_f32(two_c0, s1_0), s2_0);
+                    let sk1 = vsubq_f32(vmulq_f32(two_c1, s1_1), s2_1);
+                    h0 = vaddq_f32(
+                        h0,
+                        vsubq_f32(
+                            vmulq_laneq_f32::<$lane>(ck0, wcv),
+                            vmulq_laneq_f32::<$lane>(sk0, wsv),
+                        ),
+                    );
+                    h1 = vaddq_f32(
+                        h1,
+                        vsubq_f32(
+                            vmulq_laneq_f32::<$lane>(ck1, wcv),
+                            vmulq_laneq_f32::<$lane>(sk1, wsv),
+                        ),
+                    );
+                    c2_0 = c1_0;
+                    c1_0 = ck0;
+                    c2_1 = c1_1;
+                    c1_1 = ck1;
+                    s2_0 = s1_0;
+                    s1_0 = sk0;
+                    s2_1 = s1_1;
+                    s1_1 = sk1;
+                }};
+            }
+            step_h!(0);
+            step_h!(1);
+            step_h!(2);
+            step_h!(3);
+            k += 4;
+        }
+        while k < n_k {
+            let wck = vdupq_n_f32(*wcp.add(k));
+            let wsk = vdupq_n_f32(*wsp.add(k));
+            let ck0 = vsubq_f32(vmulq_f32(two_c0, c1_0), c2_0);
+            let ck1 = vsubq_f32(vmulq_f32(two_c1, c1_1), c2_1);
+            let sk0 = vsubq_f32(vmulq_f32(two_c0, s1_0), s2_0);
+            let sk1 = vsubq_f32(vmulq_f32(two_c1, s1_1), s2_1);
+            h0 = vaddq_f32(h0, vsubq_f32(vmulq_f32(ck0, wck), vmulq_f32(sk0, wsk)));
+            h1 = vaddq_f32(h1, vsubq_f32(vmulq_f32(ck1, wck), vmulq_f32(sk1, wsk)));
+            c2_0 = c1_0;
+            c1_0 = ck0;
+            c2_1 = c1_1;
+            c1_1 = ck1;
+            s2_0 = s1_0;
+            s1_0 = sk0;
+            s2_1 = s1_1;
+            s1_1 = sk1;
+            k += 1;
+        }
+        let mut out = [0.0f32; 8];
+        vst1q_f32(out.as_mut_ptr(), h0);
+        vst1q_f32(out.as_mut_ptr().add(4), h1);
+        out
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn chebyshev_lf_block8_avx2(c1: [f32; 8], s1: [f32; 8], wc: &[f32], ws: &[f32]) -> [f32; 8] {
+    use std::arch::x86_64::*;
+    // SAFETY: local 8-element arrays; strict unfused mul/sub/add (no FMA) matches scalar 0-ULP!
+    unsafe {
+        let mut c_p1 = _mm256_loadu_ps(c1.as_ptr());
+        let mut s_p1 = _mm256_loadu_ps(s1.as_ptr());
+        let two_c = _mm256_add_ps(c_p1, c_p1);
+        let mut c_p2 = _mm256_set1_ps(1.0);
+        let mut s_p2 = _mm256_setzero_ps();
+        let wc0 = _mm256_set1_ps(wc[0]);
+        let ws0 = _mm256_set1_ps(ws[0]);
+        let mut h = _mm256_sub_ps(_mm256_mul_ps(c_p1, wc0), _mm256_mul_ps(s_p1, ws0));
+        for (&wck_s, &wsk_s) in wc[1..].iter().zip(&ws[1..]) {
+            let wck = _mm256_set1_ps(wck_s);
+            let wsk = _mm256_set1_ps(wsk_s);
+            let ck = _mm256_sub_ps(_mm256_mul_ps(two_c, c_p1), c_p2);
+            let sk = _mm256_sub_ps(_mm256_mul_ps(two_c, s_p1), s_p2);
+            h = _mm256_add_ps(h, _mm256_sub_ps(_mm256_mul_ps(ck, wck), _mm256_mul_ps(sk, wsk)));
+            c_p2 = c_p1;
+            c_p1 = ck;
+            s_p2 = s_p1;
+            s_p1 = sk;
+        }
+        let mut out = [0.0f32; 8];
+        _mm256_storeu_ps(out.as_mut_ptr(), h);
+        out
+    }
+}
 
 pub const HNS_DEFAULT_SEED: u32 = 0x5853_5232; // "XSR2"
 pub const HNS_MAX_HARMONICS: usize = 96;
@@ -301,56 +467,65 @@ impl CausalHarmonicSource {
         let hop_i64 = self.hop_samples as i64;
         const PHASE_TO_RAD: f64 = TAU / 4_294_967_296.0;
 
-        // 4-wide block-unrolled coupled Chebyshev recurrence (auto-vectorizes to NEON/AVX2 FMA -> ~3.5x faster!)
+        // 8-wide coupled Chebyshev recurrence with 4-wide SIMD sin_cos_portable_x4 (0-ULP bit-exact!).
         let mut n = 0usize;
         if max_k > 0 {
-            while n + 4 <= self.hop_samples {
-                let mut c1 = [0.0f32; 4];
-                let mut s1 = [0.0f32; 4];
+            while n + 8 <= self.hop_samples {
+                let mut ang0 = [0.0f64; 4];
+                let mut ang1 = [0.0f64; 4];
                 for lane in 0..4 {
                     let idx = n + lane;
                     let inc_n =
                         (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
                     self.phase = self.phase.wrapping_add(inc_n);
-                    let ang = f64::from(self.phase) * PHASE_TO_RAD;
-                    let (s1_f64, c1_f64) = sin_cos_portable(ang);
-                    c1[lane] = c1_f64 as f32;
-                    s1[lane] = s1_f64 as f32;
-                    out_c1[idx] = c1[lane];
-                    out_s1[idx] = s1[lane];
-                }
-                let two_c1 = [2.0 * c1[0], 2.0 * c1[1], 2.0 * c1[2], 2.0 * c1[3]];
-                let mut c_prev2 = [1.0f32; 4];
-                let mut c_prev1 = c1;
-                let mut s_prev2 = [0.0f32; 4];
-                let mut s_prev1 = s1;
-                let wc0 = wc[0];
-                let ws0 = ws[0];
-                let mut h = [
-                    c_prev1[0] * wc0 - s_prev1[0] * ws0,
-                    c_prev1[1] * wc0 - s_prev1[1] * ws0,
-                    c_prev1[2] * wc0 - s_prev1[2] * ws0,
-                    c_prev1[3] * wc0 - s_prev1[3] * ws0,
-                ];
-                for k in 1..max_k {
-                    let wck = wc[k];
-                    let wsk = ws[k];
-                    for lane in 0..4 {
-                        let ck = two_c1[lane] * c_prev1[lane] - c_prev2[lane];
-                        let sk = two_c1[lane] * s_prev1[lane] - s_prev2[lane];
-                        h[lane] += ck * wck - sk * wsk;
-                        c_prev2[lane] = c_prev1[lane];
-                        c_prev1[lane] = ck;
-                        s_prev2[lane] = s_prev1[lane];
-                        s_prev1[lane] = sk;
-                    }
+                    ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
                 }
                 for lane in 0..4 {
+                    let idx = n + 4 + lane;
+                    let inc_n =
+                        (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_n);
+                    ang1[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                }
+                let (s0_f64, c0_f64) = sin_cos_portable_x4(ang0);
+                let (s1_f64, c1_f64) = sin_cos_portable_x4(ang1);
+                let c1 = [
+                    c0_f64[0] as f32,
+                    c0_f64[1] as f32,
+                    c0_f64[2] as f32,
+                    c0_f64[3] as f32,
+                    c1_f64[0] as f32,
+                    c1_f64[1] as f32,
+                    c1_f64[2] as f32,
+                    c1_f64[3] as f32,
+                ];
+                let s1 = [
+                    s0_f64[0] as f32,
+                    s0_f64[1] as f32,
+                    s0_f64[2] as f32,
+                    s0_f64[3] as f32,
+                    s1_f64[0] as f32,
+                    s1_f64[1] as f32,
+                    s1_f64[2] as f32,
+                    s1_f64[3] as f32,
+                ];
+                out_c1[n..n + 8].copy_from_slice(&c1);
+                out_s1[n..n + 8].copy_from_slice(&s1);
+                let h = chebyshev_lf_block8(c1, s1, &wc[..max_k], &ws[..max_k]);
+                for lane in 0..8 {
                     out_harm[n + lane] = gv * h[lane];
                     out_noise_raw[n + lane] = self.next_gaussian();
                 }
-                n += 4;
+                n += 8;
             }
+        } else {
+            out_harm.fill(0.0);
+            out_c1.fill(1.0);
+            out_s1.fill(0.0);
+            for dst in out_noise_raw.iter_mut() {
+                *dst = self.next_gaussian();
+            }
+            n = self.hop_samples;
         }
         while n < self.hop_samples {
             let inc_n = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
@@ -419,6 +594,381 @@ impl CausalHarmonicSource {
             let p = 0.5 * (1.0 + (c1[i] * ct + s1[i] * st));
             let env = base + scale * (p * p * p);
             out_noise_mod[i] = noise_raw[i] * env;
+        }
+    }
+
+    /// XSR v5.0.0 Source-True Excitation: K=48 LF-Glottal Harmonics (`<= f_harm_max_hz`) +
+    /// Learned Per-Band AP + Triangular Unit-Variance Xorshift32 Noise.
+    ///
+    /// Uses smooth `0.85 * f_harm_max_hz .. f_harm_max_hz` cosine taper matching Python
+    /// `CausalHarmonicSourceTorch::forward_v5` and 4-wide coupled Chebyshev LF recurrence.
+    /// Writes `(out_harm, out_noise_raw, out_c1, out_s1)` and returns voicing gate `gv`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_frame_v5(
+        &mut self,
+        f0_raw: f32,
+        vuv_raw: f32,
+        ap_4band: &[f32; 4],
+        ap_alpha: &[f32; 4],
+        f_harm_max_hz: f32,
+        out_harm: &mut [f32],
+        out_noise_raw: &mut [f32],
+        out_c1: &mut [f32],
+        out_s1: &mut [f32],
+    ) -> f32 {
+        assert_eq!(out_harm.len(), self.hop_samples);
+        assert_eq!(out_noise_raw.len(), self.hop_samples);
+        assert_eq!(out_c1.len(), self.hop_samples);
+        assert_eq!(out_s1.len(), self.hop_samples);
+
+        let nyq_hi = f_harm_max_hz.max(100.0);
+        let nyq_lo = 0.85 * nyq_hi;
+
+        let f0 = if f0_raw.is_finite() {
+            f0_raw.clamp(0.0, nyq_hi)
+        } else {
+            0.0
+        };
+        let vuv = if vuv_raw.is_finite() {
+            vuv_raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gv = ((vuv - 0.15) / 0.25).clamp(0.0, 1.0);
+        let voiced = gv > 0.0 && f0 > 40.0;
+        let cur_inc = if voiced {
+            (f64::from(f0) * self.scale_inc).round() as u32
+        } else {
+            0
+        };
+        let start_inc = if self.prev_voiced && voiced {
+            self.prev_inc
+        } else {
+            cur_inc
+        };
+
+        let ap0 = ap_4band[0].clamp(0.0, 1.0) * ap_alpha[0];
+        let ap1 = ap_4band[1].clamp(0.0, 1.0) * ap_alpha[1];
+        let ap2 = ap_4band[2].clamp(0.0, 1.0) * ap_alpha[2];
+        let ap3 = ap_4band[3].clamp(0.0, 1.0) * ap_alpha[3];
+
+        let mut wc = [0.0f32; HNS_MAX_HARMONICS];
+        let mut ws = [0.0f32; HNS_MAX_HARMONICS];
+        let mut max_k = 0usize;
+        if voiced {
+            let span = (nyq_hi - nyq_lo).max(1.0);
+            for k in 1..=self.n_harmonics {
+                let fk = f0 * (k as f32);
+                if fk >= nyq_hi {
+                    break;
+                }
+                let aa = if fk <= nyq_lo {
+                    1.0f32
+                } else {
+                    let frac = f64::from((fk - nyq_lo) / span);
+                    let (_, c) = sin_cos_portable(PI * frac);
+                    (0.5 * (1.0 + c)) as f32
+                };
+                let ap_k = if fk < 1000.0 {
+                    ap0
+                } else if fk < 2000.0 {
+                    ap1
+                } else if fk < 4000.0 {
+                    ap2
+                } else {
+                    ap3
+                };
+                let w = self.inv_k[k - 1] * aa * (1.0 - ap_k).max(0.02);
+                wc[k - 1] = w * self.lf_cos[k - 1];
+                ws[k - 1] = w * self.lf_sin[k - 1];
+                max_k = k;
+            }
+        }
+
+        let delta_inc = i64::from(cur_inc) - i64::from(start_inc);
+        let hop_i64 = self.hop_samples as i64;
+        const PHASE_TO_RAD: f64 = TAU / 4_294_967_296.0;
+
+        // 8-wide coupled Chebyshev recurrence with 4-wide SIMD sin_cos_portable_x4 (0-ULP bit-exact!).
+        let mut n = 0usize;
+        if max_k > 0 {
+            while n + 8 <= self.hop_samples {
+                let mut ang0 = [0.0f64; 4];
+                let mut ang1 = [0.0f64; 4];
+                for lane in 0..4 {
+                    let idx = n + lane;
+                    let inc_n =
+                        (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_n);
+                    ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                }
+                for lane in 0..4 {
+                    let idx = n + 4 + lane;
+                    let inc_n =
+                        (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_n);
+                    ang1[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                }
+                let (s0_f64, c0_f64) = sin_cos_portable_x4(ang0);
+                let (s1_f64, c1_f64) = sin_cos_portable_x4(ang1);
+                let c1 = [
+                    c0_f64[0] as f32,
+                    c0_f64[1] as f32,
+                    c0_f64[2] as f32,
+                    c0_f64[3] as f32,
+                    c1_f64[0] as f32,
+                    c1_f64[1] as f32,
+                    c1_f64[2] as f32,
+                    c1_f64[3] as f32,
+                ];
+                let s1 = [
+                    s0_f64[0] as f32,
+                    s0_f64[1] as f32,
+                    s0_f64[2] as f32,
+                    s0_f64[3] as f32,
+                    s1_f64[0] as f32,
+                    s1_f64[1] as f32,
+                    s1_f64[2] as f32,
+                    s1_f64[3] as f32,
+                ];
+                out_c1[n..n + 8].copy_from_slice(&c1);
+                out_s1[n..n + 8].copy_from_slice(&s1);
+                let h = chebyshev_lf_block8(c1, s1, &wc[..max_k], &ws[..max_k]);
+                for lane in 0..8 {
+                    out_harm[n + lane] = gv * h[lane];
+                    out_noise_raw[n + lane] = self.next_gaussian();
+                }
+                n += 8;
+            }
+        } else {
+            out_harm.fill(0.0);
+            out_c1.fill(1.0);
+            out_s1.fill(0.0);
+            for dst in out_noise_raw.iter_mut() {
+                *dst = self.next_gaussian();
+            }
+            n = self.hop_samples;
+        }
+        while n < self.hop_samples {
+            let inc_n = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
+            self.phase = self.phase.wrapping_add(inc_n);
+
+            let mut h = 0.0f32;
+            if max_k > 0 {
+                let ang = f64::from(self.phase) * PHASE_TO_RAD;
+                let (s1_f64, c1_f64) = sin_cos_portable(ang);
+                let c1 = c1_f64 as f32;
+                let s1 = s1_f64 as f32;
+                out_c1[n] = c1;
+                out_s1[n] = s1;
+                let two_c1 = 2.0 * c1;
+                let mut c_prev2 = 1.0f32;
+                let mut c_prev1 = c1;
+                let mut s_prev2 = 0.0f32;
+                let mut s_prev1 = s1;
+                h += c_prev1 * wc[0] - s_prev1 * ws[0];
+                for k in 1..max_k {
+                    let ck = two_c1 * c_prev1 - c_prev2;
+                    let sk = two_c1 * s_prev1 - s_prev2;
+                    h += ck * wc[k] - sk * ws[k];
+                    c_prev2 = c_prev1;
+                    c_prev1 = ck;
+                    s_prev2 = s_prev1;
+                    s_prev1 = sk;
+                }
+            } else {
+                out_c1[n] = 1.0;
+                out_s1[n] = 0.0;
+            }
+            out_harm[n] = gv * h;
+            out_noise_raw[n] = self.next_gaussian();
+            n += 1;
+        }
+
+        self.prev_inc = cur_inc;
+        self.prev_voiced = voiced;
+        gv
+    }
+
+    /// Multi-frame convenience wrapper over `push_frame_v5` mirroring Python `forward_v5`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_v5(
+        &mut self,
+        f0_hz: &[f32],
+        vuv: &[f32],
+        ap_4band: &[[f32; 4]],
+        ap_alpha: &[f32; 4],
+        f_harm_max_hz: f32,
+        out_harm: &mut [f32],
+        out_noise_raw: &mut [f32],
+        out_c1: &mut [f32],
+        out_s1: &mut [f32],
+        out_gv: &mut [f32],
+    ) {
+        let frames = f0_hz.len();
+        assert_eq!(vuv.len(), frames);
+        assert_eq!(ap_4band.len(), frames);
+        assert_eq!(out_gv.len(), frames);
+        let hop = self.hop_samples;
+        assert_eq!(out_harm.len(), frames * hop);
+        assert_eq!(out_noise_raw.len(), frames * hop);
+        assert_eq!(out_c1.len(), frames * hop);
+        assert_eq!(out_s1.len(), frames * hop);
+        for t in 0..frames {
+            let off = t * hop;
+            out_gv[t] = self.push_frame_v5(
+                f0_hz[t],
+                vuv[t],
+                &ap_4band[t],
+                ap_alpha,
+                f_harm_max_hz,
+                &mut out_harm[off..off + hop],
+                &mut out_noise_raw[off..off + hop],
+                &mut out_c1[off..off + hop],
+                &mut out_s1[off..off + hop],
+            );
+        }
+    }
+
+    /// XSR v5.0.0 Exact Analytic Unit-Variance Glottal Aspiration + Sub-Frame Plosive Burst
+    /// Noise Shaping (pre-STFT, 0 extra trig/sample, 0 heap allocs, 0-ULP portable!).
+    ///
+    /// Mirrors Python `CausalHarmonicSourceTorch::apply_v5_noise_shaping`:
+    /// 1. Analytic `rsqrt(e2_glot)` glottal envelope:
+    ///    `e(phi) = (1 - m) + m * 2.1054 * cos^6((phi - theta_g)/2)`,
+    ///    `e2_glot = (1-m)^2 + 2*m*(1-m)*k*(5/16) + m^2*k^2*(231/1024)`.
+    /// 2. Sub-frame burst envelope normalized to exact unit hop RMS when `b_depth > 0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_v5_noise_shaping(
+        noise_raw: &[f32],
+        c1: &[f32],
+        s1: &[f32],
+        gv: f32,
+        m_g: f32,
+        theta_g: f32,
+        b_depth: f32,
+        b_off: f32,
+        b_rise: f32,
+        b_dec: f32,
+        out_noise_shaped: &mut [f32],
+    ) {
+        let hop = noise_raw.len();
+        assert_eq!(c1.len(), hop);
+        assert_eq!(s1.len(), hop);
+        assert_eq!(out_noise_shaped.len(), hop);
+        if hop == 0 {
+            return;
+        }
+
+        // 1. Sub-frame transient burst envelope (identity 1.0 when depth == 0)
+        let depth = b_depth.clamp(0.0, 1.0);
+        let has_burst = depth > 1e-6;
+        if has_burst {
+            let inv_rise = 1.0 / b_rise.max(8.0);
+            let inv_dec = 1.0 / b_dec.max(24.0);
+            let mut bs_sum2 = 0.0f64;
+            let main4 = hop - hop % 4;
+            let mut n = 0usize;
+            while n < main4 {
+                let dt = [
+                    (n as f32) - b_off,
+                    ((n + 1) as f32) - b_off,
+                    ((n + 2) as f32) - b_off,
+                    ((n + 3) as f32) - b_off,
+                ];
+                let er = exp_portable_x4([
+                    -dt[0] * inv_rise,
+                    -dt[1] * inv_rise,
+                    -dt[2] * inv_rise,
+                    -dt[3] * inv_rise,
+                ]);
+                let ed = if dt[3] > 0.0 {
+                    exp_portable_x4([
+                        if dt[0] > 0.0 { -dt[0] * inv_dec } else { 0.0 },
+                        if dt[1] > 0.0 { -dt[1] * inv_dec } else { 0.0 },
+                        if dt[2] > 0.0 { -dt[2] * inv_dec } else { 0.0 },
+                        -dt[3] * inv_dec,
+                    ])
+                } else {
+                    [1.0; 4]
+                };
+                for l in 0..4 {
+                    let sig = 1.0 / (1.0 + er[l]);
+                    let dec = if dt[l] > 0.0 { ed[l] } else { 1.0 };
+                    let bs = sig * dec;
+                    out_noise_shaped[n + l] = bs;
+                    bs_sum2 += f64::from(bs) * f64::from(bs);
+                }
+                n += 4;
+            }
+            for (idx, dst) in out_noise_shaped[main4..].iter_mut().enumerate() {
+                let dt = ((main4 + idx) as f32) - b_off;
+                let sig = 1.0 / (1.0 + exp_portable(-dt * inv_rise));
+                let dec = if dt > 0.0 {
+                    exp_portable(-dt * inv_dec)
+                } else {
+                    1.0
+                };
+                let bs = sig * dec;
+                *dst = bs;
+                bs_sum2 += f64::from(bs) * f64::from(bs);
+            }
+            let bs_mean2 = (bs_sum2 / (hop as f64)).max(1e-5);
+            let inv_bs_rms = (1.0 / bs_mean2.sqrt()) as f32;
+            let om_d = 1.0 - depth;
+            let mut es_sum2 = 0.0f64;
+            for dst in out_noise_shaped.iter_mut() {
+                let es = om_d + depth * (*dst * inv_bs_rms);
+                *dst = es;
+                es_sum2 += f64::from(es) * f64::from(es);
+            }
+            let es_mean2 = (es_sum2 / (hop as f64)).max(1e-5);
+            let inv_es_rms = (1.0 / es_mean2.sqrt()) as f32;
+            for dst in out_noise_shaped.iter_mut() {
+                *dst *= inv_es_rms;
+            }
+        }
+
+        // 2. Analytic reciprocal-RMS glottal envelope: exact E[e_glot^2]^(-1/2)
+        let mg_eff = m_g.clamp(0.0, 0.90) * gv.clamp(0.0, 1.0);
+        if mg_eff <= 1e-6 {
+            if has_burst {
+                for i in 0..hop {
+                    out_noise_shaped[i] *= noise_raw[i];
+                }
+            } else {
+                out_noise_shaped.copy_from_slice(noise_raw);
+            }
+            return;
+        }
+
+        const K_VAL: f32 = 2.1054;
+        let om = 1.0 - mg_eff;
+        let e2_glot = om * om
+            + 2.0 * mg_eff * om * (K_VAL * (5.0 / 16.0))
+            + (mg_eff * mg_eff) * (K_VAL * K_VAL * (231.0 / 1024.0));
+        let inv_rms_glot = 1.0 / e2_glot.max(1e-6).sqrt();
+        let base = om * inv_rms_glot;
+        let scale = mg_eff * K_VAL * inv_rms_glot;
+        let (st, ct) = sin_cos_portable(f64::from(theta_g));
+        let ct = ct as f32;
+        let st = st as f32;
+
+        if has_burst {
+            for i in 0..hop {
+                // cos^2((phi - theta_g)/2) = 0.5 * (1 + cos(phi - theta_g))
+                let c2 = (0.5 * (1.0 + (c1[i] * ct + s1[i] * st))).max(0.0);
+                let pulse = c2 * c2 * c2;
+                let e_glot = base + scale * pulse;
+                out_noise_shaped[i] = noise_raw[i] * (e_glot * out_noise_shaped[i]);
+            }
+        } else {
+            for i in 0..hop {
+                let c2 = (0.5 * (1.0 + (c1[i] * ct + s1[i] * st))).max(0.0);
+                let pulse = c2 * c2 * c2;
+                let e_glot = base + scale * pulse;
+                out_noise_shaped[i] = noise_raw[i] * e_glot;
+            }
         }
     }
 
@@ -508,6 +1058,96 @@ impl CausalHarmonicSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hns_v5_analytic_unit_rms_burst_shaping_and_cutoff() {
+        let mut h1 = CausalHarmonicSource::new(48_000, 480, 48);
+        let mut h2 = CausalHarmonicSource::new(48_000, 480, 48);
+        h1.reset_with_seed(0x5853_5235);
+        h2.reset_with_seed(0x5853_5235);
+
+        let ap = [0.05f32, 0.10, 0.18, 0.30];
+        let alpha = [0.85f32; 4];
+        let f_hmax = 426.0 * (48_000.0 / 2048.0); // ~9984.375 Hz
+        let (mut eh1, mut en1, mut c1, mut s1, mut em1) = (
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+        );
+        let (mut eh2, mut en2, mut c2, mut s2, mut em2) = (
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+        );
+        let gv1 = h1.push_frame_v5(
+            200.0, 1.0, &ap, &alpha, f_hmax, &mut eh1, &mut en1, &mut c1, &mut s1,
+        );
+        let gv2 = h2.push_frame_v5(
+            200.0, 1.0, &ap, &alpha, f_hmax, &mut eh2, &mut en2, &mut c2, &mut s2,
+        );
+        CausalHarmonicSource::apply_v5_noise_shaping(
+            &en1, &c1, &s1, gv1, 0.72, 0.4, 0.65, 180.0, 48.0, 192.0, &mut em1,
+        );
+        CausalHarmonicSource::apply_v5_noise_shaping(
+            &en2, &c2, &s2, gv2, 0.72, 0.4, 0.65, 180.0, 48.0, 192.0, &mut em2,
+        );
+        assert_eq!(eh1, eh2);
+        assert_eq!(em1, em2);
+        assert!(eh1.iter().all(|v| v.is_finite()) && em1.iter().all(|v| v.is_finite()));
+
+        // Verify exact analytic unit-RMS glottal envelope across uniform phase (0..480 = 2 full 200Hz cycles)
+        let ones = vec![1.0f32; 480];
+        let mut glot_env = vec![0.0f32; 480];
+        for &m_g in &[0.0f32, 0.25, 0.50, 0.88] {
+            CausalHarmonicSource::apply_v5_noise_shaping(
+                &ones,
+                &c1,
+                &s1,
+                1.0,
+                m_g,
+                0.35,
+                0.0,
+                0.0,
+                24.0,
+                96.0,
+                &mut glot_env,
+            );
+            let mean_sq =
+                glot_env.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / 480.0;
+            assert!(
+                (mean_sq.sqrt() - 1.0).abs() < 1e-3,
+                "v5 glottal envelope RMS drift at m_g={m_g}: {}",
+                mean_sq.sqrt()
+            );
+        }
+
+        // Verify exact unit-RMS sub-frame burst envelope when glottal mod is off
+        let mut burst_env = vec![0.0f32; 480];
+        CausalHarmonicSource::apply_v5_noise_shaping(
+            &ones,
+            &c1,
+            &s1,
+            0.0,
+            0.0,
+            0.0,
+            0.85,
+            150.0,
+            32.0,
+            140.0,
+            &mut burst_env,
+        );
+        let b_rms = (burst_env
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>()
+            / 480.0)
+            .sqrt();
+        assert!((b_rms - 1.0).abs() < 1e-4, "v5 burst envelope RMS: {b_rms}");
+    }
 
     #[test]
     fn hns_v4_lf_phase_88_harmonics_and_glottal_mod_deterministic() {

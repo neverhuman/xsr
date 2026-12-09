@@ -1,0 +1,43 @@
+{
+  "mcpServers": {
+    "xsr-fleet": {
+      "command": "python3",
+      "args": ["/home/ubuntu/xsr/tools/mcp/xsr_fleet_mcp.py"],
+      "env": {
+        "PYTHONPATH": "/home/ubuntu/xsr/python/xsr"
+      }
+    },
+    "xsr-forensics": {
+      "command": "python3",
+      "args": ["/home/ubuntu/xsr/tools/mcp/xsr_forensics_mcp.py"],
+      "env": {
+        "PYTHONPATH": "/home/ubuntu/xsr/python/xsr"
+      }
+    },
+    "xsr-eval-gate": {
+      "command": "python3",
+      "args": ["/home/ubuntu/xsr/tools/mcp/xsr_eval_gate_mcp.py"],
+      "env": {
+        "PYTHONPATH": "/home/ubuntu/xsr/python/xsr"
+      }
+    },
+    "xsr-rust-bench": {
+      "command": "python3",
+      "args": ["/home/ubuntu/xsr/tools/mcp/xsr_rust_bench_mcp.py"],
+      "env": {
+        "CARGO_TARGET_DIR": "/mnt/xbabe3-external/xsr/cargo-target"
+      }
+    },
+    "xsr-ledger": {
+      "command": "python3",
+      "args": ["/home/ubuntu/xsr/tools/mcp/xsr_ledger_mcp.py"],
+      "env": {
+        "XSR_LEDGER_DB": "/mnt/xbabe3-external/xsr/v5_studio/experiments.db"
+      }
+    },
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp"]
+    }
+  }
+}

@@ -111,10 +111,53 @@ impl Hpf4 {
         if !self.enabled {
             return;
         }
+        let (b10, b11, b12, a11, a12) = (self.s1.b0, self.s1.b1, self.s1.b2, self.s1.a1, self.s1.a2);
+        let (b20, b21, b22, a21, a22) = (self.s2.b0, self.s2.b1, self.s2.b2, self.s2.a1, self.s2.a2);
+        let (mut z11, mut z12) = (self.s1.z1, self.s1.z2);
+        let (mut z21, mut z22) = (self.s2.z1, self.s2.z2);
         for s in buf.iter_mut() {
-            let y = self.s2.process(self.s1.process(f64::from(*s)));
-            *s = y as f32;
+            let x = f64::from(*s);
+            let y1 = b10 * x + z11;
+            z11 = b11 * x - a11 * y1 + z12;
+            z12 = b12 * x - a12 * y1;
+            let y2 = b20 * y1 + z21;
+            z21 = b21 * y1 - a21 * y2 + z22;
+            z22 = b22 * y1 - a22 * y2;
+            *s = y2 as f32;
         }
+        self.s1.z1 = z11;
+        self.s1.z2 = z12;
+        self.s2.z1 = z21;
+        self.s2.z2 = z22;
+    }
+
+    pub fn process_into_with_gain(&mut self, input: &[f32], gain_lin: f32, out: &mut Vec<f32>) {
+        out.clear();
+        out.resize(input.len(), 0.0);
+        if !self.enabled {
+            for (dst, &s) in out.iter_mut().zip(input) {
+                *dst = s * gain_lin;
+            }
+            return;
+        }
+        let (b10, b11, b12, a11, a12) = (self.s1.b0, self.s1.b1, self.s1.b2, self.s1.a1, self.s1.a2);
+        let (b20, b21, b22, a21, a22) = (self.s2.b0, self.s2.b1, self.s2.b2, self.s2.a1, self.s2.a2);
+        let (mut z11, mut z12) = (self.s1.z1, self.s1.z2);
+        let (mut z21, mut z22) = (self.s2.z1, self.s2.z2);
+        for (dst, &s) in out.iter_mut().zip(input) {
+            let x = f64::from(s);
+            let y1 = b10 * x + z11;
+            z11 = b11 * x - a11 * y1 + z12;
+            z12 = b12 * x - a12 * y1;
+            let y2 = b20 * y1 + z21;
+            z21 = b21 * y1 - a21 * y2 + z22;
+            z22 = b22 * y1 - a22 * y2;
+            *dst = (y2 as f32) * gain_lin;
+        }
+        self.s1.z1 = z11;
+        self.s1.z2 = z12;
+        self.s2.z1 = z21;
+        self.s2.z2 = z22;
     }
 
     pub fn reset(&mut self) {
@@ -180,12 +223,17 @@ fn build_4x_tp_phases() -> [[f32; 12]; 4] {
 #[derive(Debug, Clone)]
 pub struct TruePeakLimiter4x {
     ceiling: f32,
+    /// Strict Hölder lower bound: if every sample in the 12-sample FIR window has `|s| <= ceiling_safe`,
+    /// then `tp <= ceiling` is mathematically guaranteed (0-ULP exact skip of FIR & deque!).
+    ceiling_safe: f32,
     lookahead: usize,
     release_coeff: f32,
-    phases: [[f32; 12]; 4],
+    /// Transposed 4-phase FIR taps `[tap][phase]` for 4-wide SIMD phase evaluation (0-ULP exact!).
+    phases_t: [[f32; 4]; 12],
     fir_hist: [f32; 11],
+    hot_countdown: u8,
     delay_buf: Vec<f32>,
-    /// O(1) amortized sliding-window maximum deque storing `(sample_idx, peak_val)`.
+    /// O(1) amortized sliding-window maximum deque storing `(sample_idx, peak_val)` for `peak_val > ceiling`.
     max_deque: VecDeque<(u64, f32)>,
     sample_idx: u64,
     write_pos: usize,
@@ -202,12 +250,29 @@ impl TruePeakLimiter4x {
             .max(1);
         let rel_samples = (f64::from(sr_hz) * f64::from(release_ms) / 1000.0).max(1.0);
         let release_coeff = (-1.0 / rel_samples).exp() as f32;
+        let phases = build_4x_tp_phases();
+        let mut phases_t = [[0.0f32; 4]; 12];
+        let mut l1_max = 1.0f64;
+        for p in 0..4 {
+            let mut l1 = 0.0f64;
+            for t in 0..12 {
+                phases_t[t][p] = phases[p][t];
+                l1 += f64::from(phases[p][t].abs());
+            }
+            if l1 > l1_max {
+                l1_max = l1;
+            }
+        }
+        // Conservative factor 0.998 accounts for f32 rounding in the 12-tap FIR sum.
+        let ceiling_safe = ((f64::from(ceiling) / l1_max) * 0.998) as f32;
         Self {
             ceiling,
+            ceiling_safe,
             lookahead,
             release_coeff,
-            phases: build_4x_tp_phases(),
+            phases_t,
             fir_hist: [0.0; 11],
+            hot_countdown: 0,
             delay_buf: vec![0.0; lookahead],
             max_deque: VecDeque::with_capacity(lookahead + 1),
             sample_idx: 0,
@@ -234,6 +299,7 @@ impl TruePeakLimiter4x {
 
     pub fn reset(&mut self) {
         self.fir_hist.fill(0.0);
+        self.hot_countdown = 0;
         self.delay_buf.fill(0.0);
         self.max_deque.clear();
         self.sample_idx = 0;
@@ -244,47 +310,122 @@ impl TruePeakLimiter4x {
         self.out_samples = 0;
     }
 
+    /// Evaluate all 4 polyphase FIR filters in parallel (strict unfused mul+add -> 0-ULP bit-exact!).
     #[inline]
-    fn estimate_4x_true_peak(&mut self, x: f32) -> f32 {
-        // Compute 4 interpolated sub-sample amplitudes using 11 hist + current x
-        let mut tp = x.abs();
-        for p in 0..4 {
-            let c = &self.phases[p];
-            let mut acc = c[11] * x;
-            for t in 0..11 {
-                acc += c[t] * self.fir_hist[t];
-            }
-            tp = tp.max(acc.abs());
+    fn eval_4x_true_peak(phases_t: &[[f32; 4]; 12], hist11: &[f32], x: f32) -> f32 {
+        debug_assert!(hist11.len() >= 11);
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON is mandatory on aarch64; hist11.len() >= 11.
+            return unsafe { Self::eval_4x_true_peak_neon(phases_t, hist11, x) };
         }
-        // Shift 11-sample history left by 1
-        self.fir_hist.copy_within(1..11, 0);
-        self.fir_hist[10] = x;
-        tp
+        #[cfg(target_arch = "x86_64")]
+        {
+            // SAFETY: SSE2 is mandatory on x86_64; hist11.len() >= 11.
+            return unsafe { Self::eval_4x_true_peak_sse2(phases_t, hist11, x) };
+        }
+        #[allow(unreachable_code)]
+        {
+            let mut acc = [
+                phases_t[11][0] * x,
+                phases_t[11][1] * x,
+                phases_t[11][2] * x,
+                phases_t[11][3] * x,
+            ];
+            for t in 0..11 {
+                let h = hist11[t];
+                let pt = &phases_t[t];
+                acc[0] += pt[0] * h;
+                acc[1] += pt[1] * h;
+                acc[2] += pt[2] * h;
+                acc[3] += pt[3] * h;
+            }
+            x.abs()
+                .max(acc[0].abs())
+                .max(acc[1].abs())
+                .max(acc[2].abs())
+                .max(acc[3].abs())
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[target_feature(enable = "neon")]
+    unsafe fn eval_4x_true_peak_neon(phases_t: &[[f32; 4]; 12], hist11: &[f32], x: f32) -> f32 {
+        use std::arch::aarch64::*;
+        unsafe {
+            let mut acc = vmulq_f32(vld1q_f32(phases_t[11].as_ptr()), vdupq_n_f32(x));
+            for t in 0..11 {
+                let h = vdupq_n_f32(*hist11.get_unchecked(t));
+                let p = vmulq_f32(vld1q_f32(phases_t[t].as_ptr()), h);
+                acc = vaddq_f32(acc, p);
+            }
+            let a = vabsq_f32(acc);
+            let mut out = [0.0f32; 4];
+            vst1q_f32(out.as_mut_ptr(), a);
+            x.abs().max(out[0]).max(out[1]).max(out[2]).max(out[3])
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "sse2")]
+    unsafe fn eval_4x_true_peak_sse2(phases_t: &[[f32; 4]; 12], hist11: &[f32], x: f32) -> f32 {
+        use std::arch::x86_64::*;
+        unsafe {
+            let mut acc = _mm_mul_ps(_mm_loadu_ps(phases_t[11].as_ptr()), _mm_set1_ps(x));
+            for t in 0..11 {
+                let h = _mm_set1_ps(*hist11.get_unchecked(t));
+                let p = _mm_mul_ps(_mm_loadu_ps(phases_t[t].as_ptr()), h);
+                acc = _mm_add_ps(acc, p);
+            }
+            let mut out = [0.0f32; 4];
+            _mm_storeu_ps(out.as_mut_ptr(), acc);
+            x.abs()
+                .max(out[0].abs())
+                .max(out[1].abs())
+                .max(out[2].abs())
+                .max(out[3].abs())
+        }
     }
 
     #[inline]
-    fn push_one(&mut self, x: f32) -> Option<f32> {
-        let tp = self.estimate_4x_true_peak(x);
-        let delayed = self.delay_buf[self.write_pos];
-        self.delay_buf[self.write_pos] = x;
-        self.write_pos = (self.write_pos + 1) % self.lookahead;
-
+    fn push_with_hist(&mut self, x: f32, hist11: &[f32]) -> Option<f32> {
+        let ax = x.abs();
+        if ax > self.ceiling_safe || !x.is_finite() {
+            self.hot_countdown = 12;
+        }
         let idx = self.sample_idx;
         self.sample_idx += 1;
-        while let Some(&(_, v)) = self.max_deque.back() {
-            if v <= tp {
-                self.max_deque.pop_back();
-            } else {
-                break;
+
+        if self.hot_countdown > 0 {
+            let tp = Self::eval_4x_true_peak(&self.phases_t, hist11, x);
+            self.hot_countdown -= 1;
+            if tp > self.ceiling {
+                while let Some(&(_, v)) = self.max_deque.back() {
+                    if v <= tp {
+                        self.max_deque.pop_back();
+                    } else {
+                        break;
+                    }
+                }
+                self.max_deque.push_back((idx, tp));
             }
         }
-        self.max_deque.push_back((idx, tp));
-        let min_idx = idx.saturating_sub((self.lookahead as u64).saturating_sub(1));
-        while let Some(&(i, _)) = self.max_deque.front() {
-            if i < min_idx {
-                self.max_deque.pop_front();
-            } else {
-                break;
+
+        let delayed = self.delay_buf[self.write_pos];
+        self.delay_buf[self.write_pos] = x;
+        self.write_pos += 1;
+        if self.write_pos == self.lookahead {
+            self.write_pos = 0;
+        }
+
+        if !self.max_deque.is_empty() {
+            let min_idx = idx.saturating_sub((self.lookahead as u64).saturating_sub(1));
+            while let Some(&(i, _)) = self.max_deque.front() {
+                if i < min_idx {
+                    self.max_deque.pop_front();
+                } else {
+                    break;
+                }
             }
         }
 
@@ -293,42 +434,63 @@ impl TruePeakLimiter4x {
             return None;
         }
 
-        let max_tp = self.max_deque.front().map_or(0.0, |&(_, v)| v);
-        let target_gain = if max_tp > self.ceiling {
-            self.ceiling / max_tp
+        if let Some(&(peak_idx, max_tp)) = self.max_deque.front() {
+            let target_gain = self.ceiling / max_tp;
+            if target_gain < self.gain {
+                let ramp_len = (self.lookahead as f32).max(1.0);
+                let age = idx.saturating_sub(peak_idx) as usize;
+                let rem = self.lookahead.saturating_sub(age).max(1) as f32;
+                let atk_step = (self.gain - target_gain) / rem.min(ramp_len);
+                self.gain = (self.gain - atk_step).max(target_gain);
+            } else {
+                self.gain =
+                    self.release_coeff * self.gain + (1.0 - self.release_coeff) * target_gain;
+            }
         } else {
-            1.0
-        };
-        if target_gain < self.gain {
-            // v3 fix: spread attack smoothly across the FULL lookahead window (e.g. 240 samples = 5 ms)
-            // instead of 16 samples (0.33 ms), eliminating limiter transient harmonic distortion!
-            let ramp_len = (self.lookahead as f32).max(1.0);
-            // Compute exact remaining samples until the peak exits delay_buf so gain reaches target_gain in time.
-            let peak_idx = self.max_deque.front().map_or(idx, |&(pi, _)| pi);
-            let age = idx.saturating_sub(peak_idx) as usize;
-            let rem = self.lookahead.saturating_sub(age).max(1) as f32;
-            let atk_step = (self.gain - target_gain) / rem.min(ramp_len);
-            self.gain = (self.gain - atk_step).max(target_gain);
-        } else {
-            self.gain = self.release_coeff * self.gain + (1.0 - self.release_coeff) * target_gain;
+            self.gain = self.release_coeff * self.gain + (1.0 - self.release_coeff);
         }
         self.out_samples += 1;
         if self.gain < 0.999 {
             self.gr_samples += 1;
         }
-        // Hard safety guard so output sample can never exceed ceiling
         let out = (delayed * self.gain).clamp(-self.ceiling, self.ceiling);
         Some(out)
     }
 
-    /// Process a streaming block into `out` (appends).
+    #[inline]
+    fn push_one(&mut self, x: f32) -> Option<f32> {
+        let hist_copy = self.fir_hist;
+        let res = self.push_with_hist(x, &hist_copy);
+        self.fir_hist.copy_within(1..11, 0);
+        self.fir_hist[10] = x;
+        res
+    }
+
+    /// Process a streaming block into `out` (appends) with zero per-sample history shifting!
     pub fn process_chunk(&mut self, input: &[f32], out: &mut Vec<f32>) {
         out.reserve(input.len());
-        for &x in input {
+        if input.len() < 11 {
+            for &x in input {
+                if let Some(y) = self.push_one(x) {
+                    out.push(y);
+                }
+            }
+            return;
+        }
+        // First 11 samples straddle `fir_hist` and `input[0..11]`.
+        for &x in &input[..11] {
             if let Some(y) = self.push_one(x) {
                 out.push(y);
             }
         }
+        // Remaining samples read history directly from `&input[i - 11..i]` (0 per-sample copy_within!).
+        for i in 11..input.len() {
+            let x = input[i];
+            if let Some(y) = self.push_with_hist(x, &input[i - 11..i]) {
+                out.push(y);
+            }
+        }
+        self.fir_hist.copy_from_slice(&input[input.len() - 11..]);
     }
 
     /// Flush the remaining `filled` lookahead samples at utterance end.
@@ -408,12 +570,8 @@ impl BroadcastPostProcessor {
         if input.is_empty() {
             return;
         }
-        self.scratch.clear();
-        self.scratch.reserve(input.len());
-        for &s in input {
-            let hp = self.hpf.process_sample(s);
-            self.scratch.push(hp * self.gain_lin);
-        }
+        self.hpf
+            .process_into_with_gain(input, self.gain_lin, &mut self.scratch);
         let start = out.len();
         self.limiter.process_chunk(&self.scratch, out);
         self.apply_fade_in(&mut out[start..]);
@@ -438,49 +596,108 @@ impl BroadcastPostProcessor {
     }
 
     fn apply_fade_in(&mut self, slice: &mut [f32]) {
-        if self.fade_in_samples <= 1 {
+        if self.fade_in_samples <= 1 || self.samples_emitted >= self.fade_in_samples {
             self.samples_emitted += slice.len();
             return;
         }
-        for s in slice.iter_mut() {
-            if self.samples_emitted < self.fade_in_samples {
-                let frac = (self.samples_emitted as f64) / ((self.fade_in_samples - 1) as f64);
-                let (_, c) = sin_cos_portable(PI * frac);
-                let w = (0.5 * (1.0 - c)) as f32;
-                *s *= w;
-            }
+        let rem = (self.fade_in_samples - self.samples_emitted).min(slice.len());
+        let denom = (self.fade_in_samples - 1) as f64;
+        for s in &mut slice[..rem] {
+            let frac = (self.samples_emitted as f64) / denom;
+            let (_, c) = sin_cos_portable(PI * frac);
+            let w = (0.5 * (1.0 - c)) as f32;
+            *s *= w;
             self.samples_emitted += 1;
         }
-    }
-
-    #[inline]
-    fn next_u32(&mut self) -> u32 {
-        let mut x = self.rng_state;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng_state = x;
-        (x >> 32) as u32
+        self.samples_emitted += slice.len() - rem;
     }
 
     /// Convert conditioned `f32` samples to `i16` PCM with optional deterministic TPDF dither.
     pub fn f32_to_pcm16(&mut self, samples: &[f32], out_i16: &mut Vec<i16>) {
-        out_i16.reserve(samples.len());
+        let base = out_i16.len();
+        out_i16.resize(base + samples.len(), 0);
+        let dst = &mut out_i16[base..base + samples.len()];
         if !self.tpdf_dither {
-            for &s in samples {
+            for (o, &s) in dst.iter_mut().zip(samples) {
                 let c = s.clamp(-1.0, 1.0);
-                out_i16.push((c * 32_767.0).round() as i16);
+                *o = (c * 32_767.0).round() as i16;
             }
             return;
         }
         const INV_2P32: f32 = 1.0 / 4_294_967_296.0;
         const LSB: f32 = 1.0 / 32_768.0;
-        for &s in samples {
-            let u1 = (self.next_u32() as f32) * INV_2P32;
-            let u2 = (self.next_u32() as f32) * INV_2P32;
-            let d = (u1 - u2) * LSB;
-            let c = (s + d).clamp(-1.0, 1.0);
-            out_i16.push((c * 32_767.0).round() as i16);
+        let mut x = self.rng_state;
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON is mandatory on aarch64; vrndaq_f32 matches f32::round() 0-ULP!
+            unsafe {
+                use std::arch::aarch64::*;
+                let inv_2p32 = vdupq_n_f32(INV_2P32);
+                let lsb = vdupq_n_f32(LSB);
+                let neg1 = vdupq_n_f32(-1.0);
+                let pos1 = vdupq_n_f32(1.0);
+                let scale = vdupq_n_f32(32_767.0);
+                let n = samples.len();
+                let main4 = n - n % 4;
+                let sp = samples.as_ptr();
+                let dp = dst.as_mut_ptr();
+                let mut i = 0usize;
+                while i < main4 {
+                    let mut u1 = [0u32; 4];
+                    let mut u2 = [0u32; 4];
+                    for l in 0..4 {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        u1[l] = (x >> 32) as u32;
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        u2[l] = (x >> 32) as u32;
+                    }
+                    let u1f = vmulq_f32(vcvtq_f32_u32(vld1q_u32(u1.as_ptr())), inv_2p32);
+                    let u2f = vmulq_f32(vcvtq_f32_u32(vld1q_u32(u2.as_ptr())), inv_2p32);
+                    let d = vmulq_f32(vsubq_f32(u1f, u2f), lsb);
+                    let sv = vld1q_f32(sp.add(i));
+                    let c = vminq_f32(vmaxq_f32(vaddq_f32(sv, d), neg1), pos1);
+                    let r = vrndaq_f32(vmulq_f32(c, scale));
+                    let qi = vqmovn_s32(vcvtq_s32_f32(r));
+                    vst1_s16(dp.add(i), qi);
+                    i += 4;
+                }
+                for j in main4..n {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    let u1 = ((x >> 32) as u32 as f32) * INV_2P32;
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    let u2 = ((x >> 32) as u32 as f32) * INV_2P32;
+                    let d = (u1 - u2) * LSB;
+                    let c = (samples[j] + d).clamp(-1.0, 1.0);
+                    dst[j] = (c * 32_767.0).round() as i16;
+                }
+            }
+            self.rng_state = x;
+            return;
+        }
+        #[allow(unreachable_code)]
+        {
+            for (o, &s) in dst.iter_mut().zip(samples) {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let u1 = ((x >> 32) as u32 as f32) * INV_2P32;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let u2 = ((x >> 32) as u32 as f32) * INV_2P32;
+                let d = (u1 - u2) * LSB;
+                let c = (s + d).clamp(-1.0, 1.0);
+                *o = (c * 32_767.0).round() as i16;
+            }
+            self.rng_state = x;
         }
     }
 }

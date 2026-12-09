@@ -1,23 +1,21 @@
-\section{Standardized Evaluation \& Forensic Protocol}
+\section{Standardized Evaluation, \texttt{v5 Super-Loss} \& Economics Protocol}
 \label{sec:protocol}
 
-Published TTS numbers across model cards frequently conflate raw first-byte arrival with audible onset, run on unpinned multi-core CPUs or unnamed GPUs, and omit waveform-physics forensics~\cite{hfaudio2026leaderboard}. We enforce three strict evaluation controls across both our primary \textbf{48\,kHz Living-Voice \texttt{XSR-HSI v4}} suite and our retained \textbf{16\,kHz multi-hardware baseline} suite.
+Published TTS numbers frequently conflate raw first-byte arrival with audible onset, run on unpinned multi-core CPUs or unnamed GPUs, and rely solely on neural MOS predictors that are blind to vocoder frame-clock artifacts~\cite{hfaudio2026leaderboard}. \xsr{}~v5.0.0 enforces four strict, machine-validated evaluation controls.
 
-\runin{1. Primary 48\,kHz Studio Benchmark (\texttt{XSR-HSI v4})}
-All \texttt{v3.0.0} and \texttt{v4.0.0} studio evaluations run directly on the \textbf{shipped Pure-Rust binary} (\texttt{L4'}) across four held-out Jenny sets plus our 1,000-case semiotic suite:
-\begin{itemize}
-  \item \textbf{\texttt{test-153}} (153 held-out Jenny utterances) and \textbf{\texttt{dev-20}} (20 held-out Jenny utterances): scored with neural \texttt{UTMOS22} (\texttt{utmos22\_strong}, 1--5)~\cite{saeki2022utmos}, neutral \texttt{openai/whisper-large-v3-turbo}~\cite{radford2023whisper} WER (greedy \texttt{beam\_size=1}, \texttt{EnglishTextNormalizer} + \texttt{jiwer}), and our 18-axis \texttt{XSR-HSI v4} forensic analyzer (glottal LF phase coherence $R$, 480-sample / 100\,Hz pause grid coherence, voiced crest factor, unvoiced $70$--$1000$\,Hz harmonic leak, subband HNR, $F_0$ IQR, octave jumps, plosive pre-echo and rise time, and broadcast LUFS/dBTP).
-  \item \textbf{\texttt{multi-30}} (30 contiguous 4-sentence paragraphs) and \textbf{cross-seed prosody variety}: measures multi-sentence cadence (\texttt{UTMOS22}) and median cross-seed $F_0$ correlation $r$ across independent random seeds (gate $r \le 0.75$).
-  \item \textbf{\texttt{tests/semiotic\_1000.json}} (1,000 hard-text cases): verifies exact token-for-token Python$\leftrightarrow$Rust normalization and neural OOV G2P parity.
-\end{itemize}
+\runin{1. Standardized 30-System Benchmark Schema (\texttt{xsr.tts\_benchmark\_entry/v5})}
+Every comparator in our 30-system benchmark (28 open-weight CPU/GPU engines + 2 real human reference corpora: Studio Jenny 48\,kHz and LibriTTS-R 24\,kHz) is persisted as a strict JSON schema file in \nolinkurl{benchmarks/v5/engines/*.json}, validated by \texttt{benchmarks/v5/validate\_benchmarks.py --strict}, and auto-compiled into reproducible CSV/Markdown/LaTeX tables. All models are evaluated on identical sentence-cased \texttt{dev\_clean100\_cased} prompts (100 utterances) with deterministic WAV manifest SHA-256 checksums.
 
-\runin{2. Single-Core Hardware Pinning, True TTFA \& Energy Scaling}
-Every Track~A CPU comparator is pinned strictly to \textbf{one CPU core} (\texttt{OMP/OPENBLAS/MKL/ORT\_NUM\_THREADS=1}, \texttt{ORT\_SEQUENTIAL}, \texttt{taskset -c 10} on quiet AMD~Zen~2). We measure across \textbf{Apple~M3~Ultra} (1 core, primary 48\,kHz benchmark), \textbf{Apple~M4~Max} (1 core), and \textbf{AMD Threadripper PRO 3995WX Zen~2} (1 core), alongside measured Apple Metal and NVIDIA RTX~4090/3090 GPU anchors. For every utterance we separate raw compute arrival from audible speech onset:
+\runin{2. Blind Hop-Agnostic \texttt{v5 Super-Loss} (\texttt{xsr.hpl\_v5\_superloss/v1})}
+Because different TTS architectures employ different vocoder hop sizes (e.g., 10\,ms, 10.67\,ms, 11.6\,ms, 12.5\,ms, 16\,ms, 20\,ms), a fair cross-engine physics loss must operate \emph{blind to hop size} over the common $4$--$8$\,kHz band accessible to every $\ge 16$\,kHz system. Our composite \texttt{v5 Super-Loss} (lower is closer to human speech; human Jenny $L_0{=}0.017$, human LibriTTS-R $=0.066$) combines six interpretable terms:
 \begin{align}
-  \text{TTFB} &= t_{\text{first\_pcm}} - t_{\text{request}}, \\
-  \text{TTFA}_{\text{true}} &= \text{TTFB} + t_{\text{lead-sil}(-40\,\text{dBFS})},
+  \mathcal{L}_{\text{v5}} &= 0.25\,t_{\text{tile}} + 0.25\,t_{\text{env}} + 0.15\,t_{\text{clk}} \nonumber\\
+  &\quad + 0.12\,t_{\text{fric}} + 0.08\,t_{\text{tract}} + 0.15\,t_{\text{utmos}},
 \end{align}
-and compute continuous $1\times$ real-time active core power $P_{1\times} = E_{\text{audio}} = P_{\text{active}} / \text{RTFx}$ ($P_{\text{active}} \approx 5.5$\,W per M3~Ultra P-core / $4.5$\,W per M4~Max P-core, $28$\,W M4~Max Metal GPU, $190$\,W RTX~4090, $220$\,W RTX~3090).
+where $t_{\text{tile}} = \max(0, (\text{8-PC}_{\max} - 17.5)/25.0)$ sweeps 8-PC frication capture across candidate hops, $t_{\text{env}} = \max(0, (\text{Env}_{\max} - 1.5)/4.0)$ measures peak 1\,ms envelope clock prominence across $60$--$250$\,Hz, $t_{\text{clk}} = \max(0, (S_{\max} - 0.016)/0.030)$ measures peak cyclic clock score $S$, $t_{\text{fric}}$ and $t_{\text{tract}}$ measure excess ERB frication shape and vocal-tract tilt distance outside the human reference range, and $t_{\text{utmos}} = \max(0, (4.35 - \text{UTMOS22})/0.80)$ anchors perceptual naturalness.
 
-\runin{3. Cross-ISA 0-ULP Determinism \& Strict Measured vs.\ Reported Separation}
-Every release verifies SHA-256 bit-identical WAV output between Linux \texttt{x86\_64 AVX2} and Apple \texttt{aarch64 NEON} plus \texttt{--stdin == --text} parity. Retained 16\,kHz LibriSpeech suites (\texttt{dev\_clean100\_cased}, \texttt{adversarial\_panel}, \texttt{latency\_sweep\_20}) anchor cross-engine comparisons against 13 open-weight peers. Third-party vendor GPU claims (\cref{tab:reported_gpu}) are tagged \texttt{[reported]} and never mixed into measured tables or figures.
+\runin{3. Anti-Goodhart Sealed \texttt{JPC-Frozen} Auditor \& \texttt{XSR-HSI v5} Gate}
+To guard against optimizing for any single proxy loss, we train a sealed 30\% hold-out binary acoustic forensics classifier (\texttt{jpc\_frozen\_v5.joblib}, never differentiated through during training) over full-band 48\,kHz features and score every studio release via \texttt{scripts/eval\_v5\_gate.py} across held-out \texttt{test-153}, \texttt{dev-20} (2 seeds for cross-seed $\cos^2$), \texttt{multi-30}, neutral \texttt{Whisper-large-v3-turbo}~\cite{radford2023whisper} WER, \texttt{UTMOS22}~\cite{saeki2022utmos}, \texttt{semiotic\_1000} (1,000 cases), and \texttt{semiotic\_v4} (1,099 cases).
+
+\runin{4. Single-Core Hardware Pinning, 1\x{} RT Energy \& Cloud Economics}
+Every CPU comparator runs pinned strictly to \textbf{one CPU core} (\texttt{RAYON/OMP/OPENBLAS/MKL/ORT\_NUM\_THREADS=1}). From measured median \texttt{RTFx} and active silicon power $P_{\text{active}}$ ($5.5$\,W Apple~M3~Ultra P-core, $4.5$\,W M4~Max P-core, $10.0$\,W server x86 core, $28$\,W Metal GPU, $190$\,W RTX~4090, $220$\,W RTX~3090), we compute deterministic continuous $1\times$ RT active power $P_{1\times} = P_{\text{active}} / \text{RTFx}$ (mW~$=$~mJ/audio-s), 70\,Wh battery hours ($70{,}000 / P_{1\times}$), and self-hosted on-demand cloud cost (\$/1M characters at $950$\,chars/min $= 17.54$\,audio-hours/1M chars on AWS \texttt{c7g.medium} / \texttt{c7i.medium} / \texttt{g6.xlarge}) alongside 4-way 0-ULP SHA-256 verification.

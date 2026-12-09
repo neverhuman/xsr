@@ -85,8 +85,10 @@ def _nesterov_outer_update(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--anchor-acoustic", required=True, help="Round r shared acoustic anchor checkpoint")
-    ap.add_argument("--anchor-vocoder", default="", help="Optional separate round r vocoder anchor (for Round 1)")
+    ap.add_argument("--anchor-acoustic", default="", help="Round r shared acoustic anchor checkpoint (omit with --vocoder-only)")
+    ap.add_argument("--anchor-vocoder", default="", help="Optional separate round r vocoder anchor (or sole anchor with --vocoder-only)")
+    ap.add_argument("--vocoder-only", action="store_true", help="Run Stage 1B vocoder-only Iterative DiLoCo outer Nesterov update")
+    ap.add_argument("--acoustic-only", action="store_true", help="Run Stage 2 acoustic-only Iterative DiLoCo outer Nesterov update")
     ap.add_argument("--workers", nargs="+", required=True, help="Worker checkpoints from end of round r")
     ap.add_argument("--weights", nargs="*", type=float, default=[], help="Optional worker weights (default: uniform)")
     ap.add_argument("--vel-in", default="", help="Optional outer Nesterov velocity state from previous round")
@@ -104,14 +106,71 @@ def main() -> None:
     assert s > 0.0
     ws = [w / s for w in ws]
 
+    vel_state: dict[str, torch.Tensor] = {}
+    if args.vel_in and Path(args.vel_in).exists():
+        vel_state = torch.load(args.vel_in, map_location="cpu", weights_only=False)
+
+    worker_cks = [torch.load(p, map_location="cpu", weights_only=False) for p in args.workers]
+
+    if args.vocoder_only:
+        assert args.anchor_vocoder, "--vocoder-only requires --anchor-vocoder"
+        anc_voc_ck = torch.load(args.anchor_vocoder, map_location="cpu", weights_only=False)
+        anc_voc = _extract_state(anc_voc_ck, ("ema", "model", "vocoder_ema", "vocoder"))
+        assert anc_voc is not None, f"Could not find vocoder state in {args.anchor_vocoder}"
+        worker_vocs = []
+        for p, ck in zip(args.workers, worker_cks):
+            v_sd = _extract_state(ck, ("ema", "model", "vocoder_ema", "vocoder"))
+            assert v_sd is not None, f"Missing vocoder state in worker {p}"
+            worker_vocs.append(v_sd)
+        new_voc, voc_stats = _nesterov_outer_update(
+            anc_voc, worker_vocs, ws, vel_state, args.outer_lr, args.outer_momentum, prefix="voc"
+        )
+        out_ck = {
+            "diloco_round": args.round,
+            "outer_lr": args.outer_lr,
+            "outer_momentum": args.outer_momentum,
+            "worker_weights": [round(w, 4) for w in ws],
+            "model": new_voc,
+            "ema": new_voc,
+        }
+        for meta_k in ("preset", "cfg"):
+            if meta_k in worker_cks[0]:
+                out_ck[meta_k] = worker_cks[0][meta_k]
+            elif meta_k in anc_voc_ck:
+                out_ck[meta_k] = anc_voc_ck[meta_k]
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.vel_out).parent.mkdir(parents=True, exist_ok=True)
+        torch.save(out_ck, args.out)
+        torch.save(vel_state, args.vel_out)
+        summary = {
+            "round": args.round,
+            "mode": "vocoder_only",
+            "n_workers": len(args.workers),
+            "weights": [round(w, 4) for w in ws],
+            "outer_lr": args.outer_lr,
+            "outer_momentum": args.outer_momentum,
+            "vocoder": voc_stats,
+            "out": str(args.out),
+        }
+        print(f"[DiLoCo Outer Nesterov Vocoder Round {args.round}] {json.dumps(summary)}", flush=True)
+        if args.receipt:
+            Path(args.receipt).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.receipt).write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        return
+
+    assert args.anchor_acoustic, "--anchor-acoustic is required unless --vocoder-only is set"
     anc_ac_ck = torch.load(args.anchor_acoustic, map_location="cpu", weights_only=False)
     anc_ac = _extract_state(anc_ac_ck, ("ema", "model", "acoustic"))
     assert anc_ac is not None, f"Could not find acoustic state in {args.anchor_acoustic}"
 
-    anc_voc_ck = torch.load(args.anchor_vocoder, map_location="cpu", weights_only=False) if args.anchor_vocoder else anc_ac_ck
-    anc_voc = _extract_state(anc_voc_ck, ("vocoder_ema", "vocoder", "ema", "model"))
+    anc_voc = None
+    if not args.acoustic_only:
+        if args.anchor_vocoder:
+            anc_voc_ck = torch.load(args.anchor_vocoder, map_location="cpu", weights_only=False)
+            anc_voc = _extract_state(anc_voc_ck, ("vocoder_ema", "vocoder", "ema", "model"))
+        else:
+            anc_voc = _extract_state(anc_ac_ck, ("vocoder_ema", "vocoder"))
 
-    worker_cks = [torch.load(p, map_location="cpu", weights_only=False) for p in args.workers]
     worker_acs = []
     worker_vocs = []
     for p, ck in zip(args.workers, worker_cks):
@@ -122,10 +181,6 @@ def main() -> None:
             v_sd = _extract_state(ck, ("vocoder_ema", "vocoder"))
             assert v_sd is not None, f"Missing vocoder state in worker {p}"
             worker_vocs.append(v_sd)
-
-    vel_state: dict[str, torch.Tensor] = {}
-    if args.vel_in and Path(args.vel_in).exists():
-        vel_state = torch.load(args.vel_in, map_location="cpu", weights_only=False)
 
     new_ac, ac_stats = _nesterov_outer_update(
         anc_ac, worker_acs, ws, vel_state, args.outer_lr, args.outer_momentum, prefix="ac"

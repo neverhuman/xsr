@@ -1,0 +1,30 @@
+{
+  "schema": "xsr.bundle/v5",
+  "precision": "int8",
+  "files": {
+    "acoustic.int8.safetensors": {
+      "bytes": 48878179,
+      "sha256": "072d114ea7d06b9595cf372be44dd32989d946d50343b873a45952ffcf9206fc"
+    },
+    "arch.json": {
+      "bytes": 3519,
+      "sha256": "2a57c5260a9acc839ed1c9ec0096caebfe435f58738741262b90c3d62dca3616"
+    },
+    "lexicon.tsv": {
+      "bytes": 5367611,
+      "sha256": "4adc19cd93cc784af96805d7d893e0fbae75e2accb81ea7e91a45aa952335c65"
+    },
+    "oov_g2p.safetensors": {
+      "bytes": 217814,
+      "sha256": "dd8cab3f781858ffbeb57f7e526b37aebe0dd90958c91cea88b2920ee9c5db0c"
+    },
+    "provenance.json": {
+      "bytes": 2407,
+      "sha256": "6541f06c500bb690fda3f96f4de6bf516f8e079e98ac24640e5aedeaac95c7b7"
+    },
+    "vocos.int8.safetensors": {
+      "bytes": 5556733,
+      "sha256": "d8bd6e90f1c1abef73a870d23d66ce2519819dc6636e7d0c0179245ddb0ffd45"
+    }
+  }
+}

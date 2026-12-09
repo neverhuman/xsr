@@ -1,0 +1,77 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v5",
+  "engine_id": "xsr_v5_0_0_int8",
+  "display_name": "XSR v5.0.0 (Pure-Rust INT8, 48 kHz)",
+  "category": "xsr",
+  "architecture": {
+    "family": "XSR Non-AR Conformer + OT-CFM Elastic Prosody",
+    "vocoder_type": "Source-True NSF-Vocos v5 (Hybrid INT8 Pure-Rust, 48 kHz)",
+    "params_m": 45.6,
+    "precision": "INT8",
+    "license": "Apache-2.0",
+    "source_id": "models/xsr-v5.0.0-jenny-48k"
+  },
+  "audio_format": {
+    "native_sr_hz": 48000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 100,
+    "total_audio_sec": 541.49
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "Apple M3 Ultra (1c Pure-Rust INT8)",
+    "threads": 1,
+    "streaming": true,
+    "rtfx_med": 72.01,
+    "rtfx_pooled": 72.01,
+    "ttfb_ms_med": 9.78,
+    "lead_silence_ms_med": 0.0,
+    "true_ttfa_ms_med": 9.78,
+    "peak_rss_mb": 160.3,
+    "artifact_mb": 57.25
+  },
+  "v5_super_loss": {
+    "formula_version": "xsr.hpl_v5_superloss/v1",
+    "composite_score": 0.1298,
+    "tier_a_common_band_4_8k": {
+      "clock_s_10ms": 0.00544,
+      "max_clock_s_hop_sweep": 0.00865,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.166,
+      "env_200hz_db": 0.426,
+      "env_300hz_db": 0.718,
+      "max_env_prom_db_60_250hz": 1.777,
+      "peak_env_freq_hz": 186.77,
+      "tile_8pc_10ms_pct": 15.89,
+      "max_tile_8pc_hop_sweep_pct": 19.58,
+      "fric_erb_dist": 0.0157,
+      "tract_slope_dist": 0.1233,
+      "gci_r_med": 0.369,
+      "pause_grid_db": 0.0
+    },
+    "tier_b_studio_fullband": {
+      "tile_8pc_8_12k_pct": 20.29,
+      "tile_8pc_12_16k_pct": 39.55,
+      "clock_s_8_12k": 0.00814,
+      "env_100hz_8_12k_db": 1.329,
+      "jpc_frozen_p_human_mean": 0.9918,
+      "jpc_frozen_p_human_median": 0.9969
+    }
+  },
+  "perceptual": {
+    "utmos22_mean": 3.9238,
+    "utmos22_median": 3.91,
+    "utmos22_p10": null,
+    "utmos22_max": null,
+    "wer_pct": 3.549,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T07:35:32Z",
+    "git_sha": "a296131",
+    "host_os_arch": "macOS/arm64",
+    "source_receipt_path": "models/xsr-v5.0.0-jenny-48k/hsi_v5_receipt.json",
+    "wav_manifest_sha256": "c8a2372c3a5428220f5910f1b2a94d4407cca1ec24aaae14b088492ea45dd212",
+    "notes": "Shipped Pure-Rust INT8 models/xsr-v5.0.0-jenny-48k (57.25 MiB) rendered on 100 dev_clean100_cased prompts (541.5s) on 1 Apple M3 Ultra core (72.01x RT median, 9.78 ms compute TTFA, 160.3 MiB peak RSS); scored with CPU-only v5 Super-Loss evaluator + GPU UTMOS22 & Whisper-large-v3-turbo."
+  }
+}

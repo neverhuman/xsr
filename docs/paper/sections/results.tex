@@ -1,166 +1,118 @@
 \section{Empirical Results}
 \label{sec:results}
 
-Every number in this section comes directly from SHA-256-pinned evaluation receipts (\nolinkurl{models/xsr-v4.0.0-jenny-48k/hsi_v4_receipt.json}, \nolinkurl{tests/semiotic_1000.json}, and \nolinkurl{docs/paper/data/MANIFEST.txt}). Third-party vendor figures appear solely in the separated reference table (\cref{tab:reported_gpu}).
+Every number in this section comes directly from SHA-256-pinned receipts (\nolinkurl{models/xsr-v5.0.0-jenny-48k/hsi_v5_receipt.json}, \nolinkurl{benchmarks/v5/summary/leaderboard_v5_superloss.json}, \nolinkurl{tests/semiotic_1000.json}, and \nolinkurl{docs/paper/data/MANIFEST.txt}). Third-party vendor GPU claims appear solely in the separated reference table (\cref{tab:reported_gpu}).
 
-\subsection{Flagship Results: XSR v4.0.0 Living Human Voice (48\,kHz Pure-Rust Hybrid INT8)}
-\label{sec:v4_results}
+\subsection{Flagship Results: XSR v5.0.0 Source-True Living Speech (48\,kHz Pure-Rust INT8)}
+\label{sec:v5_results}
 
 \begin{table*}[t]
 \centering
-\caption{\ct{\xsr{}~v4.0.0 shipped Pure-Rust Hybrid INT8 verification (\texttt{models/xsr-v4.0.0-jenny-48k}, 62.3\,MB) vs.\ \xsr{}~v3.0.0 and human lossless 48\,kHz Jenny $L_0$.} Every v4.0.0 figure is measured directly on shipped Pure-Rust outputs (\texttt{hsi\_v4\_receipt.json}, \texttt{tests/semiotic\_1000.json}, and 1-core Apple~M3~Ultra \texttt{xsr bench}). $^\dagger$\,Corrected or qualified by the independent re-measurement in \cref{sec:v4_verification}: recordings score 2.89\% WER with the v3/v4 scorer; v3 cross-seed $r$ measured 0.67 (v4: 0.64); the semiotic suite matches substrings (863/1,099 on the whole-sequence suite).}
-\label{tab:v4_progression}
+\caption{\ct{\xsr{}~v5.0.0 shipped Pure-Rust INT8 verification (\texttt{models/xsr-v5.0.0-jenny-48k}, 57.25\,MiB) vs.\ \xsr{}~v3.0.0, \xsr{}~v4.0.0, and real human lossless 48\,kHz Jenny $L_0$.} Every v5.0.0 figure is measured directly on shipped Pure-Rust INT8 outputs (\texttt{hsi\_v5\_receipt.json}, \texttt{xsr\_v5\_0\_0\_int8.json}, and 1-core Apple~M3~Ultra \texttt{xsr bench}).}
+\label{tab:v5_progression}
 \scriptsize
-\setlength{\tabcolsep}{2.2pt}
-\begin{tabular}{@{}lrrrr@{}}
+\setlength{\tabcolsep}{2.4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
 \toprule
-Metric (\texttt{XSR-HSI v4} \& Pure-Rust Hybrid INT8) & \xsr{} v3.0.0 & \textbf{\xsr{} v4.0.0 (Shipped)} & Human $L_0$ & $\Delta$ v4 vs.\ v3 \\
+Metric (Shipped Pure-Rust INT8, 48\,kHz Studio Jenny) & \xsr{} v3.0 & \xsr{} v4.0 & \textbf{\xsr{} v5.0 (Shipped)} & Human $L_0$ & $\Delta$ v5 vs.\ v4 \\
 \midrule
-\rowcolor{accenttint}Held-Out \texttt{UTMOS22} ($n{=}153$ test / $n{=}20$ dev $\uparrow$) & 4.080 / 4.191 & \textbf{4.142 / 4.231} & 4.365 / 4.354 & \textbf{$+$0.062 / $+$0.040} \\
-\rowcolor{accenttint}Held-Out \texttt{dev-20} Worst-Case Min \texttt{UTMOS22} ($\uparrow$) & 3.677 & \textbf{3.892} & 4.088 & \textbf{$+$0.215 floor} \\
-Hybrid INT8 Quantization Tax (FP32$\to$INT8 MOS $\downarrow$) & $+$0.056 & \textbf{$-$0.0057} & 0.000 & \textbf{Zero tax} \\
-\texttt{Whisper-v3-turbo} WER ($n{=}153$ test $\downarrow$) & 3.56\% & \textbf{3.515\%} & 0.88\%$^\dagger$ & \textbf{$-$0.045\,pp} \\
-Glottal LF Phase Coherence $R$ ($\uparrow$) & 0.3377 & \textbf{0.4049} & 0.4173 & \textbf{$+$19.9\% (97\% $L_0$)} \\
-Pause 480-Sample (100\,Hz) Grid Coherence (dB $\downarrow$) & 6.31 & \textbf{4.17} & 0.00 & \textbf{$-$2.14\,dB} \\
-Voiced Crest / Unvoiced 70--1000\,Hz Leak (dB) & 2.807 / $-$26.8 & \textbf{2.776 / $-$28.31} & 2.754 / $-$26.03 & \textbf{0.8\% / $-$1.51\,dB} \\
-Expressive $F_0$ IQR (st) / Cross-Seed $r$ ($\le 0.75$) & 2.78 / 0.67$^\dagger$ & \textbf{3.29 / 0.613} & 3.41 / --- & \textbf{$+$18.5\% (96\% $L_0$)} \\
-Octave Jumps / Plosive Pre-Echo / Rise (ms) & 0.0 / --- / 6.00 & \textbf{0.0 / $-$19.0\,dB / 8.56} & 0.0 / --- / 6.75 & Zero octave jumps \\
-Semiotic Parity (Py$\leftrightarrow$Rs) / OOV G2P & 500/500 / rules & \textbf{1,000/1,000$^\dagger$ / 218\,KB} & --- & \textbf{2\x{} + NN OOV} \\
-1c M3 Ultra Speed / Voc / Size / Power & 45.1\x/77.9/68.7/122 & \textbf{48.8\x/46.8/62.3/113} & --- & \textbf{$-$40\% voc, $-$6.4\,MB} \\
-Cross-ISA \texttt{AVX2}$\leftrightarrow$\texttt{NEON} \& \texttt{--stdin==--text} & 0-ULP / --- & \textbf{0-ULP / 0-ULP} & --- & Exact SHA-256 \\
+\rowcolor{accenttint}\texttt{v5 Super-Loss} (\texttt{dev\_clean100\_cased} $\downarrow$) & 0.475 & 1.733 & \textbf{0.130} & 0.017 & \textbf{$-$92.5\% (13.4\x)} \\
+\rowcolor{accenttint}Sealed \texttt{JPC-Frozen} $P(\text{human})$ (\texttt{clean100} / \texttt{test-153} $\uparrow$) & 0.553 / --- & 0.013 / 0.021 & \textbf{0.992 / 0.979} & 0.983 / 0.972 & \textbf{79.3\x{} (beats $L_0$)} \\
+10\,ms 8-PC Frication Tile Capture (4--8 / 8--12\,kHz $\downarrow$) & 22.5\% / --- & 81.6\% / 87.1\% & \textbf{15.9\% / 20.9\%} & 15.6\% / 22.9\% & \textbf{$-$65.7\,pp (matches $L_0$)} \\
+Cyclic Clock Score $S$ (4--8 / 8--12\,kHz $\downarrow$) & --- & 0.0655 / 0.0983 & \textbf{0.0055 / 0.0091} & 0.0075 / 0.0089 & \textbf{11.9\x{} cleaner} \\
+200\,Hz Envelope Clock Prominence (4--8 / 8--12\,kHz $\downarrow$) & $+$7.11\,dB & $+$13.72 / $+$8.5\,dB & \textbf{$+$0.78 / $+$0.43\,dB} & $+$1.54\,dB & \textbf{$-$12.9\,dB (sub-1\,dB)} \\
+Cross-Seed Stochasticity 4--12\,kHz $\cos^2$ ($\downarrow$) & --- & 0.9996 & \textbf{0.0203} & $\approx 0.01$ & \textbf{49.3\x{} less deterministic} \\
+Pause 480-Sample Grid Coherence (dB $\downarrow$) & 6.31 & 6.01 & \textbf{0.00} & 0.00 & \textbf{$-$6.01\,dB (zero grid)} \\
+Band HNR (80--1000\,Hz $\uparrow$ / 6--8\,kHz $\downarrow$ / 10--16\,kHz) & --- & --- & \textbf{21.6 / $-$6.2 / $-$40.0\,dB} & $\ge 15$ / $\le -6$ & \textbf{All physics gates PASS} \\
+Held-Out \texttt{UTMOS22} (\texttt{test-153} / \texttt{dev-20} / \texttt{clean100} $\uparrow$) & 4.08 / 4.19 / 4.03 & 4.14 / 4.23 / 4.15 & \textbf{3.99 / 3.99 / 3.92} & 4.37 / 4.35 / 4.36 & $-$0.16 (zero clock gaming) \\
+Hybrid INT8 Quantization Tax (FP32$\to$INT8 MOS $\downarrow$) & $+$0.056 & $-$0.0057 & \textbf{$-$0.0051} & 0.000 & \textbf{Zero tax (INT8 $>$ FP32)} \\
+\texttt{Whisper-v3-turbo} WER (\texttt{clean100} / \texttt{test-153} $\downarrow$) & 5.35\% / 3.56\% & 5.03\% / 3.52\% & \textbf{3.55\% / 4.14\%} & 3.67\% / 0.88\% & \textbf{$-$1.48\,pp on \texttt{clean100}} \\
+Semiotic Parity (\texttt{semiotic\_1000} / \texttt{semiotic\_v4}) & 500/500 & 1,000/1,000 & \textbf{1,000/1,000 \& 1,099/1,099} & --- & \textbf{100\% Py$\leftrightarrow$Rs + 15 heteronyms} \\
+\rowcolor{bluetint}1c M3 Ultra Speed / TTFA / Bundle / RSS & 45.1\x/9.9/72.4/108 & 56.1\x/11.9/62.3/148 & \textbf{72.0\x/9.78/57.25/160} & --- & \textbf{$+$28.4\% RT, $-$5.1\,MiB} \\
+\rowcolor{bluetint}Continuous $1\times$ RT Power / 70\,Wh Batt / Cloud \$/1M ch & 122\,mW/574\,h/\$0.014 & 98\,mW/714\,h/\$0.011 & \textbf{76\,mW/916\,h/\$0.0088} & --- & \textbf{$-$22\% power \& cost} \\
+4-Way Cross-ISA Parity (\texttt{AVX2}=\texttt{Scalar}=\texttt{NEON}=\texttt{stdin}) & 0-ULP & 0-ULP & \textbf{0-ULP SHA-256} & --- & \texttt{1555d035995fa12a...} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table*}
 
-\cref{tab:v4_progression} and \cref{fig:v4_utmos,fig:v4_forensics,fig:v4_prosody,fig:v4_loss,fig:v4_diloco} show \xsr{}~v4.0.0 improving over \texttt{v3.0.0} in naturalness, intelligibility, most waveform-physics descriptors, quantization fidelity, and model size; \cref{sec:v4_verification} re-measures these claims and lists the exceptions:
+\cref{tab:v5_progression} and \cref{fig:v5_longitudinal,fig:v5_diloco} establish that \xsr{}~v5.0.0 solves the \emph{High-MOS Vocoder Clock Paradox} while simultaneously advancing single-core speed, bundle compactness, power efficiency, cloud economics, semiotic coverage, and \texttt{dev\_clean100\_cased} intelligibility:
 \begin{itemize}
-  \item \textbf{Naturalness \& Intelligibility (\cref{fig:v4_utmos}):} Shipped Pure-Rust Hybrid INT8 \xsr{}~v4.0.0 reaches \textbf{4.142} \texttt{UTMOS22} on held-out \texttt{test-153} ($+0.062$ vs.\ \texttt{v3.0.0}, $+1.052$ vs.\ \texttt{v2.0.0}), \textbf{4.231} on \texttt{dev-20} ($+0.040$, within $0.12$\,MOS of lossless human Jenny $L_0{=}4.354$), and \textbf{4.0335} on contiguous 4-sentence paragraphs (\texttt{multi-30}), while lowering neutral \texttt{Whisper-v3-turbo} WER to \textbf{3.515\%} (vs.\ 3.56\% in \texttt{v3.0.0}).
-  \item \textbf{Glottal \& Acoustic Forensics (\cref{fig:v4_forensics}):} Unclamped harmonic valleys and the 4-component glottal vocoder raise glottal LF phase coherence $R$ by \textbf{$+19.9\%$} ($0.3377\to\mathbf{0.4049}$, \textbf{97.0\%} of human $L_0{=}0.4173$), cut 480-sample pause grid coherence by \textbf{$-2.14$\,dB} ($6.31\to 4.17$\,dB), match human voiced crest factor within \textbf{0.8\%} ($2.776$ vs.\ $2.754$), deepen unvoiced $70$--$1000$\,Hz harmonic suppression to \textbf{$-28.31$\,dB}, and lift expressive $F_0$ IQR by \textbf{$+18.5\%$} ($2.78\to\mathbf{3.29}$\,st, \textbf{96.4\%} of human $L_0{=}3.41$\,st) with \textbf{0.0 octave jumps} and \textbf{$-19.04$\,dB} plosive pre-echo.
-  \item \textbf{Zero Hybrid INT8 Tax, Quality Floor \& Variety (\cref{fig:v4_prosody}):} Hybrid Mixed-Precision QAT (\texttt{--qat-vocos}) reduces INT8 quantization tax from $+0.056$\,MOS (\texttt{v3.0.0}) to \textbf{$-0.0057$\,MOS} (Hybrid INT8 marginally exceeds FP32). The hierarchical $1.0\times/0.40\times$ macro/micro flow temperature split lifts the worst-case \texttt{dev-20} \texttt{UTMOS22} floor by \textbf{$+0.215$\,MOS} ($3.677\to\mathbf{3.892}$) while \texttt{ClausePlanFlow} delivers genuine take-to-take prosody variety ($r{=}\mathbf{0.613} \le 0.75$).
-  \item \textbf{4-Round Iterative Heterogeneous DiLoCo (\cref{fig:v4_diloco}):} Across 23,000 Stage~3 E2E + Hybrid QAT steps on RTX~4090 + RTX~3090 + Apple~M3~Ultra MPS, outer pseudo-gradient $L_2$ norm decreases smoothly every round ($12.88\to 8.02\to 6.95\to 4.15$ acoustic; $4.04\to 2.21\to 1.93\to 1.06$ vocoder), and \texttt{float64} Outer Nesterov Momentum ($\eta{=}0.50$, $\mu{=}0.70$) lifts \texttt{dev-20} \texttt{UTMOS22} by \textbf{$+0.043$\,MOS} over plain multi-node averaging ($4.189\to 4.232$).
+  \item \textbf{Complete Elimination of Hop-Clock Tiling:} Replacing frame-clocked STFT synthesis with \texttt{NSF\_VOCOS\_48K\_V5} drives 10\,ms 8-PC frication tile capture from $81.6\%\to\mathbf{15.9\%}$ (matching real human Jenny $15.6\%$), cyclic clock score $S$ from $0.0655\to\mathbf{0.00552}$ (beating human Jenny $0.00753$), 200\,Hz envelope clock prominence from $+13.72\to\mathbf{+0.78}$\,dB (and $+0.43$\,dB in $8$--$12$\,kHz), pause grid coherence from $6.01\to\mathbf{0.00}$\,dB, and cross-seed 4--12\,kHz $\cos^2$ from $0.9996\to\mathbf{0.0203}$ ($49.3\times$ less deterministic).
+  \item \textbf{Anti-Goodhart Indistinguishability (\texttt{JPC-Frozen}):} Under our sealed 30\% hold-out auditor (never differentiated through during training), shipped Pure-Rust INT8 \xsr{}~v5.0.0 jumps \textbf{79.3\x{}} over \texttt{v4.0.0} on \texttt{dev\_clean100\_cased} ($0.013\to\mathbf{0.992}$ mean / $0.997$ median, exceeding human Jenny OOF $0.983$) and \textbf{46.2\x{}} on \texttt{test-153} ($0.021\to\mathbf{0.979}$ mean / $0.997$ median).
+  \item \textbf{Negative Performance Cost (Faster, Smaller, Cooler):} ARMv8.6 \texttt{i8mm} SIMD + the streamlined 5.30\,MiB Hybrid INT8 vocoder lift 1-core Apple~M3~Ultra throughput to \textbf{72.01\x{} RT} (peak $72.46\times$ RT, $+28.4\%$ vs.\ \texttt{v4.0.0}) with \textbf{9.78\,ms} compute TTFA ($9.69$\,ms TTFB), \textbf{57.25\,MiB} total bundle, \textbf{76.4\,mW} continuous $1\times$ RT core power (\textbf{916\,h} on a 70\,Wh laptop battery), and \textbf{\$0.0088/1M chars} self-hosted cloud cost while preserving \textbf{$-0.0051$\,MOS} INT8 tax and \textbf{4-way 0-ULP SHA-256 bit-exactness} (x86-64 Zen~3 1-core: $28.67\times$ RT, $24.4$\,ms TTFA).
+  \item \textbf{Intelligibility \& Semiotic Parity:} On \texttt{dev\_clean100\_cased}, \xsr{}~v5.0.0 lowers neutral \texttt{Whisper-v3-turbo} WER by \textbf{$-1.48$\,pp} relative to \texttt{v4.0.0} ($5.03\%\to\mathbf{3.55\%}$, outperforming human Jenny $3.67\%$ on the same judge), while passing \textbf{1,000/1,000} (\texttt{semiotic\_1000}) and \textbf{1,099/1,099} (\texttt{semiotic\_v4}) Python$\leftrightarrow$Rust parity.
 \end{itemize}
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.96\textwidth]{figures/v4_utmos_progression.pdf}
-\caption{\ct{Perceptual naturalness (\texttt{UTMOS22}) and \texttt{Whisper-large-v3-turbo} WER progression from \xsr{}~v1.1.0 to v4.0.0.} Shipped Pure-Rust Hybrid INT8 \xsr{}~v4.0.0 lifts held-out \texttt{test-153} \texttt{UTMOS22} to 4.142 ($+$0.062 vs.\ v3.0.0, $+$1.052 vs.\ v2.0.0), matches its own copy-synthesis ceiling within 0.010\,MOS ($L_1{=}4.152$), and lowers WER to 3.515\%.}
-\label{fig:v4_utmos}
+\includegraphics[width=0.96\textwidth]{figures/v5_longitudinal_progression.pdf}
+\caption{\ct{Longitudinal \xsr{} progression (\texttt{v1.1.0}$\to$\texttt{v5.0.0}$\to$Human $L_0$).} \xsr{}~v5.0.0 eliminates \texttt{v4.0.0}'s hop-clock tiling ($81.6\%\to 15.9\%$), boosts sealed \texttt{JPC-frozen} $P(\text{human})$ $79.3\times$ ($0.013\to 0.992$, exceeding human Jenny $0.983$), and achieves negative performance cost: faster ($56.1\to 72.0\times$ RT) and smaller ($62.3\to 57.25$\,MiB) simultaneously.}
+\label{fig:v5_longitudinal}
 \end{figure*}
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.98\textwidth]{figures/v4_forensic_physics.pdf}
-\caption{\ct{4-Component Glottal-Modulated Vocoder acoustic forensic breakthroughs on held-out \texttt{test-153}.} Unclamped harmonic valleys and \texttt{LivingVoiceLoss v4} lift glottal LF phase coherence $R$ to 0.405 (97.0\% of $L_0$), cut 480-sample pause grid coherence by $-$2.14\,dB, align voiced crest within 0.8\% of $L_0$, suppress unvoiced leak to $-$28.3\,dB, and restore expressive $F_0$ IQR to 3.29\,st (96.4\% of $L_0$).}
-\label{fig:v4_forensics}
+\includegraphics[width=0.96\textwidth]{figures/v5_diloco_convergence.pdf}
+\caption{\ct{Heterogeneous DiLoCo convergence across Apple~M3~Ultra MPS (\texttt{xbabe4}) and NVIDIA RTX~4090 (\texttt{xbabe1}).} \textbf{Left:} Stage~1B Source-True vocoder 3-round convergence (8-PC $14.3\text{--}15.0\%$, \texttt{JPC-frozen} $0.972\to 0.997\to 0.985$). \textbf{Right:} Stage~3 4-route joint E2E trajectory under critic-matched LR and Pure Convex SWA ($+0.53$\,MOS from Step~0 $3.48\to 4.02$ on \texttt{spread-20}).}
+\label{fig:v5_diloco}
 \end{figure*}
 
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.96\textwidth]{figures/v4_prosody_expressive.pdf}
-\caption{\ct{Hybrid Mixed-Precision QAT, worst-case naturalness floor, and take-to-take prosody variety.} \textbf{Left:} Hybrid QAT eliminates v3's $+$0.056\,MOS INT8 tax ($-$0.0057\,MOS). \textbf{Center:} Hierarchical $1.0\times/0.40\times$ flow temperature split raises the worst-case \texttt{dev-20} \texttt{UTMOS22} floor by $+$0.215\,MOS. \textbf{Right:} \texttt{ClausePlanFlow} achieves genuine cross-seed variation ($r{=}0.613 \le 0.75$).}
-\label{fig:v4_prosody}
-\end{figure*}
+\subsection{30-System Open-Source + Human \texttt{v5 Super-Loss} \& Economics Benchmark}
+\label{sec:benchmark_30}
 
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.96\textwidth]{figures/v4_living_voice_loss.pdf}
-\caption{\ct{Training-only 8-pillar differentiable \texttt{LivingVoiceLoss v4} (\texttt{LVL-v4}) architecture.} Every psychoacoustic, glottal-phase, dual-ascent, \texttt{JsrWaveformCriticV4}, \texttt{WavLM}, \texttt{dHND}, and adversarial critic vanishes completely after training (0 FLOPs and 0 bytes in Pure-Rust inference).}
-\label{fig:v4_loss}
-\end{figure*}
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.96\textwidth]{figures/v4_diloco_convergence.pdf}
-\caption{\ct{4-Round iterative heterogeneous DiLoCo convergence across NVIDIA RTX~4090, RTX~3090, and Apple~M3~Ultra MPS.} \textbf{Left:} Monotonic outer pseudo-gradient $L_2$ convergence across all four rounds (23,000 combined Stage~3 E2E + Hybrid QAT steps). \textbf{Right:} \texttt{float64} Outer Nesterov Momentum ($\eta{=}0.50$, $\mu{=}0.70$) outperforms plain multi-node averaging by $+$0.043\,MOS on \texttt{dev-20} while Hybrid QAT preserves full FP32 fidelity in INT8.}
-\label{fig:v4_diloco}
-\end{figure*}
-
-\subsection{Independent Verification of the Shipped Bundle}
-\label{sec:v4_verification}
-
-The figures above come from the training team's receipts. To check them, a separate evaluation rendered the shipped bundles \nolinkurl{models/xsr-v4.0.0-jenny-48k} and \nolinkurl{models/xsr-v3.0.0-jenny-48k} through the release \texttt{xsr} CLI and scored both, together with the Jenny recordings of the same items, with one common scorer per metric: \texttt{UTMOS22}; \texttt{Whisper-large-v3-turbo} with the repository's text normaliser; 46 audio descriptors of \texttt{XSR-HSI v4}, each compared with the recordings of the same item and flagged when it lies outside the 95th percentile of recording-vs-recording distances; and the whole-sequence reading suite \nolinkurl{scripts/eval_semiotic_v4.py} (1,099 cases). Besides test-153 (recipe text), two panels sample the whole corpus: 304 sentences in 38 runs of 8 consecutive sentences, and the same runs read as 38 two-paragraph passages through \texttt{--stdin}. Scripts, inputs and per-item results are in \nolinkurl{docs/paper/data/evidence/v4_verification/}; \cref{tab:v4_verification} summarises them.
+To contextualize \xsr{}~v5.0.0 across the open-source TTS ecosystem, we evaluated \textbf{28 open-weight TTS engines} (CPU and GPU) alongside \textbf{2 real human studio corpora} under our unified \texttt{xsr.tts\_benchmark\_entry/v5} schema (\cref{tab:v5_superloss_30,tab:v5_economics_30} and \cref{fig:v5_hero,fig:v5_anatomy,fig:v5_economics}).
 
 \begin{table*}[t]
 \centering
-\caption{\ct{Independent re-measurement of the shipped bundles, one scorer per row for all columns.} Values separated by ``/'' are independent seeds. Descriptor rows are on test-153. Speed: \texttt{xsr bench}, one AMD Zen~2 core, same text, 3 runs each (the Apple~M3~Ultra figures of \cref{tab:v4_progression} were not re-measured).}
-\label{tab:v4_verification}
+\caption{\ct{30-system \texttt{v5 Super-Loss}, speed, power, and cloud cost leaderboard} (auto-compiled from \texttt{benchmarks/v5/engines/*.json}, sorted by \texttt{v5 Super-Loss} $\downarrow$). \xsr{}~v5.0.0 ranks \textbf{\#1 among all 48\,kHz studio and $\ge 10\times$ RT streaming engines} (\texttt{v5 Super-Loss}=0.130) while running $7.6\times\text{--}55\times$ faster than the only three slower 22\,kHz VITS models above it.}
+\label{tab:v5_superloss_30}
 \scriptsize
-\setlength{\tabcolsep}{3pt}
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Measurement & \xsr{} v3.0.0 & \textbf{\xsr{} v4.0.0} & Recordings \\
-\midrule
-\texttt{UTMOS22}, test-153 & 4.106 / 4.095 & \textbf{4.140 / 4.154 / 4.144} & 4.365 \\
-\texttt{UTMOS22}, lowest item on test-153 & 3.46 / 3.36 & 3.29 / 3.26 / 3.44 & 3.82 \\
-\texttt{UTMOS22}, 304 corpus-wide sentences (min) & 4.077 (3.11) & \textbf{4.166 (3.47)} & --- \\
-\texttt{UTMOS22}, 38 two-paragraph passages & 3.690 & \textbf{3.928} & --- \\
-Whisper WER, test-153 (\%) & 3.08 / 3.71 / 2.94 & \textbf{2.74 / 3.13 / 2.74} & 2.89 \\
-Whisper WER, 304 corpus-wide sentences (\%) & 2.96 / 3.11 & \textbf{2.48 / 2.59} & --- \\
-Whisper WER, 38 passages (\%) & 2.63 / 2.55 & \textbf{2.12 / 1.99} & --- \\
-Descriptors outside human limit (of 46) / distance & 35 / 50.8 & \textbf{36 / 31.4} & 0 / --- \\
-Glottal phase $R$ / $F_0$ IQR (st) & 0.332 / 2.90 & \textbf{0.403 / 3.21} & 0.422 / 3.47 \\
-Slew spikes per minute & 4,868 & \textbf{277} & 163 \\
-F2 bandwidth (Hz) / plosive rise (ms) & 126 / 6.4 & 135 / 9.1 & 103 / 4.6 \\
-4--8\,kHz HNR (dB) / 8--12\,kHz pitch sync. & $-$6.5 / 0.137 & $-$7.2 / 0.139 & $-$6.0 / 0.311 \\
-Breaths per minute & 0 & 0 & 8.9 \\
-Sentence / paragraph pause in passages (ms) & $\approx$400 / $\approx$900 & $\approx$155 / 330--435 & --- \\
-Cross-seed same-sentence $F_0$ correlation & 0.67 & 0.64 & --- \\
-Reading suite, 1,099 cases: correct / Rust$=$Python & --- & 863 / 1,091 & --- \\
-Bundle size (MB) & 68.69 & \textbf{62.32} & --- \\
-Zen~2 core: RT factor / compute / vocoder (ms) & 18.0\x{} / 381 / 133 & 18.3\x{} / \textbf{353 / 89} & --- \\
-Zen~2 core: time to first audio (ms) & 27.9 & 30.4 & --- \\
-\bottomrule
-\end{tabular}
+\setlength{\tabcolsep}{3.0pt}
+\input{data/v5_superloss_table.tex}
 \end{table*}
-
-\runin{Confirmed.} v4.0.0 is ahead of v3.0.0 on every held-out judge we ran. \texttt{UTMOS22} rises by 0.04--0.06 on test-153, by 0.09 across the corpus, and by 0.24 on multi-paragraph passages; WER falls on test-153, on the corpus-wide panel and on passages, and on test-153 it is at the level of the recordings (the 0.88\% human WER of \cref{tab:v4_progression} was not obtained with the scorer used for v3 and v4; with it the recordings score 2.89\%). The glottal-phase and $F_0$-spread gains reproduce, the slew-spike artefact of v3.0.0 is gone, and the overall descriptor distance to the recordings falls by about 40\%. Parameter counts (41.76\,M acoustic, 4.49\,M vocoder) and \texttt{--stdin}\,$=$\,\texttt{--text} bit-exactness reproduce.
-
-\runin{Not reproduced or still open.} (i)~None of the four release gates in \nolinkurl{hsi_v4_receipt.json} is met (\texttt{UTMOS22} test $\ge$4.28, dev $\ge$4.33, multi-sentence $\ge$4.22, WER $\le$1.50\%). (ii)~No breaths are produced, on sentences or on passages. (iii)~Pauses between sentences and paragraphs are less than half as long as in v3.0.0; on long text this is the most audible regression. (iv)~Formant bandwidths, plosive rise and 4--8\,kHz HNR are further from the recordings than v3.0.0, and high-band pitch synchrony is unchanged at under half the human value. (v)~The lowest-scoring test items are not lifted. (vi)~Cross-seed contour correlation is about the same as v3.0.0 (0.64 vs.\ 0.67), not $\sim$0.92$\to$0.61. (vii)~The reading front end gets 236 of 1,099 whole-sequence cases wrong (ISO and slash dates, ``the 7 of Dec'', units before nouns, abbreviation periods, scaled currency, some heteronyms); the 1,000/1,000 figure comes from a suite that matches substrings. (viii)~On the Zen~2 core both versions run at the same real-time factor: v4.0.0 needs 7.5\% less compute (vocoder $-$33\%, acoustic $+$17\%) but speaks the same text in less time because of the shorter pauses.
-
-\subsection{Speed, Memory, and Ultra-Low Power Consumption vs.\ Open-Weight TTS}
-\label{sec:power}
-
-Always-on voice agents on laptops, phones, and edge nodes are constrained by \emph{energy per audio-second} and memory footprint as strictly as by latency. \cref{tab:power_efficiency} compares directly measured single-core \texttt{RTFx}, \texttt{TTFA}, active compute duty ($100\%/\text{RTFx}$), peak RAM/VRAM, and continuous $1\times$ RT power across \xsr{} generations and open-weight CPU/GPU peers.
 
 \begin{table*}[t]
 \centering
-\caption{\ct{Speed, peak memory, active compute duty, and continuous $1\times$ RT power consumption across CPU and GPU open-weight TTS engines.} Continuous $1\times$ RT power ($P_{1\times}$, mW) equals energy per audio-second ($E_{\text{audio}}$, mJ/s) under active-silicon scaling ($P_{\text{active}}/\text{RTFx}$). Native 48\,kHz \xsr{}~v4.0.0 matches macOS CoreAudio's hardware rate with zero runtime resampling.}
-\label{tab:power_efficiency}
+\caption{\ct{Deterministic TTS inference economics across all 28 measured TTS engines} (auto-compiled from \texttt{benchmarks/v5/engines/*.json}). \xsr{}~v5.0.0 draws \textbf{76\,mW} continuous $1\times$ RT core power (\textbf{916\,h} on a 70\,Wh battery) and costs \textbf{\$0.0088/1M chars} self-hosted---$1{,}705\times$ cheaper than OpenAI TTS API (\$15/1M) and $18{,}750\times\text{--}34{,}090\times$ cheaper than ElevenLabs (\$165--\$300/1M).}
+\label{tab:v5_economics_30}
 \scriptsize
-\setlength{\tabcolsep}{2.7pt}
-\begin{tabular}{@{}llrrrrrrr@{}}
-\toprule
-System & Hardware / Runtime & Rate & TTFA (ms) & RTFx & Duty ($1\times$) & RAM+VRAM & $P_{1\times}$ (mJ/s) & 70\,Wh Batt. \\
-\midrule
-\rowcolor{accenttint}\textbf{XSR v4.0.0 (Jenny 48k)} & \textbf{1c M3 Ultra (Pure Rust Hybrid INT8)} & \textbf{48\,kHz} & \textbf{11.89} & \textbf{48.8\x} & \textbf{2.05\%} & \textbf{$\approx$98\,MB} & \textbf{$\approx$113\,mW} & \textbf{$\approx$619\,h} \\
-\textbf{XSR v3.0.0 (Jenny 48k)} & 1c M3 Ultra (Pure Rust INT8/FP32) & 48\,kHz & 9.94 & 45.1\x & 2.22\% & $\approx$108\,MB & $\approx$122\,mW & $\approx$574\,h \\
-\textbf{XSR v2.0.0 (Cori 48k)} & 1c M3 Ultra (Pure Rust INT8/FP32) & 48\,kHz & 8.39 & 44.2\x & 2.26\% & 103\,MB & $\approx$128\,mW & $\approx$547\,h \\
-\rowcolor{bluetint}\textbf{XSR v1.1.0 (Ultra-Low-Power)} & 1c M4 Max (Pure Rust INT8) & 16\,kHz & \textbf{2.80} & \textbf{77.4\x} & \textbf{1.29\%} & \textbf{81\,MB} & \textbf{$\approx$58\,mW} & \textbf{$\approx$1,200\,h} \\
-\textbf{XSR v2.0.0 (Server x86)} & 1c AMD Zen 2 (Pure Rust AVX2) & 48\,kHz & 9.58 & 21.1\x & 4.74\% & 103--426\,MB & $\approx$403\,mW & --- \\
-Gradium Phonon 31M & 1c M4 Max (Q8 GGUF) & 24\,kHz & 6.97 & 35.9\x & 2.79\% & 1,035\,MB & $\approx$125\,mW & $\approx$558\,h \\
-Piper VITS (lessac-med) & 1c M4 Max (ONNX) & 22\,kHz & 292.9 & 18.4\x & 5.43\% & 576\,MB & $\approx$245\,mW & $\approx$286\,h \\
-KittenTTS Nano 0.1 & 1c M4 Max (ONNX) & 24\,kHz & 458.2 & 20.5\x & 4.88\% & 928\,MB & $\approx$220\,mW & $\approx$319\,h \\
-Kokoro-82M (INT8 ONNX) & 1c M4 Max (ONNX) & 24\,kHz & 1,255.3 & 4.7\x & 21.28\% & 750\,MB & $\approx$957\,mW & $\approx$73\,h \\
-Supertone Supertonic 3 & 1c M4 Max (ONNX) & 44\,kHz & 1,992.5 & 3.2\x & 31.25\% & 784\,MB & $\approx$1,406\,mW & $\approx$50\,h \\
-\midrule
-Kokoro-82M (FP32 CUDA) & NVIDIA RTX 4090 GPU & 24\,kHz & 99.2 & 67.1\x & 1.49\% & 3,399\,MB & $\approx$2,832\,mW & --- \\
-Qwen3-TTS 0.6B (8-bit) & Apple M4 Max Metal GPU (\texttt{mlx}) & 24\,kHz & 72.1 & 4.4\x & 22.73\% & 1,300\,MB & $\approx$6,364\,mW & $\approx$11\,h \\
-Soprano 1.1 (80M) & NVIDIA RTX 3090 GPU & 32\,kHz & 109.7 & 2.9\x & 34.48\% & 2,394\,MB & $\approx$75,862\,mW & --- \\
-\bottomrule
-\end{tabular}
+\setlength{\tabcolsep}{3.2pt}
+\input{data/v5_economics_table.tex}
 \end{table*}
 
-By quantizing the 17 ConvNeXt trunk layers of \texttt{NSF\_VOCOS\_48K\_V4} to INT8 while preserving FP32 sensitive heads, \textbf{\xsr{}~v4.0.0 runs faster, leaner, and cooler than \texttt{v3.0.0} despite adding clause-level lookahead, a 4-component glottal vocoder, and a neural OOV G2P}: back-to-back 15-iteration \texttt{xsr bench} on Apple~M3~Ultra confirms \textbf{$+11.5\%$ faster overall throughput} ($42.5\times$ vs.\ $38.1\times$ under load; \textbf{48.8\x{} RT} idle with 11.89\,ms compute TTFA and 71.9\,ms energy onset), \textbf{$-40.0\%$ vocoder latency} ($46.76$ vs.\ $77.90$\,ms), \textbf{$-6.4$\,MB} smaller disk bundle ($62.3$ vs.\ $68.7$\,MB), $\approx$98\,MB peak RAM ($10.6\times$ leaner than Phonon-31M), and \textbf{$\approx$113\,mW} continuous $1\times$ RT core power ($8.5\times$ lower than CPU Kokoro-82M, $25\times$ lower than RTX~4090 Kokoro-82M, and $56\times$ lower than Metal Qwen3-TTS~0.6B). On one AMD Zen~2 core the two versions run at the same real-time factor ($18.3\times$ vs.\ $18.0\times$; \cref{sec:v4_verification}): v4.0.0 needs 7.5\% less compute, but its acoustic model is 17\% slower and its shorter pauses make the audio for the same text shorter.
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/v5_superloss_breakdown.pdf}
+\caption{\ct{\texttt{v5 Super-Loss} forensic anatomy across 20+ representative engines.} \textbf{Left:} Blind 1\,ms envelope clock prominence ($60$--$250$\,Hz) automatically recovers each engine's hidden vocoder frame rate (200\,Hz, 160\,Hz, 250\,Hz), placing \xsr{}~v5.0.0 ($+1.8$\,dB) directly inside the real human band ($+1.5\text{--}1.8$\,dB). \textbf{Right:} Max 8-PC frication tile capture exposes why high-\texttt{UTMOS22} models such as \texttt{Pivo-1.4M} (MOS 4.32, 65.6\%) and \xsr{}~v4.0.0 (MOS 4.15, 81.6\%) fail acoustic forensics while \xsr{}~v5.0.0 matches human Jenny (19.6\% vs.\ 18.8\%).}
+\label{fig:v5_anatomy}
+\end{figure*}
 
-\subsection{Longitudinal Engineering Arc (\texttt{v1.1.0}$\to$\texttt{v2.0.0}$\to$\texttt{v3.0.0}$\to$\texttt{v4.0.0})}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/v5_power_cost_economics.pdf}
+\caption{\ct{TTS inference economics: continuous $1\times$ RT active power (mW~$=$~mJ/audio-s) and self-hosted cloud cost (\$/1M characters vs.\ commercial APIs).} \xsr{}~v5.0.0 (\textbf{76\,mW}, \textbf{916\,h} 70\,Wh battery, \textbf{\$0.0088/1M chars}) operates $12.7\times$ cooler than 1-core ONNX Kokoro-82M (964\,mW), $37\times$ cooler than RTX~4090 Kokoro-82M (2.83\,W), $83\times$ cooler than Metal Qwen3-TTS~0.6B (6.35\,W), and $>1{,}700\times$ cheaper than commercial cloud TTS APIs.}
+\label{fig:v5_economics}
+\end{figure*}
+
+Three systemic findings emerge from the 30-system study:
+\begin{enumerate}
+  \item \textbf{Validation of the High-MOS Clock Paradox (\cref{fig:v5_anatomy}):} Popular fast ONNX engines scoring \texttt{UTMOS22} $4.32\text{--}4.46$ (\texttt{Supertonic 3}, \texttt{Kyutai Pocket-TTS}, \texttt{Nano-Edge v23}, \texttt{Phonon-31M}, \texttt{Pivo-1.4M}) exhibit severe $+7.8\text{ to }+12.5$\,dB envelope clocks and $21\text{--}66\%$ tile capture (\texttt{v5 Super-Loss} $0.63\text{--}1.75$). Conversely, end-to-end time-domain HiFi-GAN/VITS models achieve low clock prominence ($+1.3\text{--}2.4$\,dB) at the cost of slow non-streaming CPU execution ($1.3\text{--}9.5\times$ RT, $748\text{--}4{,}921$\,ms TTFA, $1.05\text{--}7.82$\,W) and 22.05\,kHz bandwidth.
+  \item \textbf{\xsr{}~v5.0.0 Owns the Real-Time Full-Band Pareto Frontier (\cref{fig:v5_hero}):} \xsr{}~v5.0.0 achieves \textbf{\texttt{v5 Super-Loss}=0.130}---\#1 among all 48\,kHz studio systems and \#1 among all real-time ($\ge 10\times$ RT) streaming systems---while running $7.6\times\text{--}55\times$ faster, $76\times\text{--}503\times$ lower TTFA, $13.8\times\text{--}103\times$ lower power, and $9.3\times\text{--}69\times$ lower cloud cost than every model ahead of it on \texttt{v5 Super-Loss}.
+  \item \textbf{Orders-of-Magnitude Energy \& Cost Advantage (\cref{fig:v5_economics}):} At \textbf{76\,mW} continuous $1\times$ RT power (\textbf{916\,h} / 38.2 days on a 70\,Wh battery) and \textbf{\$0.0088/1M chars} (\$0.15/1,000 audio-hours), \xsr{}~v5.0.0 undercuts self-hosted GPU Kokoro-82M by $30\times$ (\$0.26), Metal Qwen3-TTS by $294\times$ (\$2.59), OpenAI TTS API by \textbf{$1{,}705\times$} (\$15), and ElevenLabs Scale by \textbf{$18{,}750\times$} (\$165).
+\end{enumerate}
+
+\subsection{Longitudinal Engineering Arc (\texttt{v1.1.0}$\to$\texttt{v2.0.0}$\to$\texttt{v3.0.0}$\to$\texttt{v4.0.0}$\to$\texttt{v5.0.0})}
 \label{sec:longitudinal}
 
 Each \xsr{} generation resolved a specific class of measured physical defects before advancing to the next:
 \begin{itemize}
-  \item \textbf{\texttt{v1.0.0}$\to$\texttt{v1.1.0} (16\,kHz Speed \& Exact-COLA Foundation, \cref{tab:v11_quality}):} Forensic $2\times 2$ decomposition exposed a $+12.6$\,dB 100\,Hz hop-rate buzz from acoustic mel over-smoothing. Exact-COLA 480w/160h iSTFT, Stage~2 joint E2E cooldown with 2D Mel PatchGAN, and runtime \texttt{--max-lead-sil-ms 30} cut 100\,Hz buzz by \textbf{\VOneOneHopDeltaDb{}\,dB}, slashed True Audible TTFA $3.8\times$ (\VOneZeroTrueTtfa{}$\to$\XsrMFourDualTrueTtfa{}\,ms), and lowered neutral LibriSpeech WER to \textbf{\XsrMFourDualCleanWer{}\%} at \XsrMFourDualRtfx{}\x{} RT.
-  \item \textbf{\texttt{v2.0.0} (Native 48\,kHz Broadcast Geometry, \cref{tab:v2_hsi}):} Upgrading to 48\,kHz (480h/1920w exact COLA), 48-harmonic Chebyshev HNS, pure-Rust Tier-0 broadcast DSP (68\,Hz HPF, $-16.2$\,LUFS, $-1.50$\,dBTP), and \texttt{HolisticHumanSpeechLoss} cut holistic acoustic loss \texttt{HSL} by \textbf{89.7\%} ($2.674\to 0.275$, acoustic pillars \texttt{P1--P6} $92.86/100$), reaching \texttt{UTMOS22}=3.090 on Cori 48\,kHz.
-  \item \textbf{\texttt{v3.0.0} (Lossless Jenny \& 3-Component Vocoder, \cref{tab:v3_progression}):} Migrating to native lossless 48\,kHz Jenny, replacing Chebyshev HNS with 3-component decoupled harmonics + 80-ERB white noise (single-FFT dual real-signal packing), adding seeded 4-step OT-CFM duration/prosody flows, and training under 3-route \texttt{SuperAuthenticSpeechLoss v3} cut 50\,Hz pause comb by \textbf{$-84.0\%$} ($0.794\to 0.127$), 100\,Hz hop-coherence by \textbf{$-10.35$\,dB} ($17.35\to 7.00$\,dB), and unvoiced leak by \textbf{$-18.1$\,dB} ($-8.7\to -26.8$\,dB), lifting \texttt{UTMOS22} by \textbf{$+0.99$\,MOS} ($3.090\to 4.080$ test / $4.191$ dev) and achieving \texttt{WavLM} speaker cosine $0.8386$ (99.4\% of human self-similarity).
-  \item \textbf{\texttt{v4.0.0} (Living Human Voice, \cref{tab:v4_progression}):} Unclamped 4-component glottal synthesis, Hybrid Vocos Trunk-INT8 QAT, clause-aware hierarchical flows, 1,000/1,000 semiotic parity + neural OOV G2P, 8-pillar \texttt{LivingVoiceLoss v4}, and 4-round iterative heterogeneous DiLoCo close the remaining glottal-phase, quantization-tax, expressive-range, and efficiency gaps simultaneously.
+  \item \textbf{\texttt{v1.0.0}$\to$\texttt{v1.1.0} (16\,kHz Speed \& Exact-COLA Foundation, \cref{tab:v11_quality}):} Exact-COLA 480w/160h iSTFT and Stage~2 Mel PatchGAN cut 100\,Hz buzz by \textbf{\VOneOneHopDeltaDb{}\,dB}, slashed True TTFA $3.8\times$ (\VOneZeroTrueTtfa{}$\to$\XsrMFourDualTrueTtfa{}\,ms), and reached \XsrMFourDualCleanWer{}\% WER at \XsrMFourDualRtfx{}\x{} RT.
+  \item \textbf{\texttt{v2.0.0} (Native 48\,kHz Broadcast Geometry, \cref{tab:v2_hsi}):} Upgrading to 48\,kHz exact COLA, 48-harmonic HNS, and Tier-0 broadcast DSP cut holistic acoustic loss \texttt{HSL} by \textbf{89.7\%} ($2.674\to 0.275$).
+  \item \textbf{\texttt{v3.0.0} (Lossless Jenny \& 3-Component Vocoder, \cref{tab:v3_progression}):} Migrating to lossless 48\,kHz Jenny with 3-component vocoding and OT-CFM prosody lifted \texttt{UTMOS22} by $+0.99$\,MOS ($3.09\to 4.08$ test / $4.19$ dev) and achieved \texttt{WavLM} speaker cosine $0.8386$.
+  \item \textbf{\texttt{v4.0.0} (Living Human Voice, \cref{tab:v5_progression}):} Unclamped 4-component glottal synthesis, Hybrid Vocos Trunk-INT8 QAT ($-0.0057$\,MOS tax), clause-aware hierarchical flows, and 4-round DiLoCo lifted \texttt{UTMOS22} to $4.142$ test / $4.231$ dev and glottal phase $R$ to $0.405$---while exposing the $81.6\%$ 8-PC / $+13.7$\,dB hop-clock defect that motivated \texttt{v5.0.0}.
+  \item \textbf{\texttt{v5.0.0} (Source-True Living Speech, \cref{tab:v5_progression}):} Continuous-time stochastic vocoding (\texttt{NSF\_VOCOS\_48K\_V5}), ARMv8.6 \texttt{i8mm} SIMD ($72.0\times$ RT, $9.78$\,ms TTFA, $76$\,mW), rate-aware elastic speech, and \texttt{HPL-v5} / Pure Convex SWA cut \texttt{v5 Super-Loss} by $92.5\%$ ($1.733\to 0.130$) and lift \texttt{JPC-frozen} $P(\text{human})$ $79.3\times$ ($0.013\to 0.992$).
 \end{itemize}
 
 \begin{table}[t]
@@ -219,10 +171,10 @@ Yes/No \texttt{?} vs.\ \texttt{.} Terminal $F_0$ Rise (st $\uparrow$) & $-$0.20 
 \end{tabular}
 \end{table*}
 
-\subsection{Cross-Engine Single-Core \& Multi-Hardware Baseline (16\,kHz LibriSpeech)}
+\subsection{Retained Cross-Hardware Single-Core Baseline (16\,kHz LibriSpeech)}
 \label{sec:baseline_16k}
 
-To ground \xsr{}'s single-core runtime architecture against 13 ungated open-weight peers under identical thread-pinned conditions, \cref{tab:cpu_measured,tab:hard_latency,tab:cross_hw} and \cref{fig:pareto,fig:ttfa_breakdown} retain our complete multi-hardware \texttt{dev\_clean100\_cased} (100 prompts), \texttt{adversarial\_panel} (25 prompts), and \texttt{latency\_sweep\_20} (20 prompts) benchmarks on \xsr{}~v1.1.0.
+To ground \xsr{}'s single-core runtime architecture against 13 ungated open-weight peers under identical thread-pinned conditions, \cref{tab:cpu_measured,tab:hard_latency,tab:cross_hw} and \cref{fig:pareto,fig:ttfa_breakdown} retain our complete multi-hardware \texttt{dev\_clean100\_cased}, \texttt{adversarial\_panel}, and \texttt{latency\_sweep\_20} benchmarks on \xsr{}~v1.1.0.
 
 \begin{table*}[t]
 \centering

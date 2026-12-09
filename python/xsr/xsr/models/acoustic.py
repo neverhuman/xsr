@@ -13,6 +13,7 @@ Pipeline:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import math
 
 import torch
 import torch.nn.functional as F
@@ -69,6 +70,8 @@ class AcousticConfig:
     use_shortcut_flow: bool = False
     use_acoustic_film: bool = False
     retire_dur_pred: bool = False
+    # XSR v5.0.0 Rate-Aware Elastic Speech upgrades (default False for 100% v1/v2/v3/v4 backward compat)
+    rate_aware_elastic: bool = False
     text_enc: ConformerConfig = field(
         default_factory=lambda: ConformerConfig(
             d_model=256, n_heads=4, kv_heads=2, ffn_mult=4, ffn_act="silu",
@@ -98,7 +101,7 @@ class AcousticConfig:
             "prosody_flow_steps", "prosody_flow_dim", "predict_ap_4band", "stochastic_flow_sigma",
             "v4_textplan", "use_bidir_clause_enc", "bidir_clause_dim", "bidir_clause_layers",
             "use_clause_plan_flow", "clause_plan_dim", "use_shortcut_flow",
-            "use_acoustic_film", "retire_dur_pred",
+            "use_acoustic_film", "retire_dur_pred", "rate_aware_elastic",
         ):
             if not getattr(self, k):
                 del values[k]
@@ -282,6 +285,48 @@ ACOUSTIC_PRESETS: dict[str, AcousticConfig] = {
         use_shortcut_flow=True,
         use_acoustic_film=True,
         retire_dur_pred=True,
+        text_enc=ConformerConfig(
+            d_model=256, n_heads=4, kv_heads=2, ffn_mult=4, ffn_act="silu",
+            conv_kernel=7, chunk=16, left_context=256, dropout=0.1,
+            family="dense", n_blocks=4, d_spk=64,
+        ),
+        decoder=ConformerConfig(
+            d_model=384, n_heads=6, kv_heads=2, ffn_mult=4, ffn_act="silu",
+            conv_kernel=15, chunk=4, left_context=256, dropout=0.1,
+            family="multirate", lower_blocks=2, middle_blocks=6, final_blocks=2, d_spk=64,
+        ),
+    ),
+    "XSR_V5_48K_STUDIO": AcousticConfig(
+        vocab_size=V4_VOCAB_SIZE,
+        num_speakers=1,
+        d_spk=64,
+        n_mels=128,
+        d_up=256,
+        d_post=0,
+        postnet_layers=0,
+        causal_dur_pred=True,
+        punctuation_prosody=True,
+        v3_textplan=True,
+        v4_textplan=True,
+        anti_checkerboard=True,
+        use_bidir_clause_enc=True,
+        bidir_clause_dim=192,
+        bidir_clause_layers=2,
+        use_clause_plan_flow=True,
+        clause_plan_dim=9,
+        use_prosody_flow=True,
+        prosody_flow_steps=4,
+        prosody_flow_dim=192,
+        predict_ap_4band=True,
+        use_flow_refiner=True,
+        flow_steps=2,
+        flow_dim=192,
+        flow_layers=4,
+        stochastic_flow_sigma=0.08,
+        use_shortcut_flow=True,
+        use_acoustic_film=True,
+        retire_dur_pred=True,
+        rate_aware_elastic=True,
         text_enc=ConformerConfig(
             d_model=256, n_heads=4, kv_heads=2, ffn_mult=4, ffn_act="silu",
             conv_kernel=7, chunk=16, left_context=256, dropout=0.1,
@@ -996,6 +1041,15 @@ class XsrAcousticModel(nn.Module):
             else None
         )
         self.prosody_proj = nn.Linear(self.pros_pack_dim, cfg.decoder.d_model)
+        # XSR v5.0.0 Rate-Aware Elastic conditioning: bias=False + zero-init -> exact 0-ULP identity at speed=1.0!
+        if cfg.rate_aware_elastic:
+            self.rate_txt_proj: nn.Linear | None = nn.Linear(1, cfg.text_enc.d_model, bias=False)
+            self.rate_dec_proj: nn.Linear | None = nn.Linear(1, cfg.decoder.d_model, bias=False)
+            nn.init.zeros_(self.rate_txt_proj.weight)
+            nn.init.zeros_(self.rate_dec_proj.weight)
+        else:
+            self.rate_txt_proj = None
+            self.rate_dec_proj = None
         self.decoder = ConformerTrunk(cfg.decoder)
         self.up_stem = CausalUpsamplingStem(
             cfg.decoder.d_model, cfg.d_up, cfg.n_mels, kernel=5, anti_checkerboard=cfg.anti_checkerboard
@@ -1096,6 +1150,11 @@ class XsrAcousticModel(nn.Module):
         txt_pad = torch.arange(U, device=device)[None] >= phone_lens[:, None]
         if self.bidir_clause_enc is not None:
             h_txt = self.bidir_clause_enc(h_txt, txt_pad, phone_ids=phone_ids)
+        # Rate-aware conditioning (log_speed = -log(dur_scale)): exact 0.0 at speed=1.0!
+        log_speed_val = -math.log(max(float(dur_scale), 0.25)) if abs(float(dur_scale) - 1.0) > 1e-6 else 0.0
+        if self.rate_txt_proj is not None and log_speed_val != 0.0:
+            ls_t = h_txt.new_full((B, 1, 1), log_speed_val)
+            h_txt = h_txt + self.rate_txt_proj(ls_t) * (~txt_pad).unsqueeze(-1).to(h_txt.dtype)
         h_txt_pre_plan = h_txt
         z_plan_pred: torch.Tensor | None = None
         if self.clause_plan_flow is not None:
@@ -1120,10 +1179,29 @@ class XsrAcousticModel(nn.Module):
         if durs_100 is None:
             from xsr.g2p import (
                 CONTRAST_ID, EMPH_ID, EOS_ID, PT_DECL_ID, PT_UNK_ID,
-                QUOTE_CLOSE_ID, QUOTE_OPEN_ID, VOCAB_SIZE,
+                QUOTE_CLOSE_ID, QUOTE_OPEN_ID, SIL_ID, SP_LONG_ID, SP_SHORT_ID,
+                SYMBOLS, VOCAB_SIZE,
             )
             # Inference: exact Rust engine parity (0 dur on meta tags; min 0 on non-spoken punct; >=1 on spoken phones)
-            d_pred = torch.round((torch.expm1(log_dur_pred.float().clamp(-2.0, 4.8)).clamp(min=0.0)) * dur_scale).long()
+            d_raw = torch.expm1(log_dur_pred.float().clamp(-2.0, 4.8)).clamp(min=0.0)
+            if self.cfg.rate_aware_elastic and abs(float(dur_scale) - 1.0) > 1e-6:
+                # Phoneme-class elastic duration compression: protect consonants (0.72), compress vowels (1.15) & pauses (1.35)
+                alpha = torch.full_like(d_raw, 0.72)
+                is_pause = (phone_ids == SIL_ID) | (phone_ids == SP_SHORT_ID) | (phone_ids == SP_LONG_ID) | (phone_ids >= VOCAB_SIZE)
+                vowel_ids = [i for i, p in enumerate(SYMBOLS) if p and p[-1] in ("0", "1", "2")]
+                is_vowel = torch.zeros_like(is_pause)
+                for vid in vowel_ids:
+                    is_vowel = is_vowel | (phone_ids == vid)
+                alpha = torch.where(is_vowel, torch.full_like(alpha, 1.15), alpha)
+                alpha = torch.where(is_pause, torch.full_like(alpha, 1.35), alpha)
+                d_el = d_raw * (float(dur_scale) ** alpha)
+                # Normalize per utterance so total duration hits exact target dur_scale (<1% error)
+                valid_m = (~txt_pad).float()
+                tgt_tot = (d_raw * valid_m).sum(dim=1, keepdim=True) * float(dur_scale)
+                cur_tot = (d_el * valid_m).sum(dim=1, keepdim=True).clamp(min=1e-4)
+                d_pred = torch.round(d_el * (tgt_tot / cur_tot)).long()
+            else:
+                d_pred = torch.round(d_raw * dur_scale).long()
             is_zero = txt_pad.clone()
             if self.cfg.v3_textplan or self.cfg.v4_textplan:
                 is_zero = is_zero | ((phone_ids >= PT_DECL_ID) & (phone_ids <= PT_UNK_ID))
@@ -1181,6 +1259,9 @@ class XsrAcousticModel(nn.Module):
             pros_in = torch.cat(parts, dim=-1).to(x_25.dtype)
 
         dec_in = x_25 + self.prosody_proj(pros_in)
+        if self.rate_dec_proj is not None and log_speed_val != 0.0:
+            ls_d = dec_in.new_full((B, 1, 1), log_speed_val)
+            dec_in = dec_in + self.rate_dec_proj(ls_d) * (~pad_25).unsqueeze(-1).to(dec_in.dtype)
         if return_balancer:
             dec_out, bal = self.decoder(dec_in, len_25, spk=spk, chunk=chunk, return_balancer=True)
         else:
@@ -1243,6 +1324,7 @@ class XsrAcousticModel(nn.Module):
         max_t100: int | None = None,
         use_ste: bool = True,
         max_lead_sil_frames: int = 0,
+        dur_scale: float = 1.0,
     ) -> dict[str, torch.Tensor]:
         """Free-running differentiable synthesis path (`Soft-LR` + predicted prosody) for Stage 3
         closed-loop JSR RNN-T TTS-MWER & waveform training.
@@ -1258,6 +1340,10 @@ class XsrAcousticModel(nn.Module):
         txt_pad = torch.arange(U, device=device)[None] >= phone_lens[:, None]
         if self.bidir_clause_enc is not None:
             h_txt = self.bidir_clause_enc(h_txt, txt_pad, phone_ids=phone_ids)
+        log_speed_val = -math.log(max(float(dur_scale), 0.25)) if abs(float(dur_scale) - 1.0) > 1e-6 else 0.0
+        if self.rate_txt_proj is not None and log_speed_val != 0.0:
+            ls_t = h_txt.new_full((B, 1, 1), log_speed_val)
+            h_txt = h_txt + self.rate_txt_proj(ls_t) * (~txt_pad).unsqueeze(-1).to(h_txt.dtype)
         if self.clause_plan_flow is not None:
             z_plan = self.clause_plan_flow.sample(h_txt, txt_pad, temp=0.80, seed=None)
             h_txt = self.clause_plan_flow.apply_film(h_txt, z_plan, txt_pad)
@@ -1267,7 +1353,8 @@ class XsrAcousticModel(nn.Module):
             assert self.dur_pred is not None
             log_dur_pred = self.dur_pred(h_txt, txt_pad)
         from xsr.g2p import (
-            CONTRAST_ID, EMPH_ID, PT_DECL_ID, PT_UNK_ID, QUOTE_CLOSE_ID, QUOTE_OPEN_ID, SIL_ID,
+            CONTRAST_ID, EMPH_ID, PT_DECL_ID, PT_UNK_ID, QUOTE_CLOSE_ID, QUOTE_OPEN_ID,
+            SIL_ID, SP_LONG_ID, SP_SHORT_ID, SYMBOLS, VOCAB_SIZE,
         )
         zero_dur_mask = torch.zeros_like(txt_pad)
         if self.cfg.v3_textplan or self.cfg.v4_textplan:
@@ -1275,6 +1362,23 @@ class XsrAcousticModel(nn.Module):
         if self.cfg.v4_textplan:
             zero_dur_mask = zero_dur_mask | (phone_ids == QUOTE_OPEN_ID) | (phone_ids == QUOTE_CLOSE_ID) | (phone_ids == EMPH_ID) | (phone_ids == CONTRAST_ID)
         pred_durs = torch.expm1(log_dur_pred.float().clamp(min=-2.0, max=4.4)).clamp(min=0.5, max=80.0)
+        if abs(float(dur_scale) - 1.0) > 1e-6:
+            if self.cfg.rate_aware_elastic:
+                alpha = torch.full_like(pred_durs, 0.72)
+                is_pause = (phone_ids == SIL_ID) | (phone_ids == SP_SHORT_ID) | (phone_ids == SP_LONG_ID) | (phone_ids >= VOCAB_SIZE)
+                vowel_ids = [i for i, p in enumerate(SYMBOLS) if p and p[-1] in ("0", "1", "2")]
+                is_vowel = torch.zeros_like(is_pause)
+                for vid in vowel_ids:
+                    is_vowel = is_vowel | (phone_ids == vid)
+                alpha = torch.where(is_vowel, torch.full_like(alpha, 1.15), alpha)
+                alpha = torch.where(is_pause, torch.full_like(alpha, 1.35), alpha)
+                d_el = pred_durs * (float(dur_scale) ** alpha)
+                valid_m = (~txt_pad & ~zero_dur_mask).float()
+                tgt_tot = (pred_durs * valid_m).sum(dim=1, keepdim=True) * float(dur_scale)
+                cur_tot = (d_el * valid_m).sum(dim=1, keepdim=True).clamp(min=1e-4)
+                pred_durs = (d_el * (tgt_tot / cur_tot)).clamp(min=0.5, max=80.0)
+            else:
+                pred_durs = (pred_durs * float(dur_scale)).clamp(min=0.5, max=80.0)
         pred_durs = pred_durs.masked_fill(zero_dur_mask, 0.0)
 
         if max_lead_sil_frames:
@@ -1299,6 +1403,9 @@ class XsrAcousticModel(nn.Module):
             parts.append(torch.sigmoid(ap_l16))
         pros_in = torch.cat(parts, dim=-1).to(x_25.dtype)
         dec_in = x_25 + self.prosody_proj(pros_in)
+        if self.rate_dec_proj is not None and log_speed_val != 0.0:
+            ls_d = dec_in.new_full((B, 1, 1), log_speed_val)
+            dec_in = dec_in + self.rate_dec_proj(ls_d) * (~pad_25).unsqueeze(-1).to(dec_in.dtype)
         dec_out, bal = self.decoder(dec_in, len_25, spk=spk, chunk=chunk, return_balancer=True)
         voc_pros = pros_in[..., :12].view(B, t25, 3, 4).transpose(-1, -2).reshape(B, t25 * 4, 3)
         voc_ap = pros_in[..., 12:28].reshape(B, t25 * 4, 4) if self.cfg.predict_ap_4band else None

@@ -280,8 +280,20 @@ _TENS = ("", "", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGH
 _ORD_TENS = ("", "", "TWENTIETH", "THIRTIETH", "FORTIETH", "FIFTIETH", "SIXTIETH", "SEVENTIETH", "EIGHTIETH", "NINETIETH")
 _ABBREV = {
     "MR": "MISTER", "MRS": "MISSUS", "MS": "MIZ", "DR": "DOCTOR",
-    "ST": "SAINT", "JR": "JUNIOR", "SR": "SENIOR", "PROF": "PROFESSOR",
+    "JR": "JUNIOR", "SR": "SENIOR", "PROF": "PROFESSOR",
     "VS": "VERSUS", "ETC": "ET CETERA",
+}
+_MONTH_NAMES = (
+    "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
+    "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
+)
+_DECADE_PL = {
+    0: "HUNDREDS", 10: "TENS", 20: "TWENTIES", 30: "THIRTIES", 40: "FORTIES",
+    50: "FIFTIES", 60: "SIXTIES", 70: "SEVENTIES", 80: "EIGHTIES", 90: "NINETIES",
+}
+_TLDS = {
+    "COM", "ORG", "NET", "EDU", "GOV", "IO", "AI", "CO", "DEV", "APP",
+    "UK", "US", "DE", "FR", "JP", "GG", "ME", "TV", "INFO", "BIZ", "XYZ", "RS", "PY",
 }
 _LETTER_PHONES: dict[str, tuple[str, ...]] = {
     "A": ("EY1",), "B": ("B", "IY1"), "C": ("S", "IY1"), "D": ("D", "IY1"),
@@ -301,7 +313,7 @@ _KNOWN_ACRONYMS = {
     "CSS", "XML", "SDK", "IDE", "VRAM", "SSD", "HDD", "NVME", "SQL", "URL",
     "CLI", "TUI", "GUI", "LLM", "MFA", "ISA", "AVX", "ULP", "IEEE", "ITU",
     "EBU", "UI", "UX", "OS", "IO", "AI", "ML", "NLP", "RL", "PR", "CI",
-    "CD", "QA", "IP", "VIP", "USA", "UK", "EU", "UN", "BBC", "CNN", "FBI",
+    "CD", "QA", "IP", "VIP", "USA", "UK", "EU", "U_N", "BBC", "CNN", "FBI",
     "CIA", "DIY", "ETA", "ASAP", "FYI", "TBD", "TBA", "PTO", "HR", "BMW",
     "RGB",
 }
@@ -311,6 +323,7 @@ _BUILTIN_MODERN: dict[str, tuple[str, ...]] = {
     "A_M": ("EY1", "EH1", "M"),
     "P_M": ("P", "IY1", "EH1", "M"),
     "U_S": ("Y", "UW1", "EH1", "S"),
+    "U_N": ("Y", "UW1", "EH1", "N"),
     "I_D": ("AY1", "D", "IY1"),
     "AS": ("AE1", "Z"),
     "API": ("EY1", "P", "IY1", "AY1"),
@@ -433,6 +446,9 @@ _POST_NUM_UNITS: dict[str, tuple[str, str]] = {
     "us": ("MICROSECOND", "MICROSECONDS"), "µs": ("MICROSECOND", "MICROSECONDS"), "μs": ("MICROSECOND", "MICROSECONDS"),
     "ns": ("NANOSECOND", "NANOSECONDS"),
     "s": ("SECOND", "SECONDS"), "sec": ("SECOND", "SECONDS"), "secs": ("SECOND", "SECONDS"),
+    "min": ("MINUTE", "MINUTES"), "mins": ("MINUTE", "MINUTES"),
+    "h": ("HOUR", "HOURS"), "hr": ("HOUR", "HOURS"), "hrs": ("HOUR", "HOURS"),
+    "tsp": ("TEASPOON", "TEASPOONS"), "tbsp": ("TABLESPOON", "TABLESPOONS"),
     "Hz": ("HERTZ", "HERTZ"), "hz": ("HERTZ", "HERTZ"), "HZ": ("HERTZ", "HERTZ"),
     "kHz": ("KILOHERTZ", "KILOHERTZ"), "khz": ("KILOHERTZ", "KILOHERTZ"), "KHZ": ("KILOHERTZ", "KILOHERTZ"),
     "MHz": ("MEGAHERTZ", "MEGAHERTZ"), "mhz": ("MEGAHERTZ", "MEGAHERTZ"), "MHZ": ("MEGAHERTZ", "MEGAHERTZ"),
@@ -442,6 +458,7 @@ _POST_NUM_UNITS: dict[str, tuple[str, str]] = {
     "dBTP": ("DECIBELS TRUE PEAK", "DECIBELS TRUE PEAK"), "dbtp": ("DECIBELS TRUE PEAK", "DECIBELS TRUE PEAK"),
     "mW": ("MILLIWATT", "MILLIWATTS"), "mw": ("MILLIWATT", "MILLIWATTS"),
     "W": ("WATT", "WATTS"), "kW": ("KILOWATT", "KILOWATTS"), "kw": ("KILOWATT", "KILOWATTS"),
+    "V": ("VOLT", "VOLTS"),
     "KB": ("KILOBYTE", "KILOBYTES"), "kB": ("KILOBYTE", "KILOBYTES"),
     "MB": ("MEGABYTE", "MEGABYTES"), "GB": ("GIGABYTE", "GIGABYTES"), "TB": ("TERABYTE", "TERABYTES"),
     "mm": ("MILLIMETER", "MILLIMETERS"), "cm": ("CENTIMETER", "CENTIMETERS"), "km": ("KILOMETER", "KILOMETERS"),
@@ -464,6 +481,24 @@ _PREDICATIVE_STOPWORDS = {
     "BUT", "YET", "NOR", "WHEN", "WHILE", "IF", "THEN", "HERE", "THERE",
     "NOW", "ABOVE", "BELOW", "OVER", "UNDER", "AROUND", "ABOUT", "INTO",
     "ONTO", "OFF", "OUT", "UP", "DOWN", "NOT", "ACROSS", "DURING",
+    "TODAY", "TONIGHT", "YESTERDAY", "TOMORROW", "DAILY", "WEEKLY", "MONTHLY", "YEARLY",
+    "AGO", "LATER", "EARLIER", "AWAY", "LONG", "WIDE", "TALL", "HIGH", "DEEP",
+    "THICK", "HEAVY", "FAST", "SLOW", "MORE", "LESS", "APART", "OUTSIDE", "INSIDE",
+    "LEFT", "REMAINING", "EACH", "EVERY", "ALL", "BOTH", "FASTER", "SLOWER",
+    "HIGHER", "LOWER", "LONGER", "SHORTER", "OVERALL", "AVERAGE", "MAX", "MIN",
+    "PLUS", "MINUS", "TIMES", "STILL", "EVEN", "AGAIN", "ALREADY", "JUST",
+    "VERY", "QUITE", "ALWAYS", "NEVER", "OFTEN", "AMBIENT", "LUFS", "RMS", "PEAK",
+    "BEFORE", "AFTER", "SINCE", "UNTIL", "BECAUSE", "ALTHOUGH", "THOUGH",
+    "HOWEVER", "THEREFORE", "INSTEAD", "SEEMS", "TAKES", "LASTS", "REMAINS",
+    "WORKS", "MAKES", "GIVES", "COSTS", "NEEDS", "MEANS", "LOOKS", "FEELS",
+    "SOUNDS", "RUNS", "GOES", "DOES", "HAS", "GETS", "BECOMES", "EQUALS",
+    "EXCEEDS", "REQUIRES", "DEPENDS", "ALLOWS", "PROVIDES", "CONTAINS", "INCLUDES",
+}
+_YEAR_PRE_CUES = {
+    "IN", "SINCE", "UNTIL", "YEAR", "YEARS", "CIRCA", "BEFORE", "AFTER",
+    "DURING", "BY", "AROUND", "THROUGH",
+    "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
+    "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
 }
 _CURRENCIES: dict[str, tuple[str, str, str | None, str | None]] = {
     "$": ("DOLLAR", "DOLLARS", "CENT", "CENTS"),
@@ -541,6 +576,9 @@ def int_to_words(n: int) -> str:
     if n < 1_000_000_000:
         m, r = divmod(n, 1_000_000)
         return f"{int_to_words(m)} MILLION" if r == 0 else f"{int_to_words(m)} MILLION {int_to_words(r)}"
+    if n < 1_000_000_000_000:
+        b, r = divmod(n, 1_000_000_000)
+        return f"{int_to_words(b)} BILLION" if r == 0 else f"{int_to_words(b)} BILLION {int_to_words(r)}"
     return " ".join(_ONES[int(ch)] for ch in str(n))
 
 
@@ -557,14 +595,23 @@ def ordinal_to_words(n: int) -> str:
 
 
 def year_to_words(y: int) -> str:
+    if y % 1000 == 0:
+        return int_to_words(y)
     hi, lo = divmod(y, 100)
     if lo == 0:
-        return int_to_words(y)
-    if y >= 2000 and lo < 10:
+        return f"{int_to_words(hi)} HUNDRED"
+    if 2000 < y < 2010:
         return f"TWO THOUSAND {_ONES[lo]}"
     if lo < 10:
         return f"{int_to_words(hi)} OH {_ONES[lo]}"
     return f"{int_to_words(hi)} {int_to_words(lo)}"
+
+
+def decade_to_words(y: int) -> str:
+    if y == 2000:
+        return "TWO THOUSANDS"
+    hi, lo = divmod(y, 100)
+    return f"{int_to_words(hi)} {_DECADE_PL[lo]}"
 
 
 def _parse_int_with_commas(chars: str, i: int) -> tuple[int, int, bool]:
@@ -593,6 +640,63 @@ def _peek_next_alpha_word(s: str, k: int) -> str | None:
     return s[start:k].upper() if k > start else None
 
 
+def _peek_is_unit_or_pct(s: str, i: int) -> bool:
+    n = len(s)
+    if i < n and s[i] == "%":
+        return True
+    j = i + (1 if i < n and s[i] == " " else 0)
+    if j < n and s[j] == "\u00b0":
+        return True
+    ustart = j
+    while j < n and ((s[j].isascii() and s[j].isalpha()) or s[j] in ("\u00b5", "\u03bc")):
+        j += 1
+    if j > ustart:
+        raw = s[ustart:j]
+        if raw == "Ms" and j < n and s[j] == ".":
+            return False
+        return raw in _POST_NUM_UNITS
+    return False
+
+
+def _try_consume_ampm(s: str, i: int, out: list[str]) -> int:
+    n = len(s)
+    k = i + (1 if i < n and s[i] == " " else 0)
+    if k + 1 < n and s[k].upper() in ("A", "P"):
+        ap = s[k].upper()
+        if s[k + 1].upper() == "M" and (k + 2 == n or not (s[k + 2].isascii() and s[k + 2].isalpha())):
+            out.append("A_M" if ap == "A" else "P_M")
+            return k + 2
+        if k + 2 < n and s[k + 1] == "." and s[k + 2].upper() == "M" and (k + 3 == n or not (s[k + 3].isascii() and s[k + 3].isalpha())):
+            out.append("A_M" if ap == "A" else "P_M")
+            end = k + 3
+            if end < n and s[end] == ".":
+                end += 1
+            return end
+    return i
+
+
+def _is_domain_dot(s: str, i: int) -> bool:
+    n = len(s)
+    if i == 0 or not (s[i - 1].isascii() and s[i - 1].isalnum()):
+        return False
+    if i + 1 >= n or not (s[i + 1].isascii() and s[i + 1].isalpha()):
+        return False
+    k = i + 1
+    last_start = k
+    while k < n and (s[k].isascii() and (s[k].isalnum() or s[k] in (".", "-"))):
+        if s[k] == ".":
+            if k + 1 >= n or not (s[k + 1].isascii() and s[k + 1].isalpha()):
+                break
+            last_start = k + 1
+        k += 1
+    # Trim trailing dot if it's sentence-ending punctuation
+    end = k
+    while end > last_start and s[end - 1] == ".":
+        end -= 1
+    tld = s[last_start:end].upper()
+    return tld in _TLDS
+
+
 def _try_consume_unit(s: str, i: int, plural: bool, preceded_by_det: bool, out: list[str]) -> int:
     n = len(s)
     j = i
@@ -618,7 +722,19 @@ def _try_consume_unit(s: str, i: int, plural: bool, preceded_by_det: bool, out: 
         if raw == "Ms" and j < n and s[j] == ".":
             return i
         nxt_w = _peek_next_alpha_word(s, j)
-        attributive = preceded_by_det and (nxt_w is not None) and (nxt_w not in _PREDICATIVE_STOPWORDS)
+        attributive = (
+            nxt_w is not None
+            and nxt_w not in _PREDICATIVE_STOPWORDS
+            and not (len(nxt_w) > 4 and nxt_w.endswith("LY"))
+            and (
+                preceded_by_det
+                or (
+                    len(nxt_w) >= 4
+                    and nxt_w.endswith("S")
+                    and not nxt_w.endswith(("SS", "IS", "US"))
+                )
+            )
+        )
         eff_plural = plural and not attributive
         if raw in _POST_NUM_UNITS:
             sg, pl = _POST_NUM_UNITS[raw]
@@ -633,14 +749,44 @@ def _expand_currency_amount(
     n = len(s)
     maj_sg, maj_pl, min_sg, min_pl = spec
     major, i, _ = _parse_int_with_commas(s, i)
-    out.extend(int_to_words(major).split())
-    out.extend((maj_sg if major == 1 else maj_pl).split())
+    fstr: str | None = None
     if i + 1 < n and s[i] == "." and s[i + 1].isdigit():
         i += 1
         fstart = i
         while i < n and s[i].isdigit():
             i += 1
         fstr = s[fstart:i]
+
+    # Check scaled currency: $1.5B, $2M, $10K, $3.2 million, €4.5 billion
+    scale_word: str | None = None
+    if i < n and s[i] in ("K", "k", "M", "m", "B", "b", "T", "t") and (
+        i + 1 == n or not (s[i + 1].isascii() and s[i + 1].isalpha())
+    ):
+        scale_word = {"K": "THOUSAND", "M": "MILLION", "B": "BILLION", "T": "TRILLION"}[s[i].upper()]
+        i += 1
+    elif i < n and s[i] == " ":
+        k = i + 1
+        wstart = k
+        while k < n and s[k].isascii() and s[k].isalpha():
+            k += 1
+        cand = s[wstart:k].upper()
+        if cand in ("THOUSAND", "MILLION", "BILLION", "TRILLION"):
+            scale_word = cand
+            i = k
+
+    if scale_word is not None:
+        out.extend(int_to_words(major).split())
+        if fstr is not None:
+            out.append("POINT")
+            for dch in fstr:
+                out.append(_ONES[int(dch)])
+        out.append(scale_word)
+        out.extend(maj_pl.split())
+        return i
+
+    out.extend(int_to_words(major).split())
+    out.extend((maj_sg if major == 1 else maj_pl).split())
+    if fstr is not None:
         if min_sg is not None and min_pl is not None and len(fstr) <= 2:
             minor = int(fstr.ljust(2, "0"))
             if minor > 0:
@@ -788,37 +934,185 @@ def normalize_text_tokens(
 
             if punctuation_prosody and u == "V" and i < n and s[i].isdigit():
                 if not out or out[-1] != "VERSION":
-                    if out and out[-1] in _KNOWN_ACRONYMS:
-                        out.append(",")
-                    out.append("VEE")
+                    if v4_mode:
+                        out.append("VERSION")
+                    else:
+                        if out and out[-1] in _KNOWN_ACRONYMS:
+                            out.append(",")
+                        out.append("VEE")
+            elif (
+                len(raw_word) == 1
+                and i + 1 < n
+                and s[i] == "."
+                and s[i + 1].isascii()
+                and s[i + 1].isalpha()
+                and (i + 2 == n or s[i + 2] == "." or not (s[i + 2].isascii() and s[i + 2].isalpha()))
+            ):
+                nxt_ch = s[i + 1].upper()
+                if u == "E" and nxt_ch == "G":
+                    out.extend(["FOR", "EXAMPLE"])
+                    i += 2
+                    if i < n and s[i] == "." and i + 1 < n:
+                        i += 1
+                elif u == "I" and nxt_ch == "E":
+                    out.extend(["THAT", "IS"])
+                    i += 2
+                    if i < n and s[i] == "." and i + 1 < n:
+                        i += 1
+                elif u in ("A", "P") and nxt_ch == "M":
+                    out.append("A_M" if u == "A" else "P_M")
+                    i += 2
+                    if i < n and s[i] == "." and i + 1 < n:
+                        i += 1
+                elif raw_word.isupper() and s[i + 1].isupper():
+                    letters = [u]
+                    while (
+                        i + 1 < n
+                        and s[i] == "."
+                        and s[i + 1].isascii()
+                        and s[i + 1].isupper()
+                        and (i + 2 == n or s[i + 2] == "." or not (s[i + 2].isascii() and s[i + 2].isalpha()))
+                    ):
+                        letters.append(s[i + 1])
+                        i += 2
+                    if i < n and s[i] == "." and i + 1 < n:
+                        i += 1
+                    for ch in letters:
+                        out.append(f"LET_{ch}")
+                else:
+                    out.append(u)
             elif len(raw_word) <= 3 and raw_word.isascii() and raw_word.isalpha() and i < n and s[i].isdigit():
                 for ch in u:
                     out.append(f"LET_{ch}")
             elif raw_word == "ms":
                 out.append("MILLISECONDS")
-            elif raw_word == "AM":
+            elif raw_word == "UN":
+                out.append("U_N")
+            elif raw_word == "AM" and (
+                (out and out[-1] == "O'CLOCK")
+                or (i + 2 < n and s[i : i + 3].upper() in ("/FM", " FM"))
+            ):
                 out.append("A_M")
             elif raw_word == "PM":
                 out.append("P_M")
             elif raw_word == "ID":
                 out.append("I_D")
-            elif u in _MONTH_ABBREV and _peek_day_1_to_31(s, i):
+            elif u in _MONTH_ABBREV and (
+                _peek_day_1_to_31(s, i)
+                or (len(out) >= 2 and out[-1] == "OF" and (out[-2] in _ORD_ONES or out[-2] in _ORD_TENS))
+            ):
                 out.append(_MONTH_ABBREV[u])
-                if i < n and s[i] == ".":
+                if i < n and s[i] == "." and (_peek_day_1_to_31(s, i) or i + 1 < n):
                     i += 1
+            elif u == "NO" and i < n and s[i] == ".":
+                k = i + 1
+                while k < n and s[k] == " ":
+                    k += 1
+                if k < n and s[k].isdigit():
+                    out.append("NUMBER")
+                    i += 1
+                else:
+                    out.append(u)
+            elif u == "GEN" and i < n and s[i] == ".":
+                out.append("GENERAL")
+                if i + 1 < n:
+                    i += 1
+            elif u == "ST" and i < n and s[i] == ".":
+                k = i + 1
+                while k < n and s[k] == " ":
+                    k += 1
+                if k < n and s[k].isascii() and s[k].isupper():
+                    out.append("SAINT")
+                    i += 1
+                else:
+                    out.append("STREET")
+                    if k < n and ((s[k].isascii() and s[k].islower()) or s[k] in (",", ";", ":")):
+                        i += 1
             elif u in _ABBREV:
                 out.extend(_ABBREV[u].split())
-                if i < n and s[i] == "." and u != "ETC":
-                    i += 1
+                if i < n and s[i] == ".":
+                    if u == "ETC":
+                        k = i + 1
+                        while k < n and s[k] == " ":
+                            k += 1
+                        if k < n and ((s[k].isascii() and s[k].islower()) or s[k] in (",", ";", ":")):
+                            i += 1
+                    elif i + 1 < n:
+                        i += 1
             else:
                 out.append(u)
             continue
 
-        # Numbers, ratios, times, semver, decimals, ordinals, dates, years, percentages, units
+        # Numbers, dates, fractions, ratios, times, phone numbers, ranges, semver, decimals, ordinals, decades, years, units
         if c.isdigit():
             prev_tok = out[-1] if out else None
             preceded_by_det = prev_tok in _DET_BEFORE_NUM if prev_tok else False
+            dstart = i
             val, i, has_comma = _parse_int_with_commas(s, i)
+            dlen = i - dstart
+
+            # 1. ISO date: YYYY-MM-DD (e.g. 2026-01-01 -> JANUARY FIRST TWENTY TWENTY SIX)
+            if (
+                not has_comma
+                and dlen == 4
+                and 1000 <= val <= 2999
+                and i + 6 <= n
+                and s[i] == "-"
+                and s[i + 1 : i + 3].isdigit()
+                and s[i + 3] == "-"
+                and s[i + 4 : i + 6].isdigit()
+                and (i + 6 == n or (not s[i + 6].isdigit() and s[i + 6] != "-"))
+            ):
+                mm = int(s[i + 1 : i + 3])
+                dd = int(s[i + 4 : i + 6])
+                if 1 <= mm <= 12 and 1 <= dd <= 31:
+                    out.append(_MONTH_NAMES[mm - 1])
+                    out.extend(ordinal_to_words(dd).split())
+                    out.extend(year_to_words(val).split())
+                    i += 6
+                    continue
+
+            # 2. Slash date (M/D/YYYY) and fractions (1/2, 3/4)
+            if not has_comma and i + 1 < n and s[i] == "/" and s[i + 1].isdigit():
+                m2start = i + 1
+                m2end = m2start
+                while m2end < n and s[m2end].isdigit():
+                    m2end += 1
+                m2len = m2end - m2start
+                m2val = int(s[m2start:m2end])
+                if (
+                    1 <= dlen <= 2
+                    and 1 <= val <= 12
+                    and 1 <= m2len <= 2
+                    and 1 <= m2val <= 31
+                    and m2end + 5 <= n
+                    and s[m2end] == "/"
+                    and s[m2end + 1 : m2end + 5].isdigit()
+                    and (m2end + 5 == n or (not s[m2end + 5].isdigit() and s[m2end + 5] != "/"))
+                ):
+                    yyyy = int(s[m2end + 1 : m2end + 5])
+                    if 1000 <= yyyy <= 2999:
+                        out.append(_MONTH_NAMES[val - 1])
+                        out.extend(ordinal_to_words(m2val).split())
+                        out.extend(year_to_words(yyyy).split())
+                        i = m2end + 5
+                        continue
+                if m2end == n or s[m2end] != "/":
+                    out.extend(int_to_words(val).split())
+                    if m2val == 2:
+                        out.append("HALF" if val == 1 else "HALVES")
+                    elif m2val == 4:
+                        out.append("QUARTER" if val == 1 else "QUARTERS")
+                    elif m2val in (3, 5, 6, 7, 8, 9, 10, 12, 16, 100):
+                        ow = ordinal_to_words(m2val)
+                        out.append(ow if val == 1 else ow + "S")
+                    else:
+                        out.append("OVER")
+                        out.extend(int_to_words(m2val).split())
+                    i = m2end
+                    continue
+
+            # 3. Colon: ratio (3:2, 16:9) vs time (12:05 AM)
             if not has_comma and i + 1 < n and s[i] == ":" and s[i + 1].isdigit():
                 rstart = i + 1
                 rend = rstart
@@ -852,20 +1146,57 @@ def normalize_text_tokens(
                     out.extend(["OH", _ONES[rval]])
                 else:
                     out.extend(int_to_words(rval).split())
-                k = i + (1 if i < n and s[i] == " " else 0)
-                if k + 1 < n and s[k].upper() in ("A", "P"):
-                    ap = s[k].upper()
-                    if s[k + 1].upper() == "M" and (k + 2 == n or not (s[k + 2].isascii() and s[k + 2].isalpha())):
-                        out.append("A_M" if ap == "A" else "P_M")
-                        i = k + 2
-                    elif k + 2 < n and s[k + 1] == "." and s[k + 2].upper() == "M":
-                        out.append("A_M" if ap == "A" else "P_M")
-                        i = k + 3
-                        if i < n and s[i] == ".":
-                            i += 1
+                i = _try_consume_ampm(s, i, out)
                 continue
 
+            # 4. Phone numbers (555-1234, 800-555-1234) and numeric ranges (10-20, 3–5)
+            if not has_comma and i + 1 < n and s[i] in ("-", "\u2013") and s[i + 1].isdigit():
+                dash_ch = s[i]
+                rstart = i + 1
+                rend = rstart
+                while rend < n and s[rend].isdigit():
+                    rend += 1
+                rlen = rend - rstart
+                rval = int(s[rstart:rend])
+                if (
+                    dash_ch == "-"
+                    and dlen == 3
+                    and rlen == 3
+                    and rend + 5 <= n
+                    and s[rend] == "-"
+                    and s[rend + 1 : rend + 5].isdigit()
+                    and (rend + 5 == n or not s[rend + 5].isdigit())
+                ):
+                    for dch in s[dstart:i] + s[rstart:rend] + s[rend + 1 : rend + 5]:
+                        out.append(_ONES[int(dch)])
+                    i = rend + 5
+                    continue
+                if (
+                    dash_ch == "-"
+                    and dlen == 3
+                    and rlen == 4
+                    and (rend == n or not s[rend].isdigit())
+                    and (prev_tok in ("CALL", "DIAL", "PHONE", "TEXT", "FAX", "TEL", "NUMBER") or (val >= 200 and rval % 100 != 0))
+                ):
+                    for dch in s[dstart:i] + s[rstart:rend]:
+                        out.append(_ONES[int(dch)])
+                    i = rend
+                    continue
+                if rend == n or s[rend] not in ("-", "\u2013"):
+                    both_years = (1900 <= val <= 2099) and (1900 <= rval <= 2099)
+                    out.extend((year_to_words(val) if both_years else int_to_words(val)).split())
+                    out.append("TO")
+                    out.extend((year_to_words(rval) if both_years else int_to_words(rval)).split())
+                    i = rend
+                    if i < n and s[i] == "%":
+                        i += 1
+                        out.append("PERCENT")
+                    else:
+                        i = _try_consume_unit(s, i, True, preceded_by_det, out)
+                    continue
+
             is_plural = val != 1
+            is_decimal = False
             if i + 1 < n and s[i] == "." and s[i + 1].isdigit():
                 out.extend(int_to_words(val).split())
                 while i + 1 < n and s[i] == "." and s[i + 1].isdigit():
@@ -877,6 +1208,7 @@ def normalize_text_tokens(
                     for dch in s[fstart:i]:
                         out.append(_ONES[int(dch)])
                 is_plural = True
+                is_decimal = True
             elif (
                 i + 2 <= n
                 and s[i : i + 2].upper() in ("ST", "ND", "RD", "TH")
@@ -887,20 +1219,65 @@ def normalize_text_tokens(
                 is_plural = False
             elif (
                 not has_comma
+                and 1000 <= val <= 2099
+                and val % 10 == 0
+                and i < n
+                and s[i] == "s"
+                and (i + 1 == n or not (s[i + 1].isascii() and s[i + 1].isalpha()))
+            ):
+                i += 1
+                out.extend(decade_to_words(val).split())
+                continue
+            elif (
+                not has_comma
                 and 1 <= val <= 31
                 and ((prev_tok in _FULL_MONTHS) or (prev_tok == "THE" and _peek_of_month(s, i)))
             ):
                 out.extend(ordinal_to_words(val).split())
                 is_plural = False
-            elif not has_comma and 1900 <= val <= 2099:
-                out.extend(year_to_words(val).split())
             else:
-                out.extend(int_to_words(val).split())
+                is_date_comma_year = (
+                    len(out) >= 2
+                    and out[-1] == ","
+                    and (out[-2] in _ORD_ONES or out[-2] in _ORD_TENS or out[-2] in _FULL_MONTHS)
+                )
+                has_year_pre = (prev_tok in _YEAR_PRE_CUES) or is_date_comma_year
+                follows_unit = _peek_is_unit_or_pct(s, i)
+                nxt_w = _peek_next_alpha_word(s, i)
+                is_year = (not has_comma and not follows_unit) and (
+                    (has_year_pre and 1000 <= val <= 2199)
+                    or (1900 <= val <= 2099 and (nxt_w is None or nxt_w in _PREDICATIVE_STOPWORDS))
+                )
+                if is_year:
+                    out.extend(year_to_words(val).split())
+                else:
+                    out.extend(int_to_words(val).split())
             if i < n and s[i] == "%":
                 i += 1
                 out.append("PERCENT")
+            elif not has_comma and not is_decimal and 1 <= val <= 12:
+                next_i = _try_consume_ampm(s, i, out)
+                if next_i != i:
+                    i = next_i
+                else:
+                    i = _try_consume_unit(s, i, is_plural, preceded_by_det, out)
             else:
                 i = _try_consume_unit(s, i, is_plural, preceded_by_det, out)
+            continue
+
+        if c == "+":
+            out.append("PLUS")
+            i += 1
+            continue
+
+        if c == "@":
+            out.append("AT")
+            i += 1
+            continue
+
+        if c == "." and _is_domain_dot(s, i):
+            out.append("DOT")
+            i += 1
             continue
 
         if c == "-":
@@ -908,9 +1285,9 @@ def normalize_text_tokens(
                 out.append(";" if (v3_mode or v4_mode) else ",")
                 i += 2
                 continue
-            prev_alpha = i > 0 and s[i - 1].isascii() and s[i - 1].isalpha()
-            next_alpha = i + 1 < n and s[i + 1].isascii() and s[i + 1].isalpha()
-            if not (prev_alpha and next_alpha):
+            prev_alnum = i > 0 and s[i - 1].isascii() and s[i - 1].isalnum()
+            next_alnum = i + 1 < n and s[i + 1].isascii() and s[i + 1].isalnum()
+            if not (prev_alnum and next_alnum):
                 out.append(",")
             i += 1
             continue
@@ -1089,7 +1466,12 @@ _MORPH_SUFFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def disambiguate_context_word(
-    prev: str | None, tok: str, nxt: str | None, next_first_is_vowel: bool
+    prev: str | None,
+    tok: str,
+    nxt: str | None,
+    next_first_is_vowel: bool,
+    clause_before: list[str] | tuple[str, ...] = (),
+    clause_after: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, ...] | None:
     """Exact mirror of Rust `disambiguate_context_word`."""
     p = prev or ""
@@ -1097,7 +1479,13 @@ def disambiguate_context_word(
     if tok == "THE":
         return ("DH", "IY0") if next_first_is_vowel else ("DH", "AH0")
     if tok == "READ":
-        if p in {"HAD", "HAVE", "HAS", "WAS", "WERE", "BEEN", "ALREADY", "JUST", "YESTERDAY"} or nx in {"YESTERDAY", "LAST", "BEFORE"}:
+        if p in {"HAD", "HAVE", "HAS", "WAS", "WERE", "BEEN", "ALREADY", "JUST", "YESTERDAY", "PREVIOUSLY", "RECENTLY", "ONCE", "WELL", "WIDELY"} or nx in {"YESTERDAY", "LAST", "BEFORE", "AGO", "EARLIER"}:
+            return ("R", "EH1", "D")
+        has_future_or_modal = (
+            p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "WOULD", "MUST", "MAY", "MIGHT", "DO", "DOES", "DID", "DON'T", "DIDN'T", "PLEASE", "LET'S"}
+            or any(w in {"WILL", "SHALL", "WOULD", "CAN", "COULD", "SHOULD", "MUST", "MAY", "MIGHT", "TO", "PLEASE"} for w in clause_before[-3:])
+        )
+        if not has_future_or_modal and any(w in {"YESTERDAY", "LAST", "BEFORE", "AGO", "EARLIER", "PREVIOUSLY", "ALREADY"} for w in clause_after):
             return ("R", "EH1", "D")
         return ("R", "IY1", "D")
     if tok == "LIVE":
@@ -1113,10 +1501,28 @@ def disambiguate_context_word(
             return ("R", "IH0", "K", "AO1", "R", "D")
         return None
     if tok == "CLOSE":
-        if p in {"TO", "WILL", "CAN", "PLEASE", "DON'T", "DIDN'T"} and nx not in {"TO", "BY", "ENOUGH"}:
+        if (
+            p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "WOULD", "MUST", "MAY", "PLEASE", "DON'T", "DIDN'T", "DO", "DID", "NOT", "LET'S", "WE", "I", "THEY", "YOU"}
+            and nx not in {"TO", "BY", "ENOUGH"}
+        ) or (
+            p == "" and nx in {"THE", "A", "AN", "THIS", "THAT", "IT", "THEM", "YOUR", "OUR", "MY", "HER", "HIS", "ALL", "UP", "DOWN", "OUT"}
+        ):
             return ("K", "L", "OW1", "Z")
-        if p in {"VERY", "SO", "TOO", "QUITE", "STAY", "STAND", "IS", "ARE", "WAS"} or nx in {"TO", "BY", "ENOUGH", "FRIEND", "CALL"}:
+        if p in {"VERY", "SO", "TOO", "QUITE", "STAY", "STAND", "KEEP", "GET", "COME", "IS", "ARE", "WAS", "WERE", "BE", "BEEN", "A", "THE"} or nx in {"TO", "BY", "ENOUGH", "FRIEND", "FRIENDS", "CALL", "CALLS", "LOOK", "MATCH", "RANGE"}:
             return ("K", "L", "OW1", "S")
+        return None
+    if tok == "TEAR":
+        if (
+            p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "PLEASE", "DON'T", "DIDN'T", "DO", "NOT", "I", "WE", "YOU", "THEY"}
+            or (p == "" and nx in {"THE", "A", "AN", "IT", "THIS", "THAT", "UP", "DOWN", "OUT", "OFF", "APART"})
+            or nx in {"DOWN", "UP", "OUT", "OFF", "APART", "AWAY", "OPEN", "THROUGH"}
+        ):
+            return ("T", "EH1", "R")
+        if (
+            p in {"A", "THE", "ONE", "SINGLE", "EACH", "EVERY", "HER", "HIS", "MY", "YOUR", "THEIR", "SHED", "SHEDS", "WIPE", "WIPED", "FIRST", "LAST", "TINY", "SMALL", "BIG", "HOT", "WARM", "SALT", "SALTY", "SILENT"}
+            or nx in {"FELL", "ROLLED", "DROPPED", "RAN", "STREAMED", "GLISTENED", "GAS", "DUCT", "DUCTS", "STAINED", "DROP", "DROPS"}
+        ):
+            return ("T", "IH1", "R")
         return None
     if tok == "USE":
         if p in {"THE", "A", "IN", "OF", "NO", "GOOD", "REAL", "FOR"}:
@@ -1125,9 +1531,11 @@ def disambiguate_context_word(
             return ("Y", "UW1", "Z")
         return None
     if tok == "PRESENT":
-        if p in {"TO", "WILL", "CAN", "WE", "I", "THEY"}:
+        if p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "WOULD", "MUST", "MAY", "MIGHT", "PLEASE", "WE", "I", "THEY", "YOU", "LET'S", "HELP"} or (
+            p == "" and nx in {"THE", "A", "AN", "THIS", "THAT", "YOUR", "OUR", "MY", "IT", "THEM"}
+        ):
             return ("P", "R", "IY0", "Z", "EH1", "N", "T")
-        if p in {"THE", "A", "AT", "IS", "WAS", "ARE", "WERE", "BIRTHDAY"}:
+        if p in {"THE", "A", "AT", "IN", "FOR", "IS", "WAS", "ARE", "WERE", "BE", "BEEN", "BEING", "STAY", "REMAIN", "BIRTHDAY", "CHRISTMAS", "WEDDING", "NICE", "LOVELY", "SPECIAL", "PERFECT", "WONDERFUL", "SMALL", "BIG", "GREAT", "MY", "YOUR", "HIS", "HER", "THIS", "THAT"} or nx in {"DAY", "TIME", "MOMENT", "TENSE", "COMPANY", "VALUE", "STATE", "FORM", "SYSTEM", "HERE", "THERE", "TODAY"}:
             return ("P", "R", "EH1", "Z", "AH0", "N", "T")
         return None
     if tok == "PROJECT":
@@ -1136,8 +1544,14 @@ def disambiguate_context_word(
         if p in {"THE", "A", "THIS", "THAT", "OUR", "MY", "NEW"}:
             return ("P", "R", "AA1", "JH", "EH0", "K", "T")
         return None
+    if tok == "CONTENT":
+        if p in {"IS", "ARE", "WAS", "WERE", "BE", "BEEN", "BEING", "FEEL", "FEELS", "FELT", "SEEM", "SEEMS", "SEEMED", "LOOK", "LOOKS", "LOOKED", "STAY", "REMAIN", "VERY", "QUITE", "SO", "PERFECTLY", "COMPLETELY", "ENTIRELY", "HAPPILY", "NOT"} or nx in {"WITH", "TO", "THERE", "HERE"}:
+            return ("K", "AH0", "N", "T", "EH1", "N", "T")
+        if p in {"THE", "A", "THIS", "THAT", "OUR", "MY", "YOUR", "HIS", "HER", "THEIR", "ITS", "NEW", "GOOD", "GREAT", "RICH", "HIGH", "LOW", "MAIN", "CORE", "FULL", "TOTAL", "AUDIO", "VIDEO", "WEB", "TEXT", "MEDIA", "DIGITAL", "ORIGINAL", "FRESH", "LOCAL", "OF", "WITH", "WITHOUT", "NO", "SOME", "ALL", "MORE", "LESS", "MUCH"} or nx in {"IS", "WAS", "ARE", "WERE", "CREATOR", "CREATORS", "FILTER", "DELIVERY", "MANAGEMENT", "WARNING", "POLICY", "TYPE", "LENGTH", "AREA", "BLOCK", "OF"}:
+            return ("K", "AA1", "N", "T", "EH0", "N", "T")
+        return None
     if tok == "LEAD":
-        if nx in {"PIPE", "PAINT", "POISONING", "WEIGHT", "BATTERY", "ACID"} or p in {"HEAVY", "SOLID", "PURE"}:
+        if nx in {"PIPE", "PIPES", "PAINT", "POISONING", "WEIGHT", "WEIGHTS", "BATTERY", "BATTERIES", "ACID", "SOLDER", "BULLET", "BULLETS", "SHOT", "PENCIL", "PENCILS", "BALLOON", "LINED", "FREE", "SHIELD", "SHIELDING", "APRON", "INGOT", "ORE", "SLAB", "SHEET", "SHEETS", "BOX", "GLASS", "CRYSTAL", "MELTS", "IS", "WAS"} or p in {"HEAVY", "SOLID", "PURE", "MOLTEN", "LIQUID", "TOXIC", "OF", "WITH", "LIKE"}:
             return ("L", "EH1", "D")
         return ("L", "IY1", "D")
     if tok == "WIND":
@@ -1151,9 +1565,9 @@ def disambiguate_context_word(
             return ("AA1", "B", "JH", "EH0", "K", "T")
         return None
     if tok == "PRODUCE":
-        if p in {"FRESH", "LOCAL", "ORGANIC", "FARM"}:
+        if p in {"THE", "THIS", "THAT", "OUR", "FRESH", "LOCAL", "ORGANIC", "FARM", "SEASONAL", "GREEN", "GROCERY", "BUY", "SELL", "SELLS"} or nx in {"IS", "WAS", "SECTION", "AISLE", "MARKET", "STAND", "DEPARTMENT"}:
             return ("P", "R", "OW1", "D", "UW0", "S")
-        if p in {"TO", "WILL", "CAN", "MAY", "WE", "THEY"}:
+        if p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "WOULD", "MAY", "MIGHT", "MUST", "WE", "THEY", "I", "YOU", "DO", "DOES", "DID", "NOT", "DON'T", "HELP", "HELPS"}:
             return ("P", "R", "AH0", "D", "UW1", "S")
         return None
     if tok == "CONTRACT":
@@ -1163,9 +1577,37 @@ def disambiguate_context_word(
             return ("K", "AH0", "N", "T", "R", "AE1", "K", "T")
         return None
     if tok == "MINUTE":
-        if p in {"VERY", "SO", "EXTREMELY"} or nx in {"DETAIL", "DETAILS", "AMOUNT", "PARTICLES"}:
+        if p in {"VERY", "SO", "TOO", "EXTREMELY", "QUITE", "SUCH", "MOST", "INCREDIBLY", "REALLY", "FAIRLY", "RATHER"} or nx in {"DETAIL", "DETAILS", "AMOUNT", "AMOUNTS", "PARTICLE", "PARTICLES", "TRACE", "TRACES", "QUANTITY", "QUANTITIES", "DIFFERENCE", "DIFFERENCES", "FRACTION", "CHANGES", "CHANGE", "CRACK", "CRACKS", "ORGANISM", "ORGANISMS", "SCALE", "INSPECTION", "EXAMINATION", "DEGREE", "MARGIN", "ERROR", "ERRORS", "VARIATION", "VARIATIONS"}:
             return ("M", "AY0", "N", "UW1", "T")
         return ("M", "IH1", "N", "AH0", "T")
+    if tok == "BOW":
+        prev_window = clause_before[-3:] if clause_before else ((p,) if p else ())
+        if (
+            p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "MUST", "PLEASE", "DON'T", "I", "WE", "YOU", "THEY", "HE", "SHE", "DEEP", "LOW", "FINAL", "QUICK", "SLIGHT", "POLITE", "GRACEFUL", "FORMAL", "SOLEMN"}
+            or (p == "" and nx in {"DOWN", "YOUR", "HIS", "HER", "THEIR", "TO", "BEFORE", "LOW"})
+            or nx in {"DOWN", "LOW", "BEFORE", "HEAD", "HEADS", "OF", "TO"}
+            or any(w in {"TAKE", "TAKES", "TOOK", "TAKEN", "TAKING", "MAKE", "MAKES", "MADE", "GIVE", "GIVES", "GAVE", "GIVEN"} for w in prev_window)
+        ):
+            return ("B", "AW1")
+        if (
+            nx in {"TIE", "TIES", "STRING", "AND", "ARROW", "ARROWS", "HUNTER", "LEGGED"}
+            or any(w in {"TIE", "TIED", "TIES", "TYING", "UNTIE", "RIBBON", "RED", "BLUE", "PINK", "SILK", "SATIN", "NEAT", "PRETTY", "NICE", "LITTLE", "BIG", "ARCHER", "ARCHERY", "BENT", "BEND", "DRAW", "DREW", "DRAWN", "PULL", "PULLED", "VIOLIN", "CELLO", "FIDDLE", "WOODEN", "LONG", "CROSS", "SHOOT", "SHOT", "HOLD", "HELD", "CARRY", "CARRIED", "STRUNG", "STRING"} for w in prev_window)
+            or p in {"A", "THE", "THIS", "THAT", "HIS", "HER", "MY", "YOUR"}
+        ):
+            return ("B", "OW1")
+        return None
+    if tok == "DESERT":
+        if p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "WOULD", "MUST", "MAY", "MIGHT", "NOT", "DON'T", "DIDN'T", "WON'T", "NEVER", "PLEASE", "I", "WE", "YOU", "THEY"} or nx in {"US", "ME", "HIM", "HER", "THEM", "YOU", "POST", "THEIR", "HIS", "OUR", "ITS"}:
+            return ("D", "IH0", "Z", "ER1", "T")
+        if p in {"THE", "A", "THIS", "THAT", "DRY", "HOT", "VAST", "GREAT", "SANDY", "SAHARA", "MOJAVE", "GOBI", "ARID", "OPEN", "EMPTY", "BARREN", "DEEP", "ACROSS", "THROUGH", "IN", "INTO", "OF"} or nx in {"IS", "WAS", "SAND", "SANDS", "SUN", "HEAT", "WIND", "WINDS", "STORM", "ISLAND", "FLOOR", "AIR", "NIGHT", "SKY", "LAND", "REGION", "AREA", "CLIMATE", "OASIS", "FOX", "ROSE"}:
+            return ("D", "EH1", "Z", "ER0", "T")
+        return None
+    if tok == "REFUSE":
+        if p in {"THE", "THIS", "THAT", "ALL", "SOME", "HOUSEHOLD", "SOLID", "MUNICIPAL", "INDUSTRIAL", "DOMESTIC", "TOXIC", "WET", "DRY", "OF", "WITH"} or nx in {"COLLECTION", "COLLECTOR", "TRUCK", "BIN", "BINS", "HEAP", "PILE", "DUMP", "DISPOSAL", "CHUTE", "SACK", "BAG", "BAGS", "IS", "WAS"}:
+            return ("R", "EH1", "F", "Y", "UW2", "S")
+        if p in {"TO", "WILL", "CAN", "COULD", "SHOULD", "WOULD", "MUST", "MAY", "I", "WE", "YOU", "THEY", "DO", "DID", "NOT", "DON'T", "DIDN'T", "NEVER", "ALWAYS", "SIMPLY", "FLATLY"} or nx in {"TO", "IT", "THEM", "HIM", "HER", "US", "ME", "ANY", "ALL"}:
+            return ("R", "IH0", "F", "Y", "UW1", "Z")
+        return None
     return None
 
 
@@ -1317,9 +1759,15 @@ class LexiconG2P:
         all_pauses = {SIL_ID, *V4_PAUSE_TOKENS.values(), LIST_ITEM_ID}
         out: list[int] = [SIL_ID] if add_edge_sil else []
 
-        def _emit_word(tok: str, prev_tok: str | None, next_tok: str | None) -> None:
+        def _emit_word(
+            tok: str,
+            prev_tok: str | None,
+            next_tok: str | None,
+            clause_before: list[str] | tuple[str, ...] = (),
+            clause_after: list[str] | tuple[str, ...] = (),
+        ) -> None:
             next_v = self._first_phone_is_vowel(next_tok) if next_tok is not None else False
-            ctx = disambiguate_context_word(prev_tok, tok, next_tok, next_v)
+            ctx = disambiguate_context_word(prev_tok, tok, next_tok, next_v, clause_before, clause_after)
             if ctx is not None:
                 out.extend(SYM_TO_ID[p] for p in ctx if p in SYM_TO_ID)
                 return
@@ -1327,6 +1775,29 @@ class LexiconG2P:
             if ids is None:
                 ids = fallback_g2p_word(tok)
             out.extend(ids)
+
+        def _is_list_comma(comma_idx: int, clause_words: list[str]) -> bool:
+            if not v4_textplan or len(clause_words) == 0 or len(clause_words) > 3:
+                return False
+            k = comma_idx + 1
+            if k >= len(toks):
+                return False
+            if toks[k] in ("AND", "OR"):
+                return True
+            while k < len(toks):
+                item_len = 0
+                while k < len(toks) and not self._is_pause_tok(toks[k]) and not self._is_meta_tok(toks[k]):
+                    item_len += 1
+                    k += 1
+                if item_len == 0 or item_len > 3:
+                    return False
+                if k < len(toks) and toks[k] == ",":
+                    k += 1
+                    if k < len(toks) and toks[k] in ("AND", "OR"):
+                        return True
+                    continue
+                return False
+            return False
 
         if v3_textplan or v4_textplan:
             idx = 0
@@ -1353,20 +1824,10 @@ class LexiconG2P:
                     for wi, w in enumerate(words):
                         prev_w = words[wi - 1] if wi > 0 else None
                         next_w = words[wi + 1] if wi + 1 < len(words) else None
-                        _emit_word(w, prev_w, next_w)
+                        _emit_word(w, prev_w, next_w, words[:wi], words[wi + 1 :])
                     words_since_breath += len(words)
                 if end_p is not None:
-                    is_list_comma = (
-                        v4_textplan
-                        and end_p == ","
-                        and len(words) <= 3
-                        and idx + 2 < len(toks)
-                        and (
-                            (idx + 2 < len(toks) and toks[idx + 2] == ",")
-                            or (idx + 3 < len(toks) and toks[idx + 3] == ",")
-                            or (idx + 1 < len(toks) and toks[idx + 1] in ("AND", "OR"))
-                        )
-                    )
+                    is_list_comma = end_p == "," and _is_list_comma(idx, words)
                     if is_list_comma:
                         out.append(LIST_ITEM_ID)
                     else:

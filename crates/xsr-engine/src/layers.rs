@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use xsr_audio::portable_math::exp_portable;
 use xsr_core::manifest::{
     load_arch, sha256_file, verify_manifest, ArchConfig, BundleManifest, ConformerArch, FileEntry,
-    BUNDLE_SCHEMA_V2, BUNDLE_SCHEMA_V3, BUNDLE_SCHEMA_V4,
+    BUNDLE_SCHEMA_V2, BUNDLE_SCHEMA_V3, BUNDLE_SCHEMA_V4, BUNDLE_SCHEMA_V5,
 };
 use xsr_core::safetensors::{write_safetensors, LazyTensors, OwnedTensor};
 use xsr_core::XsrError;
@@ -201,12 +202,13 @@ pub struct VocosW {
     pub in_norm: Norm,
     pub blocks: Vec<ConvNeXtBlockW>,
     pub final_norm: Norm,
-    pub head: Linear, // FP32 (2 * n_bins or 4 * n_bins or 4*hb + n_erb, d_voc)
-    // v4 LivingVoice 4-component vocoder parameters
+    pub head: Linear, // FP32 (2*n_bins, 4*n_bins, 4*hb+n_erb, or v5 2*hb+n_erb)
+    // v4/v5 vocoder source & noise parameters
     pub ap_alpha: [f32; 4],
     pub room_floor: Vec<f32>, // exp(clamp(room_floor_log, -12, -3.5)), len n_erb_noise
-    pub glottal_mod_head: Option<Linear>, // (2, d_voc) FP32
-    pub burst_head: Option<Linear>,       // (19, d_voc) FP32
+    pub glottal_mod_head: Option<Linear>, // v4: (2, d_voc) FP32
+    pub burst_head: Option<Linear>,       // v4: (19, d_voc) FP32
+    pub source_ctrl_head: Option<Linear>, // v5: (8, d_voc) FP32
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +227,8 @@ pub struct XsrModel {
     pub prosody_pred: Option<ProsodyPredW>,
     pub prosody_flow: Option<PackProsodyFlowW>,
     pub prosody_proj: Linear,
+    pub rate_txt_proj: Option<Vec<f32>>, // v5 rate_aware_elastic: (d_txt, 1) bias=False
+    pub rate_dec_proj: Option<Vec<f32>>, // v5 rate_aware_elastic: (d_dec, 1) bias=False
     pub decoder: ConformerTrunkW,
     pub up_stem: UpsamplingStemW,
     pub flow_refiner: Option<FlowRefinerW>,
@@ -462,9 +466,10 @@ impl XsrModel {
         let arch = load_arch(dir)?;
         let use_prepared = match manifest.as_ref() {
             Some(m)
-                if m.schema == BUNDLE_SCHEMA_V2
-                    || m.schema == BUNDLE_SCHEMA_V3
-                    || m.schema == BUNDLE_SCHEMA_V4 =>
+                if matches!(
+                    m.schema.as_str(),
+                    BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4 | BUNDLE_SCHEMA_V5
+                ) =>
             {
                 m.precision == "int8"
             }
@@ -473,14 +478,14 @@ impl XsrModel {
                     || dir.join("acoustic.int8.safetensors").exists()
             }
         };
-        if (arch.schema == BUNDLE_SCHEMA_V2
-            || arch.schema == BUNDLE_SCHEMA_V3
-            || arch.schema == BUNDLE_SCHEMA_V4)
-            && use_prepared
+        if matches!(
+            arch.schema.as_str(),
+            BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4 | BUNDLE_SCHEMA_V5
+        ) && use_prepared
             && prec == Precision::F32
         {
             return Err(XsrError::Format(
-                "v2/v3/v4 INT8 bundle has no FP32 weights".into(),
+                "v2/v3/v4/v5 INT8 bundle has no FP32 weights".into(),
             ));
         }
         let voc_fp32_forced = arch.vocos.fp32_weights || dir.join("vocos.fp32.safetensors").exists() && !dir.join("vocos.int8.safetensors").exists();
@@ -671,6 +676,16 @@ impl XsrModel {
             None
         };
         let prosody_proj = load_linear(&ac_st, "prosody_proj", d_dec, pros_pack_dim, prec, false)?;
+        let rate_txt_proj = if ac.rate_aware_elastic && ac_st.contains("rate_txt_proj.weight") {
+            Some(ac_st.f32("rate_txt_proj.weight", &[d_txt, 1])?)
+        } else {
+            None
+        };
+        let rate_dec_proj = if ac.rate_aware_elastic && ac_st.contains("rate_dec_proj.weight") {
+            Some(ac_st.f32("rate_dec_proj.weight", &[d_dec, 1])?)
+        } else {
+            None
+        };
         let decoder = load_trunk(&ac_st, "decoder", &ac.decoder, prec)?;
         let up_out = if ac.anti_checkerboard { ac.d_up } else { 2 * ac.d_up };
         let up_stem = UpsamplingStemW {
@@ -842,33 +857,52 @@ impl XsrModel {
                 )?,
             });
         }
-        let head_out = if vc.use_hns && (vc.three_comp_v3 || vc.four_comp_v4) {
+        let head_out = if vc.is_source_true_v5() {
+            2 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
+        } else if vc.is_three_comp_v3() || vc.is_four_comp_v4() {
             4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
-        } else if vc.use_hns && vc.hns_spectral_residual {
+        } else if vc.is_hns_spectral_residual() {
             4 * vc.n_bins
         } else {
             2 * vc.n_bins
         };
-        let (ap_alpha, room_floor, glottal_mod_head, burst_head) = if vc.use_hns && vc.four_comp_v4
-        {
-            let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;
-            let mut ap_a = [0.85f32; 4];
-            for b in 0..4 {
-                let sig = 1.0 / (1.0 + (-raw_ap[b]).exp());
-                ap_a[b] = 0.35 + 0.60 * sig;
-            }
-            let n_erb = vc.effective_n_erb_noise();
-            let rf_log = voc_st.f32("room_floor_log", &[n_erb])?;
-            let rf: Vec<f32> = rf_log
-                .into_iter()
-                .map(|v| v.clamp(-12.0, -3.5).exp())
-                .collect();
-            let gmh = load_linear(&voc_st, "glottal_mod_head", 2, vc.d_model, Precision::F32, false)?;
-            let bh = load_linear(&voc_st, "burst_head", 19, vc.d_model, Precision::F32, false)?;
-            (ap_a, rf, Some(gmh), Some(bh))
-        } else {
-            ([0.65f32; 4], Vec::new(), None, None)
-        };
+        let (ap_alpha, room_floor, glottal_mod_head, burst_head, source_ctrl_head) =
+            if vc.is_source_true_v5() {
+                let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;
+                let mut ap_a = [0.85f32; 4];
+                for b in 0..4 {
+                    let sig = 1.0 / (1.0 + exp_portable(-raw_ap[b]));
+                    ap_a[b] = 0.35 + 0.60 * sig;
+                }
+                let n_erb = vc.effective_n_erb_noise();
+                let rf_log = voc_st.f32("room_floor_log", &[n_erb])?;
+                let rf: Vec<f32> = rf_log
+                    .into_iter()
+                    .map(|v| exp_portable(v.clamp(-12.0, -3.5)))
+                    .collect();
+                let sch =
+                    load_linear(&voc_st, "source_ctrl_head", 8, vc.d_model, Precision::F32, false)?;
+                (ap_a, rf, None, None, Some(sch))
+            } else if vc.is_four_comp_v4() {
+                let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;
+                let mut ap_a = [0.85f32; 4];
+                for b in 0..4 {
+                    let sig = 1.0 / (1.0 + (-raw_ap[b]).exp());
+                    ap_a[b] = 0.35 + 0.60 * sig;
+                }
+                let n_erb = vc.effective_n_erb_noise();
+                let rf_log = voc_st.f32("room_floor_log", &[n_erb])?;
+                let rf: Vec<f32> = rf_log
+                    .into_iter()
+                    .map(|v| v.clamp(-12.0, -3.5).exp())
+                    .collect();
+                let gmh =
+                    load_linear(&voc_st, "glottal_mod_head", 2, vc.d_model, Precision::F32, false)?;
+                let bh = load_linear(&voc_st, "burst_head", 19, vc.d_model, Precision::F32, false)?;
+                (ap_a, rf, Some(gmh), Some(bh), None)
+            } else {
+                ([0.65f32; 4], Vec::new(), None, None, None)
+            };
         let vocos = VocosW {
             cmvn_mean: voc_st.f32("cmvn.mean", &[vc.n_mels])?,
             cmvn_istd: voc_st.f32("cmvn.istd", &[vc.n_mels])?,
@@ -891,6 +925,7 @@ impl XsrModel {
             room_floor,
             glottal_mod_head,
             burst_head,
+            source_ctrl_head,
         };
 
         Ok(Self {
@@ -908,6 +943,8 @@ impl XsrModel {
             prosody_pred,
             prosody_flow,
             prosody_proj,
+            rate_txt_proj,
+            rate_dec_proj,
             decoder,
             up_stem,
             flow_refiner,
@@ -928,13 +965,16 @@ fn should_quantize_key(
             && prefix != "exc_in"
             && prefix != "exc_mid"
             && prefix != "glottal_mod_head"
-            && prefix != "burst_head";
+            && prefix != "burst_head"
+            && prefix != "source_ctrl_head";
     }
     if prefix.ends_with(".spk_film")
         || prefix.ends_with(".film")
         || prefix == "dur_pred.out"
         || prefix == "prosody_pred.out"
         || prefix == "prosody_proj"
+        || prefix == "rate_txt_proj"
+        || prefix == "rate_dec_proj"
         || prefix == "up_stem.mel_proj"
         || prefix == "flow_refiner.out_proj"
         || prefix.starts_with("bidir_clause_enc.")
@@ -1020,7 +1060,9 @@ pub fn prepare_int8_bundle(in_dir: &Path, out_dir: &Path) -> Result<BundleManife
         ));
     }
     let arch = load_arch(in_dir)?;
-    let v4_mixed = arch.schema == BUNDLE_SCHEMA_V4 || arch.acoustic.v4_textplan;
+    let v4_mixed = arch.schema == BUNDLE_SCHEMA_V4
+        || arch.schema == BUNDLE_SCHEMA_V5
+        || arch.acoustic.v4_textplan;
     std::fs::create_dir_all(out_dir)?;
     std::fs::copy(in_dir.join("arch.json"), out_dir.join("arch.json"))?;
 

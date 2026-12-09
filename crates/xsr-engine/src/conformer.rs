@@ -3,8 +3,8 @@
 
 use xsr_core::manifest::ConformerArch;
 use xsr_kernels::{
-    add_scaled, attention_scores_tile8, build_rope_table, depthwise_conv_frame, glu, layer_norm,
-    relu2_inplace, silu_inplace, Isa, QuantScratch, KT_TILE,
+    add_scaled, attention_scores_tile8, attention_weighted_sum, build_rope_table,
+    depthwise_conv_frame, glu, layer_norm, relu2_inplace, silu_inplace, Isa, QuantScratch, KT_TILE,
 };
 
 use crate::layers::{ConformerBlockW, ConformerTrunkW, Norm};
@@ -256,6 +256,8 @@ fn run_block_streaming(
         att_out.fill(0.0);
         let scores = grow(&mut ws.scores, nk);
 
+        let v_layer = &cache.v_ring[v_base..v_base + cap * kv_dim];
+        let slot0 = k_start % cap;
         for r in 0..rows {
             let row_q = &qkv[r * qkv_dim..r * qkv_dim + q_dim];
             let out_r = &mut att_out[r * d..(r + 1) * d];
@@ -264,8 +266,8 @@ fn run_block_streaming(
                 let qh = &row_q[h * dh..(h + 1) * dh];
                 let mut mx = f32::NEG_INFINITY;
                 let mut ki = 0usize;
+                let mut slot = slot0;
                 while ki < nk {
-                    let slot = (k_start + ki) % cap;
                     let tile = slot / KT_TILE;
                     let lane = slot % KT_TILE;
                     let toff = cache.kt_tile_offset(li, kh, tile);
@@ -285,6 +287,10 @@ fn run_block_streaming(
                             }
                         }
                         ki += KT_TILE;
+                        slot += KT_TILE;
+                        if slot == cap {
+                            slot = 0;
+                        }
                     } else {
                         let mut acc = 0.0f32;
                         for (e, &qv) in qh.iter().enumerate() {
@@ -296,6 +302,10 @@ fn run_block_streaming(
                             mx = s;
                         }
                         ki += 1;
+                        slot += 1;
+                        if slot == cap {
+                            slot = 0;
+                        }
                     }
                 }
                 let mut sum_e = 0.0f32;
@@ -306,13 +316,17 @@ fn run_block_streaming(
                 }
                 let inv_sum = 1.0 / sum_e.max(1e-12);
                 let oh = &mut out_r[h * dh..(h + 1) * dh];
-                for (ki, &w_raw) in scores[..nk].iter().enumerate() {
-                    let wt = w_raw * inv_sum;
-                    let slot = (k_start + ki) % cap;
-                    let vvec = &cache.v_ring
-                        [v_base + slot * kv_dim + kh * dh..v_base + slot * kv_dim + (kh + 1) * dh];
-                    add_scaled(isa, oh, vvec, wt);
-                }
+                attention_weighted_sum(
+                    isa,
+                    &scores[..nk],
+                    inv_sum,
+                    v_layer,
+                    k_start,
+                    cap,
+                    kv_dim,
+                    kh * dh,
+                    oh,
+                );
             }
         }
         let y = grow(&mut ws.y, rows * d);

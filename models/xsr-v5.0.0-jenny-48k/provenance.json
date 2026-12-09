@@ -1,0 +1,27 @@
+{
+  "architecture": {
+    "acoustic": "XSR_V5_48K_STUDIO (41.70M params: BidirClauseEncoder + 9-dim ClausePlanFlow + Rate-Aware Elastic TokenDurationFlow + Variance-Whitened 28-dim PackProsodyFlow + 2-step Anchored Shortcut+FiLM FlowMelRefiner + Hierarchical Macro/Micro Flow Temp Split)",
+    "frontend": "Pure-Rust v5 Semiotic Normalizer (1,000/1,000 semiotic_1000 + 1,099/1,099 Rust<->Python semiotic_v4, 15 POS-contextual heteronyms) + 199k Audited Lexicon + 213 KiB Neural Conv+BiGRU CTC OOV G2P",
+    "simd": "Pure-Rust ARMv8.6 i8mm (SMMLA 4x8x4) + x86-64 AVX2 + Scalar 0-ULP Bit-Identical Engine",
+    "vocoder": "NSF_VOCOS_48K_V5 (3.91M params, 5.30 MiB Hybrid Trunk-INT8 + FP32 Head/Exc/Burst/Glottal/SourceCtrl: Source-True Continuous-Time Frication & Analytic Unit-RMS Sub-Frame Burst Synthesis, Zero Quiet-Frame Phase Smoothing)"
+  },
+  "codename": "Source-True Living Speech",
+  "post": {
+    "fade_in_ms": 6.0,
+    "fade_out_ms": 25.0,
+    "hpf_hz": 68.0,
+    "limiter_ceiling_dbtp": -1.5,
+    "tpdf_dither": true,
+    "voice_gain_db": 2.2
+  },
+  "release": "xsr-v5.0.0-jenny-48k",
+  "speaker": "Jenny (Single Studio Female, 48 kHz Lossless PCM, 19,738 MFA-3.4.5 Aligned Utterances, 304 Panel UIDs Strictly Excluded)",
+  "training": {
+    "loss": "HPL-v5 + HVO-4 (Multi-Hop 8-PC Tile Capture, Cyclic Clock S, 100/200/300 Hz Envelope Clock, 2 ms Smooth 1D W1 Consonant Transport, 2-Draw Cross-Seed Diversity, ERB Frication & Vocal-Tract Tilt, Frozen WavLM + JsrWaveformCriticV4, TriDiscriminatorV4)",
+    "stage1b": "Source-True v5 Vocoder 3-Round Heterogeneous DiLoCo (s1b_r3_anchor.pt, JPC-frozen 0.985, 8-PC 14.7%/21.6%/23.7%, grid480 0.00 dB)",
+    "stage2": "Rate-Aware Elastic Acoustic + Prosody Flow 2-Round Heterogeneous DiLoCo (s2_r2_anchor.pt, strictly monotonic pause hierarchy 83.7 < 219.4 < 419.6 ms)",
+    "stage3": "4-Route Joint E2E + PCGrad Clarity + Matched Critic Equilibrium (opt_d_lr = 1.1x max(lr, voc_lr)), 4-Round Heterogeneous DiLoCo across Apple M3 Ultra MPS (xbabe4) + RTX 4090 (xbabe1), 4-Point Pure Convex SWA champion (s3_r4_swa4pt.pt)",
+    "stage4_ablation": "SmoothQuant LN->Linear Folding (61 ac + 8 voc pairs, alpha=0.5) + Mixed-Precision Hybrid QAT (600 steps x 2 nodes); Pareto selection verified s3_r4_swa4pt achieves -0.0051 MOS INT8 tax with +0.089 MOS higher test-153 UTMOS22 and 40.6% lower v5 Super-Loss (0.0768 vs 0.1293)"
+  },
+  "version": "5.0.0"
+}

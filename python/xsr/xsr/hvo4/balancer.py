@@ -28,6 +28,7 @@ class GradientShareBalancer:
         ema: float = 0.98,
         every: int = 16,
         eps: float = 1e-12,
+        max_weight: float = 8.0,
     ):
         missing = set(shares) - set(anchor_of)
         if missing:
@@ -39,6 +40,7 @@ class GradientShareBalancer:
         self.ema = float(ema)
         self.every = int(every)
         self.eps = eps
+        self.max_weight = float(max_weight)
         self._avg: dict[str, float] = {}
         self._count: dict[str, int] = {}
 
@@ -78,7 +80,10 @@ class GradientShareBalancer:
             return None
         anchor = self.anchor_of[name]
         tot = sum(s for k, s in self.shares.items() if self.anchor_of[k] == anchor and self.norm(k) is not None)
-        return self.shares[name] / max(tot, self.eps) * self.ref_norm[anchor] / max(n, self.eps)
+        if tot <= self.eps or self.shares[name] <= 0.0:
+            return 0.0
+        w = self.shares[name] / max(tot, self.eps) * self.ref_norm[anchor] / max(n, 1e-4)
+        return min(w, self.max_weight)
 
     # -- use ------------------------------------------------------------------------------------
     def combine(

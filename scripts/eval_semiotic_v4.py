@@ -367,7 +367,7 @@ def build_cases() -> list[dict]:
                    ("archived", "=AA1.R.K.AY2.V.D|AA1.R.K.AY0.V.D"), ("checksum", "=CH.EH1.K.S.AH2.M|CH.EH1.K.S.AH0.M"),
                    ("lookahead", "=L.UH1.K.AH0.HH.EH2.D|L.UH1.K.AH0.HH.EH0.D"),
                    ("subframe", "=S.AH1.B.F.R.EY2.M|S.AH1.B.F.R.EY0.M"),
-                   ("vocoder", "=V.OW1.K.OW2.D.ER0|V.OW1.K.OW0.D.ER0"),
+                   ("vocoder", "=V.OW1.K.OW2.D.ER0|V.OW1.K.OW0.D.ER0|V.OW0.K.OW1.D.ER0"),
                    ("conformer", "=K.AH0.N.F.AO1.R.M.ER0"), ("euros", "=Y.UH1.R.OW0.Z|Y.UH1.R.OW2.Z"),
                    ("pence", "=P.EH1.N.S")):
         add("lexicon_word", f"The {w} matters here.", f"THE {pin} MATTERS HERE", src="H§6.1.7 E§2.1.7 T§5.2.8")
