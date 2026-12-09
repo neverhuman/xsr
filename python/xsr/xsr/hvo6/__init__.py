@@ -98,6 +98,12 @@ from .coupling import (
     twin_view,
 )
 from .phase import GuardedCircularPhaseLoss
+from .splits import (
+    assert_train_eval_disjoint,
+    compute_manifest_sha256,
+    eval_and_excluded_uids,
+    load_and_verify_splits,
+)
 
 LANE1_EXPORTS = [
     "FAMILY_IDS", "FAMILY_NAMES", "SR", "FeatureTrack", "LossLedgerEntry", "LossPiece", "PairingType", "Route",
@@ -117,6 +123,7 @@ LANE1_EXPORTS = [
     "STATE_TRACK_NAMES", "ConditionalBiasedRBFMMDLoss", "PairedDifferenceCalibrationLoss", "ProductionCouplingLoss",
     "SlicedW2Loss", "lagged_cross_moments", "physiological_state_tracks", "production_coupling_tensor", "twin_view",
     "GuardedCircularPhaseLoss",
+    "assert_train_eval_disjoint", "compute_manifest_sha256", "eval_and_excluded_uids", "load_and_verify_splits",
 ]
 
 #: Lane 2 modules; loaded lazily-on-import if present, never required.

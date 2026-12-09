@@ -104,6 +104,8 @@ try:
         CompleteSpanLatticeCTCLoss,
         FullParameterBudgetController,
         HplV6ProductionLoss,
+        assert_train_eval_disjoint,
+        load_and_verify_splits,
         project_cone,
     )
     from xsr.hvo6.controller import (
@@ -281,6 +283,9 @@ def main() -> None:
     ap.add_argument("--breath-bank", default="")
     ap.add_argument("--refbank", default="")
     ap.add_argument("--exclude-uids", default=DEFAULT_EXCLUDE_UIDS)
+    ap.add_argument("--splits-json", default="", help="Verified splits_v6.json (required fail-closed unless --allow-unsplit-smoke)")
+    ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
+    ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--init-acoustic", default="")
     ap.add_argument("--init-vocoder", default="")
@@ -339,6 +344,23 @@ def main() -> None:
     exclude_uids: set[str] = set()
     if args.exclude_uids and os.path.exists(args.exclude_uids):
         exclude_uids = {ln.strip() for ln in Path(args.exclude_uids).read_text(encoding="utf-8").splitlines() if ln.strip()}
+
+    splits_payload: dict[str, Any] | None = None
+    allowed_uids: set[str] | None = None
+    if args.splits_json:
+        splits_payload = load_and_verify_splits(args.splits_json, expected_sha256=args.splits_sha256 or None)
+        allowed_uids = set(splits_payload["splits"]["train"]) - exclude_uids
+        print(
+            f"[S{args.stage}-v6] Verified splits_v6.json sha256={splits_payload['manifest_sha256'][:16]}... "
+            f"(train_allowed={len(allowed_uids)}, controller_dev={len(splits_payload['splits']['controller_dev'])}, "
+            f"model_select={len(splits_payload['splits']['model_select'])}, locked_test={len(splits_payload['splits']['locked_test'])})",
+            flush=True,
+        )
+    elif not args.allow_unsplit_smoke:
+        raise ValueError(
+            "RT-12 fail-closed: --splits-json splits_v6.json is required for training "
+            "(pass --allow-unsplit-smoke ONLY for synthetic unit smoke tests)."
+        )
 
     def_ac, def_voc = ARCH_PRESETS[args.arch]
     ac_preset = args.preset or def_ac
@@ -399,10 +421,12 @@ def main() -> None:
     breath_bank = RealBreathRoomBank(args.breath_bank)
     ds = MultiSentenceJennyDatasetV5(
         str(cache_dir / "manifest_train.jsonl"), args.align_json, breath_bank, wh=wh,
-        cache_dir=cache_dir, exclude_uids=exclude_uids,
+        cache_dir=cache_dir, exclude_uids=exclude_uids, allowed_uids=allowed_uids,
         multi_sentence_prob=args.multi_sentence_prob, max_frames=args.max_frames,
         pt_dropout=0.25, load_wav=(args.stage == 3), preload_ram=not args.no_preload,
     )
+    if splits_payload is not None:
+        assert_train_eval_disjoint([r["uid"] for r in ds.rows], splits_payload, label=f"acoustic_s{args.stage}_ds")
     sampler = BucketBatchSampler(ds, batch_size=args.batch_size, seed=args.seed)
     dl = DataLoader(
         ds, batch_sampler=sampler, num_workers=args.workers, collate_fn=collate_v5,

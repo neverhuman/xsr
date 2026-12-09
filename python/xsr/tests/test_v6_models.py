@@ -363,3 +363,105 @@ def test_rt2_warmstart_extracts_vocoder_subdict_and_covers_90pct():
     voc_v5_target = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V5"])
     miss, unexp = voc_v5_target.load_state_dict(extracted, strict=False)
     assert len(miss) == 0 and len(unexp) == 0
+
+
+def test_rt12_splits_fail_closed_and_leakage_guard(tmp_path):
+    """RT-12 regression test: fail-closed splits_v6.json hash/disjointness & dataloader filtering."""
+    import hashlib
+    import importlib.util
+
+    from xsr.hvo6.splits import (
+        assert_train_eval_disjoint,
+        compute_manifest_sha256,
+        load_and_verify_splits,
+    )
+
+    def _sha_list(items):
+        h = hashlib.sha256()
+        for s in items:
+            h.update((s + "\n").encode("utf-8"))
+        return h.hexdigest()
+
+    splits = {
+        "train": ["jenny_00001", "jenny_00002", "jenny_00003"],
+        "controller_dev": ["jenny_18000"],
+        "model_select": ["jenny_18001"],
+        "locked_test": ["jenny_18500"],
+    }
+    payload = {
+        "schema": "xsr.splits/v6",
+        "splits": splits,
+        "split_sha256": {k: _sha_list(v) for k, v in splits.items()},
+        "excluded_cross_split_text_duplicates": [{"uid": "jenny_00099", "original_target": "train"}],
+    }
+    payload["manifest_sha256"] = compute_manifest_sha256(payload)
+    sp_path = tmp_path / "splits_v6.json"
+    sp_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    # 1. Valid manifest passes + pinned sha matches
+    loaded = load_and_verify_splits(sp_path, expected_sha256=payload["manifest_sha256"])
+    assert loaded["manifest_sha256"] == payload["manifest_sha256"]
+
+    # 2. Missing file fails closed
+    with pytest.raises(FileNotFoundError):
+        load_and_verify_splits(tmp_path / "does_not_exist.json")
+
+    # 3. Wrong pinned sha fails closed
+    with pytest.raises(ValueError, match="--splits-sha256 mismatch"):
+        load_and_verify_splits(sp_path, expected_sha256="0" * 64)
+
+    # 4. Tampered manifest fails closed
+    bad = dict(payload)
+    bad["splits"] = dict(splits, train=["jenny_00001", "jenny_00002", "jenny_00003", "jenny_18500"])
+    bad_path = tmp_path / "bad_splits.json"
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest_sha256 mismatch"):
+        load_and_verify_splits(bad_path)
+
+    # 5. Re-signed overlapping manifest still fails closed on disjointness
+    bad["split_sha256"] = {k: _sha_list(v) for k, v in bad["splits"].items()}
+    bad["manifest_sha256"] = compute_manifest_sha256(bad)
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty UID overlap"):
+        load_and_verify_splits(bad_path)
+
+    # 6. Runtime dataloader disjointness guard catches every forbidden class
+    assert_train_eval_disjoint(["jenny_00001", "jenny_00002"], loaded)
+    for leaky in ("jenny_18000", "jenny_18001", "jenny_18500", "jenny_00099", "jenny_77777"):
+        with pytest.raises(AssertionError, match="RT-12 leakage guard FAILED"):
+            assert_train_eval_disjoint(["jenny_00001", leaky], loaded)
+
+    # 7. JennyVocoderDatasetV6 strictly filters to allowed_uids
+    spec = importlib.util.spec_from_file_location(
+        "train_v6_vocoder_48k_rt12", str(REPO_ROOT / "scripts/train_v6_vocoder_48k.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    mf = tmp_path / "manifest_train.jsonl"
+    rows = [
+        {"uid": "jenny_00001", "split": "train", "n_frames": 200},
+        {"uid": "jenny_18000", "split": "train", "n_frames": 200},
+        {"uid": "jenny_18500", "split": "train", "n_frames": 200},
+        {"uid": "jenny_00099", "split": "train", "n_frames": 200},
+    ]
+    mf.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    wh = {"log_f0_mean": 5.0, "log_f0_std": 0.2, "log_e_mean": -2.0, "log_e_std": 1.0}
+    ds = mod.JennyVocoderDatasetV6(
+        str(mf), tmp_path, wh, crop_frames=128, preload_ram=False,
+        allowed_uids=set(loaded["splits"]["train"]),
+    )
+    assert [r["uid"] for r in ds.rows] == ["jenny_00001"]
+    assert_train_eval_disjoint([r["uid"] for r in ds.rows], loaded)
+
+    # 8. If real splits_v6.json exists on this host, verify it end-to-end including v5-unseen dev range
+    real_splits = Path("/mnt/xbabe3-external/xsr/v6_studio/refbank/splits_v6.json")
+    if real_splits.is_file():
+        real = load_and_verify_splits(real_splits)
+        assert real["verification"]["controller_dev_and_model_select_v5_unseen"] is True
+        for split_name in ("controller_dev", "model_select"):
+            for u in real["splits"][split_name]:
+                sid = int(u.split("_")[-1])
+                assert 18000 <= sid < 18250, f"{split_name} leaked v5-seen seq_id {sid}"
+        assert_train_eval_disjoint(real["splits"]["train"], real)

@@ -64,6 +64,8 @@ try:
         BandSplitSpectralDiscriminator48k,
         FullParameterBudgetController,
         HplV6ProductionLoss,
+        assert_train_eval_disjoint,
+        load_and_verify_splits,
         project_cone,
     )
     from xsr.hvo6.controller import (
@@ -105,6 +107,7 @@ class JennyVocoderDatasetV6(Dataset):
         win: int = 1920,
         preload_ram: bool = True,
         exclude_uids: set[str] | None = None,
+        allowed_uids: set[str] | None = None,
     ):
         self.cache_dir = cache_dir
         self.wh_lf0_mean = float(wh["log_f0_mean"])
@@ -117,7 +120,7 @@ class JennyVocoderDatasetV6(Dataset):
         with open(manifest_path, encoding="utf-8") as f:
             for line in f:
                 r = json.loads(line)
-                if r["uid"] in excl:
+                if r["uid"] in excl or (allowed_uids is not None and r["uid"] not in allowed_uids):
                     n_excl += 1
                     continue
                 if r["n_frames"] >= crop_frames + 4:
@@ -428,6 +431,9 @@ def main() -> None:
     ap.add_argument("--swa-start", type=int, default=0, help="Step to begin Pure Convex SWA averaging (0=off)")
     ap.add_argument("--swa-every", type=int, default=250)
     ap.add_argument("--exclude-uids", default="")
+    ap.add_argument("--splits-json", default="", help="Verified splits_v6.json (required fail-closed unless --allow-unsplit-smoke)")
+    ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
+    ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
     ap.add_argument("--resume", default="")
     ap.add_argument("--seed", type=int, default=20260601)
     ap.add_argument("--no-preload", action="store_true")
@@ -450,6 +456,23 @@ def main() -> None:
     excl_uids: set[str] = set()
     if args.exclude_uids and os.path.exists(args.exclude_uids):
         excl_uids = {ln.strip() for ln in Path(args.exclude_uids).read_text(encoding="utf-8").splitlines() if ln.strip()}
+
+    splits_payload: dict[str, Any] | None = None
+    allowed_uids: set[str] | None = None
+    if args.splits_json:
+        splits_payload = load_and_verify_splits(args.splits_json, expected_sha256=args.splits_sha256 or None)
+        allowed_uids = set(splits_payload["splits"]["train"]) - excl_uids
+        print(
+            f"[Stage1-v6] Verified splits_v6.json sha256={splits_payload['manifest_sha256'][:16]}... "
+            f"(train_allowed={len(allowed_uids)}, controller_dev={len(splits_payload['splits']['controller_dev'])}, "
+            f"model_select={len(splits_payload['splits']['model_select'])}, locked_test={len(splits_payload['splits']['locked_test'])})",
+            flush=True,
+        )
+    elif not args.allow_unsplit_smoke:
+        raise ValueError(
+            "RT-12 fail-closed: --splits-json splits_v6.json is required for training "
+            "(pass --allow-unsplit-smoke ONLY for synthetic unit smoke tests)."
+        )
 
     cmvn = json.loads((cache_dir / "cmvn_48k.json").read_text(encoding="utf-8"))
     preset_name = args.preset or ARCH_TO_PRESET[args.arch]
@@ -613,8 +636,10 @@ def main() -> None:
     ds_short = JennyVocoderDatasetV6(
         str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
         crop_frames=args.crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
-        preload_ram=not args.no_preload, exclude_uids=excl_uids,
+        preload_ram=not args.no_preload, exclude_uids=excl_uids, allowed_uids=allowed_uids,
     )
+    if splits_payload is not None:
+        assert_train_eval_disjoint([r["uid"] for r in ds_short.rows], splits_payload, label="vocoder_ds_short")
     dl_short = DataLoader(
         ds_short, batch_size=args.batch_size, shuffle=True, num_workers=args.workers,
         pin_memory=(device.type == "cuda"), drop_last=True, persistent_workers=(args.workers > 0),
@@ -624,8 +649,10 @@ def main() -> None:
         ds_long = JennyVocoderDatasetV6(
             str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
             crop_frames=args.long_crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
-            preload_ram=False, exclude_uids=excl_uids,
+            preload_ram=False, exclude_uids=excl_uids, allowed_uids=allowed_uids,
         )
+        if splits_payload is not None:
+            assert_train_eval_disjoint([r["uid"] for r in ds_long.rows], splits_payload, label="vocoder_ds_long")
         if len(ds_long) >= max(4, args.batch_size // 2):
             dl_long = DataLoader(
                 ds_long, batch_size=max(1, args.batch_size // 2), shuffle=True,
