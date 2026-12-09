@@ -24,7 +24,7 @@ SHORT = {
     "parler_mini_v1": "Parler-TTS Mini", "kokoro_82m": "Kokoro-82M", "matcha_vocos": "Matcha+Vocos",
     "piper_vits": "Piper lessac", "kokoro_v1_sherpa": "Kokoro v0.19", "piper_ryan_high": "Piper Ryan",
     "mms_tts": "MMS-TTS", "vits_vctk_sherpa": "VITS-VCTK", "kokoro_82m_gpu": "Kokoro-82M (GPU)",
-    "qwen3_tts_06b_mlx": "Qwen3-TTS 0.6B (GPU)", "silero_v3": "Silero v3", "soprano_1_1_gpu": "Soprano (GPU)",
+    "qwen3_tts_06b_mlx": "Qwen3-TTS (GPU)", "silero_v3": "Silero v3", "soprano_1_1_gpu": "Soprano (GPU)",
     "f5_tts": "F5-TTS", "melotts": "MeloTTS", "pocket_tts": "Pocket-TTS", "phonon_31m": "Phonon-31M",
     "nano_edge_v23": "Nano-Edge", "supertonic_3": "Supertonic 3", "bark_small": "Bark Small",
     "kitten_nano": "KittenTTS", "speecht5": "SpeechT5", "pivo_1_4m": "Pivo 1.4M",
@@ -32,10 +32,10 @@ SHORT = {
 LABEL = {"f5_tts", "bark_small", "parler_mini_v1", "kokoro_82m", "piper_vits", "kokoro_82m_gpu",
          "nano_edge_v23", "phonon_31m", "qwen3_tts_06b_mlx", "speecht5", "pivo_1_4m", "matcha_vocos",
          "coqui_vits_ljs"}
-OFF = {"f5_tts": (8, -4), "bark_small": (8, -4), "parler_mini_v1": (8, -4), "kokoro_82m": (-8, 8, "right"),
-       "piper_vits": (0, -14, "center"), "kokoro_82m_gpu": (6, -14), "nano_edge_v23": (-8, 8, "right"),
-       "phonon_31m": (-8, 6, "right"), "qwen3_tts_06b_mlx": (-8, -12, "right"), "speecht5": (8, -4),
-       "pivo_1_4m": (-6, -14, "right"), "matcha_vocos": (0, 13, "center"), "piper_amy_medium": (-8, 8, "right"),
+OFF = {"f5_tts": (8, -4), "bark_small": (8, -4), "parler_mini_v1": (8, -4), "kokoro_82m": (-7, 6, "right"),
+       "piper_vits": (8, -6, "left"), "kokoro_82m_gpu": (6, -14), "nano_edge_v23": (8, 0, "left"),
+       "phonon_31m": (-8, 6, "right"), "qwen3_tts_06b_mlx": (8, -3, "left"), "speecht5": (8, -4),
+       "pivo_1_4m": (-6, -14, "right"), "matcha_vocos": (-5, -16, "right"), "piper_amy_medium": (-8, 8, "right"),
        "coqui_vits_ljs": (8, 6)}
 
 def load(p):
@@ -81,11 +81,12 @@ def plot(rows, theme, out, dpi=300):
     comp = [r for r in rows if r["category"].startswith("oss") and r["x"]]
     ax.scatter([r["x"] for r in comp], [r["y"] for r in comp], s=70, color=c["comp"], alpha=0.75,
                edgecolor=c["bg"], lw=0.8, zorder=3, label="Open-source TTS (25 systems)")
+    lbl_fs = 10.5 if theme == "dark" else 9.2
     for r in comp:
         if r["engine_id"] in LABEL:
             o = OFF.get(r["engine_id"], (8, 4)); ha = o[2] if len(o) > 2 else "left"
             ax.annotate(SHORT[r["engine_id"]], (r["x"], r["y"]), xytext=o[:2], textcoords="offset points",
-                        fontsize=10.5, color=c["sub"], ha=ha, va="center")
+                        fontsize=lbl_fs, color=c["sub"], ha=ha, va="center")
 
     # By design: plot ONLY the latest XSR release. Older XSR rows (v3, v4, ...) are never drawn,
     # so re-renders stay latest-version-only even if new XSR rows are added to the leaderboard.
@@ -93,11 +94,11 @@ def plot(rows, theme, out, dpi=300):
     if len(xsr) != 1:
         raise SystemExit(f"expected exactly one latest-XSR row, got {[r['engine_id'] for r in xsr]}")
     v5 = xsr[0]
-    ax.scatter([v5["x"]], [v5["y"]], s=900, marker="*", color=c["xsr"], edgecolor=c["fg"], lw=1.4, zorder=6,
+    ax.scatter([v5["x"]], [v5["y"]], s=900 if theme == "dark" else 680, marker="*", color=c["xsr"], edgecolor=c["fg"], lw=1.4, zorder=6,
                label=f"XSR v{xsr_ver(v5)}{' (preview)' if 'preview' in v5['engine_id'] else ''}")
     ax.annotate(f"XSR v{xsr_ver(v5)}\n{v5['x']:.1f}× real-time\nSuper-Loss {v5['y']:.3f}",
-                (v5["x"], v5["y"]), xytext=(26, 0), textcoords="offset points", ha="left", va="center",
-                fontsize=15, fontweight="bold", color=c["xsr"],
+                (v5["x"], v5["y"]), xytext=(26, 0) if theme == "dark" else (22, 0), textcoords="offset points", ha="left", va="center",
+                fontsize=15 if theme == "dark" else 13.5, fontweight="bold", color=c["xsr"],
                 arrowprops=dict(arrowstyle="-", color=c["xsr"], lw=1.6))
 
     ax.set_xscale("log")
@@ -111,7 +112,7 @@ def plot(rows, theme, out, dpi=300):
     ax.set_ylabel("v5 Super-Loss  (lower = more human) ↑", color=c["fg"], fontsize=14)
     # The paper (light theme) carries title/context in its LaTeX caption; the README (dark) shows them in-image.
     if theme == 'dark':
-        fig.suptitle(f"XSR v{xsr_ver(v5)}: the most human-like voice of any system above 20× real-time", color=c["fg"], fontsize=20 if theme == "dark" else 15.5,
+        fig.suptitle(f"XSR v{xsr_ver(v5)}: the most human-like voice of any system above 10× real-time", color=c["fg"], fontsize=20 if theme == "dark" else 15.5,
                      fontweight="bold", x=0.06, ha="left", y=0.985)
         ax.set_title("v5 Super-Loss (sample-rate-fair human-authenticity loss) vs median throughput · 30-system benchmark",
                      color=c["sub"], fontsize=12, loc="left", pad=10)

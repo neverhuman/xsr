@@ -1,4 +1,4 @@
-% Figure 2: Exact Architectural Reversal (JSR ASR -> XSR v4.0.0 48 kHz TTS) + 0-ULP Hybrid INT8 dataflow.
+% Figure 2: Exact Architectural Reversal (JSR ASR -> XSR v5.0.0 48 kHz TTS) + 0-ULP Pure-Rust INT8 dataflow.
 \begin{tikzpicture}[
   font=\sffamily\scriptsize,
   node distance=4.0mm and 3.8mm,
@@ -30,19 +30,19 @@
 
 \node[lbl, anchor=east, text=slate] at ([xshift=-2.2mm]a1.west) {\textbf{JSR ASR}};
 
-% Bottom row: XSR v4.0.0 TTS
-\node[box=blue, below=11.5mm of a1] (x1) {\textbf{xsr-text v4}\\96-Tok Semiotic\\[-1pt]{\tiny 199.9k Lex + 218\,KB NN}};
-\node[box=blue, right=of x1] (x2) {\textbf{Clause \& Flows}\\BidirClause + Plan\\[-1pt]{\tiny 1.0\x{} Macro / 0.40\x{} Micro}};
-\node[box=accent, right=of x2] (x3) {\textbf{Acoustic Trunk}\\Multirate Conformer\\[-1pt]{\tiny 25$\leftrightarrow$12.5\,Hz INT8}};
+% Bottom row: XSR v5.0.0 TTS
+\node[box=blue, below=11.5mm of a1] (x1) {\textbf{xsr-text v5}\\96-Tok Semiotic\\[-1pt]{\tiny 199.9k Lex + 213\,KiB NN}};
+\node[box=blue, right=of x1] (x2) {\textbf{Clause \& Flows}\\Elastic Rate + Plan\\[-1pt]{\tiny 1.0\x{} Macro / 0.40\x{} Micro}};
+\node[box=accent, right=of x2] (x3) {\textbf{Acoustic Trunk}\\Multirate Conformer\\[-1pt]{\tiny 25$\leftrightarrow$12.5\,Hz i8mm/INT8}};
 \node[box=teal, right=of x3] (x4) {\textbf{UpStem + Flow}\\25$\to$100\,Hz + 2-Step\\[-1pt]{\tiny Shortcut+FiLM ($\sigma{=}0.08$)}};
-\node[box=teal, right=of x4] (x5) {\textbf{4-Comp Vocos v4}\\Hybrid Trunk-INT8\\[-1pt]{\tiny 2048-pt 0-ULP + DSP}};
+\node[box=teal, right=of x4] (x5) {\textbf{Source-True Vocos v5}\\5.30\,MiB INT8 + DSP\\[-1pt]{\tiny 2048-pt 0-ULP + 48\,kHz}};
 
 \draw[arr] (x1) -- (x2);
 \draw[arr] (x2) -- (x3);
 \draw[arr] (x3) -- (x4);
 \draw[arr] (x4) -- (x5);
 
-\node[lbl, anchor=east, text=accentdark] at ([xshift=-2.2mm]x1.west) {\textbf{XSR v4}};
+\node[lbl, anchor=east, text=accentdark] at ([xshift=-2.2mm]x1.west) {\textbf{XSR v5}};
 
 % Exact mirror annotations between shared components
 \draw[inv] (a2.south) -- (x4.north);
@@ -52,7 +52,7 @@
 % Closed-loop training bracket underneath
 \draw[color=accent, line width=0.65pt, rounded corners=2pt, -{Stealth[length=2mm]}]
   (x5.south) -- ++(0,-4.5mm) -| node[pos=0.25, below, lbl, text=accentdark]
-  {\textbf{Training-Only Loop (0 Rust FLOPs):} 48\,kHz $\hat{y}$ $\to$ 8-Pillar \texttt{LivingVoiceLoss v4} (\texttt{JsrWaveformCriticV4} + \texttt{WavLM} + \texttt{dHND} + \texttt{TriD}) + 4-Round DiLoCo Outer Nesterov + Hybrid QAT}
+  {\textbf{Training-Only Loop (0 Rust FLOPs):} 48\,kHz $\hat{y}$ $\to$ \texttt{HPL-v5 / HVO-4} (8-PC + Clock $S$ + 2\,ms $W_1$ + 2-Draw + \texttt{WavLM} + \texttt{JSR}) + 4-Stage DiLoCo + Pure Convex SWA}
   (x2.south);
 
 \end{tikzpicture}
