@@ -99,11 +99,13 @@ from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_g
 # Clean v6 hvo6 imports (Lanes 1 & 2)
 try:
     from xsr.hvo6 import (
+        NOMINAL_FAMILY_SHARES,
         AperiodicityAwareERBSpectralLoss,
         BandSplitSpectralDiscriminator48k,
         CompleteSpanLatticeCTCLoss,
         FullParameterBudgetController,
         HplV6ProductionLoss,
+        Hvo6WaveformFamilySuite,
         assert_train_eval_disjoint,
         load_and_verify_splits,
         project_cone,
@@ -153,6 +155,14 @@ def _extract_sd(ck: dict[str, Any], keys: tuple[str, ...]) -> dict[str, torch.Te
 
 
 def _call_disc(disc: nn.Module, wav_real: torch.Tensor, wav_fake: torch.Tensor, *, no_grad_real: bool = False):
+    if BandSplitSpectralDiscriminator48k is not None and isinstance(disc, BandSplitSpectralDiscriminator48k):
+        if no_grad_real:
+            with torch.no_grad():
+                yr, fmr = disc(wav_real)
+        else:
+            yr, fmr = disc(wav_real)
+        yf, fmg = disc(wav_fake)
+        return yr, yf, fmr, fmg
     try:
         return disc(wav_real, wav_fake, no_grad_real=no_grad_real)
     except TypeError:
@@ -487,18 +497,12 @@ def main() -> None:
         if voc_anchor_sd is None:
             voc_anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
 
-        disc_bs = BandSplitSpectralDiscriminator48k(
-            sample_rate=voc_cfg.sample_rate,
-            band_edges_hz=(0.0, 3000.0, 6000.0, 12000.0, 18000.0, 24000.0),
-        ).to(device)
+        disc_bs = BandSplitSpectralDiscriminator48k(sr=voc_cfg.sample_rate).to(device)
         disc_tri = TriDiscriminatorV4(sr=voc_cfg.sample_rate).to(device)
         ms_mel_loss = MultiScaleMelLoss(V2_48K).to(device)
-        erb_ap_loss = AperiodicityAwareERBSpectralLoss(sample_rate=voc_cfg.sample_rate).to(device)
+        erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=voc_cfg.sample_rate).to(device)
         lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples).to(device)
-        hpl_v6 = HplV6ProductionLoss(
-            sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples,
-            n_fft=voc_cfg.fft_size, f_harm_max_hz=10_000.0,
-        ).to(device)
+        hpl_v6 = Hvo6WaveformFamilySuite(sr=voc_cfg.sample_rate).to(device)
         if not args.no_wavlm:
             wavlm = FrozenWavLMCritic(model_name=args.wavlm_model).to(device)
         if args.jsr_ckpt and args.jsr_spm and os.path.exists(args.jsr_ckpt) and os.path.exists(args.jsr_spm):
@@ -549,15 +553,7 @@ def main() -> None:
 
     rho_levels = tuple(float(x) for x in args.rho_levels.split(",") if x.strip())
     rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
-    fam_shares = {
-        "fr_prosody": 0.18,
-        "streaming_multi": 0.14,
-        "clock_texture": 0.16,
-        "frication_48k": 0.16,
-        "consonant_timing": 0.14,
-        "two_draw_diversity": 0.12,
-        "breath_diversity": 0.10,
-    }
+    fam_shares = dict(NOMINAL_FAMILY_SHARES)
     controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
 
     g_groups: list[dict[str, Any]] = [{"params": ac_params, "lr": args.lr}]
@@ -750,9 +746,9 @@ def main() -> None:
                 # STAGE 3 WAVEFORM: Route A aligned + Route B free-run + Route D two-draw!
                 # =====================================================================
                 fam_losses: dict[str, torch.Tensor] = {
-                    "fr_prosody": l_fr_pros,
-                    "streaming_multi": l_stream_multi,
-                    "breath_diversity": l_breath_div,
+                    "F5": l_fr_pros,
+                    "F7": l_breath_div,
+                    "F8": l_stream_multi,
                 }
                 wav_real_crop = wav_syn_a = wav_free_b = wav_ref_b = None
 
@@ -810,7 +806,7 @@ def main() -> None:
 
                     # Core aligned waveform fidelity (strictly FP32)
                     l_ms_mel = ms_mel_loss(wav_syn_a, wav_real_crop)
-                    l_erb_a = erb_ap_loss(wav_syn_a, wav_real_crop, ap_4band=va_a, vuv=vuv_a)
+                    l_erb_a, _ = erb_ap_loss(wav_syn_a, wav_real_crop)
                     l_lvl4_a, _ = lvl4_voc(
                         wav_real_crop, wav_syn_a, f0_a, vuv_a,
                         v4_aux=res_a.source_aux, anchor=res_a.anchor, update_dual=(step >= 500 and micro == 0),
@@ -820,17 +816,13 @@ def main() -> None:
                     stats["l_ms_mel"] += float(l_ms_mel.item()) / float(args.grad_accum)
                     stats["l_erb"] += float(l_erb_a.item()) / float(args.grad_accum)
 
-                    # HPL-v6 families (Route A + Route D two-draw)
-                    l_hpl_a, hpl_diag = hpl_v6(
-                        wav_syn_a, wav_real_crop, vuv=vuv_a, y_pred_seed2=wav_d2,
-                        source_aux=res_a.source_aux, return_family_losses=True,
+                    # HPL-v6 F1..F8 physiological families (Route A + Route D two-draw)
+                    hpl_fams, _ = hpl_v6(
+                        wav_syn_a, wav_real_crop, f0_hz=f0_a, vuv=vuv_a, wav_syn_draw2=wav_d2,
                     )
-                    if isinstance(hpl_diag, dict) and isinstance(hpl_diag.get("family_losses"), dict):
-                        for fk, fv in hpl_diag["family_losses"].items():
-                            if fk in fam_shares:
-                                fam_losses[fk] = fv
-                    else:
-                        fam_losses["clock_texture"] = l_hpl_a
+                    for fk, fv in hpl_fams.items():
+                        if fk in fam_shares:
+                            fam_losses[fk] = (fam_losses[fk] + fv) if fk in fam_losses else fv
 
                     # Route B free-run waveform + CompleteSpanLatticeCTCLoss (protected content normal!)
                     Tf = out_free["mel_raw"].shape[1]
@@ -856,15 +848,17 @@ def main() -> None:
                                 idx_t = torch.tensor(ctc_idxs, device=device, dtype=torch.long)
                                 w_sel = wav_free_b.index_select(0, idx_t)
                                 w_lens = (out_free["len_100"].index_select(0, idx_t) * 480).clamp(max=Sb)
+                                lex_tgts = [list(jsr_critic.sp.encode(texts[b].lower())) for b in ctc_idxs]
                                 ctc_res = lattice_ctc(
                                     w_sel, w_lens,
-                                    texts=[texts[b] for b in ctc_idxs],
-                                    complete=torch.ones(len(ctc_idxs), dtype=torch.bool, device=device),
+                                    lexical_targets=lex_tgts,
+                                    complete_span=torch.ones(len(ctc_idxs), dtype=torch.bool, device=device),
                                 )
                                 l_ctc = ctc_res.loss if hasattr(ctc_res, "loss") else (ctc_res[0] if isinstance(ctc_res, tuple) else ctc_res)
-                                l_content = l_content + l_ctc
-                                l_core = l_core + 1.5 * l_ctc
-                                stats["l_ctc"] += float(l_ctc.item()) / float(args.grad_accum)
+                                if isinstance(l_ctc, torch.Tensor) and l_ctc.requires_grad and torch.isfinite(l_ctc).all():
+                                    l_content = l_content + l_ctc
+                                    l_core = l_core + 1.5 * l_ctc
+                                    stats["l_ctc"] += float(l_ctc.item()) / float(args.grad_accum)
 
                     if wavlm is not None:
                         with torch.no_grad():
