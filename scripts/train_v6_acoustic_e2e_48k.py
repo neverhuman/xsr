@@ -100,6 +100,8 @@ from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_g
 try:
     from xsr.hvo6 import (
         NOMINAL_FAMILY_SHARES,
+        SENTINEL_PARTITION_V6,
+        AntiGoodhartSentinelAuditor,
         AperiodicityAwareERBSpectralLoss,
         BandSplitSpectralDiscriminator48k,
         CompleteSpanLatticeCTCLoss,
@@ -108,6 +110,7 @@ try:
         Hvo6WaveformFamilySuite,
         SpeedInvarianceRateLoss,
         assert_train_eval_disjoint,
+        compute_signed_overshoot,
         load_and_verify_splits,
         project_cone,
         voiced_compressed_complex_stft_loss,
@@ -169,6 +172,24 @@ def _call_disc(disc: nn.Module, wav_real: torch.Tensor, wav_fake: torch.Tensor, 
         return disc(wav_real, wav_fake, no_grad_real=no_grad_real)
     except TypeError:
         return disc(wav_real, wav_fake)
+
+
+class _JsrLexicalRecognizerAdapter(nn.Module):
+    """Adapt frozen `JsrWaveformCriticV4` to `FrozenRecognizer` contract: `(wave_16k, lens) -> (logits[B,T',V], out_lens)`."""
+
+    def __init__(self, jsr_critic: JsrWaveformCriticV4):
+        super().__init__()
+        self.logmel = jsr_critic.logmel
+        self.jsr = jsr_critic.jsr
+
+    def forward(self, wave_16k: torch.Tensor, lengths_16k: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        mel = self.logmel(wave_16k.float())
+        T_mel = mel.shape[1]
+        mel_lens = (lengths_16k.to(device=mel.device, dtype=torch.long) // 160).clamp(min=4, max=T_mel)
+        x = self.jsr.cmvn(mel)
+        h, enc_lens, _ = self.jsr.encoder(x, mel_lens, capture_indices=(), chunk=0)
+        logits = self.jsr.ctc_head(h.float())
+        return logits, enc_lens
 
 
 def pause_floor_15x_loss(
@@ -331,6 +352,7 @@ def main() -> None:
     ap.add_argument("--smoothquant-calib-batches", type=int, default=16)
     ap.add_argument("--swa-start", type=int, default=0, help="Step to begin Pure Convex SWA averaging (0=off)")
     ap.add_argument("--swa-every", type=int, default=500)
+    ap.add_argument("--sentinel-every", type=int, default=500, help="Periodic controller_dev sentinel refresh cadence in Stage 3")
     ap.add_argument("--save-every", type=int, default=2_000)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--seed", type=int, default=20260608)
@@ -510,8 +532,11 @@ def main() -> None:
             wavlm = FrozenWavLMCritic(model_name=args.wavlm_model).to(device)
         if args.jsr_ckpt and args.jsr_spm and os.path.exists(args.jsr_ckpt) and os.path.exists(args.jsr_spm):
             jsr_critic = JsrWaveformCriticV4(args.jsr_ckpt, args.jsr_spm).to(device)
-            lattice_ctc = CompleteSpanLatticeCTCLoss(jsr_critic, input_sr=voc_cfg.sample_rate, recognizer_sr=16_000).to(device)
-            print("[S3-v6] Wired CompleteSpanLatticeCTCLoss on JsrWaveformCriticV4", flush=True)
+            jsr_adapter = _JsrLexicalRecognizerAdapter(jsr_critic).to(device)
+            lattice_ctc = CompleteSpanLatticeCTCLoss(
+                jsr_adapter, input_sr=voc_cfg.sample_rate, recognizer_sr=16_000, blank=0
+            ).to(device)
+            print("[S3-v6] Wired CompleteSpanLatticeCTCLoss on JsrWaveformCriticV4 adapter", flush=True)
 
     # Optional SmoothQuant + Rust-exact INT8 QAT (using fixed qat.py FP32 allowlist!)
     if args.smoothquant_fold and not args.resume:
@@ -558,6 +583,7 @@ def main() -> None:
     rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
     fam_shares = dict(NOMINAL_FAMILY_SHARES)
     controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
+    sentinel_auditor = AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6) if args.stage == 3 else None
 
     g_groups: list[dict[str, Any]] = [{"params": ac_params, "lr": args.lr}]
     if voc_params:
@@ -872,16 +898,20 @@ def main() -> None:
                         if complete_m.any():
                             ctc_idxs = [b for b in range(B_rb) if bool(complete_m[b]) and texts[b].strip()]
                             if ctc_idxs:
+                                from xsr.jsr_critic import _clean_text_for_jsr
                                 idx_t = torch.tensor(ctc_idxs, device=device, dtype=torch.long)
                                 w_sel = wav_free_b.index_select(0, idx_t)
                                 w_lens = (out_free["len_100"].index_select(0, idx_t) * 480).clamp(max=Sb)
-                                lex_tgts = [list(jsr_critic.sp.encode(texts[b].lower())) for b in ctc_idxs]
+                                lex_tgts = [
+                                    [p + 1 for p in jsr_critic.jsr.sp.encode(_clean_text_for_jsr(texts[b]), out_type=int)]
+                                    for b in ctc_idxs
+                                ]
                                 ctc_res = lattice_ctc(
                                     w_sel, w_lens,
                                     lexical_targets=lex_tgts,
                                     complete_span=torch.ones(len(ctc_idxs), dtype=torch.bool, device=device),
                                 )
-                                l_ctc = ctc_res.loss if hasattr(ctc_res, "loss") else (ctc_res[0] if isinstance(ctc_res, tuple) else ctc_res)
+                                l_ctc = ctc_res.lexical if hasattr(ctc_res, "lexical") else (ctc_res.loss if hasattr(ctc_res, "loss") else ctc_res)
                                 if isinstance(l_ctc, torch.Tensor) and l_ctc.requires_grad and torch.isfinite(l_ctc).all():
                                     l_content = l_content + l_ctc
                                     l_core = l_core + 1.5 * l_ctc
@@ -989,6 +1019,89 @@ def main() -> None:
                 f"p15={rec['l_p15']:.3f} rho={rec['rho']:.3f} cos={rec['min_cos']:+.3f} | {sps:.2f} it/s",
                 flush=True,
             )
+
+        if (
+            args.stage == 3
+            and sentinel_auditor is not None
+            and hpl_v6 is not None
+            and voc_ema is not None
+            and splits_payload is not None
+            and args.sentinel_every > 0
+            and (step % args.sentinel_every == 0 or step == args.steps)
+        ):
+            try:
+                cdev_uids = set(splits_payload["splits"]["controller_dev"])
+                dev_mpath = cache_dir / "manifest_dev.jsonl"
+                if dev_mpath.is_file():
+                    cdev_rows = [
+                        json.loads(ln)
+                        for ln in dev_mpath.read_text(encoding="utf-8").splitlines()
+                        if ln.strip()
+                    ]
+                    cdev_rows = [r for r in cdev_rows if r["uid"] in cdev_uids][:24]
+                    if cdev_rows:
+                        was_tr = voc_ema.training
+                        voc_ema.eval()
+                        acc_m: dict[str, list[float]] = {}
+                        lf0_m, lf0_s = float(wh["log_f0_mean"]), max(float(wh["log_f0_std"]), 0.05)
+                        le_m, le_s = float(wh["log_e_mean"]), max(float(wh["log_e_std"]), 0.25)
+                        with torch.no_grad():
+                            for r in cdev_rows:
+                                fp = str(cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")
+                                wp = str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac")
+                                with np.load(fp) as z:
+                                    mel_c = torch.from_numpy(z["mel"].astype(np.float32)).unsqueeze(0).to(device)
+                                    f0_c = torch.from_numpy(z["f0_hz"].astype(np.float32)).unsqueeze(0).to(device)
+                                    vuv_c = torch.from_numpy(z["vuv"].astype(np.float32)).unsqueeze(0).to(device)
+                                    lf0_zc = (z["log_f0_hz"].astype(np.float32) - lf0_m) / lf0_s
+                                    le_zc = (z["log_e_raw"].astype(np.float32) - le_m) / le_s
+                                    pros_c = torch.from_numpy(np.stack([lf0_zc, z["vuv"].astype(np.float32), le_zc], axis=-1)).unsqueeze(0).to(device)
+                                    ap_c = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
+                                res_c = voc_ema(mel_c, prosody=pros_c, ap_4band=ap_c, f0_hz=f0_c, vuv=vuv_c, seed=0x5853_5236, return_result=True)
+                                gt_c, _ = sf.read(wp, dtype="float32")
+                                Sc = min(len(gt_c), res_c.waveform.shape[-1])
+                                gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
+                                syn_ct = res_c.waveform[:, :Sc].float()
+                                sm = hpl_v6.evaluate_sentinel_metrics(syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c)
+                                for mk, mv in sm.items():
+                                    acc_m.setdefault(mk, []).append(mv)
+                        if was_tr:
+                            voc_ema.train()
+                        mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_m.items() if vs}
+                        audits = sentinel_auditor.record_refresh(mean_m, step=step)
+                        deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
+                        t_agg = sentinel_auditor.family_transfer(audits) if audits else None
+                        if audits and t_agg is not None:
+                            rho_sched.evaluate(wer_ok=True, anchor_ok=True, transfer_ratio=t_agg)
+                        receipt = {
+                            "schema": "xsr.sentinel_receipt/v6",
+                            "stage": 3,
+                            "step": step,
+                            "evidence_split": "controller_dev",
+                            "splits_manifest_sha256": splits_payload["manifest_sha256"],
+                            "partition_sha256": hpl_v6.partition_sha256,
+                            "n_utts": len(cdev_rows),
+                            "transfer_ratio_min": t_agg,
+                            "rho_after": controller.rho,
+                            "trust_deltas": deltas,
+                            "signed_overshoot_delta_m": compute_signed_overshoot(acc_m, acc_m, SENTINEL_PARTITION_V6) if not audits else {
+                                f: round(abs(a.delta_active) + abs(a.delta_sentinel) if math.isfinite(a.delta_sentinel) else abs(a.delta_active), 4)
+                                for f, a in audits.items()
+                            },
+                            "nonfinite_drops": dict(hpl_v6.nonfinite_drops),
+                            "families": {f: {
+                                "delta_active": a.delta_active,
+                                "delta_sentinel": a.delta_sentinel,
+                                "transfer_ratio": a.transfer_ratio,
+                                "overshoot_fraction": a.overshoot_fraction,
+                                "decay": a.decay,
+                                "reasons": a.reasons,
+                            } for f, a in audits.items()},
+                        }
+                        (out_dir / "sentinel_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+                        print(f"  >>> [S3 SENTINEL controller_dev step {step}] T_min={t_agg} rho={controller.rho:.3f}", flush=True)
+            except Exception as exc:
+                print(f"  [S3 sentinel refresh warning] {exc}", flush=True)
 
         if step % args.save_every == 0 or step == args.steps:
             ck: dict[str, Any] = {
