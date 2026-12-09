@@ -73,8 +73,6 @@ from xsr.living_voice_loss_v4 import (
     ArticulationRhythmLossV4,
     JsrWaveformCriticV4,
     LivingVoiceVocoderLossV4,
-    MultiScaleMelDeltaPatchGAN,
-    MultiScaleProsodyDiscriminatorV4,
     TriDiscriminatorV4,
     differentiable_ssl_frechet_distance,
     pack_seam_continuity_loss,
@@ -105,6 +103,7 @@ try:
         AperiodicityAwareERBSpectralLoss,
         BandSplitSpectralDiscriminator48k,
         CompleteSpanLatticeCTCLoss,
+        CoreOnlyAdamWController,
         FullParameterBudgetController,
         HplV6ProductionLoss,
         Hvo6WaveformFamilySuite,
@@ -112,7 +111,10 @@ try:
         assert_train_eval_disjoint,
         compute_sentinel_active_correlations,
         compute_signed_overshoot,
+        deadzone_huber,
+        extract_utterance_features_v6,
         load_and_verify_splits,
+        load_refbank_v6,
         project_cone,
         voiced_compressed_complex_stft_loss,
     )
@@ -120,6 +122,8 @@ try:
         GradientAccumulator,
         RhoSchedule,
         all_generator_grads,
+        need_from_deficit,
+        support_from_count,
     )
     HAS_HVO6 = True
     _HVO6_IMPORT_ERR: Exception | None = None
@@ -193,30 +197,239 @@ class _JsrLexicalRecognizerAdapter(nn.Module):
         return logits, enc_lens
 
 
+SPEED_CURRICULUM_V6: tuple[float, ...] = (1.0, 1.25, 1.5, 1.75)
+SPEED_CURRICULUM_WEIGHTS: tuple[float, ...] = (0.45, 0.20, 0.25, 0.10)
+
+PAUSE_TOKEN_IDS = frozenset({B_COMMA_ID, SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID, B_PARAGRAPH_ID, BREATH_ID, BREATH_SOFT_ID})
+
+
+def speed_pause_target(
+    d1_ms: torch.Tensor,
+    speed: float | torch.Tensor,
+    gamma: torch.Tensor | float,
+    floor_ms: torch.Tensor | float,
+) -> torch.Tensor:
+    """Elastic boundary-pause target at speed ``s`` (ms): ``max(d1 * s**(-gamma), min(floor_ms, d1))``.
+
+    Guarantees ``gamma < 1`` compresses pauses less than speech, preserves >= 200 ms sentence and
+    >= 400 ms paragraph floors at 1.5x when the 1.0x pause is at least that long, and never
+    artificially lengthens a pause beyond its 1.0x duration.
+    """
+    d1 = d1_ms.detach().float()
+    s = torch.as_tensor(speed, device=d1.device, dtype=d1.dtype).clamp_min(0.25)
+    g = torch.as_tensor(gamma, device=d1.device, dtype=d1.dtype)
+    fl = torch.as_tensor(floor_ms, device=d1.device, dtype=d1.dtype)
+    return torch.maximum(d1 * torch.pow(s, -g), torch.minimum(fl, d1))
+
+
 def pause_floor_15x_loss(
-    pred_durs_15x: torch.Tensor,
+    pred_durs_fast: torch.Tensor,
     phone_ids: torch.Tensor,
     txt_pad: torch.Tensor,
     *,
-    min_sent_frames: float = 16.0,
-    min_para_frames: float = 24.0,
-    min_comma_frames: float = 8.0,
+    speed: float = 1.5,
+    d1_pred_durs: torch.Tensor | None = None,
+    phone_floor_frames: torch.Tensor | None = None,
+    min_sent_frames: float = 20.0,   # >= 200 ms at 100 Hz
+    min_para_frames: float = 40.0,   # >= 400 ms at 100 Hz
+    min_comma_frames: float = 10.0,  # >= 100 ms at 100 Hz
 ) -> torch.Tensor:
-    """Explicit 1.5x speed pause floor & hierarchy guard (prevents v5's 82 ms pause collapse!)."""
-    d = pred_durs_15x.float()
+    """Elastic speed pause target + floor guard (>= 200 ms sentence, >= 400 ms paragraph at 1.5x)
+    plus GT fastest-5% per-phone speech duration floor protection.
+    """
+    d = pred_durs_fast.float()
     valid = ~txt_pad
     loss = d.new_zeros(())
     m_c = valid & (phone_ids == B_COMMA_ID)
     m_s = valid & ((phone_ids == SP_LONG_ID) | (phone_ids == QUESTION_ID) | (phone_ids == EXCLAMATION_ID))
     m_p = valid & (phone_ids == B_PARAGRAPH_ID)
+
+    if d1_pred_durs is not None and speed > 1.02:
+        d1_ms = d1_pred_durs.detach().float() * 10.0
+        d_ms = d * 10.0
+        for mask_b, gamma_b, floor_b, w_b in (
+            (m_c, 0.55, min_comma_frames * 10.0, 0.20),
+            (m_s, 0.40, min_sent_frames * 10.0, 0.35),
+            (m_p, 0.25, min_para_frames * 10.0, 0.35),
+        ):
+            if mask_b.any():
+                tgt_ms = speed_pause_target(d1_ms[mask_b], speed, gamma_b, floor_b)
+                z = (torch.log(d_ms[mask_b].clamp_min(1.0)) - torch.log(tgt_ms.clamp_min(1.0))) / 0.25
+                loss = loss + w_b * deadzone_huber(z, 0.20).mean()
+
     if m_c.any():
         loss = loss + F.relu(min_comma_frames - d[m_c]).mean() * 0.15
     if m_s.any():
         loss = loss + F.relu(min_sent_frames - d[m_s]).mean() * 0.25
     if m_p.any():
         loss = loss + F.relu(min_para_frames - d[m_p]).mean() * 0.25
+
+    # GT fastest-5% per-phone duration floors for non-pause speech phones
+    if phone_floor_frames is not None and speed > 1.05:
+        is_pause = m_c | m_s | m_p | (phone_ids == BREATH_ID) | (phone_ids == BREATH_SOFT_ID) | (phone_ids <= 2)
+        m_sp = valid & (~is_pause)
+        if m_sp.any():
+            p_clamped = phone_ids[m_sp].clamp(0, phone_floor_frames.numel() - 1)
+            fl_sp = phone_floor_frames.to(d.device)[p_clamped]
+            loss = loss + F.relu(fl_sp - d[m_sp]).mean() * 0.20
+
     l_mono, _ = pause_hierarchy_monotonicity_hinge(d, phone_ids, txt_pad)
     return loss + l_mono
+
+
+def compute_gt_phone_duration_floors(ds: Any, vocab_size: int = 256, min_floor_frames: float = 2.0) -> torch.Tensor:
+    """Compute GT fastest-5% per-phone frame duration floors from training alignment durations."""
+    by_phone: dict[int, list[int]] = defaultdict(list)
+    align_map = getattr(ds, "align", None)
+    if isinstance(align_map, dict):
+        for r in getattr(ds, "rows", []):
+            ent = align_map.get(r["uid"])
+            if not isinstance(ent, dict):
+                continue
+            pids = ent.get("phone_ids") or ent.get("phones") or []
+            durs = ent.get("durs_100") or ent.get("durs") or []
+            for p, d in zip(pids, durs):
+                if isinstance(p, int) and 0 <= p < vocab_size and isinstance(d, (int, float)) and d > 0:
+                    by_phone[p].append(int(d))
+    floors = torch.full((vocab_size,), float(min_floor_frames), dtype=torch.float32)
+    for pid, vals in by_phone.items():
+        if len(vals) >= 10:
+            q05 = float(np.percentile(vals, 5.0))
+            floors[pid] = max(float(min_floor_frames), min(q05, 8.0))
+    return floors
+
+
+def punctuation_boundary_f0_contrast_loss(
+    pred_pros: torch.Tensor,
+    phone_ids: torch.Tensor,
+    durs_100: torch.Tensor,
+    txt_pad: torch.Tensor,
+    *,
+    win_frames: int = 10,
+) -> torch.Tensor:
+    """R1 Macro-Prosody: punctuation-conditioned terminal F0 slope contrast (`.` vs `,` vs `?` vs `!`)."""
+    B, T, _ = pred_pros.shape
+    f0_z = pred_pros[..., 0].float()
+    vuv_p = pred_pros[..., 1].float().clamp(0.0, 1.0)
+    pids = phone_ids.detach().cpu().tolist()
+    durs = durs_100.detach().cpu().tolist()
+    pads = txt_pad.detach().cpu().tolist()
+
+    slopes: dict[str, list[torch.Tensor]] = {"period": [], "comma": [], "question": [], "exclaim": []}
+    levels: dict[str, list[torch.Tensor]] = {"period": [], "exclaim": []}
+
+    for b in range(B):
+        cur = 0
+        for p, d, is_pad in zip(pids[b], durs[b], pads[b]):
+            if is_pad:
+                break
+            dur_i = max(0, int(round(float(d))))
+            if p in (SP_LONG_ID, B_COMMA_ID, QUESTION_ID, EXCLAMATION_ID) and cur >= 6:
+                s0 = max(0, cur - win_frames)
+                s1 = min(T, cur)
+                if s1 - s0 >= 4:
+                    seg_f = f0_z[b, s0:s1]
+                    seg_v = vuv_p[b, s0:s1].detach()
+                    if float(seg_v.sum().item()) >= 2.0:
+                        t_ax = torch.linspace(-1.0, 1.0, s1 - s0, device=f0_z.device, dtype=f0_z.dtype)
+                        w_sum = seg_v.sum().clamp_min(1.0)
+                        t_m = (t_ax * seg_v).sum() / w_sum
+                        f_m = (seg_f * seg_v).sum() / w_sum
+                        dt = t_ax - t_m
+                        sl = ((dt * (seg_f - f_m)) * seg_v).sum() / ((dt * dt * seg_v).sum().clamp_min(1e-3))
+                        if p == SP_LONG_ID:
+                            slopes["period"].append(sl)
+                            levels["period"].append(f_m)
+                        elif p == B_COMMA_ID:
+                            slopes["comma"].append(sl)
+                        elif p == QUESTION_ID:
+                            slopes["question"].append(sl)
+                        elif p == EXCLAMATION_ID:
+                            slopes["exclaim"].append(sl)
+                            levels["exclaim"].append(f_m)
+            cur += dur_i
+            if cur >= T:
+                break
+
+    loss = f0_z.new_zeros(())
+    n_terms = 0
+    sl_p = torch.stack(slopes["period"]).mean() if slopes["period"] else None
+    sl_c = torch.stack(slopes["comma"]).mean() if slopes["comma"] else None
+    sl_q = torch.stack(slopes["question"]).mean() if slopes["question"] else None
+    sl_e = torch.stack(slopes["exclaim"]).mean() if slopes["exclaim"] else None
+
+    if sl_q is not None:
+        loss = loss + F.relu(0.10 - sl_q)
+        n_terms += 1
+        if sl_p is not None:
+            loss = loss + F.relu(0.20 - (sl_q - sl_p))
+            n_terms += 1
+        if sl_c is not None:
+            loss = loss + F.relu(0.10 - (sl_q - sl_c))
+            n_terms += 1
+    if sl_p is not None:
+        loss = loss + F.relu(sl_p + 0.02)
+        n_terms += 1
+        if sl_c is not None:
+            loss = loss + F.relu(0.06 - (sl_c - sl_p))
+            n_terms += 1
+    if levels["exclaim"] and levels["period"]:
+        lv_e = torch.stack(levels["exclaim"]).mean()
+        lv_p = torch.stack(levels["period"]).mean()
+        loss = loss + F.relu(0.15 - (lv_e - lv_p))
+        n_terms += 1
+    elif sl_e is not None:
+        loss = loss + F.relu(0.08 - sl_e.abs())
+        n_terms += 1
+    return loss / float(max(n_terms, 1))
+
+
+def breath_phrase_planning_loss(
+    pred_durs: torch.Tensor,
+    phone_ids: torch.Tensor,
+    txt_pad: torch.Tensor,
+) -> torch.Tensor:
+    """R3 Macro-Prosody: breath duration scales monotonically with upcoming phrase length."""
+    d = pred_durs.float()
+    B, L = d.shape
+    pids = phone_ids.detach().cpu().tolist()
+    pads = txt_pad.detach().cpu().tolist()
+    entries: list[tuple[int, torch.Tensor]] = []
+    floor_pen: list[torch.Tensor] = []
+
+    for b in range(B):
+        valid_len = 0
+        for i in range(L):
+            if pads[b][i]:
+                break
+            valid_len = i + 1
+        for i in range(valid_len):
+            if pids[b][i] in (BREATH_ID, BREATH_SOFT_ID):
+                next_len = 0
+                for j in range(i + 1, valid_len):
+                    pj = pids[b][j]
+                    if pj in (SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID, B_PARAGRAPH_ID, BREATH_ID, BREATH_SOFT_ID):
+                        break
+                    if pj not in (B_COMMA_ID,) and pj > 2:
+                        next_len += 1
+                di = d[b, i]
+                entries.append((next_len, di))
+                target_min = 12.0 + 0.30 * float(min(next_len, 65))
+                floor_pen.append(F.relu(target_min - di))
+
+    if not entries:
+        return d.new_zeros(())
+    loss = torch.stack(floor_pen).mean() * 0.10
+    pair_pen: list[torch.Tensor] = []
+    for idx_i, (li, di) in enumerate(entries):
+        for lj, dj in entries[idx_i + 1 :]:
+            if li >= lj + 8:
+                pair_pen.append(F.relu(dj - di + 1.0))
+            elif lj >= li + 8:
+                pair_pen.append(F.relu(di - dj + 1.0))
+    if pair_pen:
+        loss = loss + torch.stack(pair_pen).mean() * 0.15
+    return loss
 
 
 def breath_timbre_diversity_loss(
@@ -316,6 +529,8 @@ def main() -> None:
     ap.add_argument("--align-json", required=True)
     ap.add_argument("--breath-bank", default="")
     ap.add_argument("--refbank", default="")
+    ap.add_argument("--refbank-v6", default="", help="Frozen ReferenceBankV6 (.npz or prefix) for signed z-offsets, r_f, coupling scale & Route B quantiles")
+    ap.add_argument("--core-only-adamw", action="store_true", help="Use CoreOnlyAdamWController (Adam moments see core gradients only)")
     ap.add_argument("--exclude-uids", default="", help="Optional extra UID exclusion file (fail-closed if specified and missing)")
     ap.add_argument("--splits-json", default="", help="Verified splits_v6.json (required fail-closed unless --allow-unsplit-smoke)")
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
@@ -484,6 +699,12 @@ def main() -> None:
         ds, batch_sampler=sampler, num_workers=args.workers, collate_fn=collate_v5,
         pin_memory=(device.type == "cuda"), persistent_workers=(args.workers > 0),
     )
+    phone_floor_frames = compute_gt_phone_duration_floors(ds, vocab_size=ac_cfg.vocab_size).to(device)
+    print(
+        f"[S{args.stage}-v6] Computed GT fastest-5% per-phone duration floors "
+        f"(median={float(phone_floor_frames.median().item()):.2f} frames)",
+        flush=True,
+    )
 
     # Stage 3 Vocoder & Waveform Critics
     voc: XsrVocos | None = None
@@ -542,7 +763,7 @@ def main() -> None:
         ms_mel_loss = MultiScaleMelLoss(V2_48K).to(device)
         erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=voc_cfg.sample_rate).to(device)
         lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples).to(device)
-        hpl_v6 = Hvo6WaveformFamilySuite(sr=voc_cfg.sample_rate, enforce_sentinel_split=True).to(device)
+        hpl_v6 = Hvo6WaveformFamilySuite(sr=voc_cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True).to(device)
         speed_inv_loss = SpeedInvarianceRateLoss().to(device)
         if not args.no_wavlm:
             wavlm = FrozenWavLMCritic(model_name=args.wavlm_model).to(device)
@@ -580,15 +801,25 @@ def main() -> None:
 
     pros_ch_weights = torch.tensor([3.0] * 4 + [1.2] * 4 + [1.5] * 4 + [0.35] * 16, device=device, dtype=torch.float32)
 
-    # Free-run prosody & Mel critics
+    # Free-run prosody & rhythm critics (dead unused pros_disc & mel_disc removed!)
     hnd = HumanNormDistance(queue_size=512, min_pool=4).to(device)
     if args.refbank and os.path.exists(args.refbank) and args.refbank.endswith(".safetensors"):
         ref_bank = ReferenceBank.load(args.refbank, verify=True)
         hnd = HumanNormDistance.from_bank(ref_bank, queue_size=512).to(device)
     freerun_pros_loss = FreeRunProsodyLoss(hnd, temp=args.freerun_temp).to(device)
-    pros_disc = MultiScaleProsodyDiscriminatorV4(in_ch=8).to(device)
-    mel_disc = MultiScaleMelDeltaPatchGAN().to(device)
     art_loss = ArticulationRhythmLossV4().to(device)
+
+    refbank_v6 = None
+    if args.refbank_v6:
+        refbank_v6 = load_refbank_v6(args.refbank_v6)
+        if hpl_v6 is not None:
+            hpl_v6.set_reference_bank(refbank_v6)
+        print(
+            f"[S{args.stage}-v6] Loaded ReferenceBankV6 ({args.refbank_v6}): "
+            f"n_samples={refbank_v6.n_samples}, active={len(refbank_v6.active_feature_ids())}, "
+            f"sentinel={len(refbank_v6.sentinel_feature_ids())}",
+            flush=True,
+        )
 
     # FullParameterBudgetController + earned RhoSchedule over the full trainable generator union
     ac_params = [p for p in ac.parameters() if p.requires_grad]
@@ -599,19 +830,41 @@ def main() -> None:
     rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
     fam_shares = dict(NOMINAL_FAMILY_SHARES)
     controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
-    sentinel_auditor = AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6) if args.stage == 3 else None
+    if refbank_v6 is not None:
+        fam_rel = {f: float(refbank_v6.family_reliability(f)) for f in fam_shares}
+        controller.set_step_factors(reliability=fam_rel)
+        print(f"[S{args.stage}-v6] Set controller reliability r_f from ReferenceBankV6: {fam_rel}", flush=True)
+    family_need: dict[str, float] = {f: 1.0 for f in fam_shares}
+    core_only_opt: CoreOnlyAdamWController | None = None
+    if args.core_only_adamw:
+        core_only_opt = CoreOnlyAdamWController(
+            gen_params, controller, lr=args.lr, betas=(0.8, 0.98), weight_decay=1e-4,
+        )
+        print(f"[S{args.stage}-v6] Enabled CoreOnlyAdamWController (core-only Adam moments)", flush=True)
+
+    sentinel_auditor = None
+    if args.stage == 3:
+        sentinel_auditor = (
+            AntiGoodhartSentinelAuditor.from_bank(refbank_v6)
+            if refbank_v6 is not None
+            else AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6)
+        )
 
     g_groups: list[dict[str, Any]] = [{"params": ac_params, "lr": args.lr}]
     if voc_params:
         g_groups.append({"params": voc_params, "lr": args.voc_lr})
     opt_g = torch.optim.AdamW(g_groups, betas=(0.8, 0.98), weight_decay=1e-4)
 
-    d_params = list(pros_disc.parameters()) + list(mel_disc.parameters())
+    d_params: list[torch.nn.Parameter] = []
     if disc_bs is not None:
         d_params += list(disc_bs.parameters())
     if disc_tri is not None:
         d_params += list(disc_tri.parameters())
-    opt_d = torch.optim.AdamW(d_params, lr=max(args.lr, args.voc_lr) * 1.1, betas=(0.8, 0.99), weight_decay=1e-4)
+    opt_d = (
+        torch.optim.AdamW(d_params, lr=max(args.lr, args.voc_lr) * 1.1, betas=(0.8, 0.99), weight_decay=1e-4)
+        if d_params
+        else None
+    )
 
     def _lr_mult(st: int) -> float:
         warm = min(1500, max(1, args.steps // 10))
@@ -621,7 +874,7 @@ def main() -> None:
         return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
 
     sched_g = torch.optim.lr_scheduler.LambdaLR(opt_g, _lr_mult)
-    sched_d = torch.optim.lr_scheduler.LambdaLR(opt_d, _lr_mult)
+    sched_d = torch.optim.lr_scheduler.LambdaLR(opt_d, _lr_mult) if opt_d is not None else None
 
     start_step = 0
     if args.resume and os.path.exists(args.resume):
@@ -636,7 +889,7 @@ def main() -> None:
         if "controller" in rck:
             controller.load_state_dict(rck["controller"])
         for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
-            if k in rck:
+            if k in rck and obj is not None and rck[k] is not None:
                 obj.load_state_dict(rck[k])
         if "swa" in rck and isinstance(rck["swa"], dict):
             ac_swa_sd = rck["swa"]
@@ -647,6 +900,7 @@ def main() -> None:
 
     step = start_step
     t0 = time.time()
+    anchor_baseline_mel_l1: float | None = None
     log_f = open(out_dir / f"train_stage{args.stage}_v6_{args.arch}.jsonl", "a", encoding="utf-8")
     stream_chunks = [4, 8, 16]
     dl_iter = iter(dl)
@@ -660,11 +914,11 @@ def main() -> None:
             return next(dl_iter)
 
     while step < args.steps:
-        use_disc = step >= args.disc_start
+        use_disc = (opt_d is not None) and (step >= args.disc_start)
         do_route_d = (args.stage == 3) and (step % max(1, args.route_d_every) == 0)
 
         opt_g.zero_grad(set_to_none=True)
-        if use_disc:
+        if use_disc and opt_d is not None:
             opt_d.zero_grad(set_to_none=True)
 
         grad_acc = GradientAccumulator(gen_params)
@@ -746,6 +1000,7 @@ def main() -> None:
                 # ROUTE C: Streaming consistency ([4,8,16] vs full) + Breath timbre diversity
                 # =====================================================================
                 l_stream_multi = mel_gt.new_zeros(())
+                out_full = None
                 if micro == 0:
                     with torch.no_grad():
                         out_full = ac(
@@ -768,22 +1023,37 @@ def main() -> None:
                     )
 
                 # =====================================================================
-                # ROUTE B: Free-Run (1.0x AND 1.5x speed + CompleteSpanLatticeCTCLoss!)
+                # ROUTE B: Free-Run (continuous speed mix {1.0, 1.25, 1.5, 1.75} + Macro-Prosody R1-R5)
                 # =====================================================================
                 l_fr_dhnd, _, fr_out = freerun_pros_loss(ac, phone_ids, phone_lens, spk)
                 l_pause_1x, _ = pause_hierarchy_monotonicity_hinge(fr_out["pred_durs"], phone_ids, out_a["txt_pad"])
-                l_fr_pros = l_fr_dhnd + 0.5 * l_pause_1x
+                # R1: punctuation-conditioned terminal F0 slope contrast (`.` vs `,` vs `?` vs `!`)
+                l_r1_punct = punctuation_boundary_f0_contrast_loss(
+                    out_a["vocoder_prosody"][:, :T_a], phone_ids, durs_100, out_a["txt_pad"],
+                )
+                # R3: breath-duration-to-next-phrase planning loss
+                l_r3_breath = breath_phrase_planning_loss(fr_out["pred_durs"], phone_ids, out_a["txt_pad"])
+                l_fr_pros = l_fr_dhnd + 0.5 * l_pause_1x + 0.25 * l_r1_punct
+                l_breath_div = l_breath_div + 0.30 * l_r3_breath
 
                 B_rb = min(B, 4)
-                # Alternate/joint 1.0x and 1.5x (dur_scale=0.667) free-run to train rate_pause_exponents & rate_dur_head!
-                dur_scale_b = (2.0 / 3.0) if (step % 2 == 1) else 1.0
+                # Continuous speed curriculum {1.0, 1.25, 1.5, 1.75}
+                speed_b = random.choices(SPEED_CURRICULUM_V6, weights=SPEED_CURRICULUM_WEIGHTS, k=1)[0]
+                dur_scale_b = 1.0 / float(speed_b)
                 out_free = ac.forward_closed_loop(
                     phone_ids[:B_rb], phone_lens[:B_rb], spk[:B_rb],
                     chunk=dec_chunk, text_chunk=tc_choice, max_t100=min(T_max, max(400, args.route_b_frames)),
                     dur_scale=dur_scale_b,
                 )
-                if dur_scale_b < 0.9:
-                    l_p15 = pause_floor_15x_loss(out_free["pred_durs"], phone_ids[:B_rb], out_a["txt_pad"][:B_rb])
+                if speed_b > 1.05:
+                    l_p15 = pause_floor_15x_loss(
+                        out_free["pred_durs"],
+                        phone_ids[:B_rb],
+                        out_a["txt_pad"][:B_rb],
+                        speed=speed_b,
+                        d1_pred_durs=fr_out["pred_durs"][:B_rb],
+                        phone_floor_frames=phone_floor_frames,
+                    )
                     l_core = l_core + 0.4 * l_p15
                     stats["l_p15"] += float(l_p15.item()) / float(args.grad_accum)
 
@@ -867,10 +1137,35 @@ def main() -> None:
                         wav_syn_a, wav_real_crop, f0_hz=f0_a, vuv=vuv_a, wav_syn_draw2=wav_d2,
                         speed=1.0 / max(float(dur_scale_a), 0.25),
                         controller=controller,
+                        f0_first_center_s=1024.0 / float(voc_cfg.sample_rate),
+                        ref_bank=refbank_v6,
                     )
                     for fk, fv in hpl_fams.items():
                         if fk in fam_shares:
                             fam_losses[fk] = (fam_losses[fk] + fv) if fk in fam_losses else fv
+
+                    # Route C waveform-level streaming chunk consistency ([4, 8, 16] vs full chunk=0)
+                    if out_full is not None and not use_gt_mel and micro == 0:
+                        cf_st = min(64, cf_a)
+                        with torch.no_grad():
+                            mf_full = torch.stack([out_full["mel_raw"][b, :cf_st] for b in range(B)])
+                            vp_full = torch.stack([out_full["vocoder_prosody"][b, :cf_st] for b in range(B)])
+                            va_full = torch.stack([out_full["vocoder_ap"][b, :cf_st] for b in range(B)])
+                            f0_full = f0_hz[:, :cf_st]
+                            vuv_full = vuv[:, :cf_st]
+                            wav_full_ref = voc(
+                                mf_full, prosody=vp_full, ap_4band=va_full, f0_hz=f0_full, vuv=vuv_full,
+                                seed=seed1, return_result=True, route_id="route_c_full",
+                            ).waveform.float()
+                        wav_chunk_c = voc(
+                            out_a["mel_raw"][:, :cf_st], prosody=out_a["vocoder_prosody"][:, :cf_st],
+                            ap_4band=out_a["vocoder_ap"][:, :cf_st], f0_hz=f0_hz[:, :cf_st], vuv=vuv[:, :cf_st],
+                            seed=seed1, return_result=True, route_id="route_c_chunk",
+                        ).waveform.float()
+                        Sc_st = min(wav_full_ref.shape[-1], wav_chunk_c.shape[-1])
+                        l_stream_wav = ms_mel_loss(wav_chunk_c[:, :Sc_st], wav_full_ref[:, :Sc_st].detach())
+                        if torch.isfinite(l_stream_wav).all():
+                            fam_losses["F8"] = fam_losses["F8"] + 0.5 * l_stream_wav
 
                     # Route B free-run waveform + CompleteSpanLatticeCTCLoss (protected content normal!)
                     Tf = out_free["mel_raw"].shape[1]
@@ -888,8 +1183,13 @@ def main() -> None:
                     wav_free_b = wav_free_b[:, :Sb]
                     wav_ref_b = wav_gt[:B_rb, :Sb].float()
 
-                    # RFC §2 / §6.3: Rate-invariance loss pairing 1.5x free-run render against detached 1.0x twin
-                    if dur_scale_b < 0.9 and micro == 0:
+                    # Route B distributional manifold objective (quantile_w1_deadzone + RankGauss SW2 + MMD + PDC)
+                    l_fr_man, _ = hpl_v6.free_run_manifold_loss(wav_free_b, wav_ref_b, ref_bank=refbank_v6)
+                    if torch.isfinite(l_fr_man).all():
+                        fam_losses["F5"] = (fam_losses["F5"] + 0.5 * l_fr_man) if "F5" in fam_losses else (0.5 * l_fr_man)
+
+                    # RFC §2 / §6.3: Rate-invariance loss pairing fast free-run render against detached 1.0x twin
+                    if speed_b > 1.05 and micro == 0:
                         with torch.no_grad():
                             out_1x_twin = ac.forward_closed_loop(
                                 phone_ids[:B_rb], phone_lens[:B_rb], spk[:B_rb],
@@ -905,7 +1205,7 @@ def main() -> None:
                                 out_1x_twin["mel_raw"][:, :cf_t], prosody=vp_t, ap_4band=va_t, f0_hz=f0_t, vuv=vuv_t,
                                 seed=seed1 + 7, return_result=True, route_id="route_b_1x_twin",
                             ).waveform.float()
-                        l_rate_inv, _ = speed_inv_loss(wav_free_b, wav_1x_twin, speed=1.0 / dur_scale_b)
+                        l_rate_inv, _ = speed_inv_loss(wav_free_b, wav_1x_twin, speed=float(speed_b))
                         if torch.isfinite(l_rate_inv).all():
                             fam_losses["F8"] = (fam_losses["F8"] + 0.5 * l_rate_inv) if "F8" in fam_losses else (0.5 * l_rate_inv)
 
@@ -977,24 +1277,40 @@ def main() -> None:
                 grad_acc.end_microbatch()
                 stats["l_core"] += float(l_core.item()) / float(args.grad_accum)
 
-        # Controller combine (3-normal intersection cone: content, auditory, core) + apply
+        # Update detached step factors (support v_f, need s_f) + Controller combine/apply (or CoreOnlyAdamW)
+        if hpl_v6 is not None:
+            step_support = {
+                f: support_from_count(hpl_v6.last_support_counts.get(f, 0), 1)
+                for f in fam_shares
+            }
+        else:
+            step_support = {f: (1.0 if f in fam_losses else 0.0) for f in fam_shares}
+        controller.set_step_factors(support=step_support, need=family_need)
         reduced = grad_acc.finalize(mean_over_micro=True)
         g0 = reduced["core"]
         protected = {"core": g0, "auditory": reduced["auditory"]}
         if "content" in reduced:
             protected["content"] = reduced["content"]
         fam_grads = {k: v for k, v in reduced.items() if k in fam_shares}
-        ctrl_step = controller.combine(g0, fam_grads, protected=protected)
 
-        if use_disc:
+        if use_disc and opt_d is not None and sched_d is not None:
             torch.nn.utils.clip_grad_norm_(d_params, 2.0)
             opt_d.step()
             sched_d.step()
 
-        if controller.apply(ctrl_step):
-            torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
-            opt_g.step()
-            sched_g.step()
+        if core_only_opt is not None:
+            core_only_opt.lr = args.lr * _lr_mult(step)
+            co_info = core_only_opt.step(g0, fam_grads, protected=protected)
+            ctrl_reason = str(co_info.get("cone_reason", co_info.get("reason", "core_only_ok")))
+            ctrl_min_cos = 0.0
+        else:
+            ctrl_step = controller.combine(g0, fam_grads, protected=protected)
+            ctrl_reason = str(ctrl_step.reason)
+            ctrl_min_cos = float(ctrl_step.diagnostics.get("min_protected_cos", 0.0))
+            if controller.apply(ctrl_step):
+                torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
+                opt_g.step()
+                sched_g.step()
 
         # EMA + Pure Convex SWA updates
         with torch.no_grad():
@@ -1023,8 +1339,8 @@ def main() -> None:
                 "l_ctc": round(stats["l_ctc"], 4),
                 "l_p15": round(stats["l_p15"], 4),
                 "rho": round(controller.rho, 4),
-                "min_cos": round(float(ctrl_step.diagnostics.get("min_protected_cos", 0.0)), 4),
-                "ctrl_reason": ctrl_step.reason,
+                "min_cos": round(ctrl_min_cos, 4),
+                "ctrl_reason": ctrl_reason,
                 "sps": round(sps, 2),
             }
             log_f.write(json.dumps(rec) + "\n")
@@ -1056,13 +1372,22 @@ def main() -> None:
                     ]
                     cdev_rows = [r for r in cdev_rows if r["uid"] in cdev_uids][:24]
                     if cdev_rows:
-                        was_tr = voc_ema.training
+                        was_tr_v = voc_ema.training
+                        was_tr_a = ac_ema.training
                         voc_ema.eval()
-                        acc_m: dict[str, list[float]] = {}
+                        ac_ema.eval()
+                        acc_gen: dict[str, list[float]] = {}
+                        acc_ref: dict[str, list[float]] = {}
+                        acc_fr1x: dict[str, list[float]] = {}
+                        acc_fr15x: dict[str, list[float]] = {}
+                        cdev_mel_l1s: list[float] = []
+                        cdev_ctc_losses: list[float] = []
+                        cdev_p15_ms: list[float] = []
                         lf0_m, lf0_s = float(wh["log_f0_mean"]), max(float(wh["log_f0_std"]), 0.05)
                         le_m, le_s = float(wh["log_e_mean"]), max(float(wh["log_e_std"]), 0.25)
+                        align_map = getattr(ds, "align", {}) or {}
                         with torch.no_grad():
-                            for r in cdev_rows:
+                            for idx_c, r in enumerate(cdev_rows):
                                 fp = str(cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")
                                 wp = str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac")
                                 with np.load(fp) as z:
@@ -1078,18 +1403,123 @@ def main() -> None:
                                 Sc = min(len(gt_c), res_c.waveform.shape[-1])
                                 gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
                                 syn_ct = res_c.waveform[:, :Sc].float()
-                                sm = hpl_v6.evaluate_sentinel_metrics(syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c)
-                                for mk, mv in sm.items():
-                                    acc_m.setdefault(mk, []).append(mv)
-                        if was_tr:
+                                if ms_mel_loss is not None:
+                                    cdev_mel_l1s.append(float(ms_mel_loss(syn_ct, gt_ct).item()))
+
+                                if refbank_v6 is not None:
+                                    gf = extract_utterance_features_v6(syn_ct, sr=voc_cfg.sample_rate)
+                                    rf = extract_utterance_features_v6(gt_ct, sr=voc_cfg.sample_rate)
+                                    for mk, mv in gf.items():
+                                        acc_gen.setdefault(mk, []).append(mv)
+                                    for mk, mv in rf.items():
+                                        acc_ref.setdefault(mk, []).append(mv)
+                                else:
+                                    sm = hpl_v6.evaluate_sentinel_metrics(
+                                        syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
+                                        f0_first_center_s=1024.0 / float(voc_cfg.sample_rate),
+                                    )
+                                    sm_r = hpl_v6.evaluate_sentinel_metrics(
+                                        gt_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
+                                        f0_first_center_s=1024.0 / float(voc_cfg.sample_rate),
+                                    )
+                                    for mk, mv in sm.items():
+                                        acc_gen.setdefault(mk, []).append(mv)
+                                    for mk, mv in sm_r.items():
+                                        acc_ref.setdefault(mk, []).append(mv)
+
+                                # Also audit ac_ema free-run (1.0x & 1.5x) alongside voc_ema on controller_dev!
+                                if idx_c < 8:
+                                    ent = align_map.get(r["uid"])
+                                    p_seq = ent.get("phone_ids") if isinstance(ent, dict) else None
+                                    if p_seq and len(p_seq) >= 4:
+                                        pt = torch.tensor([p_seq], dtype=torch.long, device=device)
+                                        pl = torch.tensor([len(p_seq)], dtype=torch.long, device=device)
+                                        sp_t = torch.zeros(1, dtype=torch.long, device=device)
+                                        for sp_tag, ds_val, bucket_d in (
+                                            ("1x", 1.0, acc_fr1x),
+                                            ("15x", 2.0 / 3.0, acc_fr15x),
+                                        ):
+                                            of_c = ac_ema.forward_closed_loop(
+                                                pt, pl, sp_t, chunk=8, text_chunk=16, max_t100=600, dur_scale=ds_val,
+                                            )
+                                            cf_c = of_c["mel_raw"].shape[1]
+                                            vp_cc = of_c["vocoder_prosody"][:, :cf_c]
+                                            va_cc = of_c["vocoder_ap"][:, :cf_c]
+                                            f0_cc = torch.exp((vp_cc[..., 0].float() * ac_ema.wh_lf0_std + ac_ema.wh_lf0_mean).clamp(4.1, 6.4))
+                                            vuv_cc = vp_cc[..., 1].float().clamp(0.0, 1.0)
+                                            w_fr = voc_ema(
+                                                of_c["mel_raw"][:, :cf_c], prosody=vp_cc, ap_4band=va_cc,
+                                                f0_hz=f0_cc, vuv=vuv_cc, seed=0x5853_5236, return_result=True,
+                                            ).waveform.float()
+                                            if refbank_v6 is not None and w_fr.shape[-1] >= int(0.4 * voc_cfg.sample_rate):
+                                                fr_f = extract_utterance_features_v6(w_fr, sr=voc_cfg.sample_rate)
+                                                for mk, mv in fr_f.items():
+                                                    bucket_d.setdefault(mk, []).append(mv)
+                                                    if sp_tag == "1x":
+                                                        acc_gen.setdefault(mk, []).append(mv)
+                                            if sp_tag == "15x":
+                                                pd_c = of_c["pred_durs"][0].detach().cpu()
+                                                for pi_v, di_v in zip(p_seq, pd_c.tolist()):
+                                                    if pi_v in (SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID, B_PARAGRAPH_ID):
+                                                        cdev_p15_ms.append(float(di_v) * 10.0)
+                                            elif lattice_ctc is not None and jsr_critic is not None and r.get("text", "").strip():
+                                                from xsr.jsr_critic import _clean_text_for_jsr
+                                                tgts_c = [[p_i + 1 for p_i in jsr_critic.jsr.sp.encode(_clean_text_for_jsr(r["text"]), out_type=int)]]
+                                                if tgts_c[0]:
+                                                    cr_c = lattice_ctc(
+                                                        w_fr, torch.tensor([w_fr.shape[-1]], device=device, dtype=torch.long),
+                                                        lexical_targets=tgts_c,
+                                                        complete_span=torch.ones(1, dtype=torch.bool, device=device),
+                                                    )
+                                                    lv_c = cr_c.lexical if hasattr(cr_c, "lexical") else cr_c
+                                                    if isinstance(lv_c, torch.Tensor) and torch.isfinite(lv_c):
+                                                        cdev_ctc_losses.append(float(lv_c.item()))
+                        if was_tr_v:
                             voc_ema.train()
-                        mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_m.items() if vs}
-                        audits = sentinel_auditor.record_refresh(mean_m, step=step)
+                        if was_tr_a:
+                            ac_ema.train()
+
+                        cur_anchor_l1 = float(np.mean(cdev_mel_l1s)) if cdev_mel_l1s else float("nan")
+                        if anchor_baseline_mel_l1 is None and math.isfinite(cur_anchor_l1):
+                            anchor_baseline_mel_l1 = cur_anchor_l1
+                        p15_med_ms = float(np.median(cdev_p15_ms)) if cdev_p15_ms else None
+                        ctc_mean = float(np.mean(cdev_ctc_losses)) if cdev_ctc_losses else None
+                        anchor_ok = (
+                            math.isfinite(cur_anchor_l1)
+                            and (anchor_baseline_mel_l1 is None or cur_anchor_l1 <= anchor_baseline_mel_l1 * 1.05 + 0.05)
+                            and (p15_med_ms is None or p15_med_ms >= 140.0)
+                        )
+                        wer_ok = (ctc_mean is None) or (math.isfinite(ctc_mean) and ctc_mean < 5.0)
+
+                        if refbank_v6 is not None:
+                            z_offsets: dict[str, float] = {}
+                            for fid in refbank_v6.feature_ids:
+                                vals = acc_gen.get(fid)
+                                if vals:
+                                    med_g = float(np.median(vals))
+                                    z_offsets[fid] = float(refbank_v6.robust_z(np.array([med_g]), [fid])[0])
+                            audits = sentinel_auditor.record_refresh(z_offsets, step=step)
+                            for fam_k in fam_shares:
+                                act_ids = refbank_v6.active_feature_ids(fam_k)
+                                zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
+                                if zs:
+                                    family_need[fam_k] = need_from_deficit(
+                                        float(np.mean(zs)), refbank_v6.family_noise_floor(fam_k), width=1.0,
+                                    )
+                            n_act = len(refbank_v6.active_feature_ids())
+                            n_sen = len(refbank_v6.sentinel_feature_ids())
+                        else:
+                            mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
+                            audits = sentinel_auditor.record_refresh(mean_m, step=step)
+                            n_act = sum(len(v["active"]) for v in SENTINEL_PARTITION_V6.values())
+                            n_sen = sum(len(v["sentinel"]) for v in SENTINEL_PARTITION_V6.values())
+
                         deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
                         if audits and t_agg is not None:
-                            rho_sched.evaluate(wer_ok=True, anchor_ok=True, transfer_ratio=t_agg)
-                        _corr = compute_sentinel_active_correlations(acc_m, SENTINEL_PARTITION_V6)
+                            rho_sched.evaluate(wer_ok=wer_ok, anchor_ok=anchor_ok, transfer_ratio=t_agg)
+                        _corr = compute_sentinel_active_correlations(acc_gen, sentinel_auditor.partition)
+                        signed_ov = compute_signed_overshoot(acc_gen, acc_ref, sentinel_auditor.partition)
                         receipt = {
                             "schema": "xsr.sentinel_receipt/v6",
                             "stage": 3,
@@ -1097,15 +1527,25 @@ def main() -> None:
                             "evidence_split": "controller_dev",
                             "splits_manifest_sha256": splits_payload["manifest_sha256"],
                             "partition_sha256": hpl_v6.partition_sha256,
+                            "refbank_v6": str(args.refbank_v6),
                             "n_utts": len(cdev_rows),
+                            "n_active": n_act,
+                            "n_sentinel": n_sen,
+                            "sentinel_fraction": round(float(n_sen) / max(float(n_act + n_sen), 1.0), 3),
+                            "transfer_ratio": t_agg,
                             "transfer_ratio_min": t_agg,
+                            "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
+                            "freerun_15x_pause_median_ms": round(p15_med_ms, 1) if p15_med_ms is not None else None,
+                            "freerun_1x_ctc_mean": round(ctc_mean, 4) if ctc_mean is not None else None,
+                            "freerun_1x_n_clips": len(acc_fr1x.get("F1/f0_med_oct", [])),
+                            "freerun_15x_n_clips": len(acc_fr15x.get("F1/f0_med_oct", [])),
+                            "anchor_ok": bool(anchor_ok),
+                            "wer_ok": bool(wer_ok),
                             "rho_after": controller.rho,
+                            "family_need": {k: round(v, 4) for k, v in family_need.items()},
                             "trust_deltas": deltas,
                             "sentinel_active_correlation": _corr,
-                            "signed_overshoot_delta_m": compute_signed_overshoot(acc_m, acc_m, SENTINEL_PARTITION_V6) if not audits else {
-                                f: round(abs(a.delta_active) + abs(a.delta_sentinel) if math.isfinite(a.delta_sentinel) else abs(a.delta_active), 4)
-                                for f, a in audits.items()
-                            },
+                            "signed_overshoot_delta_m": signed_ov,
                             "nonfinite_drops": dict(hpl_v6.nonfinite_drops),
                             "families": {f: {
                                 "delta_active": a.delta_active,
@@ -1117,7 +1557,11 @@ def main() -> None:
                             } for f, a in audits.items()},
                         }
                         (out_dir / "sentinel_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-                        print(f"  >>> [S3 SENTINEL controller_dev step {step}] T_min={t_agg} rho={controller.rho:.3f}", flush=True)
+                        print(
+                            f"  >>> [S3 SENTINEL controller_dev step {step}] T={t_agg} anchor_l1={cur_anchor_l1:.4f} "
+                            f"p15_ms={p15_med_ms} rho={controller.rho:.3f}",
+                            flush=True,
+                        )
             except Exception as exc:
                 print(f"  [S3 sentinel refresh warning] {exc}", flush=True)
 
@@ -1136,9 +1580,9 @@ def main() -> None:
                 "swa_count": swa_count,
                 "controller": controller.state_dict(),
                 "opt_g": opt_g.state_dict(),
-                "opt_d": opt_d.state_dict(),
+                "opt_d": opt_d.state_dict() if opt_d is not None else None,
                 "sched_g": sched_g.state_dict(),
-                "sched_d": sched_d.state_dict(),
+                "sched_d": sched_d.state_dict() if sched_d is not None else None,
             }
             if voc is not None and voc_ema is not None:
                 ck["vocoder"] = voc.state_dict()
