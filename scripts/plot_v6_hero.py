@@ -63,6 +63,8 @@ def load_leaderboard_csv(path: str | Path) -> list[dict[str, Any]]:
     for r in rows:
         r["x"] = _flt(r, "rtfx_med")
         r["y"] = _flt(r, "v6_super_loss")
+        r["ci95_lo"] = _flt(r, "v6_super_loss_ci95_lo")
+        r["ci95_hi"] = _flt(r, "v6_super_loss_ci95_hi")
         r["utmos"] = _flt(r, "utmos22_mean")
         r["wer"] = _flt(r, "wer_pct")
     return rows
@@ -98,13 +100,32 @@ def _xsr_version_tuple(row: dict[str, Any]) -> tuple[int, ...]:
     return tuple(nums) if nums else (0,)
 
 
-def latest_xsr_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return only the XSR row(s) with the highest version number parsed from engine_id."""
-    xs = [r for r in rows if r.get("category") == "xsr" and r.get("x") is not None and r.get("y") is not None]
-    if not xs:
+def latest_xsr_rows(rows: list[dict[str, Any]], *, allow_preview_fallback: bool = False) -> list[dict[str, Any]]:
+    """Return ONLY the latest XSR v6 row(s) (§7d / RT-7 strict v6-only).
+
+    Fails closed when no `xsr_v6_*` row is present unless `allow_preview_fallback=True`
+    is explicitly passed for pre-training dry runs. Older XSR rows (v3/v4/v5) are NEVER drawn.
+    """
+    ranked_xs = [
+        r for r in rows
+        if r.get("category") == "xsr"
+        and r.get("x") is not None
+        and r.get("y") is not None
+        and r.get("rank_status", "ranked") == "ranked"
+    ]
+    v6_xs = [r for r in ranked_xs if str(r.get("engine_id", "")).startswith("xsr_v6_")]
+    if v6_xs:
+        top = max(_xsr_version_tuple(r) for r in v6_xs)
+        return [r for r in v6_xs if _xsr_version_tuple(r) == top]
+    if not allow_preview_fallback:
+        raise SystemExit(
+            "RT-7 / §7d FAIL-CLOSED: no ranked `xsr_v6_*` row found in leaderboard. "
+            "Pass --allow-preview-fallback ONLY for pre-training dry runs."
+        )
+    if not ranked_xs:
         return []
-    top = max(_xsr_version_tuple(r) for r in xs)
-    return [r for r in xs if _xsr_version_tuple(r) == top]
+    top = max(_xsr_version_tuple(r) for r in ranked_xs)
+    return [r for r in ranked_xs if _xsr_version_tuple(r) == top]
 
 
 def xsr_major_ver(row: dict[str, Any]) -> int:
@@ -398,6 +419,7 @@ def plot_hero(
     *,
     dpi: int = 300,
     csv_label: str = "benchmarks/v6/summary/leaderboard_v6_superloss.csv",
+    allow_preview_fallback: bool = False,
 ) -> list[dict[str, Any]]:
     import matplotlib
     matplotlib.use("Agg")
@@ -414,23 +436,40 @@ def plot_hero(
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
     })
-    fig, ax = plt.subplots(figsize=figsize, facecolor=c["bg"])
+    # RT-1: Plot ONLY ranked waveform-measured rows (unranked pending_rescore rows are never plotted)
+    ranked_rows = [r for r in rows if r.get("y") is not None and r.get("rank_status", "ranked") == "ranked"]
+    humans = [r for r in ranked_rows if r.get("category") == "real_human"]
+    # RT-38: Strictly separate 1-core CPU competitors from GPU/Metal rows (GPU rows NEVER share the 1-core CPU X-axis!)
+    comp_cpu = [r for r in ranked_rows if r.get("category") == "oss_cpu" and r.get("x") is not None]
+    comp_gpu = [r for r in ranked_rows if r.get("category") == "oss_gpu"]
+    xsr_list = latest_xsr_rows(ranked_rows, allow_preview_fallback=allow_preview_fallback)
+    if len(xsr_list) != 1:
+        raise SystemExit(f"expected exactly one latest-XSR row, got {[r['engine_id'] for r in xsr_list]}")
+    latest_xsr = xsr_list[0]
+
+    if comp_gpu:
+        fig, (ax, ax_gpu) = plt.subplots(
+            1, 2, sharey=True,
+            gridspec_kw={"width_ratios": [10.0, 2.3], "wspace": 0.05},
+            figsize=figsize, facecolor=c["bg"],
+        )
+    else:
+        fig, ax = plt.subplots(figsize=figsize, facecolor=c["bg"])
+        ax_gpu = None
     ax.set_facecolor(c["bg"])
     for sp in ax.spines.values():
         sp.set_color(c["grid"])
     ax.tick_params(colors=c["fg"], labelsize=12.5 if is_dark else 11.0)
     ax.grid(True, which="major", color=c["grid"], lw=0.8, alpha=0.7)
 
-    humans = [r for r in rows if r.get("category") == "real_human" and r.get("y") is not None]
-    comp = [r for r in rows if str(r.get("category", "")).startswith("oss") and r.get("x") is not None and r.get("y") is not None]
-    xsr_list = latest_xsr_rows(rows)
-    if len(xsr_list) != 1:
-        raise SystemExit(f"expected exactly one latest-XSR row, got {[r['engine_id'] for r in xsr_list]}")
-    latest_xsr = xsr_list[0]
-
-    # Dynamic axis limits derived from data (leave generous right headroom for XSR callout)
-    all_x = [float(r["x"]) for r in comp] + [float(latest_xsr["x"])]
-    all_y = [float(r["y"]) for r in comp] + [float(latest_xsr["y"])] + [float(r["y"]) for r in humans]
+    # Dynamic axis limits derived strictly from 1-core CPU systems (plus Y range covering all systems)
+    all_x = [float(r["x"]) for r in comp_cpu] + [float(latest_xsr["x"])]
+    all_y = (
+        [float(r["y"]) for r in comp_cpu]
+        + [float(r["y"]) for r in comp_gpu]
+        + [float(latest_xsr["y"])]
+        + [float(r["y"]) for r in humans]
+    )
     xmin = min(3e-3, 10.0 ** math.floor(math.log10(min(all_x)) - 0.35))
     xmax = max(4500.0, 10.0 ** math.ceil(math.log10(max(all_x)) + 1.05))
     ymax = max(1.65, math.ceil((max(all_y) + 0.14) * 10.0) / 10.0)
@@ -454,10 +493,28 @@ def plot_hero(
         zorder=4,
     )
 
-    # Open-source competitors (CPU circles, GPU diamonds — dynamic counts!)
-    comp_cpu = [r for r in comp if r.get("category") == "oss_cpu"]
-    comp_gpu = [r for r in comp if r.get("category") == "oss_gpu"]
+    def _plot_ci_bars(target_ax: Any, pts: list[dict[str, Any]], xs_override: list[float] | None, color: str, alpha: float = 0.55, lw: float = 1.1, capsize: float = 2.5, zorder: float = 2.8) -> None:
+        xs_c: list[float] = []
+        ys_c: list[float] = []
+        y_lo: list[float] = []
+        y_hi: list[float] = []
+        for idx, p in enumerate(pts):
+            if p.get("ci95_lo") is None or p.get("ci95_hi") is None:
+                continue
+            xs_c.append(xs_override[idx] if xs_override is not None else float(p["x"]))
+            ys_c.append(float(p["y"]))
+            y_lo.append(max(0.0, float(p["y"]) - float(p["ci95_lo"])))
+            y_hi.append(max(0.0, float(p["ci95_hi"]) - float(p["y"])))
+        if not xs_c:
+            return
+        target_ax.errorbar(
+            xs_c, ys_c, yerr=[y_lo, y_hi],
+            fmt="none", ecolor=color, elinewidth=lw, capsize=capsize, alpha=alpha, zorder=zorder,
+        )
+
+    # 1-core CPU competitors ONLY on main X-axis
     if comp_cpu:
+        _plot_ci_bars(ax, comp_cpu, None, c["comp"], alpha=0.50, lw=1.0, capsize=2.2, zorder=2.8)
         ax.scatter(
             [r["x"] for r in comp_cpu],
             [r["y"] for r in comp_cpu],
@@ -467,25 +524,67 @@ def plot_hero(
             edgecolor=c["bg"],
             lw=0.8,
             zorder=3,
-            label=f"Open-source CPU TTS ({len(comp_cpu)} systems)",
+            label=f"Open-source 1-core CPU TTS ({len(comp_cpu)} systems)",
         )
-    if comp_gpu:
-        ax.scatter(
-            [r["x"] for r in comp_gpu],
-            [r["y"] for r in comp_gpu],
-            s=76 if is_dark else 60,
+
+    # RT-38 / G-4: GPU / Metal systems strictly OFF the 1-core CPU X-axis in detached reference panel
+    if comp_gpu and ax_gpu is not None:
+        ax_gpu.set_facecolor(c["bg"])
+        for sp in ax_gpu.spines.values():
+            sp.set_color(c["grid"])
+        ax_gpu.grid(True, axis="y", color=c["grid"], lw=0.8, alpha=0.7)
+        ax_gpu.axhspan(ymin, hmax, color=c["band"], alpha=0.16, lw=0, zorder=1)
+        ax_gpu.axhline(hmax, color=c["band"], lw=0.9, ls=":", alpha=0.7, zorder=2)
+        gpu_sorted = sorted(comp_gpu, key=lambda r: (float(r["y"]), str(r["engine_id"])))
+        gpu_xs = [0.22 for _ in gpu_sorted]
+        _plot_ci_bars(ax_gpu, gpu_sorted, gpu_xs, c["comp_gpu"], alpha=0.65, lw=1.1, capsize=2.4, zorder=3.2)
+        ax_gpu.scatter(
+            gpu_xs,
+            [float(r["y"]) for r in gpu_sorted],
+            s=80 if is_dark else 62,
             marker="D",
             color=c["comp_gpu"],
-            alpha=0.85,
-            edgecolor=c["bg"],
-            lw=0.8,
-            zorder=3.5,
-            label=f"Open-source GPU TTS ({len(comp_gpu)} systems)",
+            alpha=0.92,
+            edgecolor=c["fg"],
+            lw=0.9,
+            zorder=4,
         )
+        # Deterministic vertical de-overlap in the detached GPU reference strip
+        min_dy = max(0.085, (ymax - ymin) * 0.058)
+        placed_ys: list[float] = []
+        for r in gpu_sorted:
+            yv = float(r["y"])
+            ty = yv
+            for py_prev in placed_ys:
+                if abs(ty - py_prev) < min_dy:
+                    ty = py_prev + min_dy
+            ty = min(ymax - 0.05, max(hmax + 0.05, ty))
+            placed_ys.append(ty)
+            lbl = derive_short_label(r, max_len=15).replace(" (GPU)", "")
+            spd = f" ({float(r['x']):.0f}×)" if r.get("x") is not None else ""
+            ax_gpu.annotate(
+                f"{lbl}{spd}",
+                (0.22, yv),
+                xytext=(0.35, ty),
+                textcoords="data",
+                fontsize=8.2 if is_dark else 7.2,
+                color=c["comp_gpu"],
+                ha="left",
+                va="center",
+                zorder=5,
+                arrowprops=dict(arrowstyle="-", color=c["comp_gpu"], lw=0.6, alpha=0.55) if abs(ty - yv) > 0.02 else None,
+            )
+        ax_gpu.set_xlim(0.0, 1.85)
+        ax_gpu.set_xticks([])
+        ax_gpu.tick_params(axis="y", left=False, labelleft=False)
+        ax_gpu.set_xlabel(f"GPU / Metal\n(off 1-core CPU axis; {len(comp_gpu)})", color=c["comp_gpu"], fontsize=9.5 if is_dark else 8.2, fontweight="bold")
+        # Dummy legend proxy on main axis so legend explains the detached GPU panel
+        ax.scatter([], [], s=76 if is_dark else 60, marker="D", color=c["comp_gpu"], edgecolor=c["fg"], lw=0.9, label=f"GPU / Metal (off 1-core CPU axis; {len(comp_gpu)} systems)")
 
     # Latest XSR star
     ver = xsr_major_ver(latest_xsr)
     star_s = 820 if is_dark else 620
+    _plot_ci_bars(ax, [latest_xsr], None, c["xsr"], alpha=0.85, lw=1.6, capsize=3.5, zorder=5.5)
     ax.scatter(
         [latest_xsr["x"]],
         [latest_xsr["y"]],
@@ -508,10 +607,10 @@ def plot_hero(
     rt_label_y = ymax * 0.72
     ax.text(1.12, rt_label_y, "← slower than\n    real-time", color=c["sub"], fontsize=10.0 if is_dark else 8.8, ha="left", va="center")
     ax.set_ylim(*ylim)
-    ax.set_xlabel("Speed: × real-time (log scale) — higher is faster →", color=c["fg"], fontsize=13.5 if is_dark else 11.5)
+    ax.set_xlabel("Speed: × real-time (1-core CPU, log scale) — higher is faster →", color=c["fg"], fontsize=13.5 if is_dark else 11.5)
     ax.set_ylabel("v6 Super-Loss  (lower = more human + intelligible) ↑", color=c["fg"], fontsize=13.5 if is_dark else 11.5)
 
-    n_total = len(humans) + len(comp) + 1  # plotted latest-XSR cohort
+    n_oss_all = len(comp_cpu) + len(comp_gpu)
     if is_dark:
         fig.suptitle(
             f"XSR v{ver}: highest authenticity & intelligibility above 10× real-time",
@@ -523,7 +622,7 @@ def plot_hero(
             y=0.985,
         )
         ax.set_title(
-            f"v6 Super-Loss (sample-rate-fair physiological authenticity + WER) vs throughput · {len(comp)} OSS + {len(humans)} human + XSR v{ver}",
+            f"v6 Super-Loss (sample-rate-fair physiological authenticity + WER) vs 1-core CPU speed · {n_oss_all} OSS + {len(humans)} human + XSR v{ver}",
             color=c["sub"],
             fontsize=11.5,
             loc="left",
@@ -614,7 +713,7 @@ def plot_hero(
 
     lbl_fs = 9.5 if is_dark else 8.2
     placements = compute_label_placements(
-        comp,
+        comp_cpu,
         xlim=xlim,
         ylim=ylim,
         ax_width_pt=ax_w_pt,
@@ -652,10 +751,15 @@ def main() -> int:
     ap.add_argument("--csv", default="benchmarks/v6/summary/leaderboard_v6_superloss.csv")
     ap.add_argument("--png", default="docs/plots/v6/v6_hero_superloss_speed.png")
     ap.add_argument("--pdf", default="docs/paper/figures/v6_hero_superloss_speed.pdf")
+    ap.add_argument(
+        "--allow-preview-fallback",
+        action="store_true",
+        help="Allow pre-training dry runs when no xsr_v6_* row exists yet (default: strict RT-7 v6-only)",
+    )
     args = ap.parse_args()
     rows = load_leaderboard_csv(args.csv)
-    p_dark = plot_hero(rows, "dark", args.png, csv_label=args.csv)
-    p_light = plot_hero(rows, "light", args.pdf, csv_label=args.csv)
+    p_dark = plot_hero(rows, "dark", args.png, csv_label=args.csv, allow_preview_fallback=args.allow_preview_fallback)
+    p_light = plot_hero(rows, "light", args.pdf, csv_label=args.csv, allow_preview_fallback=args.allow_preview_fallback)
     print(f"[plot_v6_hero] Placed {len(p_dark)} dark labels -> {args.png}")
     print(f"[plot_v6_hero] Placed {len(p_light)} light labels -> {args.pdf}")
     return 0

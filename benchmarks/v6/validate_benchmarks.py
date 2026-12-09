@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Fail-closed validator & compiler for XSR v6.0.0 standardized TTS benchmarks (`benchmarks/v6/`).
 
-Validates every `benchmarks/v6/engines/*.json` against `tts_benchmark_entry.v6.schema.json`
-(with jsonschema Draft202012Validator + pure-stdlib fallback), enforces physical, sample-rate,
-Anti-Goodhart firewall, and exact `compute_v6_super_loss` formula invariants, and compiles:
-  - `benchmarks/v6/summary/leaderboard_v6_superloss.json`
-  - `benchmarks/v6/summary/leaderboard_v6_superloss.csv`
-  - `benchmarks/v6/summary/leaderboard_v6_superloss.md`
-  - `docs/paper/data/v6_superloss_table.tex`
-  - `docs/paper/data/v6_economics_table.tex`
-  - `docs/paper/data/v6_superloss_macros.tex` (LaTeX macro prefix `VSix`)
+Enforces ALL red-team invariants (RT-1 through RT-9):
+  - RT-1: `compute_v6_super_loss` returns `(None, None)` if ANY of the 11 required inputs is missing;
+          pending/unmeasured rows are strictly unranked (`composite_score: null`, never scored as 0.0).
+  - RT-3: Single pinned canonical perceptual judges (`DEFAULT_WER_JUDGE`, `DEFAULT_UTMOS_JUDGE`);
+          `waveform_measured` entries MUST match both pinned judges.
+  - RT-5: Leave-One-Corpus-Out (LOCO) human calibration (`engine_id not in anchor_corpus_ids` for
+          real-human rows) + pinned `anchor_set_sha256` in every waveform-measured receipt.
+  - RT-6: Hardware speed provenance (`speed_host_cpu_model`, `speed_protocol`) + low-RTFx guard
+          (`rtfx_med < 0.1` -> null power/cost economics with explicit footnote).
+  - RT-8: Zero `/tmp/` paths permitted in `source_receipt_path` or `clip_manifest_path`.
+  - RT-9: Separate `native_sr_hz` vs `archive_sr_hz`; Tier-B / JPC gates enforce `min(native, archive)`.
 """
 from __future__ import annotations
 
@@ -32,13 +34,54 @@ SUMMARY_DIR = V6_DIR / "summary"
 PAPER_DATA_DIR = REPO_ROOT / "docs" / "paper" / "data"
 
 SCHEMA_VERSION = "xsr.tts_benchmark_entry/v6"
-FORMULA_VERSION = "xsr.hpl_v6_superloss/v1"
+FORMULA_VERSION = "xsr.hpl_v6_superloss/v2"
 
 VALID_CATEGORIES = {"real_human", "xsr", "oss_cpu", "oss_gpu"}
 VALID_HW = {"ground_truth", "cpu_1core", "gpu_cuda", "gpu_metal"}
 VALID_SCORING_MODES = {"waveform_measured", "v5_migrated_pending_wav_rescore"}
 ENGINE_ID_RE = re.compile(r"^[a-z0-9_]+$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+
+# Single canonical pinned perceptual judges (RT-3), resampler/runtime pins (RT-18 & RT-25), bootstrap pin (RT-22)
+DEFAULT_WER_JUDGE = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+DEFAULT_UTMOS_JUDGE = "tarepan/SpeechMOS:v1.2.0:utmos22_strong"
+TIER_A_CLOCK_TILE_ENV_BAND_HZ: tuple[float, float] = (4000.0, 7000.0)
+PINNED_SOXR_VERSION = "1.1.0"
+PINNED_NUMPY_MAJOR_MINOR = "1.26"
+PINNED_SCIPY_VERSION = "1.16.3"
+PINNED_FASTER_WHISPER_VERSION = "1.2.1"
+PINNED_WHISPER_HF_REVISION = "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
+PINNED_UTMOS_REPO = "tarepan/SpeechMOS:v1.2.0"
+PINNED_RESAMPLER: dict[str, str] = {"lib": "soxr", "version": PINNED_SOXR_VERSION, "quality": "HQ"}
+BOOTSTRAP_N_BOOT = 200
+BOOTSTRAP_SEED = 20260601
+ECONOMICS_METHOD = "modelled_assumed_platform_tdp_w"
+
+# RT-27: Exact 4-7 kHz hinge floors = P90 across 40 held-out multi-speaker human anchors (37 LibriTTS-R + 3 HiFi-TTS, 0 Jenny)
+RT27_TILE_8PC_FLOOR_PCT = 36.98
+RT27_ENV_PROM_FLOOR_DB = 2.123
+RT27_CLOCK_S_FLOOR = 0.03207
+
+
+def assert_pinned_runtime_versions(*, check_perceptual: bool = False) -> None:
+    """RT-25: Fail-closed startup assertion ensuring scorer runtime matches hard-coded FORMULA_SPEC pins."""
+    import numpy as _np
+    import scipy as _sp
+    import soxr as _soxr  # type: ignore
+
+    if str(_soxr.__version__) != PINNED_SOXR_VERSION:
+        raise RuntimeError(f"RT-25 pin mismatch: soxr=={_soxr.__version__} != pinned {PINNED_SOXR_VERSION}")
+    if not str(_np.__version__).startswith(f"{PINNED_NUMPY_MAJOR_MINOR}."):
+        raise RuntimeError(f"RT-25 pin mismatch: numpy=={_np.__version__} != pinned {PINNED_NUMPY_MAJOR_MINOR}.x")
+    if str(_sp.__version__) != PINNED_SCIPY_VERSION:
+        raise RuntimeError(f"RT-25 pin mismatch: scipy=={_sp.__version__} != pinned {PINNED_SCIPY_VERSION}")
+    if check_perceptual:
+        import faster_whisper as _fw  # type: ignore
+
+        if str(getattr(_fw, "__version__", "")) != PINNED_FASTER_WHISPER_VERSION:
+            raise RuntimeError(
+                f"RT-25 pin mismatch: faster-whisper=={getattr(_fw, '__version__', '')} != pinned {PINNED_FASTER_WHISPER_VERSION}"
+            )
 
 # Exact convex weights (sum = 1.00) for `xsr.hpl_v6_superloss/v1`
 V6_WEIGHTS: dict[str, float] = {
@@ -54,16 +97,54 @@ V6_WEIGHTS: dict[str, float] = {
     "term_wer": 0.14,
 }
 
-# Canonical machine-readable formula specification & pinned SHA-256 for independent red-team verification
+# RT-13 & RT-34: Strictly UNTRAINED Goodhart-free sub-score weights (ONLY tile_8pc + UTMOS22 + WER; env & clock are trained by hvo6 F8!)
+HELDOUT_TERM_KEYS: tuple[str, ...] = (
+    "term_tile",
+    "term_utmos",
+    "term_wer",
+)
+_HELDOUT_RAW_SUM = sum(V6_WEIGHTS[k] for k in HELDOUT_TERM_KEYS)  # 0.41
+V6_HELDOUT_WEIGHTS: dict[str, float] = {k: V6_WEIGHTS[k] / _HELDOUT_RAW_SUM for k in HELDOUT_TERM_KEYS}
+
+# Canonical machine-readable formula specification & pinned SHA-256 (RT-1..RT-27)
 FORMULA_SPEC: dict[str, Any] = {
     "formula_version": FORMULA_VERSION,
+    "missing_input_policy": "fail_closed_return_none",
+    "pinned_wer_judge": DEFAULT_WER_JUDGE,
+    "pinned_whisper_hf_revision": PINNED_WHISPER_HF_REVISION,
+    "pinned_utmos_judge": DEFAULT_UTMOS_JUDGE,
+    "pinned_utmos_repo": PINNED_UTMOS_REPO,
+    "pinned_runtime": {
+        "soxr": PINNED_SOXR_VERSION,
+        "numpy_major_minor": PINNED_NUMPY_MAJOR_MINOR,
+        "scipy": PINNED_SCIPY_VERSION,
+        "faster_whisper": PINNED_FASTER_WHISPER_VERSION,
+    },
+    "tier_a_clock_tile_env_band_hz": [TIER_A_CLOCK_TILE_ENV_BAND_HZ[0], TIER_A_CLOCK_TILE_ENV_BAND_HZ[1]],
+    "resampler": PINNED_RESAMPLER,
+    "bootstrap": {
+        "n_boot": BOOTSTRAP_N_BOOT,
+        "seed": BOOTSTRAP_SEED,
+        "ci_level": 0.95,
+    },
+    "human_calibration_protocol": "per_speaker_q05_q95_no_jenny_loco",
+    "hinge_floor_calibration": {
+        "rule": "p90_over_heldout_multispeaker_human_anchors_4_7khz_no_jenny",
+        "band_hz": [TIER_A_CLOCK_TILE_ENV_BAND_HZ[0], TIER_A_CLOCK_TILE_ENV_BAND_HZ[1]],
+        "n_speakers": 40,
+        "max_clips_per_speaker": 64,
+        "min_clips_per_speaker": 10,
+        "speakers_above_zero": {"tile_8pc": 4, "env_prom_db": 4, "clock_s": 4},
+    },
     "weights": V6_WEIGHTS,
+    "heldout_terms": list(HELDOUT_TERM_KEYS),
+    "heldout_renorm_divisor": round(_HELDOUT_RAW_SUM, 6),
     "anchors": {
-        "tile_8pc_floor_pct": 18.0,
+        "tile_8pc_floor_pct": RT27_TILE_8PC_FLOOR_PCT,
         "tile_8pc_scale_pct": 20.0,
-        "env_prom_floor_db": 1.6,
+        "env_prom_floor_db": RT27_ENV_PROM_FLOOR_DB,
         "env_prom_scale_db": 3.0,
-        "clock_s_floor": 0.018,
+        "clock_s_floor": RT27_CLOCK_S_FLOOR,
         "clock_s_scale": 0.028,
         "psht_band_lo": 0.21,
         "psht_band_hi": 0.39,
@@ -77,6 +158,19 @@ FORMULA_SPEC: dict[str, Any] = {
         "wer_floor_pct": 3.5,
         "wer_scale_pct": 5.0,
     },
+    "required_inputs": [
+        "max_tile_8pc_hop_sweep_pct",
+        "max_env_prom_db_60_250hz",
+        "max_clock_s_hop_sweep",
+        "pct_joint_coupling_dist",
+        "psht_periodicity_2_4k",
+        "midband_cepstral_sharpness",
+        "glottal_lpr_kurtosis_dist",
+        "fric_erb_dist",
+        "tract_slope_dist",
+        "utmos22_mean",
+        "wer_pct",
+    ],
     "excluded_fields": [
         "tier_b_studio_fullband",
         "anti_goodhart_sentinel",
@@ -89,64 +183,66 @@ FORMULA_SPEC: dict[str, Any] = {
 FORMULA_VERSION_SHA256: str = hashlib.sha256(
     json.dumps(FORMULA_SPEC, sort_keys=True, separators=(",", ":")).encode("utf-8")
 ).hexdigest()
-DEFAULT_UTMOS_JUDGE = "tarepan/SpeechMOS:utmos22_strong"
-DEFAULT_WER_JUDGE = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
 
 
-def compute_v6_super_loss(metrics: dict[str, Any]) -> tuple[float, dict[str, float]]:
-    """Canonical `xsr.hpl_v6_superloss/v1` composite loss & transparent term breakdown.
+def compute_v6_super_loss(metrics: dict[str, Any]) -> tuple[float | None, dict[str, float] | None]:
+    """Canonical fail-closed `xsr.hpl_v6_superloss/v1` composite loss & term breakdown.
 
-    Strictly sample-rate fair over common bands (`<= 8 kHz`) + intelligibility (`wer_pct`)
-    + perceptual naturalness (`utmos22_mean`). NEVER consumes `tier_b_studio_fullband` or
-    `anti_goodhart_sentinel` (`frozen_sentinel_p_human`, `jpc_frozen_p_human_mean`).
-
-    Accepts either a flat dict of metric keys or a nested `{tier_a_common_band, perceptual}` dict.
+    RT-1: Returns `(None, None)` if ANY of the 11 required input metrics is `None` or non-finite.
+    NEVER substitutes `0.0` (perfect score!) for an unmeasured term.
+    NEVER consumes `tier_b_studio_fullband` or `anti_goodhart_sentinel`.
     """
     ta = metrics.get("tier_a_common_band", metrics)
     pc = metrics.get("perceptual", metrics)
 
-    def _opt_float(src: dict[str, Any], key: str) -> float | None:
+    def _req_float(src: dict[str, Any], key: str) -> float | None:
         v = src.get(key)
         if v is None:
             return None
-        fv = float(v)
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return None
         return fv if math.isfinite(fv) else None
 
-    tile_pct = _opt_float(ta, "max_tile_8pc_hop_sweep_pct") or 0.0
-    env_db = _opt_float(ta, "max_env_prom_db_60_250hz") or 0.0
-    clk_s = _opt_float(ta, "max_clock_s_hop_sweep") or 0.0
-    fric_d = _opt_float(ta, "fric_erb_dist") or 0.0
-    tract_d = _opt_float(ta, "tract_slope_dist") or 0.0
-    pct_d = _opt_float(ta, "pct_joint_coupling_dist")
-    psht = _opt_float(ta, "psht_periodicity_2_4k")
-    mid_sh = _opt_float(ta, "midband_cepstral_sharpness")
-    lpr_d = _opt_float(ta, "glottal_lpr_kurtosis_dist")
-    utmos = _opt_float(pc, "utmos22_mean")
-    wer = _opt_float(pc, "wer_pct")
+    tile_pct = _req_float(ta, "max_tile_8pc_hop_sweep_pct")
+    env_db = _req_float(ta, "max_env_prom_db_60_250hz")
+    clk_s = _req_float(ta, "max_clock_s_hop_sweep")
+    pct_d = _req_float(ta, "pct_joint_coupling_dist")
+    psht = _req_float(ta, "psht_periodicity_2_4k")
+    mid_sh = _req_float(ta, "midband_cepstral_sharpness")
+    lpr_d = _req_float(ta, "glottal_lpr_kurtosis_dist")
+    fric_d = _req_float(ta, "fric_erb_dist")
+    tract_d = _req_float(ta, "tract_slope_dist")
+    utmos = _req_float(pc, "utmos22_mean")
+    wer = _req_float(pc, "wer_pct")
 
-    # Pillar 1: Hop-agnostic vocoder clock & frication tiling hygiene (0.45)
-    t_tile = max(0.0, (tile_pct - 18.0) / 20.0)
-    t_env = max(0.0, (env_db - 1.6) / 3.0)
-    t_clk = max(0.0, (clk_s - 0.018) / 0.028)
+    if any(v is None for v in (tile_pct, env_db, clk_s, pct_d, psht, mid_sh, lpr_d, fric_d, tract_d, utmos, wer)):
+        return None, None
+
+    assert tile_pct is not None and env_db is not None and clk_s is not None
+    assert pct_d is not None and psht is not None and mid_sh is not None and lpr_d is not None
+    assert fric_d is not None and tract_d is not None and utmos is not None and wer is not None
+
+    # Pillar 1: Hop-agnostic vocoder clock & frication tiling hygiene (0.45) — RT-27 P90 4-7 kHz human floors
+    t_tile = max(0.0, (tile_pct - RT27_TILE_8PC_FLOOR_PCT) / 20.0)
+    t_env = max(0.0, (env_db - RT27_ENV_PROM_FLOOR_DB) / 3.0)
+    t_clk = max(0.0, (clk_s - RT27_CLOCK_S_FLOOR) / 0.028)
 
     # Pillar 2: Physiological vocal-tract, midband & glottal coupling (0.32)
-    t_pct = max(0.0, pct_d) if pct_d is not None else 0.0
-    t_psht = (
-        (max(0.0, 0.21 - psht) + max(0.0, psht - 0.39)) / 0.20
-        if psht is not None
-        else 0.0
-    )
-    t_midsh = max(0.0, (3.40 - mid_sh) / 1.40) if mid_sh is not None else 0.0
+    t_pct = max(0.0, pct_d)
+    t_psht = (max(0.0, 0.21 - psht) + max(0.0, psht - 0.39)) / 0.20
+    t_midsh = max(0.0, (3.40 - mid_sh) / 1.40)
     t_midband = 0.55 * t_psht + 0.45 * t_midsh
-    t_lpr = max(0.0, lpr_d) if lpr_d is not None else 0.0
+    t_lpr = max(0.0, lpr_d)
     t_fric = max(0.0, fric_d)
     t_tract = max(0.0, tract_d)
 
     # Pillar 3: Perceptual naturalness (0.09)
-    t_utmos = max(0.0, (4.35 - utmos) / 0.80) if utmos is not None else 0.0
+    t_utmos = max(0.0, (4.35 - utmos) / 0.80)
 
     # Pillar 4: Intelligibility / WER penalty (0.14)
-    t_wer = max(0.0, (wer - 3.5) / 5.0) if wer is not None else 0.0
+    t_wer = max(0.0, (wer - 3.5) / 5.0)
 
     raw_terms = {
         "term_tile": V6_WEIGHTS["term_tile"] * t_tile,
@@ -163,6 +259,40 @@ def compute_v6_super_loss(metrics: dict[str, Any]) -> tuple[float, dict[str, flo
     score = round(max(0.0, sum(raw_terms.values())), 4)
     terms = {k: round(max(0.0, v), 4) for k, v in raw_terms.items()}
     return score, terms
+
+
+def compute_v6_super_loss_heldout(metrics: dict[str, Any]) -> float | None:
+    """RT-13 & RT-34: Strictly UNTRAINED Goodhart-free sub-score (`tile_8pc + UTMOS22 + WER`, renormalized to 1.00).
+
+    Excludes ALL terms trained by hvo6 (including F8 MaskedCyclicClockExcessLoss env & clock terms!).
+    Returns `None` if ANY of the 3 required untrained inputs is `None` or non-finite.
+    """
+    ta = metrics.get("tier_a_common_band", metrics)
+    pc = metrics.get("perceptual", metrics)
+
+    def _req_float(src: dict[str, Any], key: str) -> float | None:
+        v = src.get(key)
+        if v is None:
+            return None
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return None
+        return fv if math.isfinite(fv) else None
+
+    tile_pct = _req_float(ta, "max_tile_8pc_hop_sweep_pct")
+    utmos = _req_float(pc, "utmos22_mean")
+    wer = _req_float(pc, "wer_pct")
+    if any(v is None for v in (tile_pct, utmos, wer)):
+        return None
+
+    assert tile_pct is not None and utmos is not None and wer is not None
+    raw_sum = (
+        V6_WEIGHTS["term_tile"] * max(0.0, (tile_pct - RT27_TILE_8PC_FLOOR_PCT) / 20.0)
+        + V6_WEIGHTS["term_utmos"] * max(0.0, (4.35 - utmos) / 0.80)
+        + V6_WEIGHTS["term_wer"] * max(0.0, (wer - 3.5) / 5.0)
+    )
+    return round(max(0.0, raw_sum / _HELDOUT_RAW_SUM), 4)
 
 
 def _check_finite(obj: Any, path: str, errors: list[str]) -> None:
@@ -213,62 +343,161 @@ def validate_entry(data: dict[str, Any], filename: str, schema: dict[str, Any]) 
         if not SHA256_RE.match(str(prov.get("wav_manifest_sha256", ""))):
             errs.append(f"{filename}: invalid wav_manifest_sha256")
 
-    # Cross-field semantic & sample-rate fairness checks
+    # Cross-field semantic, RT-1..RT-9 invariants
     eid = data.get("engine_id", "")
     if filename != f"{eid}.json":
         errs.append(f"{filename}: filename must equal '<engine_id>.json' (expected {eid}.json)")
 
     af = data.get("audio_format", {})
-    sr = af.get("native_sr_hz", 0)
+    native_sr = af.get("native_sr_hz", 0)
+    archive_sr = af.get("archive_sr_hz", native_sr)
+    eff_sr = min(native_sr, archive_sr) if (isinstance(native_sr, int) and isinstance(archive_sr, int)) else 0
+
     sl = data.get("v6_super_loss", {})
+    ta = sl.get("tier_a_common_band", {})
     tb = sl.get("tier_b_studio_fullband")
     sent = data.get("anti_goodhart_sentinel", {})
+    pc = data.get("perceptual", {})
     prov = data.get("provenance", {})
+    mode = prov.get("scoring_mode")
 
-    if isinstance(sr, int):
-        if sr < 32000 and tb is not None:
-            errs.append(f"{filename}: tier_b_studio_fullband MUST be null when native_sr_hz ({sr}) < 32000")
-        if sr < 44100 and isinstance(tb, dict) and tb.get("tile_8pc_12_16k_pct") is not None:
-            errs.append(f"{filename}: tile_8pc_12_16k_pct MUST be null when native_sr_hz ({sr}) < 44100")
-        if sr < 44100 and isinstance(sent, dict):
+    # RT-31: Comparable TTFA check (audible_ttfa_ms == compute_ttfa_ms + lead_silence_ms_med)
+    perf_chk = data.get("performance", {})
+    if isinstance(perf_chk, dict):
+        c_ttfa = perf_chk.get("compute_ttfa_ms")
+        ls_ms = perf_chk.get("lead_silence_ms_med")
+        a_ttfa = perf_chk.get("audible_ttfa_ms")
+        if all(isinstance(v, (int, float)) for v in (c_ttfa, ls_ms, a_ttfa)):
+            if abs(float(a_ttfa) - (float(c_ttfa) + float(ls_ms))) > 0.5:
+                errs.append(
+                    f"{filename}: RT-31: audible_ttfa_ms={a_ttfa} != compute_ttfa_ms({c_ttfa}) + lead_silence_ms_med({ls_ms})"
+                )
+
+    # RT-8: Zero /tmp paths permitted in receipts
+    for pkey in ("source_receipt_path", "clip_manifest_path"):
+        pval = prov.get(pkey)
+        if isinstance(pval, str) and pval.startswith("/tmp/"):
+            errs.append(f"{filename}: RT-8 violation: provenance.{pkey} must not point to /tmp/ ({pval})")
+
+    # RT-9: Effective SR (min(native_sr_hz, archive_sr_hz)) gates Tier-B & JPC
+    if isinstance(eff_sr, int) and eff_sr > 0:
+        if eff_sr < 32000 and tb is not None:
+            errs.append(f"{filename}: RT-9: tier_b_studio_fullband MUST be null when effective_sr_hz ({eff_sr}) < 32000")
+        if eff_sr < 44100 and isinstance(tb, dict) and tb.get("tile_8pc_12_16k_pct") is not None:
+            errs.append(f"{filename}: RT-9: tile_8pc_12_16k_pct MUST be null when effective_sr_hz ({eff_sr}) < 44100")
+        if eff_sr < 44100 and isinstance(sent, dict):
             if sent.get("jpc_frozen_p_human_mean") is not None or sent.get("jpc_frozen_p_human_median") is not None:
-                errs.append(f"{filename}: jpc_frozen_p_human_* MUST be null when native_sr_hz ({sr}) < 44100")
-        if sr >= 32000 and prov.get("scoring_mode") == "waveform_measured":
+                errs.append(f"{filename}: RT-9: jpc_frozen_p_human_* MUST be null when effective_sr_hz ({eff_sr}) < 44100")
+        if eff_sr >= 32000 and mode == "waveform_measured":
             if not isinstance(tb, dict) or tb.get("air_12khz_ridge_db") is None:
-                errs.append(f"{filename}: waveform_measured system with native_sr_hz={sr} >= 32000 must populate tier_b_studio_fullband.air_12khz_ridge_db")
+                errs.append(f"{filename}: waveform_measured system with effective_sr_hz={eff_sr} >= 32000 must populate air_12khz_ridge_db")
 
     # Anti-Goodhart firewall invariant
     if not isinstance(sent, dict) or sent.get("excluded_from_training_target") is not True:
         errs.append(f"{filename}: anti_goodhart_sentinel.excluded_from_training_target MUST be true")
 
-    ta = sl.get("tier_a_common_band", {})
     for k in ("tile_8pc_10ms_pct", "max_tile_8pc_hop_sweep_pct"):
         val = ta.get(k)
         if isinstance(val, (int, float)) and not (0.0 <= val <= 100.0):
             errs.append(f"{filename}: {k}={val} out of [0, 100]")
 
-    # Exact formula version hash & reproducibility check (fail closed against drift or tampering)
+    # RT-26: Exact formula version string & hash check
+    if sl.get("formula_version") != FORMULA_VERSION:
+        errs.append(
+            f"{filename}: RT-26: v6_super_loss.formula_version={sl.get('formula_version')!r} "
+            f"!= pinned {FORMULA_VERSION!r}"
+        )
     if sl.get("formula_version_sha256") != FORMULA_VERSION_SHA256:
         errs.append(
-            f"{filename}: v6_super_loss.formula_version_sha256={sl.get('formula_version_sha256')!r} "
+            f"{filename}: RT-26: v6_super_loss.formula_version_sha256={sl.get('formula_version_sha256')!r} "
             f"!= pinned {FORMULA_VERSION_SHA256}"
         )
-    if isinstance(ta, dict) and isinstance(data.get("perceptual"), dict) and isinstance(sl.get("composite_score"), (int, float)):
+
+    # RT-22: Enforce exact canonical clip counts (153 for Jenny test_153; 100 for all other ranked entries)
+    if mode == "waveform_measured":
+        n_utts = af.get("n_utts")
+        expected_n = 153 if eid == "real_human_jenny_l0_48k" else 100
+        if n_utts != expected_n:
+            errs.append(
+                f"{filename}: RT-22: waveform_measured n_utts={n_utts} != required {expected_n}"
+            )
+        for ci_key in ("composite_ci95", "heldout_ci95"):
+            ci = sl.get(ci_key)
+            if not (isinstance(ci, list) and len(ci) == 2 and all(isinstance(x, (int, float)) for x in ci) and 0.0 <= float(ci[0]) <= float(ci[1])):
+                errs.append(f"{filename}: RT-22: waveform_measured requires valid [lo, hi] {ci_key} (got {ci!r})")
+    else:
+        for ci_key in ("composite_ci95", "heldout_ci95"):
+            if sl.get(ci_key) is not None:
+                errs.append(f"{filename}: RT-22: pending_rescore MUST have {ci_key}=null")
+
+    # RT-1 + RT-3 + RT-5 fail-closed checks
+    if isinstance(ta, dict) and isinstance(pc, dict):
         expected_score, expected_terms = compute_v6_super_loss({
             "tier_a_common_band": ta,
-            "perceptual": data["perceptual"],
+            "perceptual": pc,
         })
-        recorded = float(sl["composite_score"])
-        if abs(recorded - expected_score) > 1e-3:
-            errs.append(
-                f"{filename}: v6_super_loss.composite_score={recorded:.4f} != canonical compute_v6_super_loss={expected_score:.4f}"
-            )
+        expected_heldout = compute_v6_super_loss_heldout({
+            "tier_a_common_band": ta,
+            "perceptual": pc,
+        })
+        recorded = sl.get("composite_score")
+        recorded_heldout = sl.get("heldout_composite_score")
         tbk = sl.get("term_breakdown")
-        if isinstance(tbk, dict):
-            for tk, exp_v in expected_terms.items():
-                got_v = tbk.get(tk)
-                if not isinstance(got_v, (int, float)) or abs(float(got_v) - exp_v) > 1e-3:
-                    errs.append(f"{filename}: term_breakdown.{tk}={got_v} != expected {exp_v:.4f}")
+
+        if mode == "waveform_measured":
+            # RT-1 + RT-13: Ranked waveform_measured row MUST have all 11 required inputs & both full + heldout scores
+            if expected_score is None or expected_terms is None or expected_heldout is None:
+                errs.append(f"{filename}: RT-1: waveform_measured entry has missing required super-loss input(s); composite cannot be ranked")
+            else:
+                if not isinstance(recorded, (int, float)) or abs(float(recorded) - expected_score) > 1e-3:
+                    errs.append(
+                        f"{filename}: v6_super_loss.composite_score={recorded!r} != canonical compute_v6_super_loss={expected_score:.4f}"
+                    )
+                if not isinstance(recorded_heldout, (int, float)) or abs(float(recorded_heldout) - expected_heldout) > 1e-3:
+                    errs.append(
+                        f"{filename}: RT-13: v6_super_loss.heldout_composite_score={recorded_heldout!r} != canonical {expected_heldout:.4f}"
+                    )
+                if not isinstance(tbk, dict):
+                    errs.append(f"{filename}: waveform_measured entry must include non-null term_breakdown")
+                else:
+                    for tk, exp_v in expected_terms.items():
+                        got_v = tbk.get(tk)
+                        if not isinstance(got_v, (int, float)) or abs(float(got_v) - exp_v) > 1e-3:
+                            errs.append(f"{filename}: term_breakdown.{tk}={got_v} != expected {exp_v:.4f}")
+            # RT-3: Single pinned WER & UTMOS judge check for waveform_measured rows
+            if pc.get("wer_judge") != DEFAULT_WER_JUDGE:
+                errs.append(f"{filename}: RT-3: waveform_measured wer_judge={pc.get('wer_judge')!r} != pinned {DEFAULT_WER_JUDGE!r}")
+            if pc.get("utmos_judge") != DEFAULT_UTMOS_JUDGE:
+                errs.append(f"{filename}: RT-3: waveform_measured utmos_judge={pc.get('utmos_judge')!r} != pinned {DEFAULT_UTMOS_JUDGE!r}")
+            # RT-10: Require uid_list_sha256 for waveform_measured rows
+            if not SHA256_RE.match(str(prov.get("uid_list_sha256") or "")):
+                errs.append(f"{filename}: RT-10: waveform_measured entry requires 64-hex provenance.uid_list_sha256")
+            # RT-5 + RT-11: Per-speaker multi-speaker 5-95% anchors excluding Jenny + LOCO
+            if not SHA256_RE.match(str(prov.get("anchor_set_sha256") or "")):
+                errs.append(f"{filename}: RT-5: waveform_measured entry requires 64-hex provenance.anchor_set_sha256")
+            anchors = prov.get("anchor_corpus_ids")
+            n_anc_spk = prov.get("n_anchor_speakers")
+            if not isinstance(anchors, list) or len(anchors) < 1:
+                errs.append(f"{filename}: RT-11: waveform_measured entry requires non-empty provenance.anchor_corpus_ids")
+            else:
+                if any("jenny" in str(a).lower() for a in anchors):
+                    errs.append(f"{filename}: RT-11 violation: Jenny MUST be excluded from anchor_corpus_ids ({anchors})")
+                if eid == "real_human_librittsr_24k" and any("libri" in str(a).lower() for a in anchors):
+                    errs.append(f"{filename}: RT-11 LOCO violation: LibriTTS-R must exclude librittsr from its anchors ({anchors})")
+                if eid == "real_human_hifitts_44k" and any("hifi" in str(a).lower() for a in anchors):
+                    errs.append(f"{filename}: RT-11 LOCO violation: HiFi-TTS must exclude hifitts from its anchors ({anchors})")
+                if data.get("category") == "real_human" and eid in anchors:
+                    errs.append(f"{filename}: RT-5 LOCO violation: real_human {eid} must NOT appear in its own anchor_corpus_ids ({anchors})")
+            if not isinstance(n_anc_spk, int) or n_anc_spk < 3:
+                errs.append(f"{filename}: RT-11: waveform_measured entry requires provenance.n_anchor_speakers >= 3 (got {n_anc_spk})")
+        else:
+            # RT-1: Pending rescore rows MUST remain unranked (composite_score=None, term_breakdown=None)
+            if recorded is not None:
+                errs.append(f"{filename}: RT-1: pending_rescore entry MUST have composite_score=null (got {recorded})")
+            if recorded_heldout is not None:
+                errs.append(f"{filename}: RT-13: pending_rescore entry MUST have heldout_composite_score=null (got {recorded_heldout})")
+            if tbk is not None:
+                errs.append(f"{filename}: RT-1: pending_rescore entry MUST have term_breakdown=null")
 
     return errs
 
@@ -302,10 +531,15 @@ def _macro_name(engine_id: str) -> str:
 # Deterministic hardware power & self-hosted cloud inference cost model
 # 950 chars/min = 15.8333 chars/s => 1M chars = 17.54386 audio-hrs
 AUDIO_HRS_PER_1M_CHARS = 1_000_000.0 / (950.0 * 60.0)
+MIN_CREDIBLE_ECONOMICS_RTFX = 0.1
 
 
 def derive_economics(entry: dict[str, Any]) -> dict[str, Any] | None:
-    """Compute deterministic speed -> duty/power/energy/battery/cloud-cost economics."""
+    """Compute deterministic speed -> duty/power/energy/battery/cloud-cost economics.
+
+    RT-6 guard: When `rtfx_med < 0.1` (>10x slower than real-time), 1x RT continuous power &
+    cloud-cost extrapolations are physically non-credible and are explicitly nulled with a footnote.
+    """
     p = entry["performance"]
     hw = p["hardware_class"]
     host = str(p.get("host_device", ""))
@@ -328,12 +562,28 @@ def derive_economics(entry: dict[str, Any]) -> dict[str, Any] | None:
         else:
             pwr_w, inst, hr_usd, is_mobile = 10.0, "AWS c7i.large (1 x86 vCPU)", 0.0445, True
 
+    if r < MIN_CREDIBLE_ECONOMICS_RTFX:
+        return {
+            "economics_method": ECONOMICS_METHOD,
+            "active_duty_pct": None,
+            "active_power_profile_w": pwr_w,
+            "continuous_1x_rt_power_mw": None,
+            "energy_mj_per_audio_sec": None,
+            "est_70wh_battery_hours": None,
+            "cloud_instance_type": inst,
+            "cloud_hourly_usd": hr_usd,
+            "cost_usd_per_1m_chars": None,
+            "cost_usd_per_1000_audio_hrs": None,
+            "economics_note": f"Excluded (RT-6): rtfx_med={r:.3f} < {MIN_CREDIBLE_ECONOMICS_RTFX} (non-real-time; 1x RT duty extrapolation invalid)",
+        }
+
     duty_pct = 100.0 / r
     power_mw = (pwr_w * 1000.0) / r
     batt_hrs = (70_000.0 / power_mw) if (is_mobile and power_mw > 0.0) else None
     cost_1m = (AUDIO_HRS_PER_1M_CHARS / r) * hr_usd
     cost_1k_hrs = (1000.0 / r) * hr_usd
     return {
+        "economics_method": ECONOMICS_METHOD,
         "active_duty_pct": round(duty_pct, 3),
         "active_power_profile_w": pwr_w,
         "continuous_1x_rt_power_mw": round(power_mw, 2),
@@ -343,7 +593,15 @@ def derive_economics(entry: dict[str, Any]) -> dict[str, Any] | None:
         "cloud_hourly_usd": hr_usd,
         "cost_usd_per_1m_chars": round(cost_1m, 4),
         "cost_usd_per_1000_audio_hrs": round(cost_1k_hrs, 2),
+        "economics_note": None,
     }
+
+
+def _is_ranked(entry: dict[str, Any]) -> bool:
+    return (
+        entry.get("provenance", {}).get("scoring_mode") == "waveform_measured"
+        and entry.get("v6_super_loss", {}).get("composite_score") is not None
+    )
 
 
 def compile_outputs(
@@ -356,38 +614,54 @@ def compile_outputs(
     if paper_data_dir is not None:
         paper_data_dir.mkdir(parents=True, exist_ok=True)
 
-    # Sort: real_human first, then ascending composite v6 Super-Loss
-    def _sort_key(e: dict[str, Any]) -> tuple[int, float, str]:
-        is_human = 0 if e["category"] == "real_human" else 1
-        return (is_human, float(e["v6_super_loss"]["composite_score"]), e["engine_id"])
+    # RT-1: Strictly separate ranked waveform-measured rows from unranked pending_rescore rows
+    ranked_raw = [e for e in entries if _is_ranked(e)]
+    pending_raw = [e for e in entries if not _is_ranked(e)]
 
-    ordered = sorted(entries, key=_sort_key)
-    enriched: list[dict[str, Any]] = []
-    for e in ordered:
+    ranked_ordered = sorted(
+        ranked_raw,
+        key=lambda e: (0 if e["category"] == "real_human" else 1, float(e["v6_super_loss"]["composite_score"]), e["engine_id"]),
+    )
+    pending_ordered = sorted(pending_raw, key=lambda e: e["engine_id"])
+
+    def _enrich(e: dict[str, Any], status: str) -> dict[str, Any]:
         ec = dict(e)
-        ec["economics"] = e.get("economics") or derive_economics(e)
-        enriched.append(ec)
+        ec["rank_status"] = status
+        ec["economics"] = derive_economics(e)
+        return ec
+
+    ranked_enriched = [_enrich(e, "ranked") for e in ranked_ordered]
+    pending_enriched = [_enrich(e, "pending_rescore") for e in pending_ordered]
+    all_enriched = ranked_enriched + pending_enriched
 
     # 1. Master JSON index
     master = {
         "schema_version": "xsr.tts_benchmark_leaderboard/v6",
         "compiled_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "n_entries": len(enriched),
-        "n_real_human": sum(1 for e in enriched if e["category"] == "real_human"),
-        "n_waveform_measured": sum(1 for e in enriched if e["provenance"]["scoring_mode"] == "waveform_measured"),
+        "n_entries": len(all_enriched),
+        "n_ranked": len(ranked_enriched),
+        "n_pending_rescore": len(pending_enriched),
+        "n_real_human": sum(1 for e in all_enriched if e["category"] == "real_human"),
+        "n_waveform_measured": len(ranked_enriched),
         "formula_version": FORMULA_VERSION,
         "formula_version_sha256": FORMULA_VERSION_SHA256,
+        "pinned_wer_judge": DEFAULT_WER_JUDGE,
+        "pinned_utmos_judge": DEFAULT_UTMOS_JUDGE,
         "formula_weights": V6_WEIGHTS,
         "formula_spec": FORMULA_SPEC,
         "economics_model": {
+            "economics_method": ECONOMICS_METHOD,
             "chars_per_min": 950,
             "audio_hrs_per_1m_chars": round(AUDIO_HRS_PER_1M_CHARS, 4),
+            "min_credible_rtfx": MIN_CREDIBLE_ECONOMICS_RTFX,
             "commercial_api_refs_usd_per_1m_chars": {
                 "openai_tts_1": 15.0,
                 "elevenlabs_scale_to_creator": [165.0, 300.0],
             },
         },
-        "entries": enriched,
+        "entries": all_enriched,
+        "ranked_entries": ranked_enriched,
+        "pending_rescore_entries": pending_enriched,
     }
     (summary_dir / "leaderboard_v6_superloss.json").write_text(
         json.dumps(master, indent=2) + "\n", encoding="utf-8"
@@ -395,11 +669,17 @@ def compile_outputs(
 
     # 2. Flat CSV
     csv_cols = [
-        "engine_id", "display_name", "category", "scoring_mode", "native_sr_hz", "n_utts",
-        "hardware_class", "host_device", "rtfx_med", "true_ttfa_ms_med", "peak_rss_mb", "artifact_mb",
+        "engine_id", "display_name", "category", "rank_status", "scoring_mode",
+        "native_sr_hz", "archive_sr_hz", "n_utts",
+        "hardware_class", "host_device", "speed_host_cpu_model", "speed_protocol",
+        "foreign_load_pct", "speed_run_id",
+        "rtfx_med", "compute_ttfa_ms", "lead_silence_ms_med", "audible_ttfa_ms", "true_ttfa_ms_med",
+        "peak_rss_mb", "artifact_mb",
         "active_duty_pct", "continuous_1x_rt_power_mw", "energy_mj_per_audio_sec",
         "est_70wh_battery_hours", "cost_usd_per_1m_chars", "cost_usd_per_1000_audio_hrs",
-        "v6_super_loss", "clock_s_10ms", "max_clock_s_hop_sweep", "worst_clock_hop_ms",
+        "v6_super_loss", "v6_super_loss_ci95_lo", "v6_super_loss_ci95_hi",
+        "v6_super_loss_heldout", "v6_super_loss_heldout_ci95_lo", "v6_super_loss_heldout_ci95_hi",
+        "clock_s_10ms", "max_clock_s_hop_sweep", "worst_clock_hop_ms",
         "env_100hz_db", "max_env_prom_db_60_250hz", "peak_env_freq_hz",
         "tile_8pc_10ms_pct", "max_tile_8pc_hop_sweep_pct",
         "fric_erb_dist", "tract_slope_dist", "gci_r_med", "pause_grid_db",
@@ -407,28 +687,40 @@ def compile_outputs(
         "pct_joint_coupling_dist", "glottal_lpr_kurtosis_dist",
         "air_12khz_ridge_db", "tile_8pc_8_12k_pct", "tile_8pc_12_16k_pct",
         "frozen_sentinel_p_human", "jpc_frozen_p_human_mean",
-        "utmos22_mean", "utmos22_median", "wer_pct",
+        "utmos22_mean", "utmos22_median", "utmos_judge", "wer_pct", "wer_judge",
+        "anchor_set_sha256",
     ]
     with open(summary_dir / "leaderboard_v6_superloss.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=csv_cols)
         w.writeheader()
-        for e in enriched:
+        for e in all_enriched:
             p = e["performance"]
+            af = e["audio_format"]
             econ = e.get("economics") or {}
             ta = e["v6_super_loss"]["tier_a_common_band"]
             tb = e["v6_super_loss"]["tier_b_studio_fullband"] or {}
             sent = e["anti_goodhart_sentinel"]
             pc = e["perceptual"]
+            prov = e["provenance"]
             w.writerow({
                 "engine_id": e["engine_id"],
                 "display_name": e["display_name"],
                 "category": e["category"],
-                "scoring_mode": e["provenance"]["scoring_mode"],
-                "native_sr_hz": e["audio_format"]["native_sr_hz"],
-                "n_utts": e["audio_format"]["n_utts"],
+                "rank_status": e["rank_status"],
+                "scoring_mode": prov["scoring_mode"],
+                "native_sr_hz": af["native_sr_hz"],
+                "archive_sr_hz": af["archive_sr_hz"],
+                "n_utts": af["n_utts"],
                 "hardware_class": p["hardware_class"],
                 "host_device": p["host_device"],
+                "speed_host_cpu_model": p.get("speed_host_cpu_model"),
+                "speed_protocol": p.get("speed_protocol"),
+                "foreign_load_pct": p.get("foreign_load_pct"),
+                "speed_run_id": p.get("speed_run_id"),
                 "rtfx_med": p["rtfx_med"],
+                "compute_ttfa_ms": p.get("compute_ttfa_ms"),
+                "lead_silence_ms_med": p.get("lead_silence_ms_med"),
+                "audible_ttfa_ms": p.get("audible_ttfa_ms"),
                 "true_ttfa_ms_med": p["true_ttfa_ms_med"],
                 "peak_rss_mb": p["peak_rss_mb"],
                 "artifact_mb": p["artifact_mb"],
@@ -439,6 +731,11 @@ def compile_outputs(
                 "cost_usd_per_1m_chars": econ.get("cost_usd_per_1m_chars"),
                 "cost_usd_per_1000_audio_hrs": econ.get("cost_usd_per_1000_audio_hrs"),
                 "v6_super_loss": e["v6_super_loss"]["composite_score"],
+                "v6_super_loss_ci95_lo": (e["v6_super_loss"].get("composite_ci95") or [None, None])[0],
+                "v6_super_loss_ci95_hi": (e["v6_super_loss"].get("composite_ci95") or [None, None])[1],
+                "v6_super_loss_heldout": e["v6_super_loss"].get("heldout_composite_score"),
+                "v6_super_loss_heldout_ci95_lo": (e["v6_super_loss"].get("heldout_ci95") or [None, None])[0],
+                "v6_super_loss_heldout_ci95_hi": (e["v6_super_loss"].get("heldout_ci95") or [None, None])[1],
                 "clock_s_10ms": ta["clock_s_10ms"],
                 "max_clock_s_hop_sweep": ta["max_clock_s_hop_sweep"],
                 "worst_clock_hop_ms": ta["worst_clock_hop_ms"],
@@ -462,31 +759,48 @@ def compile_outputs(
                 "jpc_frozen_p_human_mean": sent.get("jpc_frozen_p_human_mean"),
                 "utmos22_mean": pc["utmos22_mean"],
                 "utmos22_median": pc["utmos22_median"],
+                "utmos_judge": pc.get("utmos_judge"),
                 "wer_pct": pc["wer_pct"],
+                "wer_judge": pc.get("wer_judge"),
+                "anchor_set_sha256": prov.get("anchor_set_sha256"),
             })
 
-    # 3. Markdown Leaderboard Table
-    md_lines = [
-        "# XSR v6.0.0 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard",
-        "",
-        f"_Auto-compiled from `benchmarks/v6/engines/*.json` ({len(enriched)} systems: {master['n_real_human']} real-human references, {master['n_waveform_measured']} waveform-measured, schema `{SCHEMA_VERSION}`, formula `{FORMULA_VERSION}`). Lower `v6 Super-Loss` = closer to clean, intelligible human speech; `JPC/Sentinel` is strictly held-out Anti-Goodhart and NEVER enters `v6 Super-Loss`._",
-        "",
-        "| System | Category | SR | RTFx ↑ | Power (1× RT) ↓ | $/1M Chars ↓ | v6 Super-Loss ↓ | Max Clock ↓ | 8-PC ↓ | PCT Dist ↓ | PSHT 2–4k | Air 12k ↓ | UTMOS ↑ | WER ↓ | Sentinel/JPC ↑ |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-    ]
-    for e in enriched:
+    # 3. Markdown Leaderboard (Ranked table + strictly separated Pending Rescore table)
+    def _md_row(e: dict[str, Any]) -> str:
         p = e["performance"]
+        af = e["audio_format"]
         econ = e.get("economics") or {}
         ta = e["v6_super_loss"]["tier_a_common_band"]
         tb = e["v6_super_loss"]["tier_b_studio_fullband"] or {}
         sent = e["anti_goodhart_sentinel"]
         pc = e["perceptual"]
-        sr_khz = f"{e['audio_format']['native_sr_hz'] / 1000:.1f} kHz".replace(".0 ", " ")
+        sr_str = (
+            f"{af['native_sr_hz'] / 1000:.1f}k".replace(".0k", "k")
+            if af["native_sr_hz"] == af["archive_sr_hz"]
+            else f"{af['native_sr_hz'] / 1000:.1f}k ({af['archive_sr_hz'] // 1000}k arch)".replace(".0k", "k")
+        )
         rtfx_s = f"{_fmt(p['rtfx_med'], '.1f')}x" if p["rtfx_med"] is not None else "—"
+        c_t = p.get("compute_ttfa_ms")
+        a_t = p.get("audible_ttfa_ms")
+        if c_t is not None and a_t is not None:
+            ttfa_s = f"{c_t:.1f} / {a_t:.1f} ms"
+        elif a_t is not None:
+            ttfa_s = f"— / {a_t:.1f} ms"
+        else:
+            ttfa_s = "—"
         pwr_v = econ.get("continuous_1x_rt_power_mw")
         pwr_s = (f"{pwr_v / 1000.0:.2f} W" if pwr_v >= 1000.0 else f"{pwr_v:.0f} mW") if pwr_v is not None else "—"
         cost_v = econ.get("cost_usd_per_1m_chars")
         cost_s = (f"${cost_v:.4f}" if cost_v < 0.1 else f"${cost_v:.2f}") if cost_v is not None else "—"
+        cs = e["v6_super_loss"]["composite_score"]
+        cs_ci = e["v6_super_loss"].get("composite_ci95")
+        hl_cs = e["v6_super_loss"].get("heldout_composite_score")
+        sl_s = (
+            f"**{cs:.3f}** [{cs_ci[0]:.3f}, {cs_ci[1]:.3f}]"
+            if (cs is not None and isinstance(cs_ci, list) and len(cs_ci) == 2)
+            else (f"**{cs:.3f}**" if cs is not None else "_pending_")
+        )
+        hl_s = f"{hl_cs:.3f}" if hl_cs is not None else "—"
         pct_s = _fmt(ta.get("pct_joint_coupling_dist"), ".3f", "—")
         psht_s = _fmt(ta.get("psht_periodicity_2_4k"), ".3f", "—")
         air_s = f"{_fmt(tb.get('air_12khz_ridge_db'), '.1f')} dB" if tb.get("air_12khz_ridge_db") is not None else "—"
@@ -495,46 +809,75 @@ def compile_outputs(
         if sent_v is None:
             sent_v = sent.get("jpc_frozen_p_human_mean")
         sent_s = _fmt(sent_v, ".3f", "—")
-        name = f"**{e['display_name']}**" if e["engine_id"].startswith(("xsr_v6", "xsr_v5", "real_human")) else e["display_name"]
-        md_lines.append(
-            f"| {name} | `{e['category']}` | {sr_khz} | {rtfx_s} | {pwr_s} | {cost_s} | "
-            f"**{_fmt(e['v6_super_loss']['composite_score'], '.3f')}** | "
-            f"+{_fmt(ta['max_env_prom_db_60_250hz'], '.2f')} dB | "
-            f"{_fmt(ta['max_tile_8pc_hop_sweep_pct'], '.1f')}% | "
+        name = f"**{e['display_name']}**" if e["engine_id"].startswith(("xsr_v6", "real_human")) else e["display_name"]
+        return (
+            f"| {name} | `{e['category']}` | {sr_str} | {rtfx_s} | {ttfa_s} | {pwr_s} | {cost_s} | {sl_s} | {hl_s} | "
+            f"+{_fmt(ta['max_env_prom_db_60_250hz'], '.2f')} dB | {_fmt(ta['max_tile_8pc_hop_sweep_pct'], '.1f')}% | "
             f"{pct_s} | {psht_s} | {air_s} | {_fmt(pc['utmos22_mean'], '.2f', '—')} | {wer_s} | {sent_s} |"
         )
+
+    md_lines = [
+        "# XSR v6.0.0 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard",
+        "",
+        f"_Auto-compiled from `benchmarks/v6/engines/*.json` ({len(all_enriched)} total systems: {len(ranked_enriched)} ranked waveform-measured, {len(pending_enriched)} unranked pending fleet rescore, {master['n_real_human']} real-human references; schema `{SCHEMA_VERSION}`, formula `{FORMULA_VERSION}`, sha `{FORMULA_VERSION_SHA256[:12]}`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `{DEFAULT_WER_JUDGE}`, UTMOS `{DEFAULT_UTMOS_JUDGE}`. Low-RTFx (`< {MIN_CREDIBLE_ECONOMICS_RTFX}x`) economics are omitted (`—`)._",
+        "",
+        "## Ranked Leaderboard (Waveform-Measured, Pinned Judges)",
+        "",
+        "| System | Category | SR | RTFx ↑ | Compute / Audible TTFA ↓ | Modelled Power (assumed W) ↓ | Modelled $/1M Chars ↓ | v6 Super-Loss ↓ | Held-out (tile+UTMOS+WER) ↓ | Max Clock (4–7k) ↓ | 8-PC (4–7k) ↓ | PCT Dist ↓ | PSHT 2–4k | Air 12k ↓ | UTMOS ↑ | WER ↓ | Sentinel/JPC ↑ |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for e in ranked_enriched:
+        md_lines.append(_md_row(e))
+
+    if pending_enriched:
+        md_lines.extend([
+            "",
+            f"## Pending Fleet Rescore — Unranked ({len(pending_enriched)} systems)",
+            "",
+            "_Unmeasured v6 physiological or pinned-judge perceptual terms are never scored as `0.0` (RT-1/RT-3). Rows move automatically to the ranked table once rescored across the 5-node fleet._",
+            "",
+            "| System | Category | SR | RTFx ↑ | Modelled Power (assumed W) ↓ | Modelled $/1M Chars ↓ | v6 Super-Loss ↓ | Held-out Loss ↓ | Max Clock (4–7k) ↓ | 8-PC (4–7k) ↓ | PCT Dist ↓ | PSHT 2–4k | Air 12k ↓ | UTMOS ↑ | WER ↓ | Sentinel/JPC ↑ |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for e in pending_enriched:
+            md_lines.append(_md_row(e))
+
     (summary_dir / "leaderboard_v6_superloss.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 
-    # 4. LaTeX Tables & Macros (prefix `VSix`)
+    # 4. LaTeX Tables & Macros (prefix `VSix`, ranked rows ONLY in leaderboard table!)
     if paper_data_dir is not None:
         tex_rows = [
             "% Auto-generated by benchmarks/v6/validate_benchmarks.py — DO NOT EDIT BY HAND",
             r"\begin{tabular}{@{}l r r r r r r r r r@{}}",
             r"\toprule",
-            r"\textbf{System} & \textbf{SR} & \textbf{RTFx$\uparrow$} & \textbf{Power$\downarrow$} & \textbf{\$/1M ch$\downarrow$} & \textbf{v6 Loss$\downarrow$} & \textbf{Max Clock$\downarrow$} & \textbf{PCT$\downarrow$} & \textbf{WER$\downarrow$} & \textbf{UTMOS$\uparrow$} \\",
+            r"\textbf{System} & \textbf{SR} & \textbf{RTFx$\uparrow$} & \textbf{Modelled Power$\downarrow$} & \textbf{Modelled \$/1M ch$\downarrow$} & \textbf{v6 Loss$\downarrow$} & \textbf{Max Clock$\downarrow$} & \textbf{PCT$\downarrow$} & \textbf{WER$\downarrow$} & \textbf{UTMOS$\uparrow$} \\",
             r"\midrule",
         ]
         econ_rows = [
             "% Auto-generated by benchmarks/v6/validate_benchmarks.py — DO NOT EDIT BY HAND",
             r"\begin{tabular}{@{}l l r r r r r r@{}}",
             r"\toprule",
-            r"\textbf{System} & \textbf{Hardware} & \textbf{RTFx$\uparrow$} & \textbf{TTFA$\downarrow$} & \textbf{Duty$\downarrow$} & \textbf{Power$\downarrow$} & \textbf{70\,Wh Batt$\uparrow$} & \textbf{\$/1M ch$\downarrow$} \\",
+            r"\textbf{System} & \textbf{Hardware} & \textbf{RTFx$\uparrow$} & \textbf{TTFA$\downarrow$} & \textbf{Duty$\downarrow$} & \textbf{Modelled Power$\downarrow$} & \textbf{Modelled 70\,Wh$\uparrow$} & \textbf{Modelled \$/1M ch$\downarrow$} \\",
             r"\midrule",
         ]
         macro_lines = [
             "% Auto-generated by benchmarks/v6/validate_benchmarks.py — DO NOT EDIT BY HAND",
-            f"\\newcommand{{\\VSixBenchCount}}{{{len(enriched)}}}",
+            f"\\newcommand{{\\VSixBenchCount}}{{{len(all_enriched)}}}",
+            f"\\newcommand{{\\VSixRankedCount}}{{{len(ranked_enriched)}}}",
+            f"\\newcommand{{\\VSixPendingCount}}{{{len(pending_enriched)}}}",
             f"\\newcommand{{\\VSixHumanCount}}{{{master['n_real_human']}}}",
             f"\\newcommand{{\\VSixMeasuredCount}}{{{master['n_waveform_measured']}}}",
+            f"\\newcommand{{\\VSixFormulaShaShort}}{{{FORMULA_VERSION_SHA256[:12]}}}",
         ]
-        for e in enriched:
+        for e in ranked_enriched:
             p = e["performance"]
+            af = e["audio_format"]
             econ = e.get("economics") or {}
             ta = e["v6_super_loss"]["tier_a_common_band"]
             tb = e["v6_super_loss"]["tier_b_studio_fullband"] or {}
             sent = e["anti_goodhart_sentinel"]
             pc = e["perceptual"]
-            sr_k = f"{e['audio_format']['native_sr_hz'] / 1000:.0f}\\,kHz"
+            sr_k = f"{af['native_sr_hz'] / 1000:.0f}\\,kHz"
             rtfx = f"{p['rtfx_med']:.1f}\\x" if p["rtfx_med"] is not None else "---"
             ttfa = f"{p['true_ttfa_ms_med']:.1f}\\,ms" if p["true_ttfa_ms_med"] is not None else "---"
             utmos = _fmt(pc["utmos22_mean"], ".2f", "---")
@@ -545,13 +888,14 @@ def compile_outputs(
             cost_v = econ.get("cost_usd_per_1m_chars")
             cost_tex = (f"\\${cost_v:.4f}" if cost_v < 0.1 else f"\\${cost_v:.2f}") if cost_v is not None else "---"
             disp = _tex_escape(e["display_name"])
-            if e["engine_id"].startswith(("xsr_v6", "xsr_v5")):
+            if e["engine_id"].startswith("xsr_v6"):
                 disp = f"\\textbf{{{disp}}}"
+            cs = float(e["v6_super_loss"]["composite_score"])
             tex_rows.append(
-                f"{disp} & {sr_k} & {rtfx} & {pwr_tex} & {cost_tex} & {e['v6_super_loss']['composite_score']:.3f} & "
+                f"{disp} & {sr_k} & {rtfx} & {pwr_tex} & {cost_tex} & {cs:.3f} & "
                 f"+{ta['max_env_prom_db_60_250hz']:.1f}\\,dB & {pct_tex} & {wer_tex} & {utmos} \\\\"
             )
-            if econ:
+            if econ and econ.get("continuous_1x_rt_power_mw") is not None:
                 hl = p["host_device"].lower()
                 hw_short = (
                     "1c ARM" if ("m3" in hl or "m4" in hl)
@@ -564,13 +908,14 @@ def compile_outputs(
                     f"{disp} & {hw_short} & {rtfx} & {ttfa} & {duty_tex} & {pwr_tex} & {batt_tex} & {cost_tex} \\\\"
                 )
             m = _macro_name(e["engine_id"])
-            macro_lines.append(f"\\newcommand{{\\{m}SuperLoss}}{{{e['v6_super_loss']['composite_score']:.3f}}}")
+            macro_lines.append(f"\\newcommand{{\\{m}SuperLoss}}{{{cs:.3f}}}")
+            hl_cs = e["v6_super_loss"].get("heldout_composite_score")
+            if hl_cs is not None:
+                macro_lines.append(f"\\newcommand{{\\{m}HeldoutLoss}}{{{float(hl_cs):.3f}}}")
             macro_lines.append(f"\\newcommand{{\\{m}MaxClockDb}}{{{ta['max_env_prom_db_60_250hz']:.2f}}}")
             macro_lines.append(f"\\newcommand{{\\{m}TileEightPc}}{{{ta['max_tile_8pc_hop_sweep_pct']:.1f}}}")
-            if ta.get("pct_joint_coupling_dist") is not None:
-                macro_lines.append(f"\\newcommand{{\\{m}PctDist}}{{{ta['pct_joint_coupling_dist']:.3f}}}")
-            if ta.get("psht_periodicity_2_4k") is not None:
-                macro_lines.append(f"\\newcommand{{\\{m}PshtMid}}{{{ta['psht_periodicity_2_4k']:.3f}}}")
+            macro_lines.append(f"\\newcommand{{\\{m}PctDist}}{{{ta['pct_joint_coupling_dist']:.3f}}}")
+            macro_lines.append(f"\\newcommand{{\\{m}PshtMid}}{{{ta['psht_periodicity_2_4k']:.3f}}}")
             if tb.get("air_12khz_ridge_db") is not None:
                 macro_lines.append(f"\\newcommand{{\\{m}AirRidgeDb}}{{{tb['air_12khz_ridge_db']:.2f}}}")
             if sent.get("jpc_frozen_p_human_mean") is not None:
@@ -599,6 +944,7 @@ def validate_directory(
     schema_path: Path = SCHEMA_PATH,
     *,
     strict: bool = False,
+    require_ranked_humans: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     files = sorted(engines_dir.glob("*.json")) if engines_dir.exists() else []
@@ -627,19 +973,27 @@ def validate_directory(
 
     if strict:
         humans = [e for e in entries if e["category"] == "real_human"]
+        any_ranked = any(_is_ranked(e) for e in entries)
         if len(humans) < 2:
             all_errors.append(f"strict: at least 2 real_human calibration entries required (found {len(humans)})")
         for h in humans:
             ta = h["v6_super_loss"]["tier_a_common_band"]
+            prov_h = h["provenance"]
+            if ta.get("pct_joint_coupling_dist") is None or not SHA256_RE.match(str(prov_h.get("anchor_set_sha256") or "")):
+                all_errors.append(f"strict: real_human {h['engine_id']} must have measured v6 waveform physics & anchor_set_sha256")
             if ta["max_env_prom_db_60_250hz"] > 3.5:
                 all_errors.append(
                     f"strict: real_human {h['engine_id']} has unexpected max_env_prom_db_60_250hz={ta['max_env_prom_db_60_250hz']:.2f} > 3.5 dB"
                 )
-            cs = float(h["v6_super_loss"]["composite_score"])
-            if cs > 0.15:
-                all_errors.append(
-                    f"strict: real_human {h['engine_id']} has composite_score={cs:.4f} > 0.15 human floor ceiling"
-                )
+            if require_ranked_humans or any_ranked:
+                if prov_h["scoring_mode"] != "waveform_measured":
+                    all_errors.append(f"strict: real_human {h['engine_id']} must be waveform_measured once any entry is ranked")
+                    continue
+                cs = h["v6_super_loss"]["composite_score"]
+                if cs is None or float(cs) > 0.20:
+                    all_errors.append(
+                        f"strict: real_human {h['engine_id']} has LOCO composite_score={cs} > 0.20 human floor ceiling"
+                    )
         # Zero silent drops vs v5 roster when validating canonical benchmarks/v6/engines
         v5_dir = REPO_ROOT / "benchmarks" / "v5" / "engines"
         if engines_dir.resolve() == ENGINES_DIR.resolve() and v5_dir.is_dir():
@@ -652,14 +1006,17 @@ def validate_directory(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--strict", action="store_true", help="Fail if <2 real-human references exist or calibration bounds fail")
+    ap.add_argument("--strict", action="store_true", help="Fail if <2 real-human references exist, roster drops occur, or calibration bounds fail")
+    ap.add_argument("--require-ranked-humans", action="store_true", help="Require all real_human entries to be ranked waveform_measured (post-fleet-rescore)")
     ap.add_argument("--engines-dir", default=str(ENGINES_DIR))
     ap.add_argument("--summary-dir", default=str(SUMMARY_DIR))
     ap.add_argument("--paper-data-dir", default=str(PAPER_DATA_DIR))
     ap.add_argument("--skip-paper-tex", action="store_true", help="Compile benchmarks/v6/summary/* only without touching docs/paper/data/")
     args = ap.parse_args()
 
-    entries, errors = validate_directory(Path(args.engines_dir), SCHEMA_PATH, strict=args.strict)
+    entries, errors = validate_directory(
+        Path(args.engines_dir), SCHEMA_PATH, strict=args.strict, require_ranked_humans=args.require_ranked_humans,
+    )
     if errors:
         print(f"[validate_benchmarks_v6] FAIL ({len(errors)} errors):", file=sys.stderr)
         for e in errors:
@@ -674,7 +1031,7 @@ def main() -> int:
     tex_msg = " + LaTeX (VSix)" if paper_dir is not None else " (paper TeX skipped)"
     print(
         f"[validate_benchmarks_v6] PASS: validated {master['n_entries']} entries "
-        f"({master['n_real_human']} real_human, {master['n_waveform_measured']} waveform_measured) "
+        f"({master['n_ranked']} ranked, {master['n_pending_rescore']} pending_rescore, {master['n_real_human']} real_human) "
         f"& compiled JSON/CSV/MD{tex_msg}."
     )
     return 0

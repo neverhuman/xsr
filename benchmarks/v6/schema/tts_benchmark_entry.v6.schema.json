@@ -49,9 +49,10 @@
     "audio_format": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["native_sr_hz", "panel_name", "n_utts", "total_audio_sec"],
+      "required": ["native_sr_hz", "archive_sr_hz", "panel_name", "n_utts", "total_audio_sec"],
       "properties": {
         "native_sr_hz": { "type": "integer", "minimum": 8000, "maximum": 96000 },
+        "archive_sr_hz": { "type": "integer", "minimum": 8000, "maximum": 96000 },
         "panel_name": { "type": "string", "minLength": 1 },
         "n_utts": { "type": "integer", "minimum": 1 },
         "total_audio_sec": { "type": "number", "exclusiveMinimum": 0 }
@@ -63,12 +64,16 @@
       "required": [
         "hardware_class",
         "host_device",
+        "speed_host_cpu_model",
+        "speed_protocol",
         "threads",
         "streaming",
         "rtfx_med",
         "rtfx_pooled",
         "ttfb_ms_med",
+        "compute_ttfa_ms",
         "lead_silence_ms_med",
+        "audible_ttfa_ms",
         "true_ttfa_ms_med",
         "peak_rss_mb",
         "artifact_mb"
@@ -76,15 +81,21 @@
       "properties": {
         "hardware_class": { "type": "string", "enum": ["ground_truth", "cpu_1core", "gpu_cuda", "gpu_metal"] },
         "host_device": { "type": "string" },
+        "speed_host_cpu_model": { "type": ["string", "null"] },
+        "speed_protocol": { "type": ["string", "null"] },
         "threads": { "type": ["integer", "null"], "minimum": 1 },
         "streaming": { "type": ["boolean", "null"] },
         "rtfx_med": { "type": ["number", "null"], "exclusiveMinimum": 0 },
         "rtfx_pooled": { "type": ["number", "null"], "exclusiveMinimum": 0 },
         "ttfb_ms_med": { "type": ["number", "null"], "minimum": 0 },
+        "compute_ttfa_ms": { "type": ["number", "null"], "minimum": 0 },
         "lead_silence_ms_med": { "type": ["number", "null"], "minimum": 0 },
+        "audible_ttfa_ms": { "type": ["number", "null"], "minimum": 0 },
         "true_ttfa_ms_med": { "type": ["number", "null"], "minimum": 0 },
         "peak_rss_mb": { "type": ["number", "null"], "minimum": 0 },
-        "artifact_mb": { "type": ["number", "null"], "minimum": 0 }
+        "artifact_mb": { "type": ["number", "null"], "minimum": 0 },
+        "foreign_load_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "speed_run_id": { "type": ["string", "null"] }
       }
     },
     "v6_super_loss": {
@@ -94,16 +105,32 @@
         "formula_version",
         "formula_version_sha256",
         "composite_score",
+        "composite_ci95",
+        "heldout_composite_score",
+        "heldout_ci95",
         "term_breakdown",
         "tier_a_common_band",
         "tier_b_studio_fullband"
       ],
       "properties": {
-        "formula_version": { "const": "xsr.hpl_v6_superloss/v1" },
+        "formula_version": { "const": "xsr.hpl_v6_superloss/v2" },
         "formula_version_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-        "composite_score": { "type": "number", "minimum": 0 },
+        "composite_score": { "type": ["number", "null"], "minimum": 0 },
+        "composite_ci95": {
+          "type": ["array", "null"],
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "number", "minimum": 0 }
+        },
+        "heldout_composite_score": { "type": ["number", "null"], "minimum": 0 },
+        "heldout_ci95": {
+          "type": ["array", "null"],
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "number", "minimum": 0 }
+        },
         "term_breakdown": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "required": [
             "term_tile",
@@ -216,15 +243,27 @@
     "perceptual": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["utmos22_mean", "utmos22_median", "utmos22_p10", "utmos22_max", "utmos_judge", "wer_pct", "wer_judge"],
+      "required": [
+        "utmos22_mean",
+        "utmos22_median",
+        "utmos22_p10",
+        "utmos22_max",
+        "utmos_judge",
+        "utmos_judge_version",
+        "wer_pct",
+        "wer_judge",
+        "wer_judge_version"
+      ],
       "properties": {
         "utmos22_mean": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
         "utmos22_median": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
         "utmos22_p10": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
         "utmos22_max": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
         "utmos_judge": { "type": ["string", "null"] },
+        "utmos_judge_version": { "type": ["string", "null"] },
         "wer_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
-        "wer_judge": { "type": ["string", "null"] }
+        "wer_judge": { "type": ["string", "null"] },
+        "wer_judge_version": { "type": ["string", "null"] }
       }
     },
     "provenance": {
@@ -238,6 +277,11 @@
         "scoring_mode",
         "source_receipt_path",
         "wav_manifest_sha256",
+        "uid_list_sha256",
+        "clip_manifest_path",
+        "anchor_set_sha256",
+        "anchor_corpus_ids",
+        "n_anchor_speakers",
         "notes"
       ],
       "properties": {
@@ -251,6 +295,14 @@
         },
         "source_receipt_path": { "type": "string" },
         "wav_manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "uid_list_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+        "clip_manifest_path": { "type": ["string", "null"] },
+        "anchor_set_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+        "anchor_corpus_ids": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "n_anchor_speakers": { "type": ["integer", "null"], "minimum": 1 },
         "notes": { "type": "string" }
       }
     },
@@ -258,6 +310,7 @@
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": [
+        "economics_method",
         "active_duty_pct",
         "active_power_profile_w",
         "continuous_1x_rt_power_mw",
@@ -266,9 +319,11 @@
         "cloud_instance_type",
         "cloud_hourly_usd",
         "cost_usd_per_1m_chars",
-        "cost_usd_per_1000_audio_hrs"
+        "cost_usd_per_1000_audio_hrs",
+        "economics_note"
       ],
       "properties": {
+        "economics_method": { "const": "modelled_assumed_platform_tdp_w" },
         "active_duty_pct": { "type": ["number", "null"], "minimum": 0 },
         "active_power_profile_w": { "type": ["number", "null"], "minimum": 0 },
         "continuous_1x_rt_power_mw": { "type": ["number", "null"], "minimum": 0 },
@@ -277,7 +332,8 @@
         "cloud_instance_type": { "type": ["string", "null"] },
         "cloud_hourly_usd": { "type": ["number", "null"], "minimum": 0 },
         "cost_usd_per_1m_chars": { "type": ["number", "null"], "minimum": 0 },
-        "cost_usd_per_1000_audio_hrs": { "type": ["number", "null"], "minimum": 0 }
+        "cost_usd_per_1000_audio_hrs": { "type": ["number", "null"], "minimum": 0 },
+        "economics_note": { "type": ["string", "null"] }
       }
     }
   }
