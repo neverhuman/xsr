@@ -454,7 +454,9 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     excl_uids: set[str] = set()
-    if args.exclude_uids and os.path.exists(args.exclude_uids):
+    if args.exclude_uids:
+        if not os.path.isfile(args.exclude_uids):
+            raise FileNotFoundError(f"RT-20 fail-closed: --exclude-uids not found: {args.exclude_uids}")
         excl_uids = {ln.strip() for ln in Path(args.exclude_uids).read_text(encoding="utf-8").splitlines() if ln.strip()}
 
     splits_payload: dict[str, Any] | None = None
