@@ -249,6 +249,10 @@ fn run() -> Result<(), String> {
         usage();
         return Ok(());
     }
+    if args[0] == "-V" || args[0] == "--version" || args[0] == "version" {
+        println!("xsr {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let cmd = args[0].as_str();
     let rest = &args[1..];
 
