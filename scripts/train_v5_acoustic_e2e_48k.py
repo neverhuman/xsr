@@ -174,6 +174,7 @@ class MultiSentenceJennyDatasetV5(Dataset):
         *,
         cache_dir: Path | None = None,
         exclude_uids: set[str] | None = None,
+        allowed_uids: set[str] | None = None,
         multi_sentence_prob: float = 0.50,
         max_frames: int = 2400,
         pt_dropout: float = 0.25,
@@ -193,7 +194,7 @@ class MultiSentenceJennyDatasetV5(Dataset):
         with open(manifest_path, encoding="utf-8") as f:
             for line in f:
                 r = json.loads(line)
-                if r["uid"] in excl:
+                if r["uid"] in excl or (allowed_uids is not None and r["uid"] not in allowed_uids):
                     n_excl_hit += 1
                     continue
                 if r["uid"] in self.aligns and 32 <= r["n_frames"] <= max_frames:
