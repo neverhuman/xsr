@@ -1,8 +1,19 @@
 {
   "schema_version": "xsr.tts_benchmark_leaderboard/v5",
-  "compiled_utc": "2026-12-08T23:26:24Z",
+  "compiled_utc": "2026-12-09T01:59:48Z",
   "n_entries": 30,
   "formula_version": "xsr.hpl_v5_superloss/v1",
+  "economics_model": {
+    "chars_per_min": 950,
+    "audio_hrs_per_1m_chars": 17.5439,
+    "commercial_api_refs_usd_per_1m_chars": {
+      "openai_tts_1": 15.0,
+      "elevenlabs_scale_to_creator": [
+        165.0,
+        300.0
+      ]
+    }
+  },
   "entries": [
     {
       "schema_version": "xsr.tts_benchmark_entry/v5",
@@ -79,7 +90,8 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/cache/wav48/test",
         "wav_manifest_sha256": "07b831b43180edee50d9668f23878a1524e3cbf5cb6ab08358733a4e76d70c83",
         "notes": "Evaluated on 100 clips (438.9s) with CPU-only v5 Super-Loss evaluator."
-      }
+      },
+      "economics": null
     },
     {
       "schema_version": "xsr.tts_benchmark_entry/v5",
@@ -149,7 +161,8 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/wavs/human_librittsr_24k",
         "wav_manifest_sha256": "93e810b766dd86b486600e5b841afcbacdc6c017c6ab89f09f52512471655455",
         "notes": "Evaluated on 100 clips (549.5s) with CPU-only v5 Super-Loss evaluator."
-      }
+      },
+      "economics": null
     },
     {
       "schema_version": "xsr.tts_benchmark_entry/v5",
@@ -219,6 +232,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/coqui_vits_ljs__summary.json",
         "wav_manifest_sha256": "f622551088b208d7a2919d993e3d21839238ad392adaae89bf6352c9b352c3c9",
         "notes": "Evaluated on 100 clips (630.8s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 65.574,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 6557.38,
+        "energy_mj_per_audio_sec": 6557.38,
+        "est_70wh_battery_hours": 10.7,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.5119,
+        "cost_usd_per_1000_audio_hrs": 29.18
       }
     },
     {
@@ -289,6 +313,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/vits_ljs_sherpa__summary.json",
         "wav_manifest_sha256": "e17505550b3ca3d76da8f45b0fde300ffebc63b8f05c4fd8e55ca4b0bbfd5364",
         "notes": "Evaluated on 100 clips (616.9s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 78.247,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 7824.73,
+        "energy_mj_per_audio_sec": 7824.73,
+        "est_70wh_battery_hours": 8.9,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.6109,
+        "cost_usd_per_1000_audio_hrs": 34.82
       }
     },
     {
@@ -359,6 +394,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/piper_amy_medium__summary.json",
         "wav_manifest_sha256": "41e593198da42d6c143f35b8d647b6e844c0f40633a0bfb6bec4aa6b305f0b9c",
         "notes": "Evaluated on 100 clips (625.9s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 10.5,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 1049.98,
+        "energy_mj_per_audio_sec": 1049.98,
+        "est_70wh_battery_hours": 66.7,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.082,
+        "cost_usd_per_1000_audio_hrs": 4.67
       }
     },
     {
@@ -436,6 +482,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/parler_mini_v1__summary.json",
         "wav_manifest_sha256": "5de35c31643f427e5045d10616fb913aee53e2eec4ad30cd272c9be28e86e1bb",
         "notes": "Evaluated on 20 clips (119.2s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 11111.111,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 1111111.11,
+        "energy_mj_per_audio_sec": 1111111.11,
+        "est_70wh_battery_hours": 0.1,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 86.7446,
+        "cost_usd_per_1000_audio_hrs": 4944.44
       }
     },
     {
@@ -506,6 +563,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "29d9ce8b8a5a7aa3a1e89baa96c178e618f802cccb98732dc88f093fe92cb553",
         "notes": "Evaluated on 100 clips (594.6s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 21.413,
+        "active_power_profile_w": 4.5,
+        "continuous_1x_rt_power_mw": 963.6,
+        "energy_mj_per_audio_sec": 963.6,
+        "est_70wh_battery_hours": 72.6,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.1364,
+        "cost_usd_per_1000_audio_hrs": 7.77
       }
     },
     {
@@ -576,6 +644,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/matcha_vocos__summary.json",
         "wav_manifest_sha256": "1e685b794237d50976c6dece33365a8f10e195f966aad58e63054c691af72799",
         "notes": "Evaluated on 100 clips (688.1s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 8.008,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 800.77,
+        "energy_mj_per_audio_sec": 800.77,
+        "est_70wh_battery_hours": 87.4,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.0625,
+        "cost_usd_per_1000_audio_hrs": 3.56
       }
     },
     {
@@ -646,6 +725,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "8eec0a5c8b3e57ffcf57bf5e2f42654ea257b8136f9ec13c62ddbded124dd76d",
         "notes": "Evaluated on 100 clips (537.1s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 5.447,
+        "active_power_profile_w": 4.5,
+        "continuous_1x_rt_power_mw": 245.1,
+        "energy_mj_per_audio_sec": 245.1,
+        "est_70wh_battery_hours": 285.6,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.0347,
+        "cost_usd_per_1000_audio_hrs": 1.98
       }
     },
     {
@@ -723,6 +813,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/runs/s1b_diloco/audit_r3/s0",
         "wav_manifest_sha256": "101be90f630505a3fcfeb8ca578319d344d0ccb5c08c22c05342a2e9a51ebeec",
         "notes": "Stage 1B R3 NSF_VOCOS_48K_V5 copy-synth preview on Jenny dev; acoustic E2E & Stage 5 Pure-Rust INT8 export pending."
+      },
+      "economics": {
+        "active_duty_pct": 1.548,
+        "active_power_profile_w": 5.5,
+        "continuous_1x_rt_power_mw": 85.14,
+        "energy_mj_per_audio_sec": 85.14,
+        "est_70wh_battery_hours": 822.2,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.0099,
+        "cost_usd_per_1000_audio_hrs": 0.56
       }
     },
     {
@@ -793,6 +894,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/kokoro_v1_sherpa__summary.json",
         "wav_manifest_sha256": "deac9168369a68377ee40752962b28cbee5661a1a75704d75de7be13dc50420a",
         "notes": "Evaluated on 100 clips (543.9s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 88.574,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 8857.4,
+        "energy_mj_per_audio_sec": 8857.4,
+        "est_70wh_battery_hours": 7.9,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.6915,
+        "cost_usd_per_1000_audio_hrs": 39.42
       }
     },
     {
@@ -863,6 +975,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/piper_ryan_high__summary.json",
         "wav_manifest_sha256": "1fc0cdac20191e5ccc0bbb48fe13b346b914f440fea9e519eddf07215bbd798c",
         "notes": "Evaluated on 100 clips (510.6s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 64.267,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 6426.74,
+        "energy_mj_per_audio_sec": 6426.74,
+        "est_70wh_battery_hours": 10.9,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.5017,
+        "cost_usd_per_1000_audio_hrs": 28.6
       }
     },
     {
@@ -933,6 +1056,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/mms_tts__summary.json",
         "wav_manifest_sha256": "c211948f1d1412163157398bd2e9bdd59c473eb6b07808759ec989daa0679ded",
         "notes": "Evaluated on 100 clips (667.5s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 55.804,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 5580.36,
+        "energy_mj_per_audio_sec": 5580.36,
+        "est_70wh_battery_hours": 12.5,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.4357,
+        "cost_usd_per_1000_audio_hrs": 24.83
       }
     },
     {
@@ -1003,6 +1137,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/vits_vctk_sherpa__summary.json",
         "wav_manifest_sha256": "ba4b0759eb10d9b2eaf9a1ea17293f5d5aef193416bcfb23e833586720a048ed",
         "notes": "Evaluated on 100 clips (482.9s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 63.492,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 6349.21,
+        "energy_mj_per_audio_sec": 6349.21,
+        "est_70wh_battery_hours": 11.0,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.4957,
+        "cost_usd_per_1000_audio_hrs": 28.25
       }
     },
     {
@@ -1073,6 +1218,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_gpu/scored_kokoro_rtx4090.json",
         "wav_manifest_sha256": "eca8059539ac91e9cd954616117954c15deb600b17467c7e50f69f77152ae089",
         "notes": "Evaluated on 100 clips (655.4s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 1.49,
+        "active_power_profile_w": 190.0,
+        "continuous_1x_rt_power_mw": 2830.33,
+        "energy_mj_per_audio_sec": 2830.33,
+        "est_70wh_battery_hours": null,
+        "cloud_instance_type": "AWS g5.xlarge (1 GPU)",
+        "cloud_hourly_usd": 1.006,
+        "cost_usd_per_1m_chars": 0.2629,
+        "cost_usd_per_1000_audio_hrs": 14.99
       }
     },
     {
@@ -1143,6 +1299,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "c1e934d05252dbafc3e4db65e04681ea87472071ecd909ad29fe2a3ccd29dd18",
         "notes": "Evaluated on 100 clips (886.2s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 22.676,
+        "active_power_profile_w": 28.0,
+        "continuous_1x_rt_power_mw": 6349.21,
+        "energy_mj_per_audio_sec": 6349.21,
+        "est_70wh_battery_hours": 11.0,
+        "cloud_instance_type": "Apple Silicon Metal GPU",
+        "cloud_hourly_usd": 0.65,
+        "cost_usd_per_1m_chars": 2.5858,
+        "cost_usd_per_1000_audio_hrs": 147.39
       }
     },
     {
@@ -1220,6 +1387,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/silero_v3__summary.json",
         "wav_manifest_sha256": "7991cc577c0d044a842e0aa8665eaba93f7e61bb02dc7682d8103c58c6bda4e0",
         "notes": "Evaluated on 100 clips (537.9s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 34.106,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 3410.64,
+        "energy_mj_per_audio_sec": 3410.64,
+        "est_70wh_battery_hours": 20.5,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.2663,
+        "cost_usd_per_1000_audio_hrs": 15.18
       }
     },
     {
@@ -1290,6 +1468,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_gpu/scored_soprano_rtx3090.json",
         "wav_manifest_sha256": "04779fcb4f18cd6e60e90842dad9d888d600015604da4f19dc257557f33e6149",
         "notes": "Evaluated on 100 clips (529.3s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 34.364,
+        "active_power_profile_w": 210.0,
+        "continuous_1x_rt_power_mw": 72164.95,
+        "energy_mj_per_audio_sec": 72164.95,
+        "est_70wh_battery_hours": null,
+        "cloud_instance_type": "AWS g5.xlarge (1 GPU)",
+        "cloud_hourly_usd": 1.006,
+        "cost_usd_per_1m_chars": 6.065,
+        "cost_usd_per_1000_audio_hrs": 345.7
       }
     },
     {
@@ -1367,6 +1556,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/xsr_v3_0_0__summary.json",
         "wav_manifest_sha256": "ed79e9a3d057111ddd1231cee882a920d7e3cc50f22eebc52ba0d93ff9f3b3c5",
         "notes": "Evaluated on 100 clips (575.1s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 2.217,
+        "active_power_profile_w": 5.5,
+        "continuous_1x_rt_power_mw": 121.95,
+        "energy_mj_per_audio_sec": 121.95,
+        "est_70wh_battery_hours": 574.0,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.0141,
+        "cost_usd_per_1000_audio_hrs": 0.8
       }
     },
     {
@@ -1437,6 +1637,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/f5_tts__summary.json",
         "wav_manifest_sha256": "709f4f76b713428be4d1d2bbcf139219f8f79b8f7d5241466ccc98574b79fa2c",
         "notes": "Evaluated on 16 clips (95.9s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 16666.667,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 1666666.67,
+        "energy_mj_per_audio_sec": 1666666.67,
+        "est_70wh_battery_hours": 0.0,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 130.117,
+        "cost_usd_per_1000_audio_hrs": 7416.67
       }
     },
     {
@@ -1514,6 +1725,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/melotts__summary.json",
         "wav_manifest_sha256": "1f646aec1f19905acd4a95ba4b85239841b38985c44e27070055f41956f4681d",
         "notes": "Evaluated on 60 clips (360.0s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 92.336,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 9233.61,
+        "energy_mj_per_audio_sec": 9233.61,
+        "est_70wh_battery_hours": 7.6,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.7209,
+        "cost_usd_per_1000_audio_hrs": 41.09
       }
     },
     {
@@ -1584,6 +1806,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/pocket_tts__summary.json",
         "wav_manifest_sha256": "cec02395e1c67c26063c06a7fbed8ec7865edf5342738a5939e3cb57f749e2c5",
         "notes": "Evaluated on 60 clips (295.0s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 62.383,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 6238.3,
+        "energy_mj_per_audio_sec": 6238.3,
+        "est_70wh_battery_hours": 11.2,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 0.487,
+        "cost_usd_per_1000_audio_hrs": 27.76
       }
     },
     {
@@ -1654,6 +1887,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "c7bffe9087bcbb331972ddafcd67e3bc09fe8f0d9d22b5f97a5c27f180a356c1",
         "notes": "Evaluated on 100 clips (577.5s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 2.789,
+        "active_power_profile_w": 4.5,
+        "continuous_1x_rt_power_mw": 125.52,
+        "energy_mj_per_audio_sec": 125.52,
+        "est_70wh_battery_hours": 557.7,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.0178,
+        "cost_usd_per_1000_audio_hrs": 1.01
       }
     },
     {
@@ -1724,6 +1968,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "8f921e650cbfcd86b189e0b2b4126bcdb3b292e0fcff99b3080f3358bea9f450",
         "notes": "Evaluated on 100 clips (648.2s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 0.442,
+        "active_power_profile_w": 4.5,
+        "continuous_1x_rt_power_mw": 19.87,
+        "energy_mj_per_audio_sec": 19.87,
+        "est_70wh_battery_hours": 3522.1,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.0028,
+        "cost_usd_per_1000_audio_hrs": 0.16
       }
     },
     {
@@ -1794,6 +2049,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "6edb0450eb41a5065c22fcbc2ca2adcc37452648bcffdc12aaef350a4060b8b9",
         "notes": "Evaluated on 100 clips (672.8s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 31.348,
+        "active_power_profile_w": 4.5,
+        "continuous_1x_rt_power_mw": 1410.66,
+        "energy_mj_per_audio_sec": 1410.66,
+        "est_70wh_battery_hours": 49.6,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.1996,
+        "cost_usd_per_1000_audio_hrs": 11.38
       }
     },
     {
@@ -1864,6 +2130,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/bark_small__summary.json",
         "wav_manifest_sha256": "476188bd11d0a487154062b72d6ea3bf9bc23cc08bc2613a8f7d3b6a1b3d7beb",
         "notes": "Evaluated on 15 clips (142.4s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 5263.158,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 526315.79,
+        "energy_mj_per_audio_sec": 526315.79,
+        "est_70wh_battery_hours": 0.1,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 41.0896,
+        "cost_usd_per_1000_audio_hrs": 2342.11
       }
     },
     {
@@ -1934,6 +2211,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "324ba620a2fb82fb653e47e6147c58111a9057c99c83e629fd69e56b6f6720b2",
         "notes": "Evaluated on 100 clips (927.2s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 4.869,
+        "active_power_profile_w": 4.5,
+        "continuous_1x_rt_power_mw": 219.08,
+        "energy_mj_per_audio_sec": 219.08,
+        "est_70wh_battery_hours": 319.5,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.031,
+        "cost_usd_per_1000_audio_hrs": 1.77
       }
     },
     {
@@ -2004,6 +2292,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/speecht5__summary.json",
         "wav_manifest_sha256": "1c0ee87af3217d3365a6c96e59d7dd1918b2cc4fe273cdcda236a553c9073d71",
         "notes": "Evaluated on 100 clips (686.2s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 134.409,
+        "active_power_profile_w": 10.0,
+        "continuous_1x_rt_power_mw": 13440.86,
+        "energy_mj_per_audio_sec": 13440.86,
+        "est_70wh_battery_hours": 5.2,
+        "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+        "cloud_hourly_usd": 0.0445,
+        "cost_usd_per_1m_chars": 1.0493,
+        "cost_usd_per_1000_audio_hrs": 59.81
       }
     },
     {
@@ -2081,6 +2380,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/v5_studio/competitor_bench/results/xsr_v4_0_0__summary.json",
         "wav_manifest_sha256": "e40c40fbd639c93864e939afcb204bea36e20272ae9d38d9213a2541302db7d2",
         "notes": "Evaluated on 100 clips (523.0s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 1.783,
+        "active_power_profile_w": 5.5,
+        "continuous_1x_rt_power_mw": 98.04,
+        "energy_mj_per_audio_sec": 98.04,
+        "est_70wh_battery_hours": 714.0,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.0114,
+        "cost_usd_per_1000_audio_hrs": 0.65
       }
     },
     {
@@ -2151,6 +2461,17 @@
         "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/results_m4max_cased/scored_dev_clean100_cased.json",
         "wav_manifest_sha256": "ab38e55207cf549d22549d91bcef829f54ae270c533f673bc287f11cf0f0812f",
         "notes": "Evaluated on 67 clips (343.0s) with CPU-only v5 Super-Loss evaluator."
+      },
+      "economics": {
+        "active_duty_pct": 2.527,
+        "active_power_profile_w": 4.5,
+        "continuous_1x_rt_power_mw": 113.69,
+        "energy_mj_per_audio_sec": 113.69,
+        "est_70wh_battery_hours": 615.7,
+        "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+        "cloud_hourly_usd": 0.0363,
+        "cost_usd_per_1m_chars": 0.0161,
+        "cost_usd_per_1000_audio_hrs": 0.92
       }
     }
   ]

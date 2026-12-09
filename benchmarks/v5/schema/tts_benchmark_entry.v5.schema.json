@@ -176,6 +176,32 @@
         "wav_manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "notes": { "type": "string" }
       }
+    },
+    "economics": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "active_duty_pct",
+        "active_power_profile_w",
+        "continuous_1x_rt_power_mw",
+        "energy_mj_per_audio_sec",
+        "est_70wh_battery_hours",
+        "cloud_instance_type",
+        "cloud_hourly_usd",
+        "cost_usd_per_1m_chars",
+        "cost_usd_per_1000_audio_hrs"
+      ],
+      "properties": {
+        "active_duty_pct": { "type": ["number", "null"], "minimum": 0 },
+        "active_power_profile_w": { "type": ["number", "null"], "minimum": 0 },
+        "continuous_1x_rt_power_mw": { "type": ["number", "null"], "minimum": 0 },
+        "energy_mj_per_audio_sec": { "type": ["number", "null"], "minimum": 0 },
+        "est_70wh_battery_hours": { "type": ["number", "null"], "minimum": 0 },
+        "cloud_instance_type": { "type": ["string", "null"] },
+        "cloud_hourly_usd": { "type": ["number", "null"], "minimum": 0 },
+        "cost_usd_per_1m_chars": { "type": ["number", "null"], "minimum": 0 },
+        "cost_usd_per_1000_audio_hrs": { "type": ["number", "null"], "minimum": 0 }
+      }
     }
   }
 }
