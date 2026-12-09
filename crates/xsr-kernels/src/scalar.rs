@@ -37,9 +37,14 @@ pub(crate) fn finish_row(x: &[f32], out: &mut [i8], lo: f32, hi: f32, qmax: f32)
     (0.0, 0.5 * (hi + lo))
 }
 
-pub fn quantize_row(x: &[f32], out: &mut [i8], qmax: f32) -> (f32, f32) {
+pub fn quantize_row_with_range(
+    x: &[f32],
+    out: &mut [i8],
+    lo: f32,
+    hi: f32,
+    qmax: f32,
+) -> (f32, f32) {
     assert_eq!(x.len(), out.len());
-    let (lo, hi) = row_range(x);
     let Some((c, scale, inv)) = row_params(lo, hi, qmax) else {
         return finish_row(x, out, lo, hi, qmax);
     };
@@ -47,6 +52,105 @@ pub fn quantize_row(x: &[f32], out: &mut [i8], qmax: f32) -> (f32, f32) {
         *o = ((v - c) * inv).round_ties_even().clamp(-qmax, qmax) as i8;
     }
     (scale, c)
+}
+
+pub fn quantize_row(x: &[f32], out: &mut [i8], qmax: f32) -> (f32, f32) {
+    assert_eq!(x.len(), out.len());
+    let (lo, hi) = row_range(x);
+    if x.iter().any(|v| v.is_nan()) {
+        return finish_row(x, out, f32::NAN, f32::NAN, qmax);
+    }
+    quantize_row_with_range(x, out, lo, hi, qmax)
+}
+
+/// Fused single-row LayerNorm + per-row centered INT8 quantization (0-ULP twin of `layer_norm` + `quantize_row`).
+pub fn layer_norm_quantize_row(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    let d = x.len();
+    assert_eq!(row_tmp.len(), d);
+    assert_eq!(out_q.len(), d);
+    layer_norm(x, d, g, b, row_tmp);
+    quantize_row(row_tmp, out_q, qmax)
+}
+
+/// Fused single-row LayerNorm + SiLU + per-row centered INT8 quantization (0-ULP exact).
+pub fn layer_norm_silu_quantize_row(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    let d = x.len();
+    assert_eq!(row_tmp.len(), d);
+    assert_eq!(out_q.len(), d);
+    layer_norm(x, d, g, b, row_tmp);
+    silu_inplace(row_tmp);
+    quantize_row(row_tmp, out_q, qmax)
+}
+
+/// Fused `x[i] = y_add[i].mul_add(alpha, x[i])` + `LayerNorm(x)` + `quantize_row` (0-ULP exact).
+#[allow(clippy::too_many_arguments)]
+pub fn add_layer_norm_quantize_row(
+    x: &mut [f32],
+    y_add: &[f32],
+    alpha: f32,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    add_scaled(x, y_add, alpha);
+    layer_norm_quantize_row(x, g, b, row_tmp, out_q, qmax)
+}
+
+/// Fused single-row SiLU in-place + per-row centered INT8 quantization (0-ULP exact).
+pub fn silu_quantize_row(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (f32, f32) {
+    assert_eq!(x.len(), out_q.len());
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut has_nan = false;
+    for v in x.iter_mut() {
+        let y = *v / (1.0 + exp_approx(-*v));
+        *v = y;
+        if y.is_nan() {
+            has_nan = true;
+        }
+        lo = lo.min(y);
+        hi = hi.max(y);
+    }
+    if has_nan {
+        return finish_row(x, out_q, f32::NAN, f32::NAN, qmax);
+    }
+    quantize_row_with_range(x, out_q, lo, hi, qmax)
+}
+
+/// Fused single-row ReLU² in-place + per-row centered INT8 quantization (0-ULP exact).
+pub fn relu2_quantize_row(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (f32, f32) {
+    assert_eq!(x.len(), out_q.len());
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut has_nan = false;
+    for v in x.iter_mut() {
+        let r = v.max(0.0);
+        let y = r * r;
+        *v = y;
+        if y.is_nan() {
+            has_nan = true;
+        }
+        lo = lo.min(y);
+        hi = hi.max(y);
+    }
+    if has_nan {
+        return finish_row(x, out_q, f32::NAN, f32::NAN, qmax);
+    }
+    quantize_row_with_range(x, out_q, lo, hi, qmax)
 }
 
 pub fn gemm_i8(w: &PackedI8, a: &[i8], sa: &[f32], ca: &[f32], rows: usize, out: &mut [f32]) {
@@ -312,6 +416,16 @@ pub fn silu_inplace(x: &mut [f32]) {
     for v in x.iter_mut() {
         *v = *v / (1.0 + exp_approx(-*v));
     }
+}
+
+pub fn softmax_exp_inplace(scores: &mut [f32], max_val: f32) -> f32 {
+    let mut sum_e = 0.0f32;
+    for sc in scores.iter_mut() {
+        let e = exp_approx(*sc - max_val);
+        *sc = e;
+        sum_e += e;
+    }
+    sum_e
 }
 
 pub fn relu2_inplace(x: &mut [f32]) {

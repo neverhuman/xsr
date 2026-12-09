@@ -93,9 +93,11 @@ pub struct StreamWorkspace {
     // Vocos, HNS & Post-Processor scratch
     pub voc_in: Vec<f32>,
     pub exc_batch: Vec<f32>,
+    pub exc_feat: Vec<f32>,
     pub exc_proj: Vec<f32>,
     pub vx_raw: Vec<f32>,
     pub vx: Vec<f32>,
+    pub vx_next: Vec<f32>,
     pub v_dw: Vec<f32>,
     pub v_ln: Vec<f32>,
     pub v_h: Vec<f32>,
@@ -108,6 +110,10 @@ pub struct StreamWorkspace {
     pub v4_burst_tmp: Vec<f32>,
     pub v4_g_sm_tmp: Vec<f32>,
     pub v5_source_ctrl: Vec<f32>,
+    pub v6_harm_tmp: Vec<f32>,
+    pub v6_c1_tmp: Vec<f32>,
+    pub v6_s1_tmp: Vec<f32>,
+    pub v6_noise_hf_tmp: Vec<f32>,
     pub pcm_f32: Vec<f32>,
     pub post_f32: Vec<f32>,
 }

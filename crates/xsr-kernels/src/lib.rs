@@ -70,6 +70,97 @@ pub fn quantize_row(isa: Isa, x: &[f32], out: &mut [i8]) -> (f32, f32) {
     scalar::quantize_row(x, out, 127.0)
 }
 
+pub fn layer_norm_quantize_row(
+    isa: Isa,
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        return x86_avx2::layer_norm_quantize_row(x, g, b, row_tmp, out_q, 127.0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        return aarch64_neon::layer_norm_quantize_row(x, g, b, row_tmp, out_q, 127.0);
+    }
+    let _ = isa;
+    scalar::layer_norm_quantize_row(x, g, b, row_tmp, out_q, 127.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_layer_norm_quantize_row(
+    isa: Isa,
+    x: &mut [f32],
+    y_add: &[f32],
+    alpha: f32,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        return x86_avx2::add_layer_norm_quantize_row(x, y_add, alpha, g, b, row_tmp, out_q, 127.0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        return aarch64_neon::add_layer_norm_quantize_row(
+            x, y_add, alpha, g, b, row_tmp, out_q, 127.0,
+        );
+    }
+    let _ = isa;
+    scalar::add_layer_norm_quantize_row(x, y_add, alpha, g, b, row_tmp, out_q, 127.0)
+}
+
+pub fn layer_norm_silu_quantize_row(
+    isa: Isa,
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        return x86_avx2::layer_norm_silu_quantize_row(x, g, b, row_tmp, out_q, 127.0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        return aarch64_neon::layer_norm_silu_quantize_row(x, g, b, row_tmp, out_q, 127.0);
+    }
+    let _ = isa;
+    scalar::layer_norm_silu_quantize_row(x, g, b, row_tmp, out_q, 127.0)
+}
+
+pub fn silu_quantize_row(isa: Isa, x: &mut [f32], out_q: &mut [i8]) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        return x86_avx2::silu_quantize_row(x, out_q, 127.0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        return aarch64_neon::silu_quantize_row(x, out_q, 127.0);
+    }
+    let _ = isa;
+    scalar::silu_quantize_row(x, out_q, 127.0)
+}
+
+pub fn relu2_quantize_row(isa: Isa, x: &mut [f32], out_q: &mut [i8]) -> (f32, f32) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        return x86_avx2::relu2_quantize_row(x, out_q, 127.0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        return aarch64_neon::relu2_quantize_row(x, out_q, 127.0);
+    }
+    let _ = isa;
+    scalar::relu2_quantize_row(x, out_q, 127.0)
+}
+
 pub fn gemm_i8(
     isa: Isa,
     w: &PackedI8,
@@ -256,6 +347,20 @@ pub fn silu_inplace(isa: Isa, x: &mut [f32]) {
     scalar::silu_inplace(x);
 }
 
+/// 0-ULP SIMD `scores[i] = exp_approx(scores[i] - max_val)` returning exact left-to-right sum.
+pub fn softmax_exp_inplace(isa: Isa, scores: &mut [f32], max_val: f32) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        return x86_avx2::softmax_exp_inplace(scores, max_val);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        return aarch64_neon::softmax_exp_inplace(scores, max_val);
+    }
+    let _ = isa;
+    scalar::softmax_exp_inplace(scores, max_val)
+}
+
 pub fn relu2_inplace(isa: Isa, x: &mut [f32]) {
     let _ = isa;
     scalar::relu2_inplace(x);
@@ -335,24 +440,38 @@ pub fn depthwise_conv_dilated_frame(
     );
 }
 
-/// Double-precision RoPE table `[cos(dh/2) | sin(dh/2)]` per position `[pos0..pos0+n)` (matches JSR v4.2.0).
-pub fn build_rope_table(pos0: usize, n: usize, dh: usize, out: &mut Vec<f32>) {
+/// Precompute double-precision RoPE inverse frequencies `1 / 10000^(2f / dh)` once per trunk.
+pub fn build_rope_inv_freq(dh: usize) -> Vec<f64> {
     let half = dh / 2;
-    out.clear();
-    out.resize(n * dh, 0.0);
     let mut inv = vec![0.0f64; half];
     for (f, dst) in inv.iter_mut().enumerate() {
         *dst = 1.0 / 10000.0_f64.powf((2 * f) as f64 / dh as f64);
     }
+    inv
+}
+
+/// Double-precision RoPE table `[cos(dh/2) | sin(dh/2)]` per position `[pos0..pos0+n)` using
+/// precomputed `inv_freq` (0 heap allocations, 0 `powf` calls per chunk, 0-ULP identical).
+pub fn build_rope_table_with_inv_freq(pos0: usize, n: usize, inv_freq: &[f64], out: &mut Vec<f32>) {
+    let half = inv_freq.len();
+    let dh = half * 2;
+    out.clear();
+    out.resize(n * dh, 0.0);
     for i in 0..n {
         let pos = (pos0 + i) as f64;
         let base = i * dh;
         for f in 0..half {
-            let ang = pos * inv[f];
+            let ang = pos * inv_freq[f];
             out[base + f] = ang.cos() as f32;
             out[base + half + f] = ang.sin() as f32;
         }
     }
+}
+
+/// Double-precision RoPE table `[cos(dh/2) | sin(dh/2)]` per position `[pos0..pos0+n)` (matches JSR v4.2.0).
+pub fn build_rope_table(pos0: usize, n: usize, dh: usize, out: &mut Vec<f32>) {
+    let inv = build_rope_inv_freq(dh);
+    build_rope_table_with_inv_freq(pos0, n, &inv, out);
 }
 
 #[cfg(test)]
@@ -440,10 +559,30 @@ mod tests {
         for &r_test in &[1usize, 2, 3, 4, 5, 6, 7, 8, 9, 13, 16] {
             let mut os = vec![0.0f32; r_test * n_odd];
             let mut ov = vec![0.0f32; r_test * n_odd];
-            gemm_i8(Isa::Scalar, &p_odd, &qa_o[..r_test * p_odd.kp()], &sa_o[..r_test], &ca_o[..r_test], r_test, &mut os);
-            gemm_i8(isa, &p_odd, &qa_o[..r_test * p_odd.kp()], &sa_o[..r_test], &ca_o[..r_test], r_test, &mut ov);
+            gemm_i8(
+                Isa::Scalar,
+                &p_odd,
+                &qa_o[..r_test * p_odd.kp()],
+                &sa_o[..r_test],
+                &ca_o[..r_test],
+                r_test,
+                &mut os,
+            );
+            gemm_i8(
+                isa,
+                &p_odd,
+                &qa_o[..r_test * p_odd.kp()],
+                &sa_o[..r_test],
+                &ca_o[..r_test],
+                r_test,
+                &mut ov,
+            );
             for (i, (&a, &b)) in os.iter().zip(&ov).enumerate() {
-                assert_eq!(a.to_bits(), b.to_bits(), "i8 gemm tail mismatch (r={r_test}) at {i}");
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "i8 gemm tail mismatch (r={r_test}) at {i}"
+                );
             }
         }
 
@@ -495,7 +634,11 @@ mod tests {
             gemm_f32(Isa::Scalar, &packed_f, &x[..r_test * 96], r_test, &mut of_s);
             gemm_f32(isa, &packed_f, &x[..r_test * 96], r_test, &mut of_v);
             for (i, (&a, &b)) in of_s.iter().zip(&of_v).enumerate() {
-                assert_eq!(a.to_bits(), b.to_bits(), "gemm_f32 mismatch (r={r_test}) at {i}");
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "gemm_f32 mismatch (r={r_test}) at {i}"
+                );
             }
         }
 
@@ -509,10 +652,24 @@ mod tests {
         let scores: Vec<f32> = (0..13).map(|i| 0.05 + (i as f32) * 0.03).collect();
         let mut aws_s = vec![0.0f32; dh];
         let mut aws_v = vec![0.0f32; dh];
-        attention_weighted_sum(Isa::Scalar, &scores, 0.25, &v_ring, 11, cap, kv_dim, 64, &mut aws_s);
+        attention_weighted_sum(
+            Isa::Scalar,
+            &scores,
+            0.25,
+            &v_ring,
+            11,
+            cap,
+            kv_dim,
+            64,
+            &mut aws_s,
+        );
         attention_weighted_sum(isa, &scores, 0.25, &v_ring, 11, cap, kv_dim, 64, &mut aws_v);
         for i in 0..dh {
-            assert_eq!(aws_s[i].to_bits(), aws_v[i].to_bits(), "attention_weighted_sum mismatch at {i}");
+            assert_eq!(
+                aws_s[i].to_bits(),
+                aws_v[i].to_bits(),
+                "attention_weighted_sum mismatch at {i}"
+            );
         }
 
         // Verify apply_film_tanh (including saturation bounds >= 10 and <= -10, plus tail d=197)
@@ -530,7 +687,11 @@ mod tests {
             apply_film_tanh(Isa::Scalar, &mut fx_s, &gb, d_f);
             apply_film_tanh(isa, &mut fx_v, &gb, d_f);
             for i in 0..r_f * d_f {
-                assert_eq!(fx_s[i].to_bits(), fx_v[i].to_bits(), "apply_film_tanh mismatch (d={d_f}) at {i}");
+                assert_eq!(
+                    fx_s[i].to_bits(),
+                    fx_v[i].to_bits(),
+                    "apply_film_tanh mismatch (d={d_f}) at {i}"
+                );
             }
         }
 
@@ -551,10 +712,26 @@ mod tests {
             let mut o_s = vec![0.0f32; d_dw];
             let mut o_v = vec![0.0f32; d_dw];
             for fi in 0..dw_rows {
-                depthwise_conv_frame(Isa::Scalar, &mut o_s, &dw_b, &dw_hist, &dw_cur, &dw_w, fi, k_dw, d_dw);
-                depthwise_conv_frame(isa, &mut o_v, &dw_b, &dw_hist, &dw_cur, &dw_w, fi, k_dw, d_dw);
+                depthwise_conv_frame(
+                    Isa::Scalar,
+                    &mut o_s,
+                    &dw_b,
+                    &dw_hist,
+                    &dw_cur,
+                    &dw_w,
+                    fi,
+                    k_dw,
+                    d_dw,
+                );
+                depthwise_conv_frame(
+                    isa, &mut o_v, &dw_b, &dw_hist, &dw_cur, &dw_w, fi, k_dw, d_dw,
+                );
                 for c in 0..d_dw {
-                    assert_eq!(o_s[c].to_bits(), o_v[c].to_bits(), "dw_conv mismatch (d={d_dw}, k={k_dw}, fi={fi}, c={c})");
+                    assert_eq!(
+                        o_s[c].to_bits(),
+                        o_v[c].to_bits(),
+                        "dw_conv mismatch (d={d_dw}, k={k_dw}, fi={fi}, c={c})"
+                    );
                 }
             }
         }
@@ -601,6 +778,180 @@ mod tests {
                         o_v[c]
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fused_quantization_kernels_are_0ulp_identical_to_unfused_and_scalar() {
+        let isa = Isa::detect();
+        for &d in &[192usize, 256, 320, 384, 768, 1152, 1536, 259] {
+            let rows = 7usize;
+            let x: Vec<f32> = (0..rows * d)
+                .map(|i| (((i * 47 + 13) % 701) as f32 / 175.0) - 2.0)
+                .collect();
+            let g: Vec<f32> = (0..d).map(|i| 0.5 + (i as f32) * 0.001).collect();
+            let b: Vec<f32> = (0..d).map(|i| -0.3 + (i as f32) * 0.0007).collect();
+
+            // 1. layer_norm_quantize_row vs layer_norm + quantize_row
+            let mut ln_ref = vec![0.0f32; rows * d];
+            layer_norm(Isa::Scalar, &x, d, Some(&g), Some(&b), &mut ln_ref);
+            let mut tmp_s = vec![0.0f32; d];
+            let mut tmp_v = vec![0.0f32; d];
+            for r in 0..rows {
+                let xr = &x[r * d..(r + 1) * d];
+                let mut q_ref = vec![0i8; d];
+                let (s_ref, c_ref) =
+                    quantize_row(Isa::Scalar, &ln_ref[r * d..(r + 1) * d], &mut q_ref);
+
+                let mut q_s = vec![0i8; d];
+                let (ss, cs) = layer_norm_quantize_row(
+                    Isa::Scalar,
+                    xr,
+                    Some(&g),
+                    Some(&b),
+                    &mut tmp_s,
+                    &mut q_s,
+                );
+                let mut q_v = vec![0i8; d];
+                let (sv, cv) =
+                    layer_norm_quantize_row(isa, xr, Some(&g), Some(&b), &mut tmp_v, &mut q_v);
+
+                assert_eq!(q_ref, q_s, "ln_quant scalar mismatch d={d} r={r}");
+                assert_eq!(s_ref.to_bits(), ss.to_bits());
+                assert_eq!(c_ref.to_bits(), cs.to_bits());
+                assert_eq!(q_ref, q_v, "ln_quant simd mismatch d={d} r={r}");
+                assert_eq!(s_ref.to_bits(), sv.to_bits());
+                assert_eq!(c_ref.to_bits(), cv.to_bits());
+            }
+
+            // 2. layer_norm_silu_quantize_row vs layer_norm + silu_inplace + quantize_row
+            let mut lns_ref = ln_ref.clone();
+            silu_inplace(Isa::Scalar, &mut lns_ref);
+            for r in 0..rows {
+                let xr = &x[r * d..(r + 1) * d];
+                let mut q_ref = vec![0i8; d];
+                let (s_ref, c_ref) =
+                    quantize_row(Isa::Scalar, &lns_ref[r * d..(r + 1) * d], &mut q_ref);
+
+                let mut q_s = vec![0i8; d];
+                let (ss, cs) = layer_norm_silu_quantize_row(
+                    Isa::Scalar,
+                    xr,
+                    Some(&g),
+                    Some(&b),
+                    &mut tmp_s,
+                    &mut q_s,
+                );
+                let mut q_v = vec![0i8; d];
+                let (sv, cv) =
+                    layer_norm_silu_quantize_row(isa, xr, Some(&g), Some(&b), &mut tmp_v, &mut q_v);
+
+                assert_eq!(q_ref, q_s, "ln_silu_quant scalar mismatch d={d} r={r}");
+                assert_eq!(s_ref.to_bits(), ss.to_bits());
+                assert_eq!(c_ref.to_bits(), cs.to_bits());
+                assert_eq!(q_ref, q_v, "ln_silu_quant simd mismatch d={d} r={r}");
+                assert_eq!(s_ref.to_bits(), sv.to_bits());
+                assert_eq!(c_ref.to_bits(), cv.to_bits());
+            }
+
+            // 3. silu_quantize_row vs silu_inplace + quantize_row
+            let mut si_ref = x.clone();
+            silu_inplace(Isa::Scalar, &mut si_ref);
+            let mut si_s = x.clone();
+            let mut si_v = x.clone();
+            for r in 0..rows {
+                let mut q_ref = vec![0i8; d];
+                let (s_ref, c_ref) =
+                    quantize_row(Isa::Scalar, &si_ref[r * d..(r + 1) * d], &mut q_ref);
+                let mut q_s = vec![0i8; d];
+                let (ss, cs) =
+                    silu_quantize_row(Isa::Scalar, &mut si_s[r * d..(r + 1) * d], &mut q_s);
+                let mut q_v = vec![0i8; d];
+                let (sv, cv) = silu_quantize_row(isa, &mut si_v[r * d..(r + 1) * d], &mut q_v);
+                assert_eq!(q_ref, q_s, "silu_quant scalar mismatch d={d} r={r}");
+                assert_eq!(s_ref.to_bits(), ss.to_bits());
+                assert_eq!(c_ref.to_bits(), cs.to_bits());
+                assert_eq!(q_ref, q_v, "silu_quant simd mismatch d={d} r={r}");
+                assert_eq!(s_ref.to_bits(), sv.to_bits());
+                assert_eq!(c_ref.to_bits(), cv.to_bits());
+            }
+        }
+
+        // 4. End-to-end QuantScratch fused run_norm_linear / run_silu_linear vs unfused
+        let (rows, k, n) = (16usize, 384usize, 320usize);
+        let w_f32: Vec<f32> = (0..n * k)
+            .map(|i| (((i * 59 + 19) % 997) as f32 / 498.5) - 1.0)
+            .collect();
+        let bias: Vec<f32> = (0..n).map(|i| (i as f32) * 0.002 - 0.1).collect();
+        let g: Vec<f32> = (0..k).map(|i| 0.7 + (i as f32) * 0.0005).collect();
+        let b: Vec<f32> = (0..k).map(|i| -0.15 + (i as f32) * 0.0004).collect();
+        let x: Vec<f32> = (0..rows * k)
+            .map(|i| (((i * 43 + 7) % 509) as f32 / 127.0) - 2.0)
+            .collect();
+        for quant in [true, false] {
+            let lin = Linear::from_f32(&w_f32, n, k, Some(&bias), quant);
+            let mut qs = QuantScratch::default();
+            let mut ln = vec![0.0f32; rows * k];
+            layer_norm(isa, &x, k, Some(&g), Some(&b), &mut ln);
+            let mut out_unfused = vec![0.0f32; rows * n];
+            qs.run_linear(isa, &lin, &ln, rows, &mut out_unfused);
+            let mut out_fused = vec![0.0f32; rows * n];
+            qs.run_norm_linear(isa, &lin, &x, Some(&g), Some(&b), rows, &mut out_fused);
+            for i in 0..rows * n {
+                assert_eq!(
+                    out_unfused[i].to_bits(),
+                    out_fused[i].to_bits(),
+                    "run_norm_linear mismatch quant={quant} i={i}"
+                );
+            }
+
+            let mut x_u = x.clone();
+            silu_inplace(isa, &mut x_u);
+            qs.run_linear(isa, &lin, &x_u, rows, &mut out_unfused);
+            let mut x_f = x.clone();
+            qs.run_silu_linear(isa, &lin, &mut x_f, rows, &mut out_fused);
+            for i in 0..rows * n {
+                assert_eq!(
+                    out_unfused[i].to_bits(),
+                    out_fused[i].to_bits(),
+                    "run_silu_linear mismatch quant={quant} i={i}"
+                );
+            }
+        }
+
+        // 5. RoPE precomputed inv_freq parity
+        let mut r1 = Vec::new();
+        let mut r2 = Vec::new();
+        build_rope_table(42, 16, 64, &mut r1);
+        let inv = build_rope_inv_freq(64);
+        build_rope_table_with_inv_freq(42, 16, &inv, &mut r2);
+        assert_eq!(r1.len(), r2.len());
+        for (a, b) in r1.iter().zip(&r2) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        // 6. softmax_exp_inplace 0-ULP parity across arbitrary lengths
+        for len in [1usize, 7, 8, 15, 16, 31, 64, 79, 80] {
+            let src: Vec<f32> = (0..len)
+                .map(|i| (((i * 37 + 13) % 211) as f32 / 25.0) - 4.0)
+                .collect();
+            let mx = src.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut s_ref = src.clone();
+            let mut s_simd = src.clone();
+            let sum_ref = softmax_exp_inplace(Isa::Scalar, &mut s_ref, mx);
+            let sum_simd = softmax_exp_inplace(isa, &mut s_simd, mx);
+            assert_eq!(
+                sum_ref.to_bits(),
+                sum_simd.to_bits(),
+                "softmax sum mismatch len={len}"
+            );
+            for i in 0..len {
+                assert_eq!(
+                    s_ref[i].to_bits(),
+                    s_simd[i].to_bits(),
+                    "softmax elem mismatch len={len} i={i}"
+                );
             }
         }
     }

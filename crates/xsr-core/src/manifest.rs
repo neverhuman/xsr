@@ -15,11 +15,17 @@ pub const BUNDLE_SCHEMA_V2: &str = "xsr.bundle/v2";
 pub const BUNDLE_SCHEMA_V3: &str = "xsr.bundle/v3";
 pub const BUNDLE_SCHEMA_V4: &str = "xsr.bundle/v4";
 pub const BUNDLE_SCHEMA_V5: &str = "xsr.bundle/v5";
+pub const BUNDLE_SCHEMA_V6: &str = "xsr.bundle/v6";
 
 fn supported_schema(schema: &str) -> bool {
     matches!(
         schema,
-        BUNDLE_SCHEMA | BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4 | BUNDLE_SCHEMA_V5
+        BUNDLE_SCHEMA
+            | BUNDLE_SCHEMA_V2
+            | BUNDLE_SCHEMA_V3
+            | BUNDLE_SCHEMA_V4
+            | BUNDLE_SCHEMA_V5
+            | BUNDLE_SCHEMA_V6
     )
 }
 
@@ -142,6 +148,14 @@ pub struct AcousticArch {
     #[serde(default)]
     pub rate_aware_elastic: bool,
     #[serde(default)]
+    pub refiner_lookahead: usize,
+    #[serde(default)]
+    pub learned_rate_elastic: bool,
+    #[serde(default)]
+    pub breath_timbre_dim: usize,
+    #[serde(default)]
+    pub rate_pause_exponents: Option<Vec<f32>>,
+    #[serde(default)]
     pub d_style: usize,
     pub text_enc: ConformerArch,
     pub decoder: ConformerArch,
@@ -198,15 +212,25 @@ pub struct VocosArch {
     /// per-band energy-normalized 96-ERB pre-STFT glottal+burst noise, ZERO T, ZERO burst_head).
     #[serde(default)]
     pub source_true_v5: bool,
-    /// Disable 3-tap quiet-frame ERB gain smoothing (always disabled in v5; optional ablation in v4).
+    /// Enable XSR v6.0.0 Source-True studio vocoder (d_model=320, 128 smooth tempered-ERB bands,
+    /// 10-ch source_ctrl_head wiring AR(1) jit/shim + 4-16 kHz HF noise gate, strided exc_in/mid).
+    #[serde(default)]
+    pub source_true_v6: bool,
+    /// Disable 3-tap quiet-frame ERB gain smoothing (always disabled in v5/v6; optional ablation in v4).
     #[serde(default)]
     pub no_quiet_smooth: bool,
-    /// Number of harmonic/transient FFT bins (`683` v3, `768` v4, `427` v5 = ~10 kHz).
+    /// Number of harmonic/transient FFT bins (`683` v3, `768` v4, `427` v5/v6 = ~10 kHz).
     #[serde(default)]
     pub harm_bins: usize,
-    /// Number of ERB noise-gain bands in v3 3-component head (`80` default).
+    /// Number of ERB noise-gain bands (`80` v3, `96` v4/v5, `128` smooth ERB in v6).
     #[serde(default)]
     pub n_erb_noise: usize,
+    /// Number of early ConvNeXt blocks receiving 1-frame right lookahead within total `lookahead` budget (v6: 2).
+    #[serde(default)]
+    pub lookahead_blocks: usize,
+    /// Temporal decimation stride for `exc_in` / `exc_mid` projections (`0` or `1` -> full hop; `4` -> 480->120 in v6).
+    #[serde(default)]
+    pub exc_stride: usize,
     /// Append 4-band aperiodicity features to each vocoder input frame.
     #[serde(default)]
     pub ap_conditioning: bool,
@@ -268,18 +292,23 @@ impl Default for PostArch {
 
 impl VocosArch {
     #[inline]
+    pub fn is_source_true_v6(&self) -> bool {
+        self.use_hns && self.source_true_v6
+    }
+
+    #[inline]
     pub fn is_source_true_v5(&self) -> bool {
-        self.use_hns && self.source_true_v5
+        self.use_hns && (self.source_true_v5 || self.source_true_v6)
     }
 
     #[inline]
     pub fn is_four_comp_v4(&self) -> bool {
-        self.use_hns && self.four_comp_v4 && !self.source_true_v5
+        self.use_hns && self.four_comp_v4 && !self.is_source_true_v5()
     }
 
     #[inline]
     pub fn is_three_comp_v3(&self) -> bool {
-        self.use_hns && self.three_comp_v3 && !self.four_comp_v4 && !self.source_true_v5
+        self.use_hns && self.three_comp_v3 && !self.four_comp_v4 && !self.is_source_true_v5()
     }
 
     #[inline]
@@ -288,7 +317,23 @@ impl VocosArch {
             && self.hns_spectral_residual
             && !self.three_comp_v3
             && !self.four_comp_v4
-            && !self.source_true_v5
+            && !self.is_source_true_v5()
+    }
+
+    #[inline]
+    pub fn effective_lookahead_blocks(&self) -> usize {
+        self.lookahead_blocks.min(self.n_blocks).min(self.lookahead)
+    }
+
+    #[inline]
+    pub fn effective_in_conv_lookahead(&self) -> usize {
+        self.lookahead
+            .saturating_sub(self.effective_lookahead_blocks())
+    }
+
+    #[inline]
+    pub fn effective_exc_stride(&self) -> usize {
+        self.exc_stride.max(1)
     }
 
     pub fn input_channels(&self) -> usize {
@@ -299,7 +344,7 @@ impl VocosArch {
 
     pub fn effective_harm_bins(&self) -> usize {
         if self.harm_bins == 0 {
-            if self.source_true_v5 {
+            if self.source_true_v5 || self.source_true_v6 {
                 self.n_bins.min(427)
             } else {
                 self.n_bins.min(683)
@@ -311,7 +356,9 @@ impl VocosArch {
 
     pub fn effective_n_erb_noise(&self) -> usize {
         if self.n_erb_noise == 0 {
-            if self.source_true_v5 {
+            if self.source_true_v6 {
+                128
+            } else if self.source_true_v5 {
                 96
             } else {
                 80
@@ -390,6 +437,7 @@ impl ArchConfig {
         let fft = v.effective_fft_size();
         let win = v.effective_win_samples();
         let hop = v.effective_hop_samples();
+        let exc_stride = v.effective_exc_stride();
         if self.acoustic.n_mels != v.n_mels
             || v.n_mels == 0
             || !matches!(fft, 512 | 1024 | 2048)
@@ -397,6 +445,7 @@ impl ArchConfig {
             || !(1..win).contains(&hop)
             || win > fft
             || v.lookahead >= v.conv_kernel
+            || (v.use_hns && hop % exc_stride != 0)
         {
             return Err(XsrError::Format(
                 "incompatible acoustic/vocoder geometry".into(),
@@ -404,7 +453,11 @@ impl ArchConfig {
         }
         if matches!(
             self.schema.as_str(),
-            BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4 | BUNDLE_SCHEMA_V5
+            BUNDLE_SCHEMA_V2
+                | BUNDLE_SCHEMA_V3
+                | BUNDLE_SCHEMA_V4
+                | BUNDLE_SCHEMA_V5
+                | BUNDLE_SCHEMA_V6
         ) {
             let geom = (
                 v.sample_rate,
@@ -419,11 +472,7 @@ impl ArchConfig {
                     | (24_000, 240, 1024, 960, 100)
                     | (48_000, 480, 2048, 1920, 128)
             );
-            if !valid_v2_geom
-                || !v.periodic_hann
-                || !v.soft_cubic_head
-                || !self.folded_layerscale
-            {
+            if !valid_v2_geom || !v.periodic_hann || !v.soft_cubic_head || !self.folded_layerscale {
                 return Err(XsrError::Format("invalid v2 native audio profile".into()));
             }
             let catalog = self
@@ -509,11 +558,15 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
     }
     if matches!(
         manifest.schema.as_str(),
-        BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4 | BUNDLE_SCHEMA_V5
+        BUNDLE_SCHEMA_V2
+            | BUNDLE_SCHEMA_V3
+            | BUNDLE_SCHEMA_V4
+            | BUNDLE_SCHEMA_V5
+            | BUNDLE_SCHEMA_V6
     ) {
         if !matches!(manifest.precision.as_str(), "fp32" | "int8") {
             return Err(XsrError::Format(
-                "invalid v2/v3/v4/v5 bundle precision".into(),
+                "invalid v2/v3/v4/v5/v6 bundle precision".into(),
             ));
         }
         for name in [
@@ -526,7 +579,8 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
         }
         let voc_exact = format!("vocos.{}.safetensors", manifest.precision);
         if !manifest.files.contains_key(&voc_exact)
-            && !(manifest.precision == "int8" && manifest.files.contains_key("vocos.fp32.safetensors"))
+            && !(manifest.precision == "int8"
+                && manifest.files.contains_key("vocos.fp32.safetensors"))
         {
             return Err(XsrError::Format(format!("manifest lacks {voc_exact}")));
         }
@@ -592,6 +646,7 @@ mod tests {
         assert!(supported_schema(BUNDLE_SCHEMA_V3));
         assert!(supported_schema(BUNDLE_SCHEMA_V4));
         assert!(supported_schema(BUNDLE_SCHEMA_V5));
+        assert!(supported_schema(BUNDLE_SCHEMA_V6));
         assert!(!supported_schema("xsr.bundle/v99"));
 
         let v4_vocos_json = r#"{
@@ -629,5 +684,25 @@ mod tests {
         assert!(!v5.is_four_comp_v4());
         assert_eq!(v5.effective_harm_bins(), 427);
         assert_eq!(v5.effective_n_erb_noise(), 96);
+
+        let v6_vocos_json = r#"{
+            "n_mels": 128, "d_model": 320, "ffn_mult": 3, "n_blocks": 8,
+            "conv_kernel": 7, "layer_scale_init": 0.1, "n_bins": 1025,
+            "lookahead": 2, "lookahead_blocks": 2, "exc_stride": 4,
+            "sample_rate": 48000, "hop_samples": 480,
+            "win_samples": 1920, "fft_size": 2048, "periodic_hann": true,
+            "soft_cubic_head": true, "prosody_conditioning": true,
+            "ap_conditioning": true, "use_hns": true, "hns_harmonics": 48,
+            "source_true_v5": true, "source_true_v6": true, "no_quiet_smooth": true,
+            "harm_bins": 427, "n_erb_noise": 128, "zero_dc_bin": true
+        }"#;
+        let v6: VocosArch = serde_json::from_str(v6_vocos_json).expect("parse v6 vocos");
+        assert!(v6.is_source_true_v6());
+        assert!(v6.is_source_true_v5());
+        assert_eq!(v6.d_model, 320);
+        assert_eq!(v6.effective_n_erb_noise(), 128);
+        assert_eq!(v6.effective_lookahead_blocks(), 2);
+        assert_eq!(v6.effective_in_conv_lookahead(), 0);
+        assert_eq!(v6.effective_exc_stride(), 4);
     }
 }

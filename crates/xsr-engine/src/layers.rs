@@ -6,7 +6,7 @@ use std::path::Path;
 use xsr_audio::portable_math::exp_portable;
 use xsr_core::manifest::{
     load_arch, sha256_file, verify_manifest, ArchConfig, BundleManifest, ConformerArch, FileEntry,
-    BUNDLE_SCHEMA_V2, BUNDLE_SCHEMA_V3, BUNDLE_SCHEMA_V4, BUNDLE_SCHEMA_V5,
+    BUNDLE_SCHEMA_V2, BUNDLE_SCHEMA_V3, BUNDLE_SCHEMA_V4, BUNDLE_SCHEMA_V5, BUNDLE_SCHEMA_V6,
 };
 use xsr_core::safetensors::{write_safetensors, LazyTensors, OwnedTensor};
 use xsr_core::XsrError;
@@ -107,6 +107,7 @@ pub struct PostNetW {
 pub struct FlowBlockW {
     pub dw: DwConv1d,
     pub dilation: usize,
+    pub lookahead: usize,
     pub norm: Norm,
     pub film: Option<Linear>,
     pub pw1: Linear,
@@ -116,7 +117,7 @@ pub struct FlowBlockW {
 #[derive(Debug, Clone)]
 pub struct BidirClauseBlockW {
     pub ln1: Norm,
-    pub attn_in_proj: Linear, // (3*d_mid, d_mid) FP32
+    pub attn_in_proj: Linear,  // (3*d_mid, d_mid) FP32
     pub attn_out_proj: Linear, // (d_mid, d_mid) FP32
     pub ln2: Norm,
     pub ff1: Linear,
@@ -187,6 +188,7 @@ pub struct PackProsodyFlowW {
 #[derive(Debug, Clone)]
 pub struct ConvNeXtBlockW {
     pub dw: DwConv1d,
+    pub lookahead: usize,
     pub norm: Norm,
     pub pw1: Linear,
     pub pw2: Linear,
@@ -207,8 +209,8 @@ pub struct VocosW {
     pub ap_alpha: [f32; 4],
     pub room_floor: Vec<f32>, // exp(clamp(room_floor_log, -12, -3.5)), len n_erb_noise
     pub glottal_mod_head: Option<Linear>, // v4: (2, d_voc) FP32
-    pub burst_head: Option<Linear>,       // v4: (19, d_voc) FP32
-    pub source_ctrl_head: Option<Linear>, // v5: (8, d_voc) FP32
+    pub burst_head: Option<Linear>, // v4: (19, d_voc) FP32
+    pub source_ctrl_head: Option<Linear>, // v5: (8, d_voc) FP32; v6: (10, d_voc) FP32
 }
 
 #[derive(Debug, Clone)]
@@ -227,8 +229,11 @@ pub struct XsrModel {
     pub prosody_pred: Option<ProsodyPredW>,
     pub prosody_flow: Option<PackProsodyFlowW>,
     pub prosody_proj: Linear,
-    pub rate_txt_proj: Option<Vec<f32>>, // v5 rate_aware_elastic: (d_txt, 1) bias=False
-    pub rate_dec_proj: Option<Vec<f32>>, // v5 rate_aware_elastic: (d_dec, 1) bias=False
+    pub rate_txt_proj: Option<Vec<f32>>, // v5/v6 rate_aware_elastic: (d_txt, 1) bias=False
+    pub rate_dec_proj: Option<Vec<f32>>, // v5/v6 rate_aware_elastic: (d_dec, 1) bias=False
+    pub rate_pause_exponents: Option<[f32; 6]>, // v6 learned_rate_elastic: [cons, vowel, comma_short, sent_long, para, breath_sil]
+    pub rate_dur_head: Option<Linear>,          // v6 learned_rate_elastic: (1, d_txt) FP32
+    pub breath_timbre_proj: Option<Vec<f32>>, // v6 breath_timbre_dim: (d_txt, breath_timbre_dim) bias=False
     pub decoder: ConformerTrunkW,
     pub up_stem: UpsamplingStemW,
     pub flow_refiner: Option<FlowRefinerW>,
@@ -468,7 +473,11 @@ impl XsrModel {
             Some(m)
                 if matches!(
                     m.schema.as_str(),
-                    BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4 | BUNDLE_SCHEMA_V5
+                    BUNDLE_SCHEMA_V2
+                        | BUNDLE_SCHEMA_V3
+                        | BUNDLE_SCHEMA_V4
+                        | BUNDLE_SCHEMA_V5
+                        | BUNDLE_SCHEMA_V6
                 ) =>
             {
                 m.precision == "int8"
@@ -480,16 +489,26 @@ impl XsrModel {
         };
         if matches!(
             arch.schema.as_str(),
-            BUNDLE_SCHEMA_V2 | BUNDLE_SCHEMA_V3 | BUNDLE_SCHEMA_V4 | BUNDLE_SCHEMA_V5
+            BUNDLE_SCHEMA_V2
+                | BUNDLE_SCHEMA_V3
+                | BUNDLE_SCHEMA_V4
+                | BUNDLE_SCHEMA_V5
+                | BUNDLE_SCHEMA_V6
         ) && use_prepared
             && prec == Precision::F32
         {
             return Err(XsrError::Format(
-                "v2/v3/v4/v5 INT8 bundle has no FP32 weights".into(),
+                "v2/v3/v4/v5/v6 INT8 bundle has no FP32 weights".into(),
             ));
         }
-        let voc_fp32_forced = arch.vocos.fp32_weights || dir.join("vocos.fp32.safetensors").exists() && !dir.join("vocos.int8.safetensors").exists();
-        let voc_prec = if voc_fp32_forced { Precision::F32 } else { prec };
+        let voc_fp32_forced = arch.vocos.fp32_weights
+            || dir.join("vocos.fp32.safetensors").exists()
+                && !dir.join("vocos.int8.safetensors").exists();
+        let voc_prec = if voc_fp32_forced {
+            Precision::F32
+        } else {
+            prec
+        };
         let ac_path = if use_prepared && prec == Precision::Int8 {
             dir.join("acoustic.int8.safetensors")
         } else {
@@ -536,8 +555,22 @@ impl XsrModel {
                         false,
                     )?,
                     ln2: load_norm(&ac_st, &format!("{pfx}.ln2"), dm, true)?,
-                    ff1: load_linear(&ac_st, &format!("{pfx}.ff1"), 2 * dm, dm, Precision::F32, false)?,
-                    ff2: load_linear(&ac_st, &format!("{pfx}.ff2"), dm, 2 * dm, Precision::F32, false)?,
+                    ff1: load_linear(
+                        &ac_st,
+                        &format!("{pfx}.ff1"),
+                        2 * dm,
+                        dm,
+                        Precision::F32,
+                        false,
+                    )?,
+                    ff2: load_linear(
+                        &ac_st,
+                        &format!("{pfx}.ff2"),
+                        dm,
+                        2 * dm,
+                        Precision::F32,
+                        false,
+                    )?,
                 });
             }
             Some(BidirClauseEncW {
@@ -576,23 +609,66 @@ impl XsrModel {
                 Ok(FlowBlockW {
                     dw: load_dw(&ac_st, &format!("{pfx}.dw"), df, 5)?,
                     dilation: 1,
+                    lookahead: 0,
                     norm: load_norm(&ac_st, &format!("{pfx}.norm"), df, true)?,
                     film: None,
-                    pw1: load_linear(&ac_st, &format!("{pfx}.pw1"), 2 * df, df, Precision::F32, false)?,
-                    pw2: load_linear(&ac_st, &format!("{pfx}.pw2"), df, 2 * df, Precision::F32, false)?,
+                    pw1: load_linear(
+                        &ac_st,
+                        &format!("{pfx}.pw1"),
+                        2 * df,
+                        df,
+                        Precision::F32,
+                        false,
+                    )?,
+                    pw2: load_linear(
+                        &ac_st,
+                        &format!("{pfx}.pw2"),
+                        df,
+                        2 * df,
+                        Precision::F32,
+                        false,
+                    )?,
                 })
             };
             Some(ClausePlanFlowW {
                 plan_dim: pd,
                 steps: 2,
                 d_flow: df,
-                cond_proj: load_linear(&ac_st, "clause_plan_flow.cond_proj", df, d_txt, Precision::F32, false)?,
-                in_proj: load_linear(&ac_st, "clause_plan_flow.in_proj", df, pd + 2, Precision::F32, false)?,
+                cond_proj: load_linear(
+                    &ac_st,
+                    "clause_plan_flow.cond_proj",
+                    df,
+                    d_txt,
+                    Precision::F32,
+                    false,
+                )?,
+                in_proj: load_linear(
+                    &ac_st,
+                    "clause_plan_flow.in_proj",
+                    df,
+                    pd + 2,
+                    Precision::F32,
+                    false,
+                )?,
                 blk1: load_cfb("clause_plan_flow.blk1")?,
                 blk2: load_cfb("clause_plan_flow.blk2")?,
                 norm: load_norm(&ac_st, "clause_plan_flow.norm", df, true)?,
-                out_proj: load_linear(&ac_st, "clause_plan_flow.out_proj", pd, df, Precision::F32, false)?,
-                film: load_linear(&ac_st, "clause_plan_flow.film", 2 * d_txt, pd, Precision::F32, false)?,
+                out_proj: load_linear(
+                    &ac_st,
+                    "clause_plan_flow.out_proj",
+                    pd,
+                    df,
+                    Precision::F32,
+                    false,
+                )?,
+                film: load_linear(
+                    &ac_st,
+                    "clause_plan_flow.film",
+                    2 * d_txt,
+                    pd,
+                    Precision::F32,
+                    false,
+                )?,
             })
         } else {
             None
@@ -614,16 +690,38 @@ impl XsrModel {
                 Ok(FlowBlockW {
                     dw: load_dw(&ac_st, &format!("{pfx}.dw"), df, k)?,
                     dilation: 1,
+                    lookahead: 0,
                     norm: load_norm(&ac_st, &format!("{pfx}.norm"), df, true)?,
                     film: None,
-                    pw1: load_linear(&ac_st, &format!("{pfx}.pw1"), 2 * df, df, Precision::F32, false)?,
-                    pw2: load_linear(&ac_st, &format!("{pfx}.pw2"), df, 2 * df, Precision::F32, false)?,
+                    pw1: load_linear(
+                        &ac_st,
+                        &format!("{pfx}.pw1"),
+                        2 * df,
+                        df,
+                        Precision::F32,
+                        false,
+                    )?,
+                    pw2: load_linear(
+                        &ac_st,
+                        &format!("{pfx}.pw2"),
+                        df,
+                        2 * df,
+                        Precision::F32,
+                        false,
+                    )?,
                 })
             };
             Some(TokenDurationFlowW {
                 steps: ac.prosody_flow_steps.max(1),
                 d_flow: df,
-                cond_proj: load_linear(&ac_st, "dur_flow.cond_proj", df, d_txt, Precision::F32, false)?,
+                cond_proj: load_linear(
+                    &ac_st,
+                    "dur_flow.cond_proj",
+                    df,
+                    d_txt,
+                    Precision::F32,
+                    false,
+                )?,
                 in_proj: load_linear(&ac_st, "dur_flow.in_proj", df, 3, Precision::F32, false)?,
                 blk1: load_fb("dur_flow.blk1", 3)?,
                 blk2: load_fb("dur_flow.blk2", 3)?,
@@ -656,38 +754,105 @@ impl XsrModel {
                 pblocks.push(FlowBlockW {
                     dw: load_dw(&ac_st, &format!("{pfx}.dw"), df, 5)?,
                     dilation: 1,
+                    lookahead: 0,
                     norm: load_norm(&ac_st, &format!("{pfx}.norm"), df, true)?,
                     film: None,
-                    pw1: load_linear(&ac_st, &format!("{pfx}.pw1"), 2 * df, df, Precision::F32, false)?,
-                    pw2: load_linear(&ac_st, &format!("{pfx}.pw2"), df, 2 * df, Precision::F32, false)?,
+                    // Supports both FP32 (default) and INT8 `.q` when quantized in v6 SafeTensors!
+                    pw1: load_linear(&ac_st, &format!("{pfx}.pw1"), 2 * df, df, prec, false)?,
+                    pw2: load_linear(&ac_st, &format!("{pfx}.pw2"), df, 2 * df, prec, false)?,
                 });
             }
             Some(PackProsodyFlowW {
                 steps: ac.prosody_flow_steps.max(1),
                 d_flow: df,
                 out_dim: pros_pack_dim,
-                cond_proj: load_linear(&ac_st, "prosody_flow.cond_proj", df, d_dec, Precision::F32, false)?,
-                in_proj: load_linear(&ac_st, "prosody_flow.in_proj", df, pros_pack_dim + 2, Precision::F32, false)?,
+                cond_proj: load_linear(
+                    &ac_st,
+                    "prosody_flow.cond_proj",
+                    df,
+                    d_dec,
+                    Precision::F32,
+                    false,
+                )?,
+                in_proj: load_linear(
+                    &ac_st,
+                    "prosody_flow.in_proj",
+                    df,
+                    pros_pack_dim + 2,
+                    Precision::F32,
+                    false,
+                )?,
                 blocks: pblocks,
                 norm: load_norm(&ac_st, "prosody_flow.norm", df, true)?,
-                out_proj: load_linear(&ac_st, "prosody_flow.out_proj", pros_pack_dim, df, Precision::F32, false)?,
+                out_proj: load_linear(
+                    &ac_st,
+                    "prosody_flow.out_proj",
+                    pros_pack_dim,
+                    df,
+                    Precision::F32,
+                    false,
+                )?,
             })
         } else {
             None
         };
         let prosody_proj = load_linear(&ac_st, "prosody_proj", d_dec, pros_pack_dim, prec, false)?;
-        let rate_txt_proj = if ac.rate_aware_elastic && ac_st.contains("rate_txt_proj.weight") {
+        let rate_txt_proj = if (ac.rate_aware_elastic || ac.learned_rate_elastic)
+            && ac_st.contains("rate_txt_proj.weight")
+        {
             Some(ac_st.f32("rate_txt_proj.weight", &[d_txt, 1])?)
         } else {
             None
         };
-        let rate_dec_proj = if ac.rate_aware_elastic && ac_st.contains("rate_dec_proj.weight") {
+        let rate_dec_proj = if (ac.rate_aware_elastic || ac.learned_rate_elastic)
+            && ac_st.contains("rate_dec_proj.weight")
+        {
             Some(ac_st.f32("rate_dec_proj.weight", &[d_dec, 1])?)
         } else {
             None
         };
+        let rate_pause_exponents = if ac.learned_rate_elastic {
+            if ac_st.contains("rate_pause_exponents") {
+                let raw = ac_st.f32("rate_pause_exponents", &[6])?;
+                Some([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]])
+            } else if let Some(ref cfg_exp) = ac.rate_pause_exponents {
+                if cfg_exp.len() == 6 {
+                    Some([
+                        cfg_exp[0], cfg_exp[1], cfg_exp[2], cfg_exp[3], cfg_exp[4], cfg_exp[5],
+                    ])
+                } else {
+                    Some([0.72, 1.15, 0.85, 0.65, 0.55, 0.75])
+                }
+            } else {
+                Some([0.72, 1.15, 0.85, 0.65, 0.55, 0.75])
+            }
+        } else {
+            None
+        };
+        let rate_dur_head = if ac.learned_rate_elastic && ac_st.contains("rate_dur_head.weight") {
+            Some(load_linear(
+                &ac_st,
+                "rate_dur_head",
+                1,
+                d_txt,
+                Precision::F32,
+                false,
+            )?)
+        } else {
+            None
+        };
+        let breath_timbre_proj =
+            if ac.breath_timbre_dim > 0 && ac_st.contains("breath_timbre_proj.weight") {
+                Some(ac_st.f32("breath_timbre_proj.weight", &[d_txt, ac.breath_timbre_dim])?)
+            } else {
+                None
+            };
         let decoder = load_trunk(&ac_st, "decoder", &ac.decoder, prec)?;
-        let up_out = if ac.anti_checkerboard { ac.d_up } else { 2 * ac.d_up };
+        let up_out = if ac.anti_checkerboard {
+            ac.d_up
+        } else {
+            2 * ac.d_up
+        };
         let up_stem = UpsamplingStemW {
             up1: load_linear(&ac_st, "up_stem.up1", up_out, d_dec, prec, true)?,
             dw1: load_dw(&ac_st, "up_stem.dw1", ac.d_up, 5)?,
@@ -722,9 +887,15 @@ impl XsrModel {
                 } else {
                     None
                 };
+                let blk_la = if i == 0 {
+                    ac.refiner_lookahead.min(4 * dil)
+                } else {
+                    0
+                };
                 fblocks.push(FlowBlockW {
                     dw: load_dw(&ac_st, &format!("flow_refiner.blocks.{i}.dw"), df, 5)?,
                     dilation: dil,
+                    lookahead: blk_la,
                     norm: load_norm(&ac_st, &format!("flow_refiner.blocks.{i}.norm"), df, true)?,
                     film,
                     pw1: load_linear(
@@ -819,16 +990,22 @@ impl XsrModel {
 
         let vc = &arch.vocos;
         let hop = vc.effective_hop_samples();
+        let exc_in_dim = hop / vc.effective_exc_stride();
         let exc_in = if vc.use_hns {
-            Some(load_linear(&voc_st, "exc_in", vc.d_model, hop, voc_prec, false)?)
+            Some(load_linear(
+                &voc_st, "exc_in", vc.d_model, exc_in_dim, voc_prec, false,
+            )?)
         } else {
             None
         };
         let exc_mid = if vc.use_hns {
-            Some(load_linear(&voc_st, "exc_mid", vc.d_model, hop, voc_prec, false)?)
+            Some(load_linear(
+                &voc_st, "exc_mid", vc.d_model, exc_in_dim, voc_prec, false,
+            )?)
         } else {
             None
         };
+        let la_blocks = vc.effective_lookahead_blocks();
         let mut vblocks = Vec::with_capacity(vc.n_blocks);
         for i in 0..vc.n_blocks {
             vblocks.push(ConvNeXtBlockW {
@@ -838,6 +1015,7 @@ impl XsrModel {
                     vc.d_model,
                     vc.conv_kernel,
                 )?,
+                lookahead: if i < la_blocks { 1 } else { 0 },
                 norm: load_norm(&voc_st, &format!("blocks.{i}.norm"), vc.d_model, true)?,
                 pw1: load_linear(
                     &voc_st,
@@ -880,8 +1058,15 @@ impl XsrModel {
                     .into_iter()
                     .map(|v| exp_portable(v.clamp(-12.0, -3.5)))
                     .collect();
-                let sch =
-                    load_linear(&voc_st, "source_ctrl_head", 8, vc.d_model, Precision::F32, false)?;
+                let sc_out = if vc.is_source_true_v6() { 10 } else { 8 };
+                let sch = load_linear(
+                    &voc_st,
+                    "source_ctrl_head",
+                    sc_out,
+                    vc.d_model,
+                    Precision::F32,
+                    false,
+                )?;
                 (ap_a, rf, None, None, Some(sch))
             } else if vc.is_four_comp_v4() {
                 let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;
@@ -896,8 +1081,14 @@ impl XsrModel {
                     .into_iter()
                     .map(|v| v.clamp(-12.0, -3.5).exp())
                     .collect();
-                let gmh =
-                    load_linear(&voc_st, "glottal_mod_head", 2, vc.d_model, Precision::F32, false)?;
+                let gmh = load_linear(
+                    &voc_st,
+                    "glottal_mod_head",
+                    2,
+                    vc.d_model,
+                    Precision::F32,
+                    false,
+                )?;
                 let bh = load_linear(&voc_st, "burst_head", 19, vc.d_model, Precision::F32, false)?;
                 (ap_a, rf, Some(gmh), Some(bh), None)
             } else {
@@ -945,6 +1136,9 @@ impl XsrModel {
             prosody_proj,
             rate_txt_proj,
             rate_dec_proj,
+            rate_pause_exponents,
+            rate_dur_head,
+            breath_timbre_proj,
             decoder,
             up_stem,
             flow_refiner,
@@ -975,6 +1169,8 @@ fn should_quantize_key(
         || prefix == "prosody_proj"
         || prefix == "rate_txt_proj"
         || prefix == "rate_dec_proj"
+        || prefix == "rate_dur_head"
+        || prefix == "breath_timbre_proj"
         || prefix == "up_stem.mel_proj"
         || prefix == "flow_refiner.out_proj"
         || prefix.starts_with("bidir_clause_enc.")
@@ -1062,6 +1258,7 @@ pub fn prepare_int8_bundle(in_dir: &Path, out_dir: &Path) -> Result<BundleManife
     let arch = load_arch(in_dir)?;
     let v4_mixed = arch.schema == BUNDLE_SCHEMA_V4
         || arch.schema == BUNDLE_SCHEMA_V5
+        || arch.schema == BUNDLE_SCHEMA_V6
         || arch.acoustic.v4_textplan;
     std::fs::create_dir_all(out_dir)?;
     std::fs::copy(in_dir.join("arch.json"), out_dir.join("arch.json"))?;
