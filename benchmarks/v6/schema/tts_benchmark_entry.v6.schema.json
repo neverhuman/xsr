@@ -113,7 +113,9 @@
         "tier_b_studio_fullband"
       ],
       "properties": {
-        "formula_version": { "const": "xsr.hpl_v6_superloss/v2" },
+        "formula_version": {
+          "enum": ["xsr.hpl_v6_superloss/v3", "xsr.hpl_v6_superloss/v2"]
+        },
         "formula_version_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "composite_score": { "type": ["number", "null"], "minimum": 0 },
         "composite_ci95": {
@@ -136,11 +138,12 @@
             "term_tile",
             "term_env_clock",
             "term_cyc_clock",
-            "term_pct_coupling",
-            "term_midband_clarity",
-            "term_glottal_lpr",
-            "term_fric_erb",
-            "term_tract",
+            "term_glottal_micro",
+            "term_onset_sharp",
+            "term_pct_bandpass",
+            "term_psht",
+            "term_midband_sharp",
+            "term_frication_air_mod",
             "term_utmos",
             "term_wer"
           ],
@@ -148,11 +151,12 @@
             "term_tile": { "type": "number", "minimum": 0 },
             "term_env_clock": { "type": "number", "minimum": 0 },
             "term_cyc_clock": { "type": "number", "minimum": 0 },
-            "term_pct_coupling": { "type": "number", "minimum": 0 },
-            "term_midband_clarity": { "type": "number", "minimum": 0 },
-            "term_glottal_lpr": { "type": "number", "minimum": 0 },
-            "term_fric_erb": { "type": "number", "minimum": 0 },
-            "term_tract": { "type": "number", "minimum": 0 },
+            "term_glottal_micro": { "type": "number", "minimum": 0 },
+            "term_onset_sharp": { "type": "number", "minimum": 0 },
+            "term_pct_bandpass": { "type": "number", "minimum": 0 },
+            "term_psht": { "type": "number", "minimum": 0 },
+            "term_midband_sharp": { "type": "number", "minimum": 0 },
+            "term_frication_air_mod": { "type": "number", "minimum": 0 },
             "term_utmos": { "type": "number", "minimum": 0 },
             "term_wer": { "type": "number", "minimum": 0 }
           }
@@ -198,7 +202,16 @@
             "psht_periodicity_2_4k": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "midband_cepstral_sharpness": { "type": ["number", "null"], "minimum": 0 },
             "pct_joint_coupling_dist": { "type": ["number", "null"], "minimum": 0 },
-            "glottal_lpr_kurtosis_dist": { "type": ["number", "null"], "minimum": 0 }
+            "glottal_lpr_kurtosis_dist": { "type": ["number", "null"], "minimum": 0 },
+            "onset_rise20_ms_med": { "type": ["number", "null"], "minimum": 0 },
+            "onset_pre_echo_db_med": { "type": ["number", "null"] },
+            "lpc_phase_var_med": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "glottal_asym_med": { "type": ["number", "null"], "minimum": 0 },
+            "cycle_jitter_pct_med": { "type": ["number", "null"], "minimum": 0 },
+            "cycle_shimmer_db_med": { "type": ["number", "null"], "minimum": 0 },
+            "glottal_micro_dist": { "type": ["number", "null"], "minimum": 0 },
+            "pct_bandpass_dist": { "type": ["number", "null"], "minimum": 0 },
+            "mod_gt_12_5hz_share": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
           }
         },
         "tier_b_studio_fullband": {

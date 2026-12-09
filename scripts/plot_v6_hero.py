@@ -643,7 +643,7 @@ def plot_hero(
             0.06,
             0.012,
             xsr_note(latest_xsr, total_systems=len(rows), n_humans=len(humans))
-            + "\nCPU systems: 1 core (Apple M3 Ultra / M4 Max, Threadripper 3995WX); GPU systems at GPU speed. Source: "
+            + "\nCPU systems: 1 core (Apple M3 Ultra / M4 Max, Threadripper PRO 3995WX Zen 2); GPU systems shown off-axis. Source: "
             + csv_label,
             color=c["sub"],
             fontsize=9.2,

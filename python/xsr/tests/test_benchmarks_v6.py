@@ -32,11 +32,16 @@ def _full_metrics(**overrides: Any) -> dict[str, Any]:
         "max_env_prom_db_60_250hz": 1.65,
         "max_clock_s_hop_sweep": 0.017,
         "pct_joint_coupling_dist": 0.06,
+        "pct_bandpass_dist": 0.05,
         "psht_periodicity_2_4k": 0.30,
-        "midband_cepstral_sharpness": 3.70,
+        "midband_cepstral_sharpness": 4.10,
         "glottal_lpr_kurtosis_dist": 0.04,
+        "glottal_micro_dist": 0.04,
+        "onset_rise20_ms_med": 1.95,
+        "onset_pre_echo_db_med": 0.40,
         "fric_erb_dist": 0.02,
         "tract_slope_dist": 0.05,
+        "mod_gt_12_5hz_share": 0.122,
         "utmos22_mean": 4.30,
         "wer_pct": 3.0,
     }
@@ -59,9 +64,14 @@ def _make_sample_entry(
     max_env: float = 1.4,
     max_clk: float = 0.012,
     pct_dist: float | None = 0.05,
+    pct_bp_dist: float | None = 0.05,
     psht: float | None = 0.30,
-    mid_sh: float | None = 3.80,
+    mid_sh: float | None = 4.10,
     lpr_dist: float | None = 0.04,
+    glottal_micro_dist: float | None = 0.04,
+    onset_rise20_ms: float | None = 1.95,
+    onset_pre_echo_db: float | None = 0.40,
+    mod_share: float | None = 0.122,
     air_12k: float | None = 4.2,
     frozen_sent: float | None = 0.91,
     jpc_mean: float | None = 0.94,
@@ -90,6 +100,15 @@ def _make_sample_entry(
         "midband_cepstral_sharpness": mid_sh,
         "pct_joint_coupling_dist": pct_dist,
         "glottal_lpr_kurtosis_dist": lpr_dist,
+        "onset_rise20_ms_med": onset_rise20_ms,
+        "onset_pre_echo_db_med": onset_pre_echo_db,
+        "lpc_phase_var_med": 0.374 if glottal_micro_dist is not None else None,
+        "glottal_asym_med": 0.744 if glottal_micro_dist is not None else None,
+        "cycle_jitter_pct_med": 0.164 if glottal_micro_dist is not None else None,
+        "cycle_shimmer_db_med": 0.068 if glottal_micro_dist is not None else None,
+        "glottal_micro_dist": glottal_micro_dist,
+        "pct_bandpass_dist": pct_bp_dist,
+        "mod_gt_12_5hz_share": mod_share,
     }
     tb = (
         {
@@ -209,10 +228,25 @@ def _make_sample_entry(
 def test_v6_weights_form_exact_convex_combination() -> None:
     assert math.isclose(sum(vb.V6_WEIGHTS.values()), 1.0, abs_tol=1e-9)
     assert all(w > 0.0 for w in vb.V6_WEIGHTS.values())
+    # Exact /v3 pillar rebalance: Clock/Tile=0.24, Physiology=0.48, Perceptual=0.28
+    clock_sum = vb.V6_WEIGHTS["term_tile"] + vb.V6_WEIGHTS["term_env_clock"] + vb.V6_WEIGHTS["term_cyc_clock"]
+    phys_sum = (
+        vb.V6_WEIGHTS["term_glottal_micro"]
+        + vb.V6_WEIGHTS["term_onset_sharp"]
+        + vb.V6_WEIGHTS["term_pct_bandpass"]
+        + vb.V6_WEIGHTS["term_psht"]
+        + vb.V6_WEIGHTS["term_midband_sharp"]
+        + vb.V6_WEIGHTS["term_frication_air_mod"]
+    )
+    perc_sum = vb.V6_WEIGHTS["term_utmos"] + vb.V6_WEIGHTS["term_wer"]
+    assert math.isclose(clock_sum, 0.24, abs_tol=1e-9)
+    assert math.isclose(phys_sum, 0.48, abs_tol=1e-9)
+    assert math.isclose(perc_sum, 0.28, abs_tol=1e-9)
+    assert math.isclose(vb._HELDOUT_RAW_SUM, 0.38, abs_tol=1e-9)
 
 
 def test_rt1_missing_term_returns_none_and_unranked(tmp_path: Path) -> None:
-    """RT-1 BLOCKER: Missing ANY of the 11 required terms MUST return None (never 0.0) and remain unranked."""
+    """RT-1 BLOCKER: Missing ANY of the 13 required /v3 terms MUST return None (never 0.0) and remain unranked."""
     full = _full_metrics()
     base_score, base_terms = vb.compute_v6_super_loss(full)
     assert base_score is not None and base_terms is not None
@@ -225,7 +259,7 @@ def test_rt1_missing_term_returns_none_and_unranked(tmp_path: Path) -> None:
 
     # Validator rejects a waveform_measured row with ANY null required term
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-    bad_wm = _make_sample_entry(engine_id="bad_missing_pct", pct_dist=None)
+    bad_wm = _make_sample_entry(engine_id="bad_missing_pct", pct_bp_dist=None)
     errs = vb.validate_entry(bad_wm, "bad_missing_pct.json", schema)
     assert any("RT-1" in e for e in errs)
 
@@ -233,31 +267,35 @@ def test_rt1_missing_term_returns_none_and_unranked(tmp_path: Path) -> None:
     pending = _make_sample_entry(
         engine_id="pending_vits_ljs",
         scoring_mode="v5_migrated_pending_wav_rescore",
-        pct_dist=None, psht=None, mid_sh=None, lpr_dist=None, wer_pct=None,
+        pct_dist=None, pct_bp_dist=None, psht=None, mid_sh=None,
+        lpr_dist=None, glottal_micro_dist=None, onset_rise20_ms=None,
+        onset_pre_echo_db=None, mod_share=None, wer_pct=None,
     )
     assert pending["v6_super_loss"]["composite_score"] is None
     assert vb.validate_entry(pending, "pending_vits_ljs.json", schema) == []
 
-    measured = _make_sample_entry(engine_id="measured_clean", pct_dist=0.12)
+    measured = _make_sample_entry(engine_id="measured_clean", pct_bp_dist=0.12)
     master = vb.compile_outputs([pending, measured], summary_dir=tmp_path / "sum", paper_data_dir=None)
     assert [e["engine_id"] for e in master["ranked_entries"]] == ["measured_clean"]
     assert [e["engine_id"] for e in master["pending_rescore_entries"]] == ["pending_vits_ljs"]
 
 
 def test_compute_v6_super_loss_anchors_monotonicity_and_antigoodhart() -> None:
-    human_score, _ = vb.compute_v6_super_loss(_full_metrics(pct_joint_coupling_dist=0.05, glottal_lpr_kurtosis_dist=0.04))
+    human_score, _ = vb.compute_v6_super_loss(_full_metrics(pct_bandpass_dist=0.05, glottal_micro_dist=0.04))
     assert human_score is not None and 0.0 <= human_score <= 0.08
 
-    # High-MOS clock-tiling model must score poorly (>0.60) despite 4.45 MOS & 1.5% WER
+    # High-MOS clock-tiling / smeared-onset model must score poorly (>0.60) despite 4.45 MOS & 1.5% WER
     tiler_score, _ = vb.compute_v6_super_loss(_full_metrics(
         max_tile_8pc_hop_sweep_pct=65.0,
         max_env_prom_db_60_250hz=12.0,
         max_clock_s_hop_sweep=0.085,
-        pct_joint_coupling_dist=0.50,
-        psht_periodicity_2_4k=0.55,
-        glottal_lpr_kurtosis_dist=0.20,
+        pct_bandpass_dist=0.80,
+        psht_periodicity_2_4k=0.65,
+        glottal_micro_dist=0.60,
+        onset_rise20_ms_med=5.5,
+        onset_pre_echo_db_med=2.5,
         fric_erb_dist=0.45,
-        tract_slope_dist=0.40,
+        mod_gt_12_5hz_share=0.04,
         utmos22_mean=4.45,
         wer_pct=1.5,
     ))
@@ -265,9 +303,9 @@ def test_compute_v6_super_loss_anchors_monotonicity_and_antigoodhart() -> None:
 
     # High-WER / muddy model must be penalized heavily
     clean_score, _ = vb.compute_v6_super_loss(_full_metrics(wer_pct=2.8))
-    muddy_score, muddy_terms = vb.compute_v6_super_loss(_full_metrics(wer_pct=18.0, psht_periodicity_2_4k=0.10, midband_cepstral_sharpness=1.8))
+    muddy_score, muddy_terms = vb.compute_v6_super_loss(_full_metrics(wer_pct=18.0, psht_periodicity_2_4k=0.08, midband_cepstral_sharpness=1.8))
     assert clean_score is not None and muddy_score is not None and muddy_terms is not None
-    assert muddy_score > clean_score + 0.40
+    assert muddy_score > clean_score + 0.45
     assert muddy_terms["term_wer"] > 0.35
 
     # Strict Anti-Goodhart invariance: sentinel & Tier-B fields NEVER affect v6_super_loss
@@ -275,10 +313,10 @@ def test_compute_v6_super_loss_anchors_monotonicity_and_antigoodhart() -> None:
     s_b, _ = vb.compute_v6_super_loss({**_full_metrics(), "frozen_sentinel_p_human": 0.99, "jpc_frozen_p_human_mean": 0.99, "air_12khz_ridge_db": 0.1})
     assert s_a == s_b
 
-    # RT-13: Held-out non-hvo6 Goodhart-free sub-score depends ONLY on tile+env+clock+utmos+wer (renormalized to 1.00)
+    # RT-13/RT-34: Held-out strictly untrained sub-score depends ONLY on tile + UTMOS + WER (raw sum 0.38 -> renorm 1.00)
     assert math.isclose(sum(vb.V6_HELDOUT_WEIGHTS.values()), 1.0, abs_tol=1e-9)
-    h1 = vb.compute_v6_super_loss_heldout(_full_metrics(pct_joint_coupling_dist=0.0, glottal_lpr_kurtosis_dist=0.0, psht_periodicity_2_4k=0.30))
-    h2 = vb.compute_v6_super_loss_heldout(_full_metrics(pct_joint_coupling_dist=9.9, glottal_lpr_kurtosis_dist=9.9, psht_periodicity_2_4k=0.95))
+    h1 = vb.compute_v6_super_loss_heldout(_full_metrics(pct_bandpass_dist=0.0, glottal_micro_dist=0.0, onset_rise20_ms_med=1.8, psht_periodicity_2_4k=0.30))
+    h2 = vb.compute_v6_super_loss_heldout(_full_metrics(pct_bandpass_dist=9.9, glottal_micro_dist=9.9, onset_rise20_ms_med=9.9, psht_periodicity_2_4k=0.95))
     assert h1 is not None and h1 == h2, "RT-13 held-out score must be invariant to hvo6 physiological terms!"
     assert vb.compute_v6_super_loss_heldout(_full_metrics(wer_pct=None)) is None
     assert vb.compute_v6_super_loss_heldout(_full_metrics(utmos22_mean=None)) is None
@@ -340,7 +378,7 @@ def test_rt4_canonical_100_clip_manifest_and_rt5_loco_distances() -> None:
     assert len(ids) == 100 and len(set(ids)) == 100
     assert ids == [p["uid"] for p in prompts]
 
-    # RT-5: LOCO holds out the evaluated human corpus and produces non-tautological distance + deterministic sha256
+    # RT-5 + /v3: LOCO holds out the evaluated human corpus and produces non-tautological whitened bandpass PCT + glottal micro distances
     def _prof(bias: float) -> dict[str, Any]:
         return {
             "fric_erb_shape": [bias] * 8,
@@ -354,7 +392,12 @@ def test_rt4_canonical_100_clip_manifest_and_rt5_loco_distances() -> None:
             "nasal_flux_std": 0.2 + bias * 0.05,
             "pct_c0_triu": [0.1 * bias] * 66,
             "pct_c1_flat": [0.1 * bias] * 144,
+            "pct_bandpass_slow_fast": [0.05 * bias] * 156,
             "lpr_vec": [1.5 + bias, 0.9, 2.5 + bias, 5.0 + bias],
+            "lpc_phase_var": 0.37 + 0.01 * bias,
+            "glottal_asym": 0.75 + 0.1 * bias,
+            "cycle_jitter_pct": 0.16 + 0.02 * bias,
+            "cycle_shimmer_db": 0.07 + 0.01 * bias,
         }
 
     # RT-11: Per-speaker 5-95% quantile anchors exclude Jenny and exclude own corpus for LOCO
@@ -370,9 +413,13 @@ def test_rt4_canonical_100_clip_manifest_and_rt5_loco_distances() -> None:
             "librittsr:103": _prof(0.6),
         },
     }
-    _, _, pct_d, lpr_d, acorp, nspk, sha_c = ev6.compute_human_distances_q05_q95(_prof(3.0), bank, exclude_corpus="hifitts")
-    assert acorp == ["librittsr"] and nspk == 4 and len(sha_c) == 64
-    assert pct_d > 0.0 and lpr_d > 0.0
+    d_v3 = ev6.compute_human_distances_v3(_prof(3.0), bank, exclude_corpus="hifitts")
+    assert d_v3["anchor_corpus_ids"] == ["librittsr"] and d_v3["n_anchor_speakers"] == 4 and len(d_v3["anchor_set_sha256"]) == 64
+    assert d_v3["pct_bandpass_dist"] > 0.0 and d_v3["glottal_micro_dist"] > 0.0
+    assert d_v3["pct_joint_coupling_dist"] > 0.0 and d_v3["glottal_lpr_kurtosis_dist"] > 0.0
+    # Zero excess inside human band
+    d_in = ev6.compute_human_distances_v3(_prof(0.35), bank, exclude_corpus="hifitts")
+    assert d_in["pct_bandpass_dist"] == 0.0 and d_in["glottal_micro_dist"] == 0.0
 
 
 def test_rt6_low_rtfx_economics_guard() -> None:
@@ -596,28 +643,32 @@ def test_five_host_fleet_sharding_and_shard_manifest_tsv(tmp_path: Path) -> None
 
 
 def test_rt22_rt25_rt26_rt27_invariants() -> None:
-    """RT-22 (100/153 clip counts + bootstrap CI), RT-25 (hard-coded pins), RT-26 (/v2 bump + strict SHA), RT-27 (4-7 kHz P90 floors)."""
+    """RT-22 (100/153 clip counts + bootstrap CI), RT-25 (hard-coded pins), RT-26 (/v3 bump + strict SHA), RT-27 (4-7 kHz P90 floors)."""
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
-    # RT-26: Formula version bumped to /v2; stale /v1 or mismatched SHA rejected on BOTH ranked and pending entries
-    assert vb.FORMULA_VERSION == "xsr.hpl_v6_superloss/v2"
-    stale_ranked = _make_sample_entry(engine_id="stale_ranked")
-    stale_ranked["v6_super_loss"]["formula_version"] = "xsr.hpl_v6_superloss/v1"
-    assert any("RT-26" in e or "xsr.hpl_v6_superloss/v2" in e for e in vb.validate_entry(stale_ranked, "stale_ranked.json", schema))
-    stale_pending = _make_sample_entry(engine_id="stale_pending", scoring_mode="v5_migrated_pending_wav_rescore", pct_dist=None)
+    # RT-26: Formula version bumped to /v3; stale /v1 or /v2 on ranked entries and mismatched SHA on pending rejected
+    assert vb.FORMULA_VERSION == "xsr.hpl_v6_superloss/v3"
+    stale_ranked_v1 = _make_sample_entry(engine_id="stale_ranked_v1")
+    stale_ranked_v1["v6_super_loss"]["formula_version"] = "xsr.hpl_v6_superloss/v1"
+    assert any("RT-26" in e or "xsr.hpl_v6_superloss/v3" in e for e in vb.validate_entry(stale_ranked_v1, "stale_ranked_v1.json", schema))
+    stale_ranked_v2 = _make_sample_entry(engine_id="stale_ranked_v2")
+    stale_ranked_v2["v6_super_loss"]["formula_version"] = "xsr.hpl_v6_superloss/v2"
+    assert any("RT-26" in e for e in vb.validate_entry(stale_ranked_v2, "stale_ranked_v2.json", schema))
+    stale_pending = _make_sample_entry(engine_id="stale_pending", scoring_mode="v5_migrated_pending_wav_rescore", pct_dist=None, pct_bp_dist=None)
     stale_pending["v6_super_loss"]["formula_version_sha256"] = "0" * 64
     assert any("RT-26" in e for e in vb.validate_entry(stale_pending, "stale_pending.json", schema))
 
-    # RT-25: Hard-coded runtime & judge pins present in FORMULA_SPEC & assert_pinned_runtime_versions passes
+    # RT-25 + C-1: Hard-coded runtime & judge pins present in FORMULA_SPEC & assert_pinned_runtime_versions passes
     rt_pins = vb.FORMULA_SPEC["pinned_runtime"]
     assert rt_pins["soxr"] == vb.PINNED_SOXR_VERSION == "1.1.0"
     assert rt_pins["numpy_major_minor"] == vb.PINNED_NUMPY_MAJOR_MINOR
     assert rt_pins["scipy"] == vb.PINNED_SCIPY_VERSION
     assert vb.FORMULA_SPEC["pinned_whisper_hf_revision"] == vb.PINNED_WHISPER_HF_REVISION
     assert vb.FORMULA_SPEC["pinned_utmos_repo"] == vb.PINNED_UTMOS_REPO
+    assert ev6.PINNED_WHISPER_CPU_THREADS == 4 and ev6.PINNED_WHISPER_NUM_WORKERS == 1
     vb.assert_pinned_runtime_versions(check_perceptual=True)
 
-    # RT-27: 4-7 kHz hinge floors calibrated from held-out multi-speaker human P90 (no Jenny)
+    # RT-27 + /v3: 4-7 kHz hinge floors & physiology anchors calibrated directly from 40 held-out speakers (no Jenny)
     hcal = vb.FORMULA_SPEC["hinge_floor_calibration"]
     assert hcal["band_hz"] == [4000.0, 7000.0]
     assert hcal["n_speakers"] >= 40
@@ -625,6 +676,23 @@ def test_rt22_rt25_rt26_rt27_invariants() -> None:
     assert vb.FORMULA_SPEC["anchors"]["tile_8pc_floor_pct"] == vb.RT27_TILE_8PC_FLOOR_PCT
     assert vb.FORMULA_SPEC["anchors"]["env_prom_floor_db"] == vb.RT27_ENV_PROM_FLOOR_DB
     assert vb.FORMULA_SPEC["anchors"]["clock_s_floor"] == vb.RT27_CLOCK_S_FLOOR
+    assert vb.FORMULA_SPEC["anchors"]["psht_band_lo"] == vb.V3_PSHT_P10_LO
+    assert vb.FORMULA_SPEC["anchors"]["psht_band_hi"] == vb.V3_PSHT_P90_HI
+    assert vb.FORMULA_SPEC["anchors"]["midband_sharpness_floor_db"] == vb.V3_MIDBAND_SHARP_P10_FLOOR_DB
+    assert vb.FORMULA_SPEC["anchors"]["onset_rise20_ceil_ms"] == vb.V3_ONSET_RISE20_P90_CEIL_MS
+    assert vb.FORMULA_SPEC["anchors"]["onset_pre_echo_ceil_db"] == vb.V3_ONSET_PRE_ECHO_P90_CEIL_DB
+    assert vb.FORMULA_SPEC["anchors"]["mod_gt_12_5hz_lo"] == vb.V3_MOD_GT_12_5HZ_P05_LO
+    assert vb.FORMULA_SPEC["anchors"]["mod_gt_12_5hz_hi"] == vb.V3_MOD_GT_12_5HZ_P95_HI
+
+    # C-5 metadata fixups check
+    arch_k: dict[str, Any] = {"source_id": "k2-fsa/sherpa-onnx:kokoro-en-v0_19"}
+    perf_k: dict[str, Any] = {"host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)", "speed_host_cpu_model": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX Zen 3)"}
+    ev6._apply_metadata_fixups("kokoro_v1_sherpa", "Kokoro old", arch_k, perf_k)
+    assert arch_k["source_id"] == "k2-fsa/sherpa-onnx:kokoro-multi-lang-v1_0"
+    assert "Zen 2" in perf_k["host_device"] and "Zen 3" not in perf_k["speed_host_cpu_model"] and "Zen 2" in perf_k["speed_host_cpu_model"]
+    arch_p: dict[str, Any] = {"precision": "FP32 ONNX"}
+    ev6._apply_metadata_fixups("phonon_31m", "Phonon old", arch_p, {})
+    assert arch_p["precision"] == "Q8 GGUF"
 
     # RT-22: n_utts == 100 (153 for Jenny) + non-null [lo, hi] bootstrap CI95 enforced for waveform_measured
     assert vb.FORMULA_SPEC["bootstrap"] == {"n_boot": 200, "seed": 20260601, "ci_level": 0.95}
@@ -706,3 +774,56 @@ def test_rt22_bootstrap_ci_determinism_on_real_clips() -> None:
     assert c1 == c2 and h1 == h2
     assert c1 is not None and len(c1) == 2 and 0.0 <= c1[0] <= c1[1]
     assert h1 is not None and len(h1) == 2 and 0.0 <= h1[0] <= h1[1]
+
+
+def test_rt16_common_band_sentinel_zero_leakage_and_sr_invariance(tmp_path: Path) -> None:
+    """RT-16: Verify sentinel_common_v6.joblib exists, has 0 Jenny & 0 XSR in train, strong LOCO AUC, and 0.0 SR bias (48k vs 16k)."""
+    import soundfile as sf
+    import soxr
+    import build_sentinel_common_v6 as scv6
+
+    jb_p = scv6.DEFAULT_OUT_JOBLIB
+    rc_p = scv6.DEFAULT_OUT_RECEIPT
+    if not (jb_p.is_file() and rc_p.is_file()):
+        pytest.skip("sentinel_common_v6.joblib not present on host")
+
+    rec = json.loads(rc_p.read_text(encoding="utf-8"))
+    assert rec["assertions"]["jenny_not_in_train"] is True
+    assert rec["assertions"]["xsr_not_in_train"] is True
+    assert rec["assertions"]["strict_16khz_common_band_bottleneck"] is True
+    corpora = list(rec["training_data"]["corpus_counts"].keys())
+    assert all("jenny" not in c.lower() for c in corpora)
+    assert all("xsr" not in c.lower() for c in corpora)
+    assert rec["loco_cv"]["loco_oof_auc_ensemble"] >= 0.65
+    assert rec["loco_cv"]["group5_oof_auc_ensemble"] >= 0.75
+
+    # Exact sample-rate invariance: 48 kHz clip vs downsampled 16 kHz version MUST yield identical p_human!
+    jdir = Path("/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/real_human_jenny_l0_48k")
+    if jdir.is_dir():
+        p48 = sorted(jdir.glob("*.flac"))[0]
+        y48, sr48 = sf.read(str(p48), dtype="float64")
+        y16 = soxr.resample(y48, sr48, 16000, quality="HQ")
+        p16 = tmp_path / "jenny_16k.wav"
+        sf.write(str(p16), y16, 16000, subtype="FLOAT")
+        s48 = scv6.score_wavs_sentinel_common([p48], jb_p, workers=1)
+        s16 = scv6.score_wavs_sentinel_common([p16], jb_p, workers=1)
+        assert abs(s48["p_human_mean"] - s16["p_human_mean"]) < 1e-4, f"SR bias detected: 48k={s48} vs 16k={s16}"
+
+
+def test_v3_anchor_bank_matches_pinned_formula_constants() -> None:
+    """Verify human_ref_profiles_v6.json 40-speaker quantiles match FORMULA_SPEC anchors (zero magic numbers)."""
+    ref_p = ev6.DEFAULT_REF_PROFILE
+    if not ref_p.is_file():
+        pytest.skip("human_ref_profiles_v6.json not present on host")
+    bank = json.loads(ref_p.read_text(encoding="utf-8"))
+    assert bank["n_speakers"] == 40
+    assert all("jenny" not in k.lower() for k in bank["speakers"])
+    assert ev6.compute_anchor_set_sha256(bank["speakers"]) == vb.V3_ANCHOR_BANK_FULL_SHA256
+    pa = bank["physiology_anchors_v3"]
+    assert pa["psht_periodicity_2_4k"]["p10"] == vb.V3_PSHT_P10_LO
+    assert pa["psht_periodicity_2_4k"]["p90"] == vb.V3_PSHT_P90_HI
+    assert pa["midband_cepstral_sharpness"]["p10"] == vb.V3_MIDBAND_SHARP_P10_FLOOR_DB
+    assert pa["onset_rise20_ms"]["p90"] == vb.V3_ONSET_RISE20_P90_CEIL_MS
+    assert pa["onset_pre_echo_db"]["p90"] == vb.V3_ONSET_PRE_ECHO_P90_CEIL_DB
+    assert pa["mod_gt_12_5hz_share"]["p05"] == vb.V3_MOD_GT_12_5HZ_P05_LO
+    assert pa["mod_gt_12_5hz_share"]["p95"] == vb.V3_MOD_GT_12_5HZ_P95_HI
