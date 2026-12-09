@@ -1,6 +1,10 @@
 //! JSR-exact per-row centered INT8 (`PackedI8`) and FP32 (`PackedF32`) weight packing.
 
-use crate::{gemm_f32, gemm_i8, quantize_row, Isa};
+use crate::{
+    add_layer_norm_quantize_row, add_scaled, gemm_f32, gemm_i8, layer_norm,
+    layer_norm_quantize_row, layer_norm_silu_quantize_row, quantize_row, relu2_inplace,
+    relu2_quantize_row, silu_inplace, silu_quantize_row, Isa,
+};
 use xsr_core::XsrError;
 
 /// Output columns per packed weight panel (two 8-lane AVX2 registers).
@@ -284,9 +288,22 @@ pub struct QuantScratch {
     pub a: Vec<i8>,
     pub sa: Vec<f32>,
     pub ca: Vec<f32>,
+    pub row_tmp: Vec<f32>,
+    pub f32_tmp: Vec<f32>,
 }
 
 impl QuantScratch {
+    #[inline]
+    fn ensure_i8_bufs(&mut self, rows: usize, kp: usize) {
+        if self.a.len() < rows * kp {
+            self.a.resize(rows * kp, 0);
+        }
+        if self.sa.len() < rows {
+            self.sa.resize(rows, 0.0);
+            self.ca.resize(rows, 0.0);
+        }
+    }
+
     pub fn run_linear(&mut self, isa: Isa, lin: &Linear, x: &[f32], rows: usize, out: &mut [f32]) {
         if rows == 0 {
             return;
@@ -294,13 +311,7 @@ impl QuantScratch {
         if let Some(p) = &lin.q {
             let kp = p.kp;
             let k = p.k;
-            if self.a.len() < rows * kp {
-                self.a.resize(rows * kp, 0);
-            }
-            if self.sa.len() < rows {
-                self.sa.resize(rows, 0.0);
-                self.ca.resize(rows, 0.0);
-            }
+            self.ensure_i8_bufs(rows, kp);
             for r in 0..rows {
                 let dst = &mut self.a[r * kp..(r + 1) * kp];
                 let (s, c) = quantize_row(isa, &x[r * k..(r + 1) * k], &mut dst[..k]);
@@ -318,6 +329,275 @@ impl QuantScratch {
                 out,
             );
         } else if let Some(f) = &lin.f {
+            gemm_f32(isa, f, x, rows, out);
+        } else {
+            unreachable!("Linear has neither F32 nor Int8 weights");
+        }
+    }
+
+    /// Fused `LayerNorm(x) -> Linear` (eliminates full-tensor LN write + min/max scan for INT8, 0-ULP exact).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_norm_linear(
+        &mut self,
+        isa: Isa,
+        lin: &Linear,
+        x: &[f32],
+        g: Option<&[f32]>,
+        b: Option<&[f32]>,
+        rows: usize,
+        out: &mut [f32],
+    ) {
+        if rows == 0 {
+            return;
+        }
+        if let Some(p) = &lin.q {
+            let kp = p.kp;
+            let k = p.k;
+            self.ensure_i8_bufs(rows, kp);
+            if self.row_tmp.len() < k {
+                self.row_tmp.resize(k, 0.0);
+            }
+            let row_tmp = &mut self.row_tmp[..k];
+            for r in 0..rows {
+                let dst = &mut self.a[r * kp..(r + 1) * kp];
+                let (s, c) = layer_norm_quantize_row(
+                    isa,
+                    &x[r * k..(r + 1) * k],
+                    g,
+                    b,
+                    row_tmp,
+                    &mut dst[..k],
+                );
+                dst[k..].fill(0);
+                self.sa[r] = s;
+                self.ca[r] = c;
+            }
+            gemm_i8(
+                isa,
+                p,
+                &self.a[..rows * kp],
+                &self.sa[..rows],
+                &self.ca[..rows],
+                rows,
+                out,
+            );
+        } else if let Some(f) = &lin.f {
+            let k = f.k;
+            if self.f32_tmp.len() < rows * k {
+                self.f32_tmp.resize(rows * k, 0.0);
+            }
+            let ln = &mut self.f32_tmp[..rows * k];
+            layer_norm(isa, x, k, g, b, ln);
+            gemm_f32(isa, f, ln, rows, out);
+        } else {
+            unreachable!("Linear has neither F32 nor Int8 weights");
+        }
+    }
+
+    /// Fused `x += alpha * y; LayerNorm(x) -> Linear` per row in L1 cache (0-ULP exact).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_add_norm_linear(
+        &mut self,
+        isa: Isa,
+        lin: &Linear,
+        x: &mut [f32],
+        y_add: &[f32],
+        alpha: f32,
+        g: Option<&[f32]>,
+        b: Option<&[f32]>,
+        rows: usize,
+        out: &mut [f32],
+    ) {
+        if rows == 0 {
+            return;
+        }
+        if let Some(p) = &lin.q {
+            let kp = p.kp;
+            let k = p.k;
+            self.ensure_i8_bufs(rows, kp);
+            if self.row_tmp.len() < k {
+                self.row_tmp.resize(k, 0.0);
+            }
+            let row_tmp = &mut self.row_tmp[..k];
+            for r in 0..rows {
+                let xr = &mut x[r * k..(r + 1) * k];
+                let dst = &mut self.a[r * kp..(r + 1) * kp];
+                let (s, c) = add_layer_norm_quantize_row(
+                    isa,
+                    xr,
+                    &y_add[r * k..(r + 1) * k],
+                    alpha,
+                    g,
+                    b,
+                    row_tmp,
+                    &mut dst[..k],
+                );
+                dst[k..].fill(0);
+                self.sa[r] = s;
+                self.ca[r] = c;
+            }
+            gemm_i8(
+                isa,
+                p,
+                &self.a[..rows * kp],
+                &self.sa[..rows],
+                &self.ca[..rows],
+                rows,
+                out,
+            );
+        } else if let Some(f) = &lin.f {
+            let k = f.k;
+            if self.f32_tmp.len() < rows * k {
+                self.f32_tmp.resize(rows * k, 0.0);
+            }
+            let ln = &mut self.f32_tmp[..rows * k];
+            for r in 0..rows {
+                let xr = &mut x[r * k..(r + 1) * k];
+                add_scaled(isa, xr, &y_add[r * k..(r + 1) * k], alpha);
+                layer_norm(isa, xr, k, g, b, &mut ln[r * k..(r + 1) * k]);
+            }
+            gemm_f32(isa, f, ln, rows, out);
+        } else {
+            unreachable!("Linear has neither F32 nor Int8 weights");
+        }
+    }
+
+    /// Fused `SiLU(LayerNorm(x)) -> Linear` per row in L1 cache (0-ULP exact).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_norm_silu_linear(
+        &mut self,
+        isa: Isa,
+        lin: &Linear,
+        x: &[f32],
+        g: Option<&[f32]>,
+        b: Option<&[f32]>,
+        rows: usize,
+        out: &mut [f32],
+    ) {
+        if rows == 0 {
+            return;
+        }
+        if let Some(p) = &lin.q {
+            let kp = p.kp;
+            let k = p.k;
+            self.ensure_i8_bufs(rows, kp);
+            if self.row_tmp.len() < k {
+                self.row_tmp.resize(k, 0.0);
+            }
+            let row_tmp = &mut self.row_tmp[..k];
+            for r in 0..rows {
+                let dst = &mut self.a[r * kp..(r + 1) * kp];
+                let (s, c) = layer_norm_silu_quantize_row(
+                    isa,
+                    &x[r * k..(r + 1) * k],
+                    g,
+                    b,
+                    row_tmp,
+                    &mut dst[..k],
+                );
+                dst[k..].fill(0);
+                self.sa[r] = s;
+                self.ca[r] = c;
+            }
+            gemm_i8(
+                isa,
+                p,
+                &self.a[..rows * kp],
+                &self.sa[..rows],
+                &self.ca[..rows],
+                rows,
+                out,
+            );
+        } else if let Some(f) = &lin.f {
+            let k = f.k;
+            if self.f32_tmp.len() < rows * k {
+                self.f32_tmp.resize(rows * k, 0.0);
+            }
+            let ln = &mut self.f32_tmp[..rows * k];
+            layer_norm(isa, x, k, g, b, ln);
+            silu_inplace(isa, ln);
+            gemm_f32(isa, f, ln, rows, out);
+        } else {
+            unreachable!("Linear has neither F32 nor Int8 weights");
+        }
+    }
+
+    /// Fused `SiLU(x) -> Linear` per row in L1 cache (eliminates redundant min/max pass, 0-ULP exact).
+    pub fn run_silu_linear(
+        &mut self,
+        isa: Isa,
+        lin: &Linear,
+        x: &mut [f32],
+        rows: usize,
+        out: &mut [f32],
+    ) {
+        if rows == 0 {
+            return;
+        }
+        if let Some(p) = &lin.q {
+            let kp = p.kp;
+            let k = p.k;
+            self.ensure_i8_bufs(rows, kp);
+            for r in 0..rows {
+                let dst = &mut self.a[r * kp..(r + 1) * kp];
+                let (s, c) = silu_quantize_row(isa, &mut x[r * k..(r + 1) * k], &mut dst[..k]);
+                dst[k..].fill(0);
+                self.sa[r] = s;
+                self.ca[r] = c;
+            }
+            gemm_i8(
+                isa,
+                p,
+                &self.a[..rows * kp],
+                &self.sa[..rows],
+                &self.ca[..rows],
+                rows,
+                out,
+            );
+        } else if let Some(f) = &lin.f {
+            let k = f.k;
+            silu_inplace(isa, &mut x[..rows * k]);
+            gemm_f32(isa, f, x, rows, out);
+        } else {
+            unreachable!("Linear has neither F32 nor Int8 weights");
+        }
+    }
+
+    /// Fused `ReLU²(x) -> Linear` per row in L1 cache (0-ULP exact).
+    pub fn run_relu2_linear(
+        &mut self,
+        isa: Isa,
+        lin: &Linear,
+        x: &mut [f32],
+        rows: usize,
+        out: &mut [f32],
+    ) {
+        if rows == 0 {
+            return;
+        }
+        if let Some(p) = &lin.q {
+            let kp = p.kp;
+            let k = p.k;
+            self.ensure_i8_bufs(rows, kp);
+            for r in 0..rows {
+                let dst = &mut self.a[r * kp..(r + 1) * kp];
+                let (s, c) = relu2_quantize_row(isa, &mut x[r * k..(r + 1) * k], &mut dst[..k]);
+                dst[k..].fill(0);
+                self.sa[r] = s;
+                self.ca[r] = c;
+            }
+            gemm_i8(
+                isa,
+                p,
+                &self.a[..rows * kp],
+                &self.sa[..rows],
+                &self.ca[..rows],
+                rows,
+                out,
+            );
+        } else if let Some(f) = &lin.f {
+            let k = f.k;
+            relu2_inplace(isa, &mut x[..rows * k]);
             gemm_f32(isa, f, x, rows, out);
         } else {
             unreachable!("Linear has neither F32 nor Int8 weights");

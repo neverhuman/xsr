@@ -30,14 +30,10 @@ pub fn sin_cos_portable(x: f64) -> (f64, f64) {
     let r = (x - q * PI_2_HI) - q * PI_2_LO;
     let r2 = r * r;
 
-    let s = r
-        * (1.0
-            + r2 * (S1
-                + r2 * (S2
-                    + r2 * (S3 + r2 * (S4 + r2 * (S5 + r2 * (S6 + r2 * S7)))))));
+    let s =
+        r * (1.0 + r2 * (S1 + r2 * (S2 + r2 * (S3 + r2 * (S4 + r2 * (S5 + r2 * (S6 + r2 * S7)))))));
 
-    let c = 1.0
-        + r2 * (C1 + r2 * (C2 + r2 * (C3 + r2 * (C4 + r2 * (C5 + r2 * (C6 + r2 * C7))))));
+    let c = 1.0 + r2 * (C1 + r2 * (C2 + r2 * (C3 + r2 * (C4 + r2 * (C5 + r2 * (C6 + r2 * C7))))));
 
     match k {
         0 => (s, c),
@@ -508,40 +504,56 @@ unsafe fn fft_in_place_avx2<const N: usize>(
         }
     }
 
-    // Stage len=2 (half=1, w=(1,0) exact since ang=0.0): zero multiplications!
+    // Stage len=2 (half=1, w=(1,0) exact since ang=0.0): 4-wide AVX2 deinterleaved butterflies!
     let mut start = 0usize;
     while start < N {
-        // SAFETY: start + 2 <= N.
+        // SAFETY: start + 4 <= N (N >= 16 power of two); strict unfused add/sub = 0-ULP exact!
         unsafe {
-            let ur = *rp.add(start);
-            let br = *rp.add(start + 1);
-            let ui = *ip.add(start);
-            let bi = *ip.add(start + 1);
-            *rp.add(start) = ur + br;
-            *rp.add(start + 1) = ur - br;
-            *ip.add(start) = ui + bi;
-            *ip.add(start + 1) = ui - bi;
+            let rv = _mm256_loadu_pd(rp.add(start)); // [r0, r1, r2, r3]
+            let iv = _mm256_loadu_pd(ip.add(start)); // [i0, i1, i2, i3]
+            let r_even = _mm256_unpacklo_pd(rv, rv); // [r0, r0, r2, r2]
+            let r_odd = _mm256_unpackhi_pd(rv, rv); // [r1, r1, r3, r3]
+            let i_even = _mm256_unpacklo_pd(iv, iv);
+            let i_odd = _mm256_unpackhi_pd(iv, iv);
+            // addsub: lane0 = even - odd, lane1 = even + odd; negate odd to get [even+odd, even-odd]
+            let r_add = _mm256_add_pd(r_even, r_odd);
+            let r_sub = _mm256_sub_pd(r_even, r_odd);
+            let i_add = _mm256_add_pd(i_even, i_odd);
+            let i_sub = _mm256_sub_pd(i_even, i_odd);
+            _mm256_storeu_pd(rp.add(start), _mm256_blend_pd::<0b1010>(r_add, r_sub));
+            _mm256_storeu_pd(ip.add(start), _mm256_blend_pd::<0b1010>(i_add, i_sub));
         }
-        start += 2;
+        start += 4;
     }
 
-    // Stage len=4 (half=2): hoist exact twiddles tw_re[2..4], tw_im[2..4] into XMM registers (0-ULP exact!).
+    // Stage len=4 (half=2): hoist exact twiddles tw_re[2..4], tw_im[2..4] broadcast into YMM (2 blocks/iter, 0-ULP!).
     unsafe {
-        let wr = _mm_loadu_pd(tw_re.as_ptr().add(2));
-        let wi = _mm_loadu_pd(tw_im.as_ptr().add(2));
+        let wr_128 = _mm_loadu_pd(tw_re.as_ptr().add(2));
+        let wi_128 = _mm_loadu_pd(tw_im.as_ptr().add(2));
+        let wr = _mm256_set_m128d(wr_128, wr_128);
+        let wi = _mm256_set_m128d(wi_128, wi_128);
         let mut s = 0usize;
         while s < N {
-            let ur = _mm_loadu_pd(rp.add(s));
-            let ui = _mm_loadu_pd(ip.add(s));
-            let br = _mm_loadu_pd(rp.add(s + 2));
-            let bi = _mm_loadu_pd(ip.add(s + 2));
-            let vr = _mm_sub_pd(_mm_mul_pd(br, wr), _mm_mul_pd(bi, wi));
-            let vi = _mm_add_pd(_mm_mul_pd(br, wi), _mm_mul_pd(bi, wr));
-            _mm_storeu_pd(rp.add(s), _mm_add_pd(ur, vr));
-            _mm_storeu_pd(ip.add(s), _mm_add_pd(ui, vi));
-            _mm_storeu_pd(rp.add(s + 2), _mm_sub_pd(ur, vr));
-            _mm_storeu_pd(ip.add(s + 2), _mm_sub_pd(ui, vi));
-            s += 4;
+            // Load two blocks [s..s+4] and [s+4..s+8], pack u=[s..s+2, s+4..s+6] and b=[s+2..s+4, s+6..s+8]
+            let ur = _mm256_set_m128d(_mm_loadu_pd(rp.add(s + 4)), _mm_loadu_pd(rp.add(s)));
+            let ui = _mm256_set_m128d(_mm_loadu_pd(ip.add(s + 4)), _mm_loadu_pd(ip.add(s)));
+            let br = _mm256_set_m128d(_mm_loadu_pd(rp.add(s + 6)), _mm_loadu_pd(rp.add(s + 2)));
+            let bi = _mm256_set_m128d(_mm_loadu_pd(ip.add(s + 6)), _mm_loadu_pd(ip.add(s + 2)));
+            let vr = _mm256_sub_pd(_mm256_mul_pd(br, wr), _mm256_mul_pd(bi, wi));
+            let vi = _mm256_add_pd(_mm256_mul_pd(br, wi), _mm256_mul_pd(bi, wr));
+            let ar = _mm256_add_pd(ur, vr);
+            let ai = _mm256_add_pd(ui, vi);
+            let dr = _mm256_sub_pd(ur, vr);
+            let di = _mm256_sub_pd(ui, vi);
+            _mm_storeu_pd(rp.add(s), _mm256_castpd256_pd128(ar));
+            _mm_storeu_pd(rp.add(s + 2), _mm256_castpd256_pd128(dr));
+            _mm_storeu_pd(rp.add(s + 4), _mm256_extractf128_pd::<1>(ar));
+            _mm_storeu_pd(rp.add(s + 6), _mm256_extractf128_pd::<1>(dr));
+            _mm_storeu_pd(ip.add(s), _mm256_castpd256_pd128(ai));
+            _mm_storeu_pd(ip.add(s + 2), _mm256_castpd256_pd128(di));
+            _mm_storeu_pd(ip.add(s + 4), _mm256_extractf128_pd::<1>(ai));
+            _mm_storeu_pd(ip.add(s + 6), _mm256_extractf128_pd::<1>(di));
+            s += 8;
         }
     }
 
@@ -655,7 +667,8 @@ pub fn exp_portable_x4(x: [f32; 4]) -> [f32; 4] {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
             // SAFETY: AVX2+FMA detected at runtime.
             return unsafe { exp_portable_x4_fma(x) };
         }
@@ -780,8 +793,16 @@ mod tests {
             let (sv, cv) = sin_cos_portable_x4(x);
             for lane in 0..4 {
                 let (ss, cs) = sin_cos_portable(x[lane]);
-                assert_eq!(sv[lane].to_bits(), ss.to_bits(), "sin mismatch i={i} lane={lane}");
-                assert_eq!(cv[lane].to_bits(), cs.to_bits(), "cos mismatch i={i} lane={lane}");
+                assert_eq!(
+                    sv[lane].to_bits(),
+                    ss.to_bits(),
+                    "sin mismatch i={i} lane={lane}"
+                );
+                assert_eq!(
+                    cv[lane].to_bits(),
+                    cs.to_bits(),
+                    "cos mismatch i={i} lane={lane}"
+                );
             }
         }
 
@@ -796,7 +817,11 @@ mod tests {
             let ev = exp_portable_x4(x);
             for lane in 0..4 {
                 let es = exp_portable(x[lane]);
-                assert_eq!(ev[lane].to_bits(), es.to_bits(), "exp mismatch i={i} lane={lane}");
+                assert_eq!(
+                    ev[lane].to_bits(),
+                    es.to_bits(),
+                    "exp mismatch i={i} lane={lane}"
+                );
             }
         }
 
@@ -816,8 +841,18 @@ mod tests {
                 fft_in_place_portable_scalar(&mut re_s, &mut im_s, &tw_re, &tw_im, &bitrev);
                 fft_in_place_portable_with_bitrev(&mut re_v, &mut im_v, &tw_re, &tw_im, &bitrev);
                 for i in 0..$n {
-                    assert_eq!(re_s[i].to_bits(), re_v[i].to_bits(), "FFT N={} re mismatch at {i}", $n);
-                    assert_eq!(im_s[i].to_bits(), im_v[i].to_bits(), "FFT N={} im mismatch at {i}", $n);
+                    assert_eq!(
+                        re_s[i].to_bits(),
+                        re_v[i].to_bits(),
+                        "FFT N={} re mismatch at {i}",
+                        $n
+                    );
+                    assert_eq!(
+                        im_s[i].to_bits(),
+                        im_v[i].to_bits(),
+                        "FFT N={} im mismatch at {i}",
+                        $n
+                    );
                 }
             }};
         }

@@ -3,8 +3,9 @@
 
 use xsr_core::manifest::ConformerArch;
 use xsr_kernels::{
-    add_scaled, attention_scores_tile8, attention_weighted_sum, build_rope_table,
-    depthwise_conv_frame, glu, layer_norm, relu2_inplace, silu_inplace, Isa, QuantScratch, KT_TILE,
+    add_scaled, attention_scores_tile8, attention_weighted_sum, build_rope_inv_freq,
+    build_rope_table_with_inv_freq, depthwise_conv_frame, glu, layer_norm, softmax_exp_inplace,
+    Isa, QuantScratch, KT_TILE,
 };
 
 use crate::layers::{ConformerBlockW, ConformerTrunkW, Norm};
@@ -33,24 +34,6 @@ fn grow(v: &mut Vec<f32>, n: usize) -> &mut [f32] {
 
 fn apply_norm(isa: Isa, nm: &Norm, x: &[f32], d: usize, out: &mut [f32]) {
     layer_norm(isa, x, d, nm.g.as_deref(), nm.b.as_deref(), out);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn add_norm(
-    isa: Isa,
-    x: &mut [f32],
-    y: &[f32],
-    alpha: f32,
-    nm: &Norm,
-    ln: &mut [f32],
-    rows: usize,
-    d: usize,
-) {
-    for r in 0..rows {
-        let xr = &mut x[r * d..(r + 1) * d];
-        add_scaled(isa, xr, &y[r * d..(r + 1) * d], alpha);
-        apply_norm(isa, nm, xr, d, &mut ln[r * d..(r + 1) * d]);
-    }
 }
 
 /// Persistent per-rate-group streaming cache with `KT_TILE = 8` tiled key ring + causal DW-Conv ring.
@@ -110,6 +93,7 @@ pub struct TrunkState {
     pub g12: Option<GroupCache>,
     pub spk_gamma: Vec<f32>,
     pub spk_beta: Vec<f32>,
+    pub rope_inv_freq: Vec<f64>,
 }
 
 impl TrunkState {
@@ -136,11 +120,13 @@ impl TrunkState {
             spk_gamma = gb[..c.d_model].to_vec();
             spk_beta = gb[c.d_model..].to_vec();
         }
+        let rope_inv_freq = build_rope_inv_freq(c.head_dim());
         Self {
             g25,
             g12,
             spk_gamma,
             spk_beta,
+            rope_inv_freq,
         }
     }
 }
@@ -177,37 +163,41 @@ fn run_block_streaming(
     let d = c.d_model;
     let is_relu2 = c.ffn_act == "relu2";
 
-    // FFN 1
+    // FFN 1 (fused LN->quantize and SiLU/ReLU²->quantize in L1, 0-ULP exact!)
     {
-        let ln = grow(&mut ws.ln, rows * d);
-        apply_norm(isa, &b.ff1_norm, &ws.x[..rows * d], d, ln);
         let h = grow(&mut ws.h, rows * b.ff1_w1.n());
-        ws.q.run_linear(isa, &b.ff1_w1, ln, rows, h);
-        if is_relu2 {
-            relu2_inplace(isa, h);
-        } else {
-            silu_inplace(isa, h);
-        }
+        ws.q.run_norm_linear(
+            isa,
+            &b.ff1_w1,
+            &ws.x[..rows * d],
+            b.ff1_norm.g.as_deref(),
+            b.ff1_norm.b.as_deref(),
+            rows,
+            h,
+        );
         let y = grow(&mut ws.y, rows * d);
-        ws.q.run_linear(isa, &b.ff1_w2, h, rows, y);
+        if is_relu2 {
+            ws.q.run_relu2_linear(isa, &b.ff1_w2, h, rows, y);
+        } else {
+            ws.q.run_silu_linear(isa, &b.ff1_w2, h, rows, y);
+        }
     }
 
     // Chunked RoPE GQA Attention (KT_TILE = 8 tiled keys)
     {
-        let ln = grow(&mut ws.ln, rows * d);
-        add_norm(
+        let qkv_dim = b.qkv.n();
+        let qkv = grow(&mut ws.h, rows * qkv_dim);
+        ws.q.run_add_norm_linear(
             isa,
+            &b.qkv,
             &mut ws.x[..rows * d],
             &ws.y[..rows * d],
             0.5,
-            &b.att_norm,
-            ln,
+            b.att_norm.g.as_deref(),
+            b.att_norm.b.as_deref(),
             rows,
-            d,
+            qkv,
         );
-        let qkv_dim = b.qkv.n();
-        let qkv = grow(&mut ws.h, rows * qkv_dim);
-        ws.q.run_linear(isa, &b.qkv, ln, rows, qkv);
 
         let nh = c.n_heads;
         let kvh = c.effective_kv_heads();
@@ -308,12 +298,7 @@ fn run_block_streaming(
                         }
                     }
                 }
-                let mut sum_e = 0.0f32;
-                for sc in scores[..nk].iter_mut() {
-                    let e = xsr_kernels::scalar::exp_approx(*sc - mx);
-                    *sc = e;
-                    sum_e += e;
-                }
+                let sum_e = softmax_exp_inplace(isa, &mut scores[..nk], mx);
                 let inv_sum = 1.0 / sum_e.max(1e-12);
                 let oh = &mut out_r[h * dh..(h + 1) * dh];
                 attention_weighted_sum(
@@ -333,29 +318,28 @@ fn run_block_streaming(
         ws.q.run_linear(isa, &b.att_out, att_out, rows, y);
     }
 
-    // Causal Convolution Module
+    // Causal Convolution Module (fused add+LN->quantize and LN+SiLU->quantize in L1!)
     {
-        let ln = grow(&mut ws.ln, rows * d);
-        add_norm(
+        let p1 = grow(&mut ws.h, rows * 2 * d);
+        ws.q.run_add_norm_linear(
             isa,
+            &b.pw1,
             &mut ws.x[..rows * d],
             &ws.y[..rows * d],
             1.0,
-            &b.conv_norm,
-            ln,
+            b.conv_norm.g.as_deref(),
+            b.conv_norm.b.as_deref(),
             rows,
-            d,
+            p1,
         );
-        let p1 = grow(&mut ws.h, rows * 2 * d);
-        ws.q.run_linear(isa, &b.pw1, ln, rows, p1);
         let g = grow(&mut ws.h2, rows * d);
         glu(isa, p1, d, g);
 
         let km1 = b.dw.k - 1;
         let hist = &mut cache.conv_hist[li * km1 * d..(li + 1) * km1 * d];
-        let y = grow(&mut ws.y, rows * d);
+        let dw_out = grow(&mut ws.ln, rows * d);
         for i in 0..rows {
-            let o = &mut y[i * d..(i + 1) * d];
+            let o = &mut dw_out[i * d..(i + 1) * d];
             depthwise_conv_frame(isa, o, &b.dw.b, hist, g, &b.dw.w, i, b.dw.k, d);
         }
         if rows >= km1 {
@@ -364,35 +348,38 @@ fn run_block_streaming(
             hist.copy_within(rows * d..km1 * d, 0);
             hist[(km1 - rows) * d..km1 * d].copy_from_slice(g);
         }
-        let ln = grow(&mut ws.ln, rows * d);
-        apply_norm(isa, &b.dnorm, y, d, ln);
-        silu_inplace(isa, ln);
         let y2 = grow(&mut ws.y, rows * d);
-        ws.q.run_linear(isa, &b.pw2, ln, rows, y2);
+        ws.q.run_norm_silu_linear(
+            isa,
+            &b.pw2,
+            dw_out,
+            b.dnorm.g.as_deref(),
+            b.dnorm.b.as_deref(),
+            rows,
+            y2,
+        );
     }
 
-    // FFN 2
+    // FFN 2 (fused add+LN->quantize and SiLU/ReLU²->quantize in L1!)
     {
-        let ln = grow(&mut ws.ln, rows * d);
-        add_norm(
+        let h = grow(&mut ws.h, rows * b.ff2_w1.n());
+        ws.q.run_add_norm_linear(
             isa,
+            &b.ff2_w1,
             &mut ws.x[..rows * d],
             &ws.y[..rows * d],
             1.0,
-            &b.ff2_norm,
-            ln,
+            b.ff2_norm.g.as_deref(),
+            b.ff2_norm.b.as_deref(),
             rows,
-            d,
+            h,
         );
-        let h = grow(&mut ws.h, rows * b.ff2_w1.n());
-        ws.q.run_linear(isa, &b.ff2_w1, ln, rows, h);
-        if is_relu2 {
-            relu2_inplace(isa, h);
-        } else {
-            silu_inplace(isa, h);
-        }
         let y = grow(&mut ws.y, rows * d);
-        ws.q.run_linear(isa, &b.ff2_w2, h, rows, y);
+        if is_relu2 {
+            ws.q.run_relu2_linear(isa, &b.ff2_w2, h, rows, y);
+        } else {
+            ws.q.run_silu_linear(isa, &b.ff2_w2, h, rows, y);
+        }
         add_scaled(isa, &mut ws.x[..rows * d], y, 0.5);
     }
 }
@@ -424,7 +411,7 @@ pub fn run_trunk_chunk(
     }
 
     let mut rope25 = std::mem::take(&mut ws.rope25);
-    build_rope_table(state.g25.pos, rows, c.head_dim(), &mut rope25);
+    build_rope_table_with_inv_freq(state.g25.pos, rows, &state.rope_inv_freq, &mut rope25);
 
     for (li, blk) in w.lower.iter().enumerate() {
         run_block_streaming(isa, c, blk, li, &mut state.g25, ws, rows, &rope25);
@@ -443,7 +430,7 @@ pub fn run_trunk_chunk(
         ws.q.run_linear(isa, pair, pin, mrows, &mut xm[..mrows * d]);
 
         let mut rope12 = std::mem::take(&mut ws.rope12);
-        build_rope_table(g12.pos, mrows, c.head_dim(), &mut rope12);
+        build_rope_table_with_inv_freq(g12.pos, mrows, &state.rope_inv_freq, &mut rope12);
         for (li, blk) in w.mid.iter().enumerate() {
             run_block_streaming(isa, c, blk, li, g12, ws, mrows, &rope12);
         }

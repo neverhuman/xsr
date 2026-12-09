@@ -163,7 +163,10 @@ unsafe fn chebyshev_lf_block8_avx2(c1: [f32; 8], s1: [f32; 8], wc: &[f32], ws: &
             let wsk = _mm256_set1_ps(wsk_s);
             let ck = _mm256_sub_ps(_mm256_mul_ps(two_c, c_p1), c_p2);
             let sk = _mm256_sub_ps(_mm256_mul_ps(two_c, s_p1), s_p2);
-            h = _mm256_add_ps(h, _mm256_sub_ps(_mm256_mul_ps(ck, wck), _mm256_mul_ps(sk, wsk)));
+            h = _mm256_add_ps(
+                h,
+                _mm256_sub_ps(_mm256_mul_ps(ck, wck), _mm256_mul_ps(sk, wsk)),
+            );
             c_p2 = c_p1;
             c_p1 = ck;
             s_p2 = s_p1;
@@ -194,6 +197,9 @@ pub struct CausalHarmonicSource {
     prev_inc: u32,
     prev_voiced: bool,
     rng: u32,
+    ar_rng: u32,
+    ar_eps_prev1: [f32; 2],
+    ar_eps_prev2: [f32; 2],
 }
 
 impl CausalHarmonicSource {
@@ -229,6 +235,9 @@ impl CausalHarmonicSource {
             prev_inc: 0,
             prev_voiced: false,
             rng: HNS_DEFAULT_SEED,
+            ar_rng: HNS_DEFAULT_SEED ^ 0x6A09_E667,
+            ar_eps_prev1: [0.0; 2],
+            ar_eps_prev2: [0.0; 2],
         }
     }
 
@@ -237,13 +246,57 @@ impl CausalHarmonicSource {
         self.prev_inc = 0;
         self.prev_voiced = false;
         self.rng = HNS_DEFAULT_SEED;
+        self.ar_rng = HNS_DEFAULT_SEED ^ 0x6A09_E667;
+        self.ar_eps_prev1 = [0.0; 2];
+        self.ar_eps_prev2 = [0.0; 2];
     }
 
     pub fn reset_with_seed(&mut self, seed: u32) {
         self.phase = 0;
         self.prev_inc = 0;
         self.prev_voiced = false;
-        self.rng = if seed == 0 { HNS_DEFAULT_SEED } else { seed };
+        let s = if seed == 0 { HNS_DEFAULT_SEED } else { seed };
+        self.rng = s;
+        self.ar_rng = s ^ 0x6A09_E667;
+        self.ar_eps_prev1 = [0.0; 2];
+        self.ar_eps_prev2 = [0.0; 2];
+    }
+
+    #[inline]
+    fn next_ar_gaussian(&mut self) -> f32 {
+        const SCALE: f32 = 1.224_744_9;
+        let mut step = || {
+            let mut x = self.ar_rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.ar_rng = x;
+            (x as i32 as f32) * (1.0 / 2_147_483_648.0)
+        };
+        (step() + step()) * SCALE
+    }
+
+    /// Sample one hop of unit-variance triangular white noise (0-ULP portable).
+    #[inline]
+    pub fn sample_noise_hop(&mut self, out_noise_raw: &mut [f32]) {
+        for dst in out_noise_raw.iter_mut() {
+            *dst = self.next_gaussian();
+        }
+    }
+
+    /// Advance 3-tap causal AR(1) (rho=0.55) cycle-rate jitter/shimmer latent `[z_jit, z_shim]`.
+    /// Exact mirror of Python `CausalHarmonicSourceTorch::sample_v6_noise_and_ar`.
+    #[inline]
+    pub fn next_v6_ar_z(&mut self) -> [f32; 2] {
+        let e0 = [self.next_ar_gaussian(), self.next_ar_gaussian()];
+        let e1 = self.ar_eps_prev1;
+        let e2 = self.ar_eps_prev2;
+        self.ar_eps_prev2 = e1;
+        self.ar_eps_prev1 = e0;
+        [
+            (0.835 * e0[0] + 0.459 * e1[0] + 0.252 * e2[0]) * 0.996,
+            (0.835 * e0[1] + 0.459 * e1[1] + 0.252 * e2[1]) * 0.996,
+        ]
     }
 
     #[inline]
@@ -955,21 +1008,264 @@ impl CausalHarmonicSource {
         let st = st as f32;
 
         if has_burst {
-            for i in 0..hop {
-                // cos^2((phi - theta_g)/2) = 0.5 * (1 + cos(phi - theta_g))
-                let c2 = (0.5 * (1.0 + (c1[i] * ct + s1[i] * st))).max(0.0);
-                let pulse = c2 * c2 * c2;
-                let e_glot = base + scale * pulse;
-                out_noise_shaped[i] = noise_raw[i] * (e_glot * out_noise_shaped[i]);
-            }
+            apply_glottal_env_mul_existing(
+                noise_raw,
+                c1,
+                s1,
+                ct,
+                st,
+                base,
+                scale,
+                out_noise_shaped,
+            );
         } else {
-            for i in 0..hop {
-                let c2 = (0.5 * (1.0 + (c1[i] * ct + s1[i] * st))).max(0.0);
-                let pulse = c2 * c2 * c2;
-                let e_glot = base + scale * pulse;
-                out_noise_shaped[i] = noise_raw[i] * e_glot;
+            apply_glottal_env_fresh(noise_raw, c1, s1, ct, st, base, scale, out_noise_shaped);
+        }
+    }
+
+    /// XSR v6.0.0 LF-Glottal Harmonic Carrier with live AR(1) cycle jitter (`sigma_jit`) and
+    /// shimmer (`sigma_shim`) wired directly from `source_ctrl_head` channels `[6..7]`.
+    /// Exact streaming mirror of Python `CausalHarmonicSourceTorch::synthesize_v6_harmonics`.
+    /// Does NOT advance `self.rng` (call `sample_noise_hop` separately for the noise tape).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_frame_v6_harmonics(
+        &mut self,
+        f0_raw: f32,
+        vuv_raw: f32,
+        ap_4band: &[f32; 4],
+        ap_alpha: &[f32; 4],
+        sigma_jit: f32,
+        sigma_shim: f32,
+        ar_z: [f32; 2],
+        f_harm_max_hz: f32,
+        out_harm: &mut [f32],
+        out_c1: &mut [f32],
+        out_s1: &mut [f32],
+    ) -> f32 {
+        assert_eq!(out_harm.len(), self.hop_samples);
+        assert_eq!(out_c1.len(), self.hop_samples);
+        assert_eq!(out_s1.len(), self.hop_samples);
+
+        let nyq_hi = f_harm_max_hz.max(100.0);
+        let nyq_lo = 0.85 * nyq_hi;
+
+        let f0 = if f0_raw.is_finite() {
+            f0_raw.clamp(0.0, nyq_hi)
+        } else {
+            0.0
+        };
+        let vuv = if vuv_raw.is_finite() {
+            vuv_raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gv = ((vuv - 0.15) / 0.25).clamp(0.0, 1.0);
+        let voiced = gv > 0.0 && f0 > 40.0;
+
+        let sj = sigma_jit.clamp(0.0, 0.04);
+        let f0_eff = if sj > 0.0 {
+            f0 * exp_portable((sj * ar_z[0]).clamp(-0.12, 0.12))
+        } else {
+            f0
+        };
+        let ss = sigma_shim.clamp(0.0, 0.15);
+        let amp_mod = if ss > 0.0 {
+            exp_portable((ss * (0.5 * ar_z[0] + 0.866 * ar_z[1])).clamp(-0.35, 0.35))
+        } else {
+            1.0
+        };
+        let gv_amp = gv * amp_mod;
+
+        let cur_inc = if voiced {
+            (f64::from(f0_eff) * self.scale_inc).round() as u32
+        } else {
+            0
+        };
+        let start_inc = if self.prev_voiced && voiced {
+            self.prev_inc
+        } else {
+            cur_inc
+        };
+
+        let ap0 = ap_4band[0].clamp(0.0, 1.0) * ap_alpha[0];
+        let ap1 = ap_4band[1].clamp(0.0, 1.0) * ap_alpha[1];
+        let ap2 = ap_4band[2].clamp(0.0, 1.0) * ap_alpha[2];
+        let ap3 = ap_4band[3].clamp(0.0, 1.0) * ap_alpha[3];
+
+        let mut wc = [0.0f32; HNS_MAX_HARMONICS];
+        let mut ws = [0.0f32; HNS_MAX_HARMONICS];
+        let mut max_k = 0usize;
+        if voiced {
+            let span = (nyq_hi - nyq_lo).max(1.0);
+            for k in 1..=self.n_harmonics {
+                let fk = f0_eff * (k as f32);
+                if fk >= nyq_hi {
+                    break;
+                }
+                let aa = if fk <= nyq_lo {
+                    1.0f32
+                } else {
+                    let frac = f64::from((fk - nyq_lo) / span);
+                    let (_, c) = sin_cos_portable(PI * frac);
+                    (0.5 * (1.0 + c)) as f32
+                };
+                let ap_k = if fk < 1000.0 {
+                    ap0
+                } else if fk < 2000.0 {
+                    ap1
+                } else if fk < 4000.0 {
+                    ap2
+                } else {
+                    ap3
+                };
+                let w = self.inv_k[k - 1] * aa * (1.0 - ap_k).max(0.02);
+                wc[k - 1] = w * self.lf_cos[k - 1];
+                ws[k - 1] = w * self.lf_sin[k - 1];
+                max_k = k;
             }
         }
+
+        let delta_inc = i64::from(cur_inc) - i64::from(start_inc);
+        let hop_i64 = self.hop_samples as i64;
+        const PHASE_TO_RAD: f64 = TAU / 4_294_967_296.0;
+
+        let mut n = 0usize;
+        if max_k > 0 {
+            while n + 8 <= self.hop_samples {
+                let mut ang0 = [0.0f64; 4];
+                let mut ang1 = [0.0f64; 4];
+                for lane in 0..4 {
+                    let idx = n + lane;
+                    let inc_n =
+                        (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_n);
+                    ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                }
+                for lane in 0..4 {
+                    let idx = n + 4 + lane;
+                    let inc_n =
+                        (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_n);
+                    ang1[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                }
+                let (s0_f64, c0_f64) = sin_cos_portable_x4(ang0);
+                let (s1_f64, c1_f64) = sin_cos_portable_x4(ang1);
+                let c1 = [
+                    c0_f64[0] as f32,
+                    c0_f64[1] as f32,
+                    c0_f64[2] as f32,
+                    c0_f64[3] as f32,
+                    c1_f64[0] as f32,
+                    c1_f64[1] as f32,
+                    c1_f64[2] as f32,
+                    c1_f64[3] as f32,
+                ];
+                let s1 = [
+                    s0_f64[0] as f32,
+                    s0_f64[1] as f32,
+                    s0_f64[2] as f32,
+                    s0_f64[3] as f32,
+                    s1_f64[0] as f32,
+                    s1_f64[1] as f32,
+                    s1_f64[2] as f32,
+                    s1_f64[3] as f32,
+                ];
+                out_c1[n..n + 8].copy_from_slice(&c1);
+                out_s1[n..n + 8].copy_from_slice(&s1);
+                let h = chebyshev_lf_block8(c1, s1, &wc[..max_k], &ws[..max_k]);
+                for lane in 0..8 {
+                    out_harm[n + lane] = gv_amp * h[lane];
+                }
+                n += 8;
+            }
+        } else {
+            out_harm.fill(0.0);
+            out_c1.fill(1.0);
+            out_s1.fill(0.0);
+            n = self.hop_samples;
+        }
+        while n < self.hop_samples {
+            let inc_n = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
+            self.phase = self.phase.wrapping_add(inc_n);
+
+            let mut h = 0.0f32;
+            if max_k > 0 {
+                let ang = f64::from(self.phase) * PHASE_TO_RAD;
+                let (s1_f64, c1_f64) = sin_cos_portable(ang);
+                let c1 = c1_f64 as f32;
+                let s1 = s1_f64 as f32;
+                out_c1[n] = c1;
+                out_s1[n] = s1;
+                let two_c1 = 2.0 * c1;
+                let mut c_prev2 = 1.0f32;
+                let mut c_prev1 = c1;
+                let mut s_prev2 = 0.0f32;
+                let mut s_prev1 = s1;
+                h += c_prev1 * wc[0] - s_prev1 * ws[0];
+                for k in 1..max_k {
+                    let ck = two_c1 * c_prev1 - c_prev2;
+                    let sk = two_c1 * s_prev1 - s_prev2;
+                    h += ck * wc[k] - sk * ws[k];
+                    c_prev2 = c_prev1;
+                    c_prev1 = ck;
+                    s_prev2 = s_prev1;
+                    s_prev1 = sk;
+                }
+            } else {
+                out_c1[n] = 1.0;
+                out_s1[n] = 0.0;
+            }
+            out_harm[n] = gv_amp * h;
+            n += 1;
+        }
+
+        self.prev_inc = cur_inc;
+        self.prev_voiced = voiced;
+        gv
+    }
+
+    /// XSR v6.0.0 Pitch-Period 4-16 kHz HF Noise Modulation Gate (`source_ctrl_head[8..9]`).
+    /// Exact mirror of Python `CausalHarmonicSourceTorch::apply_v6_noise_shaping` HF gate.
+    /// Returns `true` if the HF gate was active (`hf_eff > 1e-6`), `false` if identity (`out_noise_hf == noise_bb`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_v6_hf_noise_gate(
+        noise_bb: &[f32],
+        c1: &[f32],
+        s1: &[f32],
+        gv: f32,
+        hf_gate_depth: f32,
+        hf_gate_phase: f32,
+        out_noise_hf: &mut [f32],
+    ) -> bool {
+        let hop = noise_bb.len();
+        assert_eq!(c1.len(), hop);
+        assert_eq!(s1.len(), hop);
+        assert_eq!(out_noise_hf.len(), hop);
+        let hf_eff = hf_gate_depth.clamp(0.0, 0.85) * gv.clamp(0.0, 1.0);
+        if hf_eff <= 1e-6 {
+            out_noise_hf.copy_from_slice(noise_bb);
+            return false;
+        }
+        const K_VAL: f32 = 2.1054;
+        let om = 1.0 - hf_eff;
+        let e2_hf = om * om
+            + 2.0 * hf_eff * om * (K_VAL * (5.0 / 16.0))
+            + (hf_eff * hf_eff) * (K_VAL * K_VAL * (231.0 / 1024.0));
+        let inv_rms_hf = 1.0 / e2_hf.max(1e-6).sqrt();
+        let base = om * inv_rms_hf;
+        let scale = hf_eff * K_VAL * inv_rms_hf;
+        let (st, ct) = sin_cos_portable(f64::from(hf_gate_phase));
+        apply_glottal_env_fresh(
+            noise_bb,
+            c1,
+            s1,
+            ct as f32,
+            st as f32,
+            base,
+            scale,
+            out_noise_hf,
+        );
+        true
     }
 
     /// Synthesize one frame (`hop_samples` floats) of continuous-phase harmonic + noise excitation.
@@ -1055,6 +1351,204 @@ impl CausalHarmonicSource {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn apply_glottal_env_fresh(
+    noise: &[f32],
+    c1: &[f32],
+    s1: &[f32],
+    ct: f32,
+    st: f32,
+    base: f32,
+    scale: f32,
+    out: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 detected at runtime; strict unfused mul/add = 0-ULP exact!
+            unsafe {
+                apply_glottal_env_avx2::<false>(noise, c1, s1, ct, st, base, scale, out);
+            }
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64; strict unfused mul/add = 0-ULP exact!
+        unsafe {
+            apply_glottal_env_neon::<false>(noise, c1, s1, ct, st, base, scale, out);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    for i in 0..noise.len() {
+        let c2 = (0.5 * (1.0 + (c1[i] * ct + s1[i] * st))).max(0.0);
+        let pulse = c2 * c2 * c2;
+        let e_glot = base + scale * pulse;
+        out[i] = noise[i] * e_glot;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn apply_glottal_env_mul_existing(
+    noise: &[f32],
+    c1: &[f32],
+    s1: &[f32],
+    ct: f32,
+    st: f32,
+    base: f32,
+    scale: f32,
+    out: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 detected at runtime; strict unfused mul/add = 0-ULP exact!
+            unsafe {
+                apply_glottal_env_avx2::<true>(noise, c1, s1, ct, st, base, scale, out);
+            }
+            return;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64; strict unfused mul/add = 0-ULP exact!
+        unsafe {
+            apply_glottal_env_neon::<true>(noise, c1, s1, ct, st, base, scale, out);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    for i in 0..noise.len() {
+        let c2 = (0.5 * (1.0 + (c1[i] * ct + s1[i] * st))).max(0.0);
+        let pulse = c2 * c2 * c2;
+        let e_glot = base + scale * pulse;
+        out[i] = noise[i] * (e_glot * out[i]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn apply_glottal_env_avx2<const MUL_EXISTING: bool>(
+    noise: &[f32],
+    c1: &[f32],
+    s1: &[f32],
+    ct: f32,
+    st: f32,
+    base: f32,
+    scale: f32,
+    out: &mut [f32],
+) {
+    use std::arch::x86_64::*;
+    let n = noise.len();
+    let main8 = n - n % 8;
+    let ctv = _mm256_set1_ps(ct);
+    let stv = _mm256_set1_ps(st);
+    let basev = _mm256_set1_ps(base);
+    let scalev = _mm256_set1_ps(scale);
+    let half = _mm256_set1_ps(0.5);
+    let one = _mm256_set1_ps(1.0);
+    let zero = _mm256_setzero_ps();
+    let np = noise.as_ptr();
+    let cp = c1.as_ptr();
+    let sp = s1.as_ptr();
+    let op = out.as_mut_ptr();
+    let mut i = 0usize;
+    while i < main8 {
+        // SAFETY: i + 8 <= n; strict unfused mul/add (no FMA) matches scalar 0-ULP!
+        unsafe {
+            let cv = _mm256_loadu_ps(cp.add(i));
+            let sv = _mm256_loadu_ps(sp.add(i));
+            let dot = _mm256_add_ps(_mm256_mul_ps(cv, ctv), _mm256_mul_ps(sv, stv));
+            let c2 = _mm256_max_ps(_mm256_mul_ps(half, _mm256_add_ps(one, dot)), zero);
+            let pulse = _mm256_mul_ps(_mm256_mul_ps(c2, c2), c2);
+            let e_glot = _mm256_add_ps(basev, _mm256_mul_ps(scalev, pulse));
+            let nv = _mm256_loadu_ps(np.add(i));
+            let y = if MUL_EXISTING {
+                let prev = _mm256_loadu_ps(op.add(i));
+                _mm256_mul_ps(nv, _mm256_mul_ps(e_glot, prev))
+            } else {
+                _mm256_mul_ps(nv, e_glot)
+            };
+            _mm256_storeu_ps(op.add(i), y);
+        }
+        i += 8;
+    }
+    for j in main8..n {
+        let c2 = (0.5 * (1.0 + (c1[j] * ct + s1[j] * st))).max(0.0);
+        let pulse = c2 * c2 * c2;
+        let e_glot = base + scale * pulse;
+        out[j] = if MUL_EXISTING {
+            noise[j] * (e_glot * out[j])
+        } else {
+            noise[j] * e_glot
+        };
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+unsafe fn apply_glottal_env_neon<const MUL_EXISTING: bool>(
+    noise: &[f32],
+    c1: &[f32],
+    s1: &[f32],
+    ct: f32,
+    st: f32,
+    base: f32,
+    scale: f32,
+    out: &mut [f32],
+) {
+    use std::arch::aarch64::*;
+    let n = noise.len();
+    let main4 = n - n % 4;
+    let ctv = vdupq_n_f32(ct);
+    let stv = vdupq_n_f32(st);
+    let basev = vdupq_n_f32(base);
+    let scalev = vdupq_n_f32(scale);
+    let half = vdupq_n_f32(0.5);
+    let one = vdupq_n_f32(1.0);
+    let zero = vdupq_n_f32(0.0);
+    let np = noise.as_ptr();
+    let cp = c1.as_ptr();
+    let sp = s1.as_ptr();
+    let op = out.as_mut_ptr();
+    let mut i = 0usize;
+    while i < main4 {
+        // SAFETY: i + 4 <= n; strict unfused mul/add matches scalar 0-ULP!
+        unsafe {
+            let cv = vld1q_f32(cp.add(i));
+            let sv = vld1q_f32(sp.add(i));
+            let dot = vaddq_f32(vmulq_f32(cv, ctv), vmulq_f32(sv, stv));
+            let c2 = vmaxq_f32(vmulq_f32(half, vaddq_f32(one, dot)), zero);
+            let pulse = vmulq_f32(vmulq_f32(c2, c2), c2);
+            let e_glot = vaddq_f32(basev, vmulq_f32(scalev, pulse));
+            let nv = vld1q_f32(np.add(i));
+            let y = if MUL_EXISTING {
+                let prev = vld1q_f32(op.add(i));
+                vmulq_f32(nv, vmulq_f32(e_glot, prev))
+            } else {
+                vmulq_f32(nv, e_glot)
+            };
+            vst1q_f32(op.add(i), y);
+        }
+        i += 4;
+    }
+    for j in main4..n {
+        let c2 = (0.5 * (1.0 + (c1[j] * ct + s1[j] * st))).max(0.0);
+        let pulse = c2 * c2 * c2;
+        let e_glot = base + scale * pulse;
+        out[j] = if MUL_EXISTING {
+            noise[j] * (e_glot * out[j])
+        } else {
+            noise[j] * e_glot
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1116,8 +1610,11 @@ mod tests {
                 96.0,
                 &mut glot_env,
             );
-            let mean_sq =
-                glot_env.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / 480.0;
+            let mean_sq = glot_env
+                .iter()
+                .map(|&v| f64::from(v) * f64::from(v))
+                .sum::<f64>()
+                / 480.0;
             assert!(
                 (mean_sq.sqrt() - 1.0).abs() < 1e-3,
                 "v5 glottal envelope RMS drift at m_g={m_g}: {}",
@@ -1158,13 +1655,25 @@ mod tests {
         let ap = [0.05f32, 0.10, 0.20, 0.35];
         let alpha = [0.85f32; 4];
         let (mut eh1, mut en1, mut c1, mut s1, mut em1) = (
-            vec![0.0; 480], vec![0.0; 480], vec![0.0; 480], vec![0.0; 480], vec![0.0; 480]
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
         );
         let (mut eh2, mut en2, mut c2, mut s2, mut em2) = (
-            vec![0.0; 480], vec![0.0; 480], vec![0.0; 480], vec![0.0; 480], vec![0.0; 480]
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
+            vec![0.0; 480],
         );
-        let gv1 = h1.push_frame_v4(185.0, 1.0, &ap, &alpha, &mut eh1, &mut en1, &mut c1, &mut s1);
-        let gv2 = h2.push_frame_v4(185.0, 1.0, &ap, &alpha, &mut eh2, &mut en2, &mut c2, &mut s2);
+        let gv1 = h1.push_frame_v4(
+            185.0, 1.0, &ap, &alpha, &mut eh1, &mut en1, &mut c1, &mut s1,
+        );
+        let gv2 = h2.push_frame_v4(
+            185.0, 1.0, &ap, &alpha, &mut eh2, &mut en2, &mut c2, &mut s2,
+        );
         CausalHarmonicSource::apply_glottal_noise_mod(&en1, &c1, &s1, gv1, 0.65, 0.25, &mut em1);
         CausalHarmonicSource::apply_glottal_noise_mod(&en2, &c2, &s2, gv2, 0.65, 0.25, &mut em2);
         assert_eq!(eh1, eh2);
@@ -1191,7 +1700,11 @@ mod tests {
         let seg = &full[1000..];
         let a = &seg[..seg.len() - lag];
         let b = &seg[lag..];
-        let dot: f64 = a.iter().zip(b).map(|(&x, &y)| f64::from(x) * f64::from(y)).sum();
+        let dot: f64 = a
+            .iter()
+            .zip(b)
+            .map(|(&x, &y)| f64::from(x) * f64::from(y))
+            .sum();
         let na: f64 = a.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
         let nb: f64 = b.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
         let corr = dot / (na * nb).sqrt();
@@ -1207,5 +1720,56 @@ mod tests {
         hns.reset();
         hns.push_frame(215.5, 0.92, &mut b);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn hns_v6_ar1_jit_shim_and_hf_noise_gate_unit_rms() {
+        let mut h = CausalHarmonicSource::new(48_000, 480, 48);
+        h.reset_with_seed(0x5853_5236);
+        let ap = [0.05f32, 0.10, 0.18, 0.30];
+        let alpha = [0.85f32; 4];
+        let f_hmax = 426.0 * (48_000.0 / 2048.0);
+        let mut eh = vec![0.0f32; 480];
+        let mut c1 = vec![0.0f32; 480];
+        let mut s1 = vec![0.0f32; 480];
+        let ar_z = h.next_v6_ar_z();
+        let gv = h.push_frame_v6_harmonics(
+            200.0, 1.0, &ap, &alpha, 0.015, 0.05, ar_z, f_hmax, &mut eh, &mut c1, &mut s1,
+        );
+        assert_eq!(gv, 1.0);
+        assert!(eh.iter().all(|v| v.is_finite()));
+        assert!(eh.iter().any(|&v| v.abs() > 1e-4));
+
+        // HF noise gate with depth=0 is identity (returns false)
+        let ones = vec![1.0f32; 480];
+        let mut hf_out = vec![0.0f32; 480];
+        assert!(!CausalHarmonicSource::apply_v6_hf_noise_gate(
+            &ones,
+            &c1,
+            &s1,
+            1.0,
+            0.0,
+            0.3,
+            &mut hf_out
+        ));
+        assert_eq!(hf_out, ones);
+
+        // HF noise gate with depth=0.70 preserves exact unit RMS
+        assert!(CausalHarmonicSource::apply_v6_hf_noise_gate(
+            &ones,
+            &c1,
+            &s1,
+            1.0,
+            0.70,
+            0.3,
+            &mut hf_out
+        ));
+        let rms = (hf_out
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>()
+            / 480.0)
+            .sqrt();
+        assert!((rms - 1.0).abs() < 2e-2, "v6 HF gate RMS={rms}");
     }
 }

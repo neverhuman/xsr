@@ -217,6 +217,8 @@ pub struct PortableIstft {
     eh_im_buf: Vec<f64>,
     en_re_buf: Vec<f64>,
     en_im_buf: Vec<f64>,
+    en_hf_re_buf: Vec<f64>,
+    en_hf_im_buf: Vec<f64>,
     frames_pushed: usize,
 }
 
@@ -294,6 +296,8 @@ impl PortableIstft {
             eh_im_buf: vec![0.0; n_bins],
             en_re_buf: vec![0.0; n_bins],
             en_im_buf: vec![0.0; n_bins],
+            en_hf_re_buf: vec![0.0; n_bins],
+            en_hf_im_buf: vec![0.0; n_bins],
             frames_pushed: 0,
         }
     }
@@ -380,7 +384,11 @@ impl PortableIstft {
 
     /// Build sparse 2-tap ERB-to-bin interpolation table `[(lo_erb, hi_erb, w_hi); n_bins]`
     /// matching PyTorch `build_erb_to_bin_matrix` with 2 FMAs/bin and zero heap allocs at runtime.
-    pub fn build_erb_to_bin_table(n_erb: usize, n_bins: usize, sr: u32) -> Vec<(usize, usize, f32)> {
+    pub fn build_erb_to_bin_table(
+        n_erb: usize,
+        n_bins: usize,
+        sr: u32,
+    ) -> Vec<(usize, usize, f32)> {
         let nyq = 0.5 * f64::from(sr);
         let max_erb = 21.4 * (1.0 + 0.00437 * nyq).log10();
         let mut centers = Vec::with_capacity(n_erb);
@@ -456,8 +464,70 @@ impl PortableIstft {
         table
     }
 
+    /// Build XSR v6.0.0 C^infinity smooth tempered-ERB -> FFT bin interpolation table
+    /// (`f_knee = 2800.0 Hz`, zero piecewise kinks across 0..nyq -> eliminates 12 kHz ridge!).
+    /// Exact mirror of Python `build_smooth_erb128_to_bin_matrix`.
+    pub fn build_smooth_erb128_to_bin_table(
+        n_erb: usize,
+        n_bins: usize,
+        sr: u32,
+    ) -> Vec<(usize, usize, f32)> {
+        const F_KNEE: f64 = 2800.0;
+        let nyq = 0.5 * f64::from(sr);
+        let w_max = (nyq / F_KNEE).ln_1p();
+        let denom = (n_erb.saturating_sub(1).max(1)) as f64;
+        let mut centers = Vec::with_capacity(n_erb);
+        for e in 0..n_erb {
+            let w = w_max * (e as f64) / denom;
+            centers.push(F_KNEE * w.exp_m1());
+        }
+        let mut table = Vec::with_capacity(n_bins);
+        for b in 0..n_bins {
+            let f = nyq * (b as f64) / ((n_bins - 1).max(1) as f64);
+            let idx = centers.partition_point(|&c| c < f);
+            if idx == 0 {
+                table.push((0, 0, 0.0));
+            } else if idx >= n_erb {
+                table.push((n_erb - 1, n_erb - 1, 0.0));
+            } else {
+                let c0 = centers[idx - 1];
+                let c1 = centers[idx];
+                let w = ((f - c0) / (c1 - c0).max(1e-6)) as f32;
+                table.push((idx - 1, idx, w));
+            }
+        }
+        table
+    }
+
+    /// Build XSR v6.0.0 smooth C^1 cosine-tapered 4-16 kHz frequency mask (`trans_hz = 500.0`).
+    /// Exact mirror of Python `build_hf_band_mask`.
+    pub fn build_hf_band_mask(n_bins: usize, sr: u32) -> Vec<f64> {
+        const F_LO: f64 = 4000.0;
+        const F_HI: f64 = 16000.0;
+        const TRANS_HZ: f64 = 500.0;
+        let nyq = 0.5 * f64::from(sr);
+        let lo0 = F_LO - TRANS_HZ;
+        let hi1 = F_HI + TRANS_HZ;
+        let mut mask = vec![0.0f64; n_bins];
+        for (b, dst) in mask.iter_mut().enumerate() {
+            let f = nyq * (b as f64) / ((n_bins - 1).max(1) as f64);
+            if f <= lo0 || f >= hi1 {
+                *dst = 0.0;
+            } else if f < F_LO {
+                let (_, c) = sin_cos_portable(std::f64::consts::PI * (f - lo0) / TRANS_HZ);
+                *dst = f64::from((0.5 * (1.0 - c)) as f32);
+            } else if f <= F_HI {
+                *dst = 1.0;
+            } else {
+                let (_, c) = sin_cos_portable(std::f64::consts::PI * (f - F_HI) / TRANS_HZ);
+                *dst = f64::from((0.5 * (1.0 + c)) as f32);
+            }
+        }
+        mask
+    }
+
     /// Precompute per-ERB inverse weight sum `1.0 / max(sum_b erb_to_bin[e, b], 1e-6)`
-    /// for O(n_bins) sparse per-band energy normalization in Source-True v5.
+    /// for O(n_bins) sparse per-band energy normalization in Source-True v5/v6.
     pub fn build_erb_inv_w_sum(n_erb: usize, erb_table: &[(usize, usize, f32)]) -> Vec<f64> {
         let mut w_sum = vec![0.0f64; n_erb];
         for &(e0, e1, wh) in erb_table {
@@ -529,7 +599,29 @@ impl PortableIstft {
                 self.im_buf[j] = f64::from(exc_noise_win[j]) * w;
             }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 detected at runtime; strict unfused f64 mul matches scalar 0-ULP!
+                unsafe {
+                    window_dual_avx2(
+                        exc_harm_win,
+                        exc_noise_win,
+                        &self.win,
+                        &mut self.re_buf,
+                        &mut self.im_buf,
+                        win_len,
+                    );
+                }
+            } else {
+                for i in 0..win_len {
+                    let w = self.win[i];
+                    self.re_buf[i] = f64::from(exc_harm_win[i]) * w;
+                    self.im_buf[i] = f64::from(exc_noise_win[i]) * w;
+                }
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         for i in 0..win_len {
             let w = self.win[i];
             self.re_buf[i] = f64::from(exc_harm_win[i]) * w;
@@ -667,6 +759,8 @@ impl PortableIstft {
             let en_re = &self.en_re_buf[..nb];
             let en_im = &self.en_im_buf[..nb];
 
+            #[cfg(target_arch = "x86_64")]
+            let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
             let hb4 = hb - hb % 4;
             let mut k = 0usize;
             while k < hb4 {
@@ -736,51 +830,47 @@ impl PortableIstft {
                         let hi0 = vaddq_f64(vmulq_f64(mre0, ehi0), vmulq_f64(mim0, ehr0));
                         let hi1 = vaddq_f64(vmulq_f64(mre1, ehi1), vmulq_f64(mim1, ehr1));
 
-                        vst1q_f64(re_out.as_mut_ptr().add(k), vaddq_f64(vmulq_f64(gk0, enr0), hr0));
-                        vst1q_f64(re_out.as_mut_ptr().add(k + 2), vaddq_f64(vmulq_f64(gk1, enr1), hr1));
-                        vst1q_f64(im_out.as_mut_ptr().add(k), vaddq_f64(vmulq_f64(gk0, eni0), hi0));
-                        vst1q_f64(im_out.as_mut_ptr().add(k + 2), vaddq_f64(vmulq_f64(gk1, eni1), hi1));
+                        vst1q_f64(
+                            re_out.as_mut_ptr().add(k),
+                            vaddq_f64(vmulq_f64(gk0, enr0), hr0),
+                        );
+                        vst1q_f64(
+                            re_out.as_mut_ptr().add(k + 2),
+                            vaddq_f64(vmulq_f64(gk1, enr1), hr1),
+                        );
+                        vst1q_f64(
+                            im_out.as_mut_ptr().add(k),
+                            vaddq_f64(vmulq_f64(gk0, eni0), hi0),
+                        );
+                        vst1q_f64(
+                            im_out.as_mut_ptr().add(k + 2),
+                            vaddq_f64(vmulq_f64(gk1, eni1), hi1),
+                        );
                     }
                 }
-                #[cfg(not(target_arch = "aarch64"))]
+                #[cfg(target_arch = "x86_64")]
                 {
-                    let mr = [
-                        f64::from(head_out[k]),
-                        f64::from(head_out[k + 1]),
-                        f64::from(head_out[k + 2]),
-                        f64::from(head_out[k + 3]),
-                    ];
-                    let mi = [
-                        f64::from(head_out[hb + k]),
-                        f64::from(head_out[hb + k + 1]),
-                        f64::from(head_out[hb + k + 2]),
-                        f64::from(head_out[hb + k + 3]),
-                    ];
-                    let exp_args = [
-                        ((0.5 * ((mr[0] * mr[0] + mi[0] * mi[0] + 1e-6).sqrt() - 1.0)) as f32)
-                            .clamp(-4.0, 2.2),
-                        ((0.5 * ((mr[1] * mr[1] + mi[1] * mi[1] + 1e-6).sqrt() - 1.0)) as f32)
-                            .clamp(-4.0, 2.2),
-                        ((0.5 * ((mr[2] * mr[2] + mi[2] * mi[2] + 1e-6).sqrt() - 1.0)) as f32)
-                            .clamp(-4.0, 2.2),
-                        ((0.5 * ((mr[3] * mr[3] + mi[3] * mi[3] + 1e-6).sqrt() - 1.0)) as f32)
-                            .clamp(-4.0, 2.2),
-                    ];
-                    let h_scales = exp_portable_x4(exp_args);
-                    for l in 0..4 {
-                        let kk = k + l;
-                        let (e0, e1, wh) = erb_table[kk];
-                        let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
-                        let h_scale = f64::from(h_scales[l]);
-                        let m_re = h_scale * mr[l];
-                        let m_im = h_scale * mi[l];
-                        let mut z_re = g_k * en_re[kk];
-                        let mut z_im = g_k * en_im[kk];
-                        z_re += m_re * eh_re[kk] - m_im * eh_im[kk];
-                        z_im += m_re * eh_im[kk] + m_im * eh_re[kk];
-                        re_out[kk] = z_re;
-                        im_out[kk] = z_im;
+                    if has_avx2 {
+                        // SAFETY: AVX2 detected at runtime; k + 4 <= hb <= nb; strict unfused = 0-ULP!
+                        unsafe {
+                            combine_harm_noise_4_avx2(
+                                head_out, hb, k, erb_table, &g_eff_erb, eh_re, eh_im, en_re, en_im,
+                                re_out, im_out,
+                            );
+                        }
+                    } else {
+                        combine_harm_noise_4_scalar(
+                            head_out, hb, k, erb_table, &g_eff_erb, eh_re, eh_im, en_re, en_im,
+                            re_out, im_out,
+                        );
                     }
+                }
+                #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+                {
+                    combine_harm_noise_4_scalar(
+                        head_out, hb, k, erb_table, &g_eff_erb, eh_re, eh_im, en_re, en_im, re_out,
+                        im_out,
+                    );
                 }
                 k += 4;
             }
@@ -802,6 +892,263 @@ impl PortableIstft {
                 im_out[k] = z_im;
                 k += 1;
             }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if has_avx2 {
+                    // SAFETY: AVX2 detected at runtime; strict unfused f64 mul/add = 0-ULP exact!
+                    unsafe {
+                        combine_noise_only_avx2(
+                            hb, nb, erb_table, &g_eff_erb, en_re, en_im, re_out, im_out,
+                        );
+                    }
+                } else {
+                    for k in hb..nb {
+                        let (e0, e1, wh) = erb_table[k];
+                        let g_k =
+                            g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+                        re_out[k] = g_k * en_re[k];
+                        im_out[k] = g_k * en_im[k];
+                    }
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            for k in hb..nb {
+                let (e0, e1, wh) = erb_table[k];
+                let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+                re_out[k] = g_k * en_re[k];
+                im_out[k] = g_k * en_im[k];
+            }
+        }
+        self.run_irfft_and_ola(out_f32);
+    }
+
+    /// XSR v6.0.0 Source-True Vocoder Synthesis with optional 4-16 kHz pitch-period HF noise gate:
+    /// - When `exc_noise_hf_win` is `None`, delegates directly to `push_source_true_v5_f32` (0 extra FFTs!).
+    /// - When `Some(hf_win)`, blends `en = (1 - hf_mask) * RFFT(noise_bb) + hf_mask * RFFT(noise_hf)`
+    ///   before per-band 128-ERB energy normalization (exact 1:1 mirror of Python `XsrVocos` v6!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_source_true_v6_f32(
+        &mut self,
+        head_out: &[f32],
+        exc_harm_win: &[f32],
+        exc_noise_bb_win: &[f32],
+        exc_noise_hf_win: Option<&[f32]>,
+        hf_band_mask: &[f64],
+        harm_bins: usize,
+        erb_table: &[(usize, usize, f32)],
+        erb_inv_w_sum: &[f64],
+        room_floor: &[f32],
+        out_f32: &mut Vec<f32>,
+    ) {
+        let Some(hf_win) = exc_noise_hf_win else {
+            self.push_source_true_v5_f32(
+                head_out,
+                exc_harm_win,
+                exc_noise_bb_win,
+                harm_bins,
+                erb_table,
+                erb_inv_w_sum,
+                room_floor,
+                out_f32,
+            );
+            return;
+        };
+        if hf_band_mask.is_empty() {
+            self.push_source_true_v5_f32(
+                head_out,
+                exc_harm_win,
+                exc_noise_bb_win,
+                harm_bins,
+                erb_table,
+                erb_inv_w_sum,
+                room_floor,
+                out_f32,
+            );
+            return;
+        }
+        let nb = self.n_bins;
+        let n = self.fft_size;
+        let hb = harm_bins.min(nb);
+        let n_erb = erb_inv_w_sum.len();
+        let win_len = self.win_samples;
+        assert_eq!(head_out.len(), 2 * hb + n_erb);
+        assert_eq!(exc_harm_win.len(), win_len);
+        assert_eq!(exc_noise_bb_win.len(), win_len);
+        assert_eq!(hf_win.len(), win_len);
+        assert_eq!(hf_band_mask.len(), nb);
+        assert_eq!(erb_table.len(), nb);
+        assert_eq!(room_floor.len(), n_erb);
+        assert!(n_erb <= 128 && nb <= 1025);
+
+        // 1. Forward RFFT of HF-gated noise window into preallocated `en_hf_re_buf`/`en_hf_im_buf`
+        for i in 0..win_len {
+            self.re_buf[i] = f64::from(hf_win[i]) * self.win[i];
+        }
+        self.re_buf[win_len..n].fill(0.0);
+        self.im_buf.fill(0.0);
+        run_portable_fft_slice(
+            &mut self.re_buf,
+            &mut self.im_buf,
+            &self.tw_re,
+            &self.tw_im,
+            &self.bitrev,
+        );
+        self.en_hf_re_buf[..nb].copy_from_slice(&self.re_buf[..nb]);
+        self.en_hf_im_buf[..nb].copy_from_slice(&self.im_buf[..nb]);
+
+        // 2. Single packed FFT(harm + j * noise_bb)
+        for i in 0..win_len {
+            let w = self.win[i];
+            self.re_buf[i] = f64::from(exc_harm_win[i]) * w;
+            self.im_buf[i] = f64::from(exc_noise_bb_win[i]) * w;
+        }
+        self.re_buf[win_len..n].fill(0.0);
+        self.im_buf[win_len..n].fill(0.0);
+        run_portable_fft_slice(
+            &mut self.re_buf,
+            &mut self.im_buf,
+            &self.tw_re,
+            &self.tw_im,
+            &self.bitrev,
+        );
+
+        // 3. Unpack RFFT(harm) and RFFT(noise_bb), blend with RFFT(noise_hf) via `hf_band_mask`,
+        //    and accumulate sparse ERB power.
+        let mut band_pow = [0.0f64; 128];
+        {
+            let re = &self.re_buf[..n];
+            let im = &self.im_buf[..n];
+            let eh_re = &mut self.eh_re_buf[..nb];
+            let eh_im = &mut self.eh_im_buf[..nb];
+            let en_re = &mut self.en_re_buf[..nb];
+            let en_im = &mut self.en_im_buf[..nb];
+            let hf_re = &self.en_hf_re_buf[..nb];
+            let hf_im = &self.en_hf_im_buf[..nb];
+
+            for k in 0..nb {
+                let nk = if k == 0 { 0 } else { n - k };
+                let zr = re[k];
+                let zi = im[k];
+                let c_zr = re[nk];
+                let c_zi = -im[nk];
+                if k < hb {
+                    eh_re[k] = 0.5 * (zr + c_zr);
+                    eh_im[k] = 0.5 * (zi + c_zi);
+                }
+                let nr_bb = 0.5 * (zi - c_zi);
+                let ni_bb = -0.5 * (zr - c_zr);
+                let hm = hf_band_mask[k];
+                let nr = if hm == 0.0 {
+                    nr_bb
+                } else if hm == 1.0 {
+                    hf_re[k]
+                } else {
+                    (1.0 - hm) * nr_bb + hm * hf_re[k]
+                };
+                let ni = if hm == 0.0 {
+                    ni_bb
+                } else if hm == 1.0 {
+                    hf_im[k]
+                } else {
+                    (1.0 - hm) * ni_bb + hm * hf_im[k]
+                };
+                en_re[k] = nr;
+                en_im[k] = ni;
+                let en_p = nr * nr + ni * ni;
+                let (e0, e1, wh) = erb_table[k];
+                band_pow[e0] += en_p * f64::from(1.0 - wh);
+                band_pow[e1] += en_p * f64::from(wh);
+            }
+        }
+
+        // 4. Per-band energy-normalized ERB gains
+        let mut g_eff_erb = [0.0f64; 128];
+        let g_raw = &head_out[2 * hb..2 * hb + n_erb];
+        let inv_expected = 1.0 / self.win_half_pow;
+        for e in 0..n_erb {
+            let x = g_raw[e] - 1.5;
+            let sp = if x > 20.0 {
+                f64::from(x)
+            } else if x < -20.0 {
+                f64::from(exp_portable(x))
+            } else {
+                (1.0 + f64::from(exp_portable(x))).ln()
+            };
+            let g_erb = 0.35 * sp + f64::from(room_floor[e]);
+            let bp_norm = band_pow[e] * erb_inv_w_sum[e];
+            let ratio = (bp_norm * inv_expected).clamp(0.0625, 16.0);
+            g_eff_erb[e] = g_erb / ratio.sqrt();
+        }
+
+        // 5. Combine unclamped harmonic filter H_h (0..hb) + energy-normalized ERB noise N
+        {
+            let re_out = &mut self.re_buf[..nb];
+            let im_out = &mut self.im_buf[..nb];
+            let eh_re = &self.eh_re_buf[..hb];
+            let eh_im = &self.eh_im_buf[..hb];
+            let en_re = &self.en_re_buf[..nb];
+            let en_im = &self.en_im_buf[..nb];
+            #[cfg(target_arch = "x86_64")]
+            let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
+            let hb4 = hb - hb % 4;
+            let mut k = 0usize;
+            while k < hb4 {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    if has_avx2 {
+                        unsafe {
+                            combine_harm_noise_4_avx2(
+                                head_out, hb, k, erb_table, &g_eff_erb, eh_re, eh_im, en_re, en_im,
+                                re_out, im_out,
+                            );
+                        }
+                    } else {
+                        combine_harm_noise_4_scalar(
+                            head_out, hb, k, erb_table, &g_eff_erb, eh_re, eh_im, en_re, en_im,
+                            re_out, im_out,
+                        );
+                    }
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                combine_harm_noise_4_scalar(
+                    head_out, hb, k, erb_table, &g_eff_erb, eh_re, eh_im, en_re, en_im, re_out,
+                    im_out,
+                );
+                k += 4;
+            }
+            while k < hb {
+                let (e0, e1, wh) = erb_table[k];
+                let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+                let mr = f64::from(head_out[k]);
+                let mi = f64::from(head_out[hb + k]);
+                let r_m = (mr * mr + mi * mi + 1e-6).sqrt();
+                let exp_arg = ((0.5 * (r_m - 1.0)) as f32).clamp(-4.0, 2.2);
+                let h_scale = f64::from(exp_portable(exp_arg));
+                let m_re = h_scale * mr;
+                let m_im = h_scale * mi;
+                re_out[k] = g_k * en_re[k] + (m_re * eh_re[k] - m_im * eh_im[k]);
+                im_out[k] = g_k * en_im[k] + (m_re * eh_im[k] + m_im * eh_re[k]);
+                k += 1;
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if has_avx2 {
+                    unsafe {
+                        combine_noise_only_avx2(
+                            hb, nb, erb_table, &g_eff_erb, en_re, en_im, re_out, im_out,
+                        );
+                    }
+                } else {
+                    for k in hb..nb {
+                        let (e0, e1, wh) = erb_table[k];
+                        let g_k =
+                            g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+                        re_out[k] = g_k * en_re[k];
+                        im_out[k] = g_k * en_im[k];
+                    }
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
             for k in hb..nb {
                 let (e0, e1, wh) = erb_table[k];
                 let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
@@ -1052,7 +1399,10 @@ impl PortableIstft {
                 let x0 = vmulq_f64(vld1q_f64(rp.add(i)), inv_nv);
                 let x1 = vmulq_f64(vld1q_f64(rp.add(i + 2)), inv_nv);
                 let a0 = vaddq_f64(vld1q_f64(ap.add(i)), vmulq_f64(x0, vld1q_f64(wp.add(i))));
-                let a1 = vaddq_f64(vld1q_f64(ap.add(i + 2)), vmulq_f64(x1, vld1q_f64(wp.add(i + 2))));
+                let a1 = vaddq_f64(
+                    vld1q_f64(ap.add(i + 2)),
+                    vmulq_f64(x1, vld1q_f64(wp.add(i + 2))),
+                );
                 let e0 = vaddq_f64(vld1q_f64(ep.add(i)), vld1q_f64(w2p.add(i)));
                 let e1 = vaddq_f64(vld1q_f64(ep.add(i + 2)), vld1q_f64(w2p.add(i + 2)));
                 vst1q_f64(ap.add(i), a0);
@@ -1067,7 +1417,20 @@ impl PortableIstft {
                 env[j] += win2[j];
             }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 detected at runtime; strict unfused mul/add = 0-ULP exact!
+                unsafe { ola_accum_avx2(re, win, win2, acc, env, inv_n, win_len) };
+            } else {
+                for i in 0..win_len {
+                    let x = re[i] * inv_n;
+                    acc[i] += x * win[i];
+                    env[i] += win2[i];
+                }
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         for i in 0..win_len {
             let x = re[i] * inv_n;
             acc[i] += x * win[i];
@@ -1102,7 +1465,18 @@ impl PortableIstft {
                 dst[j] = (acc[j] / env[j].max(eps)) as f32;
             }
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 detected at runtime; strict f64 max/div/cvt = 0-ULP exact!
+                unsafe { ola_emit_avx2(acc, env, dst, eps, hop) };
+            } else {
+                for i in 0..hop {
+                    dst[i] = (acc[i] / env[i].max(eps)) as f32;
+                }
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         for i in 0..hop {
             dst[i] = (acc[i] / env[i].max(eps)) as f32;
         }
@@ -1124,6 +1498,270 @@ impl PortableIstft {
             out_f32.push((self.acc[i] / self.env[i].max(eps)) as f32);
         }
         self.reset();
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn combine_harm_noise_4_scalar(
+    head_out: &[f32],
+    hb: usize,
+    k: usize,
+    erb_table: &[(usize, usize, f32)],
+    g_eff_erb: &[f64; 128],
+    eh_re: &[f64],
+    eh_im: &[f64],
+    en_re: &[f64],
+    en_im: &[f64],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+) {
+    let mr = [
+        f64::from(head_out[k]),
+        f64::from(head_out[k + 1]),
+        f64::from(head_out[k + 2]),
+        f64::from(head_out[k + 3]),
+    ];
+    let mi = [
+        f64::from(head_out[hb + k]),
+        f64::from(head_out[hb + k + 1]),
+        f64::from(head_out[hb + k + 2]),
+        f64::from(head_out[hb + k + 3]),
+    ];
+    let exp_args = [
+        ((0.5 * ((mr[0] * mr[0] + mi[0] * mi[0] + 1e-6).sqrt() - 1.0)) as f32).clamp(-4.0, 2.2),
+        ((0.5 * ((mr[1] * mr[1] + mi[1] * mi[1] + 1e-6).sqrt() - 1.0)) as f32).clamp(-4.0, 2.2),
+        ((0.5 * ((mr[2] * mr[2] + mi[2] * mi[2] + 1e-6).sqrt() - 1.0)) as f32).clamp(-4.0, 2.2),
+        ((0.5 * ((mr[3] * mr[3] + mi[3] * mi[3] + 1e-6).sqrt() - 1.0)) as f32).clamp(-4.0, 2.2),
+    ];
+    let h_scales = exp_portable_x4(exp_args);
+    for l in 0..4 {
+        let kk = k + l;
+        let (e0, e1, wh) = erb_table[kk];
+        let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+        let h_scale = f64::from(h_scales[l]);
+        let m_re = h_scale * mr[l];
+        let m_im = h_scale * mi[l];
+        let mut z_re = g_k * en_re[kk];
+        let mut z_im = g_k * en_im[kk];
+        z_re += m_re * eh_re[kk] - m_im * eh_im[kk];
+        z_im += m_re * eh_im[kk] + m_im * eh_re[kk];
+        re_out[kk] = z_re;
+        im_out[kk] = z_im;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn window_dual_avx2(
+    exc_harm_win: &[f32],
+    exc_noise_win: &[f32],
+    win: &[f64],
+    re_buf: &mut [f64],
+    im_buf: &mut [f64],
+    win_len: usize,
+) {
+    use std::arch::x86_64::*;
+    let main4 = win_len - win_len % 4;
+    let hp = exc_harm_win.as_ptr();
+    let np = exc_noise_win.as_ptr();
+    let wp = win.as_ptr();
+    let rp = re_buf.as_mut_ptr();
+    let ip = im_buf.as_mut_ptr();
+    let mut i = 0usize;
+    while i < main4 {
+        // SAFETY: i + 4 <= win_len; strict unfused f64 mul matches scalar 0-ULP!
+        unsafe {
+            let h4 = _mm256_cvtps_pd(_mm_loadu_ps(hp.add(i)));
+            let n4 = _mm256_cvtps_pd(_mm_loadu_ps(np.add(i)));
+            let w4 = _mm256_loadu_pd(wp.add(i));
+            _mm256_storeu_pd(rp.add(i), _mm256_mul_pd(h4, w4));
+            _mm256_storeu_pd(ip.add(i), _mm256_mul_pd(n4, w4));
+        }
+        i += 4;
+    }
+    for j in main4..win_len {
+        let w = win[j];
+        re_buf[j] = f64::from(exc_harm_win[j]) * w;
+        im_buf[j] = f64::from(exc_noise_win[j]) * w;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn combine_harm_noise_4_avx2(
+    head_out: &[f32],
+    hb: usize,
+    k: usize,
+    erb_table: &[(usize, usize, f32)],
+    g_eff_erb: &[f64; 128],
+    eh_re: &[f64],
+    eh_im: &[f64],
+    en_re: &[f64],
+    en_im: &[f64],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+) {
+    use std::arch::x86_64::*;
+    // SAFETY: k + 4 <= hb <= nb; strict unfused AVX2 f64 ops (no FMA) match scalar 0-ULP!
+    unsafe {
+        let mr = _mm256_cvtps_pd(_mm_loadu_ps(head_out.as_ptr().add(k)));
+        let mi = _mm256_cvtps_pd(_mm_loadu_ps(head_out.as_ptr().add(hb + k)));
+        let rm = _mm256_sqrt_pd(_mm256_add_pd(
+            _mm256_add_pd(_mm256_mul_pd(mr, mr), _mm256_mul_pd(mi, mi)),
+            _mm256_set1_pd(1e-6),
+        ));
+        let ea_pd = _mm256_mul_pd(_mm256_set1_pd(0.5), _mm256_sub_pd(rm, _mm256_set1_pd(1.0)));
+        let ea = _mm_min_ps(
+            _mm_max_ps(_mm256_cvtpd_ps(ea_pd), _mm_set1_ps(-4.0)),
+            _mm_set1_ps(2.2),
+        );
+        let mut exp_args = [0.0f32; 4];
+        _mm_storeu_ps(exp_args.as_mut_ptr(), ea);
+        let h_scales = exp_portable_x4(exp_args);
+        let hs = _mm256_cvtps_pd(_mm_loadu_ps(h_scales.as_ptr()));
+        let mre = _mm256_mul_pd(hs, mr);
+        let mim = _mm256_mul_pd(hs, mi);
+
+        let (e00, e10, wh0) = *erb_table.get_unchecked(k);
+        let (e01, e11, wh1) = *erb_table.get_unchecked(k + 1);
+        let (e02, e12, wh2) = *erb_table.get_unchecked(k + 2);
+        let (e03, e13, wh3) = *erb_table.get_unchecked(k + 3);
+        let g_arr = [
+            g_eff_erb[e00] * f64::from(1.0 - wh0) + g_eff_erb[e10] * f64::from(wh0),
+            g_eff_erb[e01] * f64::from(1.0 - wh1) + g_eff_erb[e11] * f64::from(wh1),
+            g_eff_erb[e02] * f64::from(1.0 - wh2) + g_eff_erb[e12] * f64::from(wh2),
+            g_eff_erb[e03] * f64::from(1.0 - wh3) + g_eff_erb[e13] * f64::from(wh3),
+        ];
+        let gk = _mm256_loadu_pd(g_arr.as_ptr());
+
+        let enr = _mm256_loadu_pd(en_re.as_ptr().add(k));
+        let eni = _mm256_loadu_pd(en_im.as_ptr().add(k));
+        let ehr = _mm256_loadu_pd(eh_re.as_ptr().add(k));
+        let ehi = _mm256_loadu_pd(eh_im.as_ptr().add(k));
+
+        let hr = _mm256_sub_pd(_mm256_mul_pd(mre, ehr), _mm256_mul_pd(mim, ehi));
+        let hi = _mm256_add_pd(_mm256_mul_pd(mre, ehi), _mm256_mul_pd(mim, ehr));
+
+        _mm256_storeu_pd(
+            re_out.as_mut_ptr().add(k),
+            _mm256_add_pd(_mm256_mul_pd(gk, enr), hr),
+        );
+        _mm256_storeu_pd(
+            im_out.as_mut_ptr().add(k),
+            _mm256_add_pd(_mm256_mul_pd(gk, eni), hi),
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn combine_noise_only_avx2(
+    hb: usize,
+    nb: usize,
+    erb_table: &[(usize, usize, f32)],
+    g_eff_erb: &[f64; 128],
+    en_re: &[f64],
+    en_im: &[f64],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+) {
+    use std::arch::x86_64::*;
+    let mut k = hb;
+    while k + 4 <= nb {
+        // SAFETY: k + 4 <= nb; strict unfused f64 mul matches scalar 0-ULP!
+        unsafe {
+            let (e00, e10, wh0) = *erb_table.get_unchecked(k);
+            let (e01, e11, wh1) = *erb_table.get_unchecked(k + 1);
+            let (e02, e12, wh2) = *erb_table.get_unchecked(k + 2);
+            let (e03, e13, wh3) = *erb_table.get_unchecked(k + 3);
+            let g_arr = [
+                g_eff_erb[e00] * f64::from(1.0 - wh0) + g_eff_erb[e10] * f64::from(wh0),
+                g_eff_erb[e01] * f64::from(1.0 - wh1) + g_eff_erb[e11] * f64::from(wh1),
+                g_eff_erb[e02] * f64::from(1.0 - wh2) + g_eff_erb[e12] * f64::from(wh2),
+                g_eff_erb[e03] * f64::from(1.0 - wh3) + g_eff_erb[e13] * f64::from(wh3),
+            ];
+            let gk = _mm256_loadu_pd(g_arr.as_ptr());
+            let enr = _mm256_loadu_pd(en_re.as_ptr().add(k));
+            let eni = _mm256_loadu_pd(en_im.as_ptr().add(k));
+            _mm256_storeu_pd(re_out.as_mut_ptr().add(k), _mm256_mul_pd(gk, enr));
+            _mm256_storeu_pd(im_out.as_mut_ptr().add(k), _mm256_mul_pd(gk, eni));
+        }
+        k += 4;
+    }
+    while k < nb {
+        let (e0, e1, wh) = erb_table[k];
+        let g_k = g_eff_erb[e0] * f64::from(1.0 - wh) + g_eff_erb[e1] * f64::from(wh);
+        re_out[k] = g_k * en_re[k];
+        im_out[k] = g_k * en_im[k];
+        k += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn ola_accum_avx2(
+    re: &[f64],
+    win: &[f64],
+    win2: &[f64],
+    acc: &mut [f64],
+    env: &mut [f64],
+    inv_n: f64,
+    win_len: usize,
+) {
+    use std::arch::x86_64::*;
+    let inv_nv = _mm256_set1_pd(inv_n);
+    let main4 = win_len - win_len % 4;
+    let rp = re.as_ptr();
+    let wp = win.as_ptr();
+    let w2p = win2.as_ptr();
+    let ap = acc.as_mut_ptr();
+    let ep = env.as_mut_ptr();
+    let mut i = 0usize;
+    while i < main4 {
+        // SAFETY: i + 4 <= win_len; strict unfused mul/add (no FMA) matches scalar 0-ULP!
+        unsafe {
+            let x = _mm256_mul_pd(_mm256_loadu_pd(rp.add(i)), inv_nv);
+            let a = _mm256_add_pd(
+                _mm256_loadu_pd(ap.add(i)),
+                _mm256_mul_pd(x, _mm256_loadu_pd(wp.add(i))),
+            );
+            let e = _mm256_add_pd(_mm256_loadu_pd(ep.add(i)), _mm256_loadu_pd(w2p.add(i)));
+            _mm256_storeu_pd(ap.add(i), a);
+            _mm256_storeu_pd(ep.add(i), e);
+        }
+        i += 4;
+    }
+    for j in main4..win_len {
+        let x = re[j] * inv_n;
+        acc[j] += x * win[j];
+        env[j] += win2[j];
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn ola_emit_avx2(acc: &[f64], env: &[f64], dst: &mut [f32], eps: f64, hop: usize) {
+    use std::arch::x86_64::*;
+    let epsv = _mm256_set1_pd(eps);
+    let main4 = hop - hop % 4;
+    let ap = acc.as_ptr();
+    let ep = env.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i < main4 {
+        // SAFETY: i + 4 <= hop; exact IEEE-754 max/div/cvtpd_ps matches scalar 0-ULP!
+        unsafe {
+            let d = _mm256_max_pd(_mm256_loadu_pd(ep.add(i)), epsv);
+            let q = _mm256_cvtpd_ps(_mm256_div_pd(_mm256_loadu_pd(ap.add(i)), d));
+            _mm_storeu_ps(dp.add(i), q);
+        }
+        i += 4;
+    }
+    for j in main4..hop {
+        dst[j] = (acc[j] / env[j].max(eps)) as f32;
     }
 }
 
@@ -1299,7 +1937,9 @@ mod tests {
         // 2. Non-zero excitation: verify packed FFT + sparse 2-tap energy norm matches explicit
         // separate RFFTs + dense erb_to_bin / erb_energy_norm reference to < 1e-5!
         let exc_h: Vec<f32> = (0..win)
-            .map(|i| (std::f64::consts::TAU * 220.0 * (i as f64) / f64::from(sr)).sin() as f32 * 0.2)
+            .map(|i| {
+                (std::f64::consts::TAU * 220.0 * (i as f64) / f64::from(sr)).sin() as f32 * 0.2
+            })
             .collect();
         let exc_n: Vec<f32> = (0..win)
             .map(|i| (((i * 1103515245 + 12345) & 0xFFFF) as f32 / 32768.0) - 1.0)
@@ -1382,6 +2022,79 @@ mod tests {
             .zip(&out_ref)
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
-        assert!(max_diff < 1e-5, "v5 sparse vs dense ref max_diff={max_diff}");
+        assert!(
+            max_diff < 1e-5,
+            "v5 sparse vs dense ref max_diff={max_diff}"
+        );
+    }
+
+    #[test]
+    fn smooth_erb128_and_v6_hf_gate_identity_and_partition_of_unity() {
+        let nb = 1025usize;
+        let sr = 48_000u32;
+        let erb128 = PortableIstft::build_smooth_erb128_to_bin_table(128, nb, sr);
+        assert_eq!(erb128.len(), nb);
+        for &(e0, e1, wh) in &erb128 {
+            assert!(e0 < 128 && e1 < 128);
+            assert!((0.0..=1.0).contains(&wh));
+        }
+        let hf_mask = PortableIstft::build_hf_band_mask(nb, sr);
+        assert_eq!(hf_mask.len(), nb);
+        assert_eq!(hf_mask[0], 0.0);
+        // 8 kHz bin = 8000 / 24000 * 1024 ≈ 341 should be strictly 1.0
+        assert_eq!(hf_mask[341], 1.0);
+        // 24 kHz Nyquist should be 0.0
+        assert_eq!(hf_mask[nb - 1], 0.0);
+
+        // Verify push_source_true_v6_f32 with identical bb/hf equals push_source_true_v5_f32 to < 1e-6
+        let (fft, win, hop, hb, n_erb) = (2048, 1920, 480, 427, 128);
+        let inv_w = PortableIstft::build_erb_inv_w_sum(n_erb, &erb128);
+        let room_floor = vec![exp_portable(-6.2); n_erb];
+        let head_out: Vec<f32> = (0..(2 * hb + n_erb))
+            .map(|i| (((i * 29 + 7) % 97) as f32 / 48.5) - 1.0)
+            .collect();
+        let exc_h: Vec<f32> = (0..win)
+            .map(|i| {
+                (std::f64::consts::TAU * 210.0 * (i as f64) / f64::from(sr)).sin() as f32 * 0.2
+            })
+            .collect();
+        let exc_n: Vec<f32> = (0..win)
+            .map(|i| (((i * 1103515245 + 12345) & 0xFFFF) as f32 / 32768.0) - 1.0)
+            .collect();
+        let mut s5 = PortableIstft::new(fft, win, hop, true, true).with_zero_dc_bin(true);
+        let mut s6 = PortableIstft::new(fft, win, hop, true, true).with_zero_dc_bin(true);
+        let mut o5 = Vec::new();
+        let mut o6 = Vec::new();
+        s5.push_source_true_v5_f32(
+            &head_out,
+            &exc_h,
+            &exc_n,
+            hb,
+            &erb128,
+            &inv_w,
+            &room_floor,
+            &mut o5,
+        );
+        s5.flush_f32(&mut o5);
+        s6.push_source_true_v6_f32(
+            &head_out,
+            &exc_h,
+            &exc_n,
+            Some(&exc_n),
+            &hf_mask,
+            hb,
+            &erb128,
+            &inv_w,
+            &room_floor,
+            &mut o6,
+        );
+        s6.flush_f32(&mut o6);
+        assert_eq!(o5.len(), o6.len());
+        let max_d = o5
+            .iter()
+            .zip(&o6)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_d < 1e-6, "v6 identical bb/hf vs v5 max_diff={max_d}");
     }
 }

@@ -74,9 +74,562 @@ pub(crate) fn quantize_row(x: &[f32], out: &mut [i8], qmax: f32) -> (f32, f32) {
     unsafe { quantize_row_neon(x, out, qmax) }
 }
 
+pub(crate) fn layer_norm_quantize_row(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    // SAFETY: NEON is mandatory on aarch64.
+    unsafe { layer_norm_quantize_row_neon(x, g, b, row_tmp, out_q, qmax) }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_layer_norm_quantize_row(
+    x: &mut [f32],
+    y_add: &[f32],
+    alpha: f32,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    // SAFETY: NEON is mandatory on aarch64.
+    unsafe { add_layer_norm_quantize_row_neon(x, y_add, alpha, g, b, row_tmp, out_q, qmax) }
+}
+
+pub(crate) fn layer_norm_silu_quantize_row(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    // SAFETY: NEON is mandatory on aarch64.
+    unsafe { layer_norm_silu_quantize_row_neon(x, g, b, row_tmp, out_q, qmax) }
+}
+
+pub(crate) fn silu_quantize_row(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (f32, f32) {
+    // SAFETY: NEON is mandatory on aarch64.
+    unsafe { silu_quantize_row_neon(x, out_q, qmax) }
+}
+
+pub(crate) fn relu2_quantize_row(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (f32, f32) {
+    // SAFETY: NEON is mandatory on aarch64.
+    unsafe { relu2_quantize_row_neon(x, out_q, qmax) }
+}
+
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn q4_neon_ptr(xp: *const f32, cv: float32x4_t, iv: float32x4_t, qm: int32x4_t, nqm: int32x4_t) -> int32x4_t {
+unsafe fn quantize_from_range_neon(
+    x: &[f32],
+    out: &mut [i8],
+    lo: float32x4_t,
+    hi: float32x4_t,
+    bad: float32x4_t,
+    tail_lo: f32,
+    tail_hi: f32,
+    tail_has_nan: bool,
+    qmax: f32,
+) -> (f32, f32) {
+    let mut b4 = [0.0f32; 4];
+    // SAFETY: 4-element stack buffer.
+    unsafe { vst1q_f32(b4.as_mut_ptr(), bad) };
+    if tail_has_nan || b4.iter().any(|v| v.is_nan()) {
+        return scalar::finish_row(x, out, f32::NAN, f32::NAN, qmax);
+    }
+    let (mut l4, mut h4) = ([0.0f32; 4], [0.0f32; 4]);
+    // SAFETY: 4-element stack buffers.
+    unsafe {
+        vst1q_f32(l4.as_mut_ptr(), lo);
+        vst1q_f32(h4.as_mut_ptr(), hi);
+    }
+    let lo_s = l4.iter().fold(tail_lo, |a, &v| a.min(v));
+    let hi_s = h4.iter().fold(tail_hi, |a, &v| a.max(v));
+    let Some((c, scale, inv)) = scalar::row_params(lo_s, hi_s, qmax) else {
+        return scalar::finish_row(x, out, lo_s, hi_s, qmax);
+    };
+    let qm = qmax as i32;
+    let n = x.len();
+    let main16 = n - n % 16;
+    let (cv, iv) = (vdupq_n_f32(c), vdupq_n_f32(inv));
+    let (qmv, nqmv) = (vdupq_n_s32(qm), vdupq_n_s32(-qm));
+    let xp = x.as_ptr();
+    let op = out.as_mut_ptr();
+    let mut i = 0;
+    while i < main16 {
+        // SAFETY: i + 16 <= n.
+        unsafe {
+            let a0 = vqmovn_s32(q4_neon_ptr(xp.add(i), cv, iv, qmv, nqmv));
+            let a1 = vqmovn_s32(q4_neon_ptr(xp.add(i + 4), cv, iv, qmv, nqmv));
+            let a2 = vqmovn_s32(q4_neon_ptr(xp.add(i + 8), cv, iv, qmv, nqmv));
+            let a3 = vqmovn_s32(q4_neon_ptr(xp.add(i + 12), cv, iv, qmv, nqmv));
+            let lo8 = vqmovn_s16(vcombine_s16(a0, a1));
+            let hi8 = vqmovn_s16(vcombine_s16(a2, a3));
+            vst1q_s8(op.add(i), vcombine_s8(lo8, hi8));
+        }
+        i += 16;
+    }
+    for (o, &v) in out[main16..].iter_mut().zip(&x[main16..]) {
+        *o = ((v - c) * inv).round_ties_even().clamp(-qmax, qmax) as i8;
+    }
+    (scale, c)
+}
+
+#[target_feature(enable = "neon")]
+fn layer_norm_quantize_row_neon(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    let d = x.len();
+    assert_eq!(row_tmp.len(), d);
+    assert_eq!(out_q.len(), d);
+    if d % 8 != 0 {
+        return scalar::layer_norm_quantize_row(x, g, b, row_tmp, out_q, qmax);
+    }
+    let xp = x.as_ptr();
+    let (mut s0, mut s1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    for i in (0..d).step_by(8) {
+        // SAFETY: i + 8 <= d.
+        unsafe {
+            s0 = vaddq_f32(s0, vld1q_f32(xp.add(i)));
+            s1 = vaddq_f32(s1, vld1q_f32(xp.add(i + 4)));
+        }
+    }
+    let mean = hsum8(s0, s1) / (d as f32);
+    let mv = vdupq_n_f32(mean);
+    let (mut q0, mut q1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    for i in (0..d).step_by(8) {
+        // SAFETY: i + 8 <= d.
+        unsafe {
+            let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+            let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+            q0 = vfmaq_f32(q0, c0, c0);
+            q1 = vfmaq_f32(q1, c1, c1);
+        }
+    }
+    let inv = vdupq_n_f32(1.0 / (hsum8(q0, q1) / (d as f32) + 1e-5).sqrt());
+    let zero = vdupq_n_f32(0.0);
+    let (mut lo0, mut lo1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+    let (mut hi0, mut hi1) = (
+        vdupq_n_f32(f32::NEG_INFINITY),
+        vdupq_n_f32(f32::NEG_INFINITY),
+    );
+    let (mut bad0, mut bad1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    let tp = row_tmp.as_mut_ptr();
+    match (g, b) {
+        (Some(gv), Some(bv)) => {
+            let gp = gv.as_ptr();
+            let bp = bv.as_ptr();
+            for i in (0..d).step_by(8) {
+                // SAFETY: i + 8 <= d.
+                unsafe {
+                    let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+                    let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+                    let y0 = vfmaq_f32(
+                        vld1q_f32(bp.add(i)),
+                        vmulq_f32(c0, inv),
+                        vld1q_f32(gp.add(i)),
+                    );
+                    let y1 = vfmaq_f32(
+                        vld1q_f32(bp.add(i + 4)),
+                        vmulq_f32(c1, inv),
+                        vld1q_f32(gp.add(i + 4)),
+                    );
+                    vst1q_f32(tp.add(i), y0);
+                    vst1q_f32(tp.add(i + 4), y1);
+                    lo0 = vminq_f32(lo0, y0);
+                    lo1 = vminq_f32(lo1, y1);
+                    hi0 = vmaxq_f32(hi0, y0);
+                    hi1 = vmaxq_f32(hi1, y1);
+                    bad0 = vaddq_f32(bad0, vmulq_f32(y0, zero));
+                    bad1 = vaddq_f32(bad1, vmulq_f32(y1, zero));
+                }
+            }
+        }
+        _ => {
+            for i in (0..d).step_by(8) {
+                // SAFETY: i + 8 <= d.
+                unsafe {
+                    let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+                    let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+                    let y0 = vmulq_f32(c0, inv);
+                    let y1 = vmulq_f32(c1, inv);
+                    vst1q_f32(tp.add(i), y0);
+                    vst1q_f32(tp.add(i + 4), y1);
+                    lo0 = vminq_f32(lo0, y0);
+                    lo1 = vminq_f32(lo1, y1);
+                    hi0 = vmaxq_f32(hi0, y0);
+                    hi1 = vmaxq_f32(hi1, y1);
+                    bad0 = vaddq_f32(bad0, vmulq_f32(y0, zero));
+                    bad1 = vaddq_f32(bad1, vmulq_f32(y1, zero));
+                }
+            }
+        }
+    }
+    unsafe {
+        quantize_from_range_neon(
+            row_tmp,
+            out_q,
+            vminq_f32(lo0, lo1),
+            vmaxq_f32(hi0, hi1),
+            vaddq_f32(bad0, bad1),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            false,
+            qmax,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+fn add_layer_norm_quantize_row_neon(
+    x: &mut [f32],
+    y_add: &[f32],
+    alpha: f32,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    let d = x.len();
+    assert_eq!(y_add.len(), d);
+    assert_eq!(row_tmp.len(), d);
+    assert_eq!(out_q.len(), d);
+    if d % 8 != 0 {
+        return scalar::add_layer_norm_quantize_row(x, y_add, alpha, g, b, row_tmp, out_q, qmax);
+    }
+    let xp = x.as_mut_ptr();
+    let yp = y_add.as_ptr();
+    let av = vdupq_n_f32(alpha);
+    let (mut s0, mut s1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    for i in (0..d).step_by(8) {
+        // SAFETY: i + 8 <= d. Fuses `x += alpha * y` directly into the LayerNorm mean pass!
+        unsafe {
+            let x0 = vfmaq_f32(vld1q_f32(xp.add(i)), vld1q_f32(yp.add(i)), av);
+            let x1 = vfmaq_f32(vld1q_f32(xp.add(i + 4)), vld1q_f32(yp.add(i + 4)), av);
+            vst1q_f32(xp.add(i), x0);
+            vst1q_f32(xp.add(i + 4), x1);
+            s0 = vaddq_f32(s0, x0);
+            s1 = vaddq_f32(s1, x1);
+        }
+    }
+    let mean = hsum8(s0, s1) / (d as f32);
+    let mv = vdupq_n_f32(mean);
+    let (mut q0, mut q1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    for i in (0..d).step_by(8) {
+        // SAFETY: i + 8 <= d.
+        unsafe {
+            let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+            let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+            q0 = vfmaq_f32(q0, c0, c0);
+            q1 = vfmaq_f32(q1, c1, c1);
+        }
+    }
+    let inv = vdupq_n_f32(1.0 / (hsum8(q0, q1) / (d as f32) + 1e-5).sqrt());
+    let zero = vdupq_n_f32(0.0);
+    let (mut lo0, mut lo1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+    let (mut hi0, mut hi1) = (
+        vdupq_n_f32(f32::NEG_INFINITY),
+        vdupq_n_f32(f32::NEG_INFINITY),
+    );
+    let mut bad = vdupq_n_f32(0.0);
+    let tp = row_tmp.as_mut_ptr();
+    match (g, b) {
+        (Some(gv), Some(bv)) => {
+            let gp = gv.as_ptr();
+            let bp = bv.as_ptr();
+            for i in (0..d).step_by(8) {
+                // SAFETY: i + 8 <= d.
+                unsafe {
+                    let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+                    let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+                    let y0 = vfmaq_f32(
+                        vld1q_f32(bp.add(i)),
+                        vmulq_f32(c0, inv),
+                        vld1q_f32(gp.add(i)),
+                    );
+                    let y1 = vfmaq_f32(
+                        vld1q_f32(bp.add(i + 4)),
+                        vmulq_f32(c1, inv),
+                        vld1q_f32(gp.add(i + 4)),
+                    );
+                    vst1q_f32(tp.add(i), y0);
+                    vst1q_f32(tp.add(i + 4), y1);
+                    lo0 = vminq_f32(lo0, y0);
+                    lo1 = vminq_f32(lo1, y1);
+                    hi0 = vmaxq_f32(hi0, y0);
+                    hi1 = vmaxq_f32(hi1, y1);
+                    bad = vaddq_f32(bad, vmulq_f32(vaddq_f32(y0, y1), zero));
+                }
+            }
+        }
+        _ => {
+            for i in (0..d).step_by(8) {
+                // SAFETY: i + 8 <= d.
+                unsafe {
+                    let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+                    let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+                    let y0 = vmulq_f32(c0, inv);
+                    let y1 = vmulq_f32(c1, inv);
+                    vst1q_f32(tp.add(i), y0);
+                    vst1q_f32(tp.add(i + 4), y1);
+                    lo0 = vminq_f32(lo0, y0);
+                    lo1 = vminq_f32(lo1, y1);
+                    hi0 = vmaxq_f32(hi0, y0);
+                    hi1 = vmaxq_f32(hi1, y1);
+                    bad = vaddq_f32(bad, vmulq_f32(vaddq_f32(y0, y1), zero));
+                }
+            }
+        }
+    }
+    unsafe {
+        quantize_from_range_neon(
+            row_tmp,
+            out_q,
+            vminq_f32(lo0, lo1),
+            vmaxq_f32(hi0, hi1),
+            bad,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            false,
+            qmax,
+        )
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn layer_norm_silu_quantize_row_neon(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    qmax: f32,
+) -> (f32, f32) {
+    let d = x.len();
+    assert_eq!(row_tmp.len(), d);
+    assert_eq!(out_q.len(), d);
+    if d % 8 != 0 {
+        return scalar::layer_norm_silu_quantize_row(x, g, b, row_tmp, out_q, qmax);
+    }
+    let xp = x.as_ptr();
+    let (mut s0, mut s1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    for i in (0..d).step_by(8) {
+        // SAFETY: i + 8 <= d.
+        unsafe {
+            s0 = vaddq_f32(s0, vld1q_f32(xp.add(i)));
+            s1 = vaddq_f32(s1, vld1q_f32(xp.add(i + 4)));
+        }
+    }
+    let mean = hsum8(s0, s1) / (d as f32);
+    let mv = vdupq_n_f32(mean);
+    let (mut q0, mut q1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    for i in (0..d).step_by(8) {
+        // SAFETY: i + 8 <= d.
+        unsafe {
+            let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+            let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+            q0 = vfmaq_f32(q0, c0, c0);
+            q1 = vfmaq_f32(q1, c1, c1);
+        }
+    }
+    let inv = vdupq_n_f32(1.0 / (hsum8(q0, q1) / (d as f32) + 1e-5).sqrt());
+    let one = vdupq_n_f32(1.0);
+    let zero = vdupq_n_f32(0.0);
+    let (mut lo0, mut lo1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+    let (mut hi0, mut hi1) = (
+        vdupq_n_f32(f32::NEG_INFINITY),
+        vdupq_n_f32(f32::NEG_INFINITY),
+    );
+    let (mut bad0, mut bad1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    let tp = row_tmp.as_mut_ptr();
+    for i in (0..d).step_by(8) {
+        // SAFETY: i + 8 <= d.
+        unsafe {
+            let c0 = vsubq_f32(vld1q_f32(xp.add(i)), mv);
+            let c1 = vsubq_f32(vld1q_f32(xp.add(i + 4)), mv);
+            let (ln0, ln1) = match (g, b) {
+                (Some(gv), Some(bv)) => (
+                    vfmaq_f32(
+                        vld1q_f32(bv.as_ptr().add(i)),
+                        vmulq_f32(c0, inv),
+                        vld1q_f32(gv.as_ptr().add(i)),
+                    ),
+                    vfmaq_f32(
+                        vld1q_f32(bv.as_ptr().add(i + 4)),
+                        vmulq_f32(c1, inv),
+                        vld1q_f32(gv.as_ptr().add(i + 4)),
+                    ),
+                ),
+                _ => (vmulq_f32(c0, inv), vmulq_f32(c1, inv)),
+            };
+            let y0 = vdivq_f32(ln0, vaddq_f32(one, exp4(vnegq_f32(ln0))));
+            let y1 = vdivq_f32(ln1, vaddq_f32(one, exp4(vnegq_f32(ln1))));
+            vst1q_f32(tp.add(i), y0);
+            vst1q_f32(tp.add(i + 4), y1);
+            lo0 = vminq_f32(lo0, y0);
+            lo1 = vminq_f32(lo1, y1);
+            hi0 = vmaxq_f32(hi0, y0);
+            hi1 = vmaxq_f32(hi1, y1);
+            bad0 = vaddq_f32(bad0, vmulq_f32(y0, zero));
+            bad1 = vaddq_f32(bad1, vmulq_f32(y1, zero));
+        }
+    }
+    unsafe {
+        quantize_from_range_neon(
+            row_tmp,
+            out_q,
+            vminq_f32(lo0, lo1),
+            vmaxq_f32(hi0, hi1),
+            vaddq_f32(bad0, bad1),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            false,
+            qmax,
+        )
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn silu_quantize_row_neon(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (f32, f32) {
+    assert_eq!(x.len(), out_q.len());
+    let n = x.len();
+    let one = vdupq_n_f32(1.0);
+    let zero = vdupq_n_f32(0.0);
+    let (mut lo0, mut lo1, mut lo2, mut lo3) = (
+        vdupq_n_f32(f32::INFINITY),
+        vdupq_n_f32(f32::INFINITY),
+        vdupq_n_f32(f32::INFINITY),
+        vdupq_n_f32(f32::INFINITY),
+    );
+    let (mut hi0, mut hi1, mut hi2, mut hi3) = (
+        vdupq_n_f32(f32::NEG_INFINITY),
+        vdupq_n_f32(f32::NEG_INFINITY),
+        vdupq_n_f32(f32::NEG_INFINITY),
+        vdupq_n_f32(f32::NEG_INFINITY),
+    );
+    let (mut bad0, mut bad1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+    let xp = x.as_mut_ptr();
+    let main16 = n - n % 16;
+    let main4 = n - n % 4;
+    let mut i = 0;
+    while i < main16 {
+        // SAFETY: i + 16 <= n.
+        unsafe {
+            let v0 = vld1q_f32(xp.add(i));
+            let v1 = vld1q_f32(xp.add(i + 4));
+            let v2 = vld1q_f32(xp.add(i + 8));
+            let v3 = vld1q_f32(xp.add(i + 12));
+            let (e0, e1, e2, e3) =
+                exp4_x4(vnegq_f32(v0), vnegq_f32(v1), vnegq_f32(v2), vnegq_f32(v3));
+            let y0 = vdivq_f32(v0, vaddq_f32(one, e0));
+            let y1 = vdivq_f32(v1, vaddq_f32(one, e1));
+            let y2 = vdivq_f32(v2, vaddq_f32(one, e2));
+            let y3 = vdivq_f32(v3, vaddq_f32(one, e3));
+            vst1q_f32(xp.add(i), y0);
+            vst1q_f32(xp.add(i + 4), y1);
+            vst1q_f32(xp.add(i + 8), y2);
+            vst1q_f32(xp.add(i + 12), y3);
+            lo0 = vminq_f32(lo0, y0);
+            lo1 = vminq_f32(lo1, y1);
+            lo2 = vminq_f32(lo2, y2);
+            lo3 = vminq_f32(lo3, y3);
+            hi0 = vmaxq_f32(hi0, y0);
+            hi1 = vmaxq_f32(hi1, y1);
+            hi2 = vmaxq_f32(hi2, y2);
+            hi3 = vmaxq_f32(hi3, y3);
+            bad0 = vaddq_f32(bad0, vmulq_f32(vaddq_f32(y0, y1), zero));
+            bad1 = vaddq_f32(bad1, vmulq_f32(vaddq_f32(y2, y3), zero));
+        }
+        i += 16;
+    }
+    let mut lo = vminq_f32(vminq_f32(lo0, lo1), vminq_f32(lo2, lo3));
+    let mut hi = vmaxq_f32(vmaxq_f32(hi0, hi1), vmaxq_f32(hi2, hi3));
+    let mut bad = vaddq_f32(bad0, bad1);
+    while i < main4 {
+        // SAFETY: i + 4 <= n.
+        unsafe {
+            let v = vld1q_f32(xp.add(i));
+            let y = vdivq_f32(v, vaddq_f32(one, exp4(vnegq_f32(v))));
+            vst1q_f32(xp.add(i), y);
+            lo = vminq_f32(lo, y);
+            hi = vmaxq_f32(hi, y);
+            bad = vaddq_f32(bad, vmulq_f32(y, zero));
+        }
+        i += 4;
+    }
+    let (mut tl, mut th) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut tail_nan = false;
+    for v in &mut x[i..] {
+        let y = *v / (1.0 + scalar::exp_approx(-*v));
+        *v = y;
+        if y.is_nan() {
+            tail_nan = true;
+        }
+        tl = tl.min(y);
+        th = th.max(y);
+    }
+    unsafe { quantize_from_range_neon(x, out_q, lo, hi, bad, tl, th, tail_nan, qmax) }
+}
+
+#[target_feature(enable = "neon")]
+fn relu2_quantize_row_neon(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (f32, f32) {
+    assert_eq!(x.len(), out_q.len());
+    let n = x.len();
+    let zero = vdupq_n_f32(0.0);
+    let (mut lo, mut hi) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+    let mut bad = vdupq_n_f32(0.0);
+    let xp = x.as_mut_ptr();
+    let main4 = n - n % 4;
+    let mut i = 0;
+    while i < main4 {
+        // SAFETY: i + 4 <= n.
+        unsafe {
+            let v = vld1q_f32(xp.add(i));
+            let r = vmaxq_f32(v, zero);
+            let y = vmulq_f32(r, r);
+            vst1q_f32(xp.add(i), y);
+            lo = vminq_f32(lo, y);
+            hi = vmaxq_f32(hi, y);
+            bad = vaddq_f32(bad, vmulq_f32(y, zero));
+        }
+        i += 4;
+    }
+    let (mut tl, mut th) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut tail_nan = false;
+    for v in &mut x[main4..] {
+        let r = v.max(0.0);
+        let y = r * r;
+        *v = y;
+        if y.is_nan() {
+            tail_nan = true;
+        }
+        tl = tl.min(y);
+        th = th.max(y);
+    }
+    unsafe { quantize_from_range_neon(x, out_q, lo, hi, bad, tl, th, tail_nan, qmax) }
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn q4_neon_ptr(
+    xp: *const f32,
+    cv: float32x4_t,
+    iv: float32x4_t,
+    qm: int32x4_t,
+    nqm: int32x4_t,
+) -> int32x4_t {
     // SAFETY: caller guarantees `xp..xp+4` is valid to read.
     let v = unsafe { vld1q_f32(xp) };
     let r = vcvtnq_s32_f32(vmulq_f32(vsubq_f32(v, cv), iv));
@@ -707,11 +1260,7 @@ fn gemm_f32_neon(w: &PackedF32, x: &[f32], rows: usize, out: &mut [f32]) {
         let mut r = 0usize;
         while r < rows {
             let rem = rows - r;
-            let m = if rem >= 12 || rem == 6 {
-                6
-            } else {
-                rem.min(4)
-            };
+            let m = if rem >= 12 || rem == 6 { 6 } else { rem.min(4) };
             let xr = &x[r * k..(r + m) * k];
             let os = &mut out[r * n + p * NR..];
             match m {
@@ -1055,10 +1604,22 @@ fn exp4_x4(
     let bias = vdupq_n_s32(127);
     let zero_i = vdupq_n_s32(0);
     let max_i = vdupq_n_s32(255);
-    let e0 = vminq_s32(vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx0), bias), zero_i), max_i);
-    let e1 = vminq_s32(vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx1), bias), zero_i), max_i);
-    let e2 = vminq_s32(vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx2), bias), zero_i), max_i);
-    let e3 = vminq_s32(vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx3), bias), zero_i), max_i);
+    let e0 = vminq_s32(
+        vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx0), bias), zero_i),
+        max_i,
+    );
+    let e1 = vminq_s32(
+        vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx1), bias), zero_i),
+        max_i,
+    );
+    let e2 = vminq_s32(
+        vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx2), bias), zero_i),
+        max_i,
+    );
+    let e3 = vminq_s32(
+        vmaxq_s32(vaddq_s32(vcvtnq_s32_f32(fx3), bias), zero_i),
+        max_i,
+    );
 
     let p2_0 = vreinterpretq_f32_s32(vshlq_n_s32::<23>(e0));
     let p2_1 = vreinterpretq_f32_s32(vshlq_n_s32::<23>(e1));
@@ -1077,6 +1638,53 @@ pub(crate) fn silu_inplace(x: &mut [f32]) {
     unsafe { silu_neon(x) }
 }
 
+pub(crate) fn softmax_exp_inplace(scores: &mut [f32], max_val: f32) -> f32 {
+    // SAFETY: NEON is mandatory on aarch64.
+    unsafe { softmax_exp_neon(scores, max_val) }
+}
+
+#[target_feature(enable = "neon")]
+fn softmax_exp_neon(scores: &mut [f32], max_val: f32) -> f32 {
+    let n = scores.len();
+    let mv = vdupq_n_f32(max_val);
+    let sp = scores.as_mut_ptr();
+    let main16 = n - n % 16;
+    let main4 = n - n % 4;
+    let mut i = 0usize;
+    while i < main16 {
+        // SAFETY: i + 16 <= n.
+        unsafe {
+            let v0 = vsubq_f32(vld1q_f32(sp.add(i)), mv);
+            let v1 = vsubq_f32(vld1q_f32(sp.add(i + 4)), mv);
+            let v2 = vsubq_f32(vld1q_f32(sp.add(i + 8)), mv);
+            let v3 = vsubq_f32(vld1q_f32(sp.add(i + 12)), mv);
+            let (e0, e1, e2, e3) = exp4_x4(v0, v1, v2, v3);
+            vst1q_f32(sp.add(i), e0);
+            vst1q_f32(sp.add(i + 4), e1);
+            vst1q_f32(sp.add(i + 8), e2);
+            vst1q_f32(sp.add(i + 12), e3);
+        }
+        i += 16;
+    }
+    while i < main4 {
+        // SAFETY: i + 4 <= n.
+        unsafe {
+            let v = vsubq_f32(vld1q_f32(sp.add(i)), mv);
+            vst1q_f32(sp.add(i), exp4(v));
+        }
+        i += 4;
+    }
+    for sc in &mut scores[i..] {
+        *sc = scalar::exp_approx(*sc - max_val);
+    }
+    // Exact left-to-right f32 accumulation matches scalar 0-ULP!
+    let mut sum_e = 0.0f32;
+    for &e in scores.iter() {
+        sum_e += e;
+    }
+    sum_e
+}
+
 #[target_feature(enable = "neon")]
 fn silu_neon(x: &mut [f32]) {
     let one = vdupq_n_f32(1.0);
@@ -1089,12 +1697,8 @@ fn silu_neon(x: &mut [f32]) {
             let v1 = vld1q_f32(p.add(4));
             let v2 = vld1q_f32(p.add(8));
             let v3 = vld1q_f32(p.add(12));
-            let (e0, e1, e2, e3) = exp4_x4(
-                vnegq_f32(v0),
-                vnegq_f32(v1),
-                vnegq_f32(v2),
-                vnegq_f32(v3),
-            );
+            let (e0, e1, e2, e3) =
+                exp4_x4(vnegq_f32(v0), vnegq_f32(v1), vnegq_f32(v2), vnegq_f32(v3));
             let y0 = vdivq_f32(v0, vaddq_f32(one, e0));
             let y1 = vdivq_f32(v1, vaddq_f32(one, e1));
             let y2 = vdivq_f32(v2, vaddq_f32(one, e2));
@@ -1142,12 +1746,8 @@ fn glu_neon(a: &[f32], d: usize, out: &mut [f32]) {
                 let g1 = vld1q_f32(ap.add(d + c + 4));
                 let g2 = vld1q_f32(ap.add(d + c + 8));
                 let g3 = vld1q_f32(ap.add(d + c + 12));
-                let (e0, e1, e2, e3) = exp4_x4(
-                    vnegq_f32(g0),
-                    vnegq_f32(g1),
-                    vnegq_f32(g2),
-                    vnegq_f32(g3),
-                );
+                let (e0, e1, e2, e3) =
+                    exp4_x4(vnegq_f32(g0), vnegq_f32(g1), vnegq_f32(g2), vnegq_f32(g3));
                 let s0 = vdivq_f32(one, vaddq_f32(one, e0));
                 let s1 = vdivq_f32(one, vaddq_f32(one, e1));
                 let s2 = vdivq_f32(one, vaddq_f32(one, e2));
@@ -1297,10 +1897,26 @@ fn layer_norm_neon(x: &[f32], d: usize, g: Option<&[f32]>, b: Option<&[f32]>, ou
                         let c1 = vsubq_f32(vld1q_f32(xr.as_ptr().add(i + 4)), mv);
                         let c2 = vsubq_f32(vld1q_f32(xr.as_ptr().add(i + 8)), mv);
                         let c3 = vsubq_f32(vld1q_f32(xr.as_ptr().add(i + 12)), mv);
-                        let y0 = vfmaq_f32(vld1q_f32(bv.as_ptr().add(i)), vmulq_f32(c0, inv), vld1q_f32(gv.as_ptr().add(i)));
-                        let y1 = vfmaq_f32(vld1q_f32(bv.as_ptr().add(i + 4)), vmulq_f32(c1, inv), vld1q_f32(gv.as_ptr().add(i + 4)));
-                        let y2 = vfmaq_f32(vld1q_f32(bv.as_ptr().add(i + 8)), vmulq_f32(c2, inv), vld1q_f32(gv.as_ptr().add(i + 8)));
-                        let y3 = vfmaq_f32(vld1q_f32(bv.as_ptr().add(i + 12)), vmulq_f32(c3, inv), vld1q_f32(gv.as_ptr().add(i + 12)));
+                        let y0 = vfmaq_f32(
+                            vld1q_f32(bv.as_ptr().add(i)),
+                            vmulq_f32(c0, inv),
+                            vld1q_f32(gv.as_ptr().add(i)),
+                        );
+                        let y1 = vfmaq_f32(
+                            vld1q_f32(bv.as_ptr().add(i + 4)),
+                            vmulq_f32(c1, inv),
+                            vld1q_f32(gv.as_ptr().add(i + 4)),
+                        );
+                        let y2 = vfmaq_f32(
+                            vld1q_f32(bv.as_ptr().add(i + 8)),
+                            vmulq_f32(c2, inv),
+                            vld1q_f32(gv.as_ptr().add(i + 8)),
+                        );
+                        let y3 = vfmaq_f32(
+                            vld1q_f32(bv.as_ptr().add(i + 12)),
+                            vmulq_f32(c3, inv),
+                            vld1q_f32(gv.as_ptr().add(i + 12)),
+                        );
                         vst1q_f32(or.as_mut_ptr().add(i), y0);
                         vst1q_f32(or.as_mut_ptr().add(i + 4), y1);
                         vst1q_f32(or.as_mut_ptr().add(i + 8), y2);
@@ -1481,10 +2097,22 @@ fn attention_weighted_sum_neon(
         let op = out.as_mut_ptr();
         // SAFETY: out.len() == 64.
         let (
-            mut a0, mut a1, mut a2, mut a3,
-            mut a4, mut a5, mut a6, mut a7,
-            mut a8, mut a9, mut a10, mut a11,
-            mut a12, mut a13, mut a14, mut a15,
+            mut a0,
+            mut a1,
+            mut a2,
+            mut a3,
+            mut a4,
+            mut a5,
+            mut a6,
+            mut a7,
+            mut a8,
+            mut a9,
+            mut a10,
+            mut a11,
+            mut a12,
+            mut a13,
+            mut a14,
+            mut a15,
         ) = unsafe {
             (
                 vld1q_f32(op),
