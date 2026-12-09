@@ -26,6 +26,7 @@ from .contracts import (
     as_fp,
     complex_power,
     db,
+    deadzone_huber,
     fp32_region,
     masked_corr,
     one_sided_huber,
@@ -406,8 +407,34 @@ class BatchBreathDiversityLoss(nn.Module):
         return loss, {"mean_corr": mean_corr, "target": torch.tensor(target)}
 
 
+def speed_pause_target(
+    d1_ms: torch.Tensor,
+    speed: float | torch.Tensor,
+    gamma: torch.Tensor,
+    floor_ms: torch.Tensor,
+) -> torch.Tensor:
+    """Boundary-pause target at speed s: ``max(d1 * s**(-gamma), min(floor, d1))`` (detached d1)."""
+    d1 = d1_ms.detach().float()
+    s = torch.as_tensor(speed, dtype=d1.dtype, device=d1.device).clamp_min(0.25)
+    g = torch.as_tensor(gamma, dtype=d1.dtype, device=d1.device)
+    fl = torch.as_tensor(floor_ms, dtype=d1.dtype, device=d1.device)
+    return torch.maximum(d1 * s ** (-g), torch.minimum(fl, d1))
+
+
+def log_duration_loss(
+    d_hat_ms: torch.Tensor,
+    d_target_ms: torch.Tensor,
+    sigma_log: float = 0.25,
+    delta: float = 0.2,
+) -> torch.Tensor:
+    """Dead-zoned Huber on log durations (plan-side: gradient flows into ``d_hat_ms`` only)."""
+    z = (torch.log(d_hat_ms.float().clamp_min(1.0)) - torch.log(d_target_ms.detach().float().clamp_min(1.0))) / sigma_log
+    return deadzone_huber(z, delta).mean()
+
+
 __all__ = [
     "fast_envelope_db", "detect_onsets", "PerEventConsonantTransportLoss", "onset_slope_loss", "RESP_STATES",
     "respiratory_state_masks", "erb_shape_db", "soft_reset_cumulative_effort", "BreathAndRespiratoryLoss",
     "breath_shapes", "pairwise_shape_correlation", "BatchBreathDiversityLoss",
+    "speed_pause_target", "log_duration_loss",
 ]

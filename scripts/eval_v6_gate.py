@@ -547,10 +547,21 @@ def load_sentinel_transfer_ratio(sentinel_receipt_path: str) -> dict[str, Any]:
     if not sentinel_receipt_path or not os.path.exists(sentinel_receipt_path):
         return {"source": None, "transfer_ratio": None, "sentinel_fraction": 0.30}
     data = json.loads(Path(sentinel_receipt_path).read_text(encoding="utf-8"))
-    ratio = data.get("transfer_ratio", data.get("transfer_ratio_min", data.get("sentinel_transfer_ratio")))
+    ratio = None
+    for key in ("transfer_ratio", "transfer_ratio_min", "sentinel_transfer_ratio"):
+        raw = data.get(key)
+        if raw is None:
+            continue
+        try:
+            parsed = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(parsed):
+            ratio = parsed
+            break
     return {
         "source": sentinel_receipt_path,
-        "transfer_ratio": round(float(ratio), 4) if ratio is not None and math.isfinite(float(ratio)) else None,
+        "transfer_ratio": round(ratio, 4) if ratio is not None else None,
         "sentinel_fraction": float(data.get("sentinel_fraction", 0.30)),
         "n_active": data.get("n_active"),
         "n_sentinel": data.get("n_sentinel"),

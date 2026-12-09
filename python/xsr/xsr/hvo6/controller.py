@@ -65,8 +65,8 @@ NOMINAL_FAMILY_SHARES: dict[str, float] = {
     "F2": 0.16,  # phone-conditioned aperiodic texture
     "F3": 0.14,  # transient articulation / event timing
     "F4": 0.14,  # tract envelope / coarticulation
-    "F5": 0.14,  # coupled dynamics
-    "F6": 0.08,  # supported circular phase
+    "F5": 0.12,  # coupled dynamics (Differentiable spec §12.2)
+    "F6": 0.10,  # supported circular phase
     "F7": 0.10,  # breath / pause / voiced recovery
     "F8": 0.08,  # channel-aware spectral residuals / artifact excess
 }

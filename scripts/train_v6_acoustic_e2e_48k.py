@@ -58,8 +58,11 @@ from train_v5_acoustic_e2e_48k import (
 )
 from xsr.audio_profile import V2_48K
 from xsr.g2p import (
+    B_COLON_ID,
     B_COMMA_ID,
+    B_ELLIPSIS_ID,
     B_PARAGRAPH_ID,
+    B_SEMI_ID,
     BREATH_ID,
     BREATH_SOFT_ID,
     EXCLAMATION_ID,
@@ -222,6 +225,25 @@ def speed_pause_target(
     return torch.maximum(d1 * torch.pow(s, -g), torch.minimum(fl, d1))
 
 
+# Objective spec §4.7 starting values. Each row is (token ids, gamma, floor_ms).
+# The floor is min(floor, d1), so a 1.0x pause shorter than the floor is not lengthened.
+# Ellipsis is grouped with the sentence class, matching the acoustic boundary groups.
+# Clause is semicolon and colon. Dash and parenthesis have no phone id.
+PAUSE_SPEED_LAW_V6: tuple[tuple[tuple[int, ...], float, float], ...] = (
+    ((B_COMMA_ID,), 0.8, 0.0),
+    ((B_SEMI_ID, B_COLON_ID), 0.5, 120.0),
+    ((SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID, B_ELLIPSIS_ID), 0.5, 200.0),
+    ((B_PARAGRAPH_ID,), 0.4, 400.0),
+)
+
+
+def _pause_class_mask(phone_ids: torch.Tensor, valid: torch.Tensor, tokens: tuple[int, ...]) -> torch.Tensor:
+    mask = torch.zeros_like(valid)
+    for pid in tokens:
+        mask = mask | (phone_ids == pid)
+    return mask & valid
+
+
 def pause_floor_15x_loss(
     pred_durs_fast: torch.Tensor,
     phone_ids: torch.Tensor,
@@ -230,50 +252,53 @@ def pause_floor_15x_loss(
     speed: float = 1.5,
     d1_pred_durs: torch.Tensor | None = None,
     phone_floor_frames: torch.Tensor | None = None,
-    min_sent_frames: float = 20.0,   # >= 200 ms at 100 Hz
-    min_para_frames: float = 40.0,   # >= 400 ms at 100 Hz
-    min_comma_frames: float = 10.0,  # >= 100 ms at 100 Hz
 ) -> torch.Tensor:
-    """Elastic speed pause target + floor guard (>= 200 ms sentence, >= 400 ms paragraph at 1.5x)
-    plus GT fastest-5% per-phone speech duration floor protection.
+    """§4.7 class-conditional pause law, plus the GT fastest-5% speech-phone floor.
+
+    ``d*(s) = max(d1 * s**(-gamma), min(floor, d1))`` and the loss is a dead-zoned Huber
+    on ``(log d_hat - log d*) / 0.25``, averaged over boundary tokens. ``d1`` is the 1.0x
+    reference duration in 100 Hz frames.
     """
     d = pred_durs_fast.float()
-    valid = ~txt_pad
+    ids = phone_ids
+    pad = txt_pad
+    d1 = d1_pred_durs
+    if d1 is not None:
+        t = min(d.shape[-1], d1.shape[-1], ids.shape[-1], pad.shape[-1])
+        d, d1, ids, pad = d[..., :t], d1[..., :t], ids[..., :t], pad[..., :t]
+    else:
+        t = min(d.shape[-1], ids.shape[-1], pad.shape[-1])
+        d, ids, pad = d[..., :t], ids[..., :t], pad[..., :t]
+    valid = ~pad
     loss = d.new_zeros(())
-    m_c = valid & (phone_ids == B_COMMA_ID)
-    m_s = valid & ((phone_ids == SP_LONG_ID) | (phone_ids == QUESTION_ID) | (phone_ids == EXCLAMATION_ID))
-    m_p = valid & (phone_ids == B_PARAGRAPH_ID)
-
-    if d1_pred_durs is not None and speed > 1.02:
-        d1_ms = d1_pred_durs.detach().float() * 10.0
+    pause_any = torch.zeros_like(valid)
+    if d1 is not None:
+        d1_ms = d1.detach().float() * 10.0
         d_ms = d * 10.0
-        for mask_b, gamma_b, floor_b, w_b in (
-            (m_c, 0.55, min_comma_frames * 10.0, 0.20),
-            (m_s, 0.40, min_sent_frames * 10.0, 0.35),
-            (m_p, 0.25, min_para_frames * 10.0, 0.35),
-        ):
+        pieces: list[torch.Tensor] = []
+        for tokens, gamma_b, floor_b in PAUSE_SPEED_LAW_V6:
+            mask_b = _pause_class_mask(ids, valid, tokens)
+            pause_any = pause_any | mask_b
             if mask_b.any():
                 tgt_ms = speed_pause_target(d1_ms[mask_b], speed, gamma_b, floor_b)
                 z = (torch.log(d_ms[mask_b].clamp_min(1.0)) - torch.log(tgt_ms.clamp_min(1.0))) / 0.25
-                loss = loss + w_b * deadzone_huber(z, 0.20).mean()
+                pieces.append(z)
+        if pieces:
+            loss = loss + deadzone_huber(torch.cat(pieces), 0.20).mean()
+    else:
+        for tokens, _gamma_b, _floor_b in PAUSE_SPEED_LAW_V6:
+            pause_any = pause_any | _pause_class_mask(ids, valid, tokens)
 
-    if m_c.any():
-        loss = loss + F.relu(min_comma_frames - d[m_c]).mean() * 0.15
-    if m_s.any():
-        loss = loss + F.relu(min_sent_frames - d[m_s]).mean() * 0.25
-    if m_p.any():
-        loss = loss + F.relu(min_para_frames - d[m_p]).mean() * 0.25
-
-    # GT fastest-5% per-phone duration floors for non-pause speech phones
+    # GT fastest-5% per-phone duration floors for non-pause speech phones.
     if phone_floor_frames is not None and speed > 1.05:
-        is_pause = m_c | m_s | m_p | (phone_ids == BREATH_ID) | (phone_ids == BREATH_SOFT_ID) | (phone_ids <= 2)
+        is_pause = pause_any | (ids == BREATH_ID) | (ids == BREATH_SOFT_ID) | (ids <= 2)
         m_sp = valid & (~is_pause)
         if m_sp.any():
-            p_clamped = phone_ids[m_sp].clamp(0, phone_floor_frames.numel() - 1)
+            p_clamped = ids[m_sp].clamp(0, phone_floor_frames.numel() - 1)
             fl_sp = phone_floor_frames.to(d.device)[p_clamped]
             loss = loss + F.relu(fl_sp - d[m_sp]).mean() * 0.20
 
-    l_mono, _ = pause_hierarchy_monotonicity_hinge(d, phone_ids, txt_pad)
+    l_mono, _ = pause_hierarchy_monotonicity_hinge(d, ids, pad)
     return loss + l_mono
 
 
@@ -1035,6 +1060,8 @@ def main() -> None:
                 l_r3_breath = breath_phrase_planning_loss(fr_out["pred_durs"], phone_ids, out_a["txt_pad"])
                 l_fr_pros = l_fr_dhnd + 0.5 * l_pause_1x + 0.25 * l_r1_punct
                 l_breath_div = l_breath_div + 0.30 * l_r3_breath
+                # Objective spec §4.7: plan-side terms never enter the waveform balancer.
+                l_core = l_core + 0.5 * l_fr_pros + 0.2 * l_breath_div + 0.25 * l_stream_multi
 
                 B_rb = min(B, 4)
                 # Continuous speed curriculum {1.0, 1.25, 1.5, 1.75}
@@ -1045,26 +1072,22 @@ def main() -> None:
                     chunk=dec_chunk, text_chunk=tc_choice, max_t100=min(T_max, max(400, args.route_b_frames)),
                     dur_scale=dur_scale_b,
                 )
-                if speed_b > 1.05:
-                    l_p15 = pause_floor_15x_loss(
-                        out_free["pred_durs"],
-                        phone_ids[:B_rb],
-                        out_a["txt_pad"][:B_rb],
-                        speed=speed_b,
-                        d1_pred_durs=fr_out["pred_durs"][:B_rb],
-                        phone_floor_frames=phone_floor_frames,
-                    )
-                    l_core = l_core + 0.4 * l_p15
-                    stats["l_p15"] += float(l_p15.item()) / float(args.grad_accum)
+                l_p15 = pause_floor_15x_loss(
+                    out_free["pred_durs"],
+                    phone_ids[:B_rb],
+                    out_a["txt_pad"][:B_rb],
+                    speed=speed_b,
+                    d1_pred_durs=durs_100[:B_rb],
+                    phone_floor_frames=phone_floor_frames,
+                )
+                l_core = l_core + 0.4 * l_p15
+                stats["l_p15"] += float(l_p15.item()) / float(args.grad_accum)
 
                 # =====================================================================
                 # STAGE 3 WAVEFORM: Route A aligned + Route B free-run + Route D two-draw!
+                # F5/F7/F8 below are waveform-suite families only.
                 # =====================================================================
-                fam_losses: dict[str, torch.Tensor] = {
-                    "F5": l_fr_pros,
-                    "F7": l_breath_div,
-                    "F8": l_stream_multi,
-                }
+                fam_losses: dict[str, torch.Tensor] = {}
                 wav_real_crop = wav_syn_a = wav_free_b = wav_ref_b = None
 
                 if args.stage == 3 and voc is not None and wav_gt is not None and disc_bs is not None and disc_tri is not None:
@@ -1165,7 +1188,7 @@ def main() -> None:
                         Sc_st = min(wav_full_ref.shape[-1], wav_chunk_c.shape[-1])
                         l_stream_wav = ms_mel_loss(wav_chunk_c[:, :Sc_st], wav_full_ref[:, :Sc_st].detach())
                         if torch.isfinite(l_stream_wav).all():
-                            fam_losses["F8"] = fam_losses["F8"] + 0.5 * l_stream_wav
+                            l_core = l_core + 0.5 * l_stream_wav
 
                     # Route B free-run waveform + CompleteSpanLatticeCTCLoss (protected content normal!)
                     Tf = out_free["mel_raw"].shape[1]
@@ -1207,7 +1230,7 @@ def main() -> None:
                             ).waveform.float()
                         l_rate_inv, _ = speed_inv_loss(wav_free_b, wav_1x_twin, speed=float(speed_b))
                         if torch.isfinite(l_rate_inv).all():
-                            fam_losses["F8"] = (fam_losses["F8"] + 0.5 * l_rate_inv) if "F8" in fam_losses else (0.5 * l_rate_inv)
+                            l_core = l_core + 0.5 * l_rate_inv
 
                     if lattice_ctc is not None and jsr_critic is not None:
                         complete_m = out_free["len_100"] <= cf_b

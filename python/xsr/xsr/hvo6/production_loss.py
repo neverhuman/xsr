@@ -656,12 +656,21 @@ def load_refbank_v6(path: str | Any) -> Any:
     return bank
 
 
+def _signed_robust_z(gen, ref) -> float:
+    """``(median(gen) - median(ref)) / (1.4826 * MAD(ref))``, preserving sign."""
+    import numpy as _np
+    med_r = float(_np.median(ref))
+    mad = float(_np.median(_np.abs(ref - med_r)))
+    scale = max(1.4826 * mad, 1e-6)
+    return (float(_np.median(gen)) - med_r) / scale
+
+
 def compute_signed_overshoot(
     gen_samples: Mapping[str, Sequence[float]],
     ref_samples: Mapping[str, Sequence[float]],
     partition: Mapping[str, Mapping[str, Sequence[str]]] = SENTINEL_PARTITION_V6,
 ) -> dict[str, float]:
-    """RFC §4.3 per-family signed distribution overshoot ``mean(|mu_hat - mu_ref| + |log(sd_hat/sd_ref)|)``."""
+    """Per-family mean signed robust z against the human sample (keeps sign; 0 on identity)."""
     import numpy as _np
     out: dict[str, float] = {}
     for fam, spec in partition.items():
@@ -671,10 +680,11 @@ def compute_signed_overshoot(
             r = ref_samples.get(fid)
             if not g or not r or len(g) < 2 or len(r) < 2:
                 continue
-            ga, ra = _np.asarray(g, dtype=_np.float64), _np.asarray(r, dtype=_np.float64)
-            sd_r = max(float(_np.std(ra)), 1e-6)
-            sd_g = max(float(_np.std(ga)), 1e-6)
-            terms.append(abs(float(_np.mean(ga)) - float(_np.mean(ra))) / sd_r + abs(math.log(sd_g / sd_r)))
+            ga = _np.asarray(g, dtype=_np.float64)
+            ra = _np.asarray(r, dtype=_np.float64)
+            if not (_np.isfinite(ga).all() and _np.isfinite(ra).all()):
+                continue
+            terms.append(_signed_robust_z(ga, ra))
         if terms:
             out[fam] = round(float(_np.mean(terms)), 4)
     return out

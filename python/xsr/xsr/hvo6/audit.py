@@ -27,6 +27,23 @@ import numpy as np
 
 AUDIT_VERSION = "hvo6-audit-1.0"
 
+_TRANSFER_RATIO_KEYS = ("transfer_ratio", "transfer_ratio_min", "sentinel_transfer_ratio")
+
+
+def read_transfer_ratio(data: Mapping[str, Any]) -> float | None:
+    """Top-level sentinel transfer ratio accepting ``transfer_ratio``, ``transfer_ratio_min``, or ``sentinel_transfer_ratio``."""
+    for key in _TRANSFER_RATIO_KEYS:
+        raw = data.get(key)
+        if raw is None:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(val):
+            return val
+    return None
+
 
 # ======================================================================================
 # Sentinel transfer auditor
