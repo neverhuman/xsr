@@ -282,7 +282,7 @@ def main() -> None:
     ap.add_argument("--align-json", required=True)
     ap.add_argument("--breath-bank", default="")
     ap.add_argument("--refbank", default="")
-    ap.add_argument("--exclude-uids", default=DEFAULT_EXCLUDE_UIDS)
+    ap.add_argument("--exclude-uids", default="", help="Optional extra UID exclusion file (fail-closed if specified and missing)")
     ap.add_argument("--splits-json", default="", help="Verified splits_v6.json (required fail-closed unless --allow-unsplit-smoke)")
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
     ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
@@ -342,7 +342,9 @@ def main() -> None:
     wh = cmvn["prosody_whitening"]
 
     exclude_uids: set[str] = set()
-    if args.exclude_uids and os.path.exists(args.exclude_uids):
+    if args.exclude_uids:
+        if not os.path.isfile(args.exclude_uids):
+            raise FileNotFoundError(f"RT-20 fail-closed: --exclude-uids not found: {args.exclude_uids}")
         exclude_uids = {ln.strip() for ln in Path(args.exclude_uids).read_text(encoding="utf-8").splitlines() if ln.strip()}
 
     splits_payload: dict[str, Any] | None = None
