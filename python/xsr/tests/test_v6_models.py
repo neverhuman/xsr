@@ -465,3 +465,123 @@ def test_rt12_splits_fail_closed_and_leakage_guard(tmp_path):
                 sid = int(u.split("_")[-1])
                 assert 18000 <= sid < 18250, f"{split_name} leaked v5-seen seq_id {sid}"
         assert_train_eval_disjoint(real["splits"]["train"], real)
+
+
+def test_rt33_sentinel_partition_zero_grad_and_rt35_nan_disable():
+    """RT-33 & RT-35 regression test: 70/30 active/sentinel zero-grad enforcement + NaN auto-disable."""
+    from xsr.hvo6 import (
+        NOMINAL_FAMILY_SHARES,
+        SENTINEL_PARTITION_V6,
+        AntiGoodhartSentinelAuditor,
+        FullParameterBudgetController,
+        Hvo6WaveformFamilySuite,
+        sentinel_partition_sha256,
+    )
+
+    # 1. Partition disjointness & deterministic SHA-256
+    sha1 = sentinel_partition_sha256()
+    sha2 = sentinel_partition_sha256()
+    assert sha1 == sha2 and len(sha1) == 64
+    for fam, spec in SENTINEL_PARTITION_V6.items():
+        act, sen = set(spec["active"]), set(spec["sentinel"])
+        assert len(act) >= 1 and len(sen) >= 1
+        assert act.isdisjoint(sen), f"RT-33 overlap in {fam}: {act & sen}"
+
+    # 2. Enforce exact zero weights on EVERY frozen sentinel sub-term in Hvo6WaveformFamilySuite
+    suite = Hvo6WaveformFamilySuite(sr=48_000, enforce_sentinel_split=True, max_consec_nonfinite=3)
+    assert suite.f1_source.w["cpp"] == 0.0 and suite.f1_source.w["kurtosis"] == 0.0
+    assert suite.f1_source.w["lpc_flatness"] > 0.0 and suite.f1_source.w["lpc_phase_var"] > 0.0 and suite.f1_source.w["glottal_asym"] > 0.0
+    assert suite.f1_source.cycle_w1_blend == pytest.approx(0.70, abs=1e-6)
+    assert {"profile/diffuse", "air/air_slope_db_oct", "air/scint"}.issubset(suite.f2_fric.exclude_terms)
+    assert suite.f3_events.w[2] == 0.0 and suite.f3_events.w[3] > 0.0
+    assert suite.f4_tract.w["delta2"] == 0.0 and suite.f4_tract.w["subglottal"] == 0.0
+    assert suite.f5_coupling.w_pct == 0.0 and suite.f5_coupling.tremor_beta == 0.0
+    assert suite.f6_phase.w_freq == 0.0
+    assert suite.f7_breath.w[2] == 0.0
+    assert suite.f8_clock.w_prominence == 0.0 and suite.f8_clock.w_curvature == 0.0
+
+    # 3. Direct gradient check: active suite + voiced complex STFT + ReferenceBankV6 length-leakage + 10-domain suite
+    torch.manual_seed(7)
+    x = (torch.randn(2, 16384) * 0.1).requires_grad_(True)
+    y = torch.randn(2, 16384) * 0.1
+    fams, diag = suite(x, y, speed=1.5)
+    assert len(fams) == 8 and diag["nonfinite_drops_total"] == 0.0
+
+    from xsr.hvo6 import (
+        MaskedCyclicClockExcessLoss,
+        ProductionCouplingLoss,
+        ReferenceBankV6,
+        SpeedInvarianceRateLoss,
+        voiced_compressed_complex_stft_loss,
+    )
+    l_cplx = voiced_compressed_complex_stft_loss(x, y, vuv=torch.ones(2, 34))
+    assert torch.isfinite(l_cplx) and float(l_cplx.item()) > 0.0
+    l_cplx_sil = voiced_compressed_complex_stft_loss(x, y, vuv=torch.zeros(2, 34))
+    assert float(l_cplx_sil.item()) == 0.0
+
+    l_rate, _ = SpeedInvarianceRateLoss()(x, y.detach(), speed=1.5)
+    assert torch.isfinite(l_rate)
+
+    # Length-leakage reliability penalty in ReferenceBankV6
+    import numpy as _np
+    rng = _np.random.default_rng(42)
+    durs = _np.linspace(1.0, 10.0, 40)
+    X_ref = _np.column_stack([durs + rng.normal(0, 0.05, 40), rng.normal(0, 1.0, 40)])
+    bank_len = ReferenceBankV6.fit(
+        X_ref, ["f_leaky", "f_clean"], ["F1", "F1"], session_ids=[f"s{i % 4}" for i in range(40)], durations_s=durs,
+    )
+    assert bank_len.reliability[0] < 0.10 and bank_len.reliability[1] > bank_len.reliability[0]
+
+    # Verify 10-domain v5.0.0-complex coverage in eval_v6_gate.py
+    import importlib.util
+    g_spec = importlib.util.spec_from_file_location("eval_v6_gate_check", str(REPO_ROOT / "scripts/eval_v6_gate.py"))
+    g_mod = importlib.util.module_from_spec(g_spec)
+    assert g_spec.loader is not None
+    g_spec.loader.exec_module(g_mod)
+    dom_ids = [cid for cid, _ in g_mod.V5_COMPLEX_SUITE]
+    for prefix in ("01-narrative", "02-frication", "03-plosives", "04-prosody", "05-semiotics",
+                   "06-technical", "07-heteronyms", "08-oov", "09-punctuation", "10-continuity"):
+        assert prefix in dom_ids, f"Missing v5.0.0-complex domain {prefix}"
+
+    # Perturb ONLY sentinel-masked F5/F6/F8 weights to verify they contribute zero gradient under active suite:
+    pc_zero_active = ProductionCouplingLoss(w_lagged=0.0, w_pct=0.0)
+    l_z, d_z = pc_zero_active(x, y)
+    assert "pct" in d_z and float(d_z["pct"].item()) >= 0.0
+    g_z = torch.autograd.grad(l_z, x, allow_unused=True)[0]
+    assert g_z is None or float(g_z.abs().max().item()) == 0.0
+
+    clk_zero_active = MaskedCyclicClockExcessLoss(hops=(), w_prominence=0.0, w_curvature=0.0)
+    l_cz, d_cz = clk_zero_active(x, y)
+    assert "prominence" in d_cz and "curvature" in d_cz
+    g_cz = torch.autograd.grad(l_cz, x, allow_unused=True)[0]
+    assert g_cz is None or float(g_cz.abs().max().item()) == 0.0
+
+    # 4. Sentinel auditor end-to-end refresh produces real active & sentinel metrics
+    m0 = suite.evaluate_sentinel_metrics(x.detach(), y)
+    assert any(k in m0 for k in SENTINEL_PARTITION_V6["F1"]["sentinel"])
+    assert any(k in m0 for k in SENTINEL_PARTITION_V6["F5"]["sentinel"])
+    auditor = AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6)
+    assert auditor.record_refresh(m0, step=0) == {}
+    m1 = {k: v * 0.5 for k, v in m0.items()}
+    audits = auditor.record_refresh(m1, step=100)
+    assert len(audits) >= 4
+    assert auditor.family_transfer(audits) is not None
+
+    # 5. RT-35: Non-finite drops are counted and auto-disable family in controller after N consecutive NaNs
+    p = torch.nn.Parameter(torch.ones(4))
+    ctrl = FullParameterBudgetController([p], shares=dict(NOMINAL_FAMILY_SHARES), rho=0.05)
+    orig_run = suite._run_families
+    def _fake_nan(*args, **kwargs):
+        raw = {f: torch.tensor(1.0) for f in NOMINAL_FAMILY_SHARES}
+        raw["F3"] = torch.tensor(float("nan"))
+        return raw, {}
+    suite._run_families = _fake_nan  # type: ignore[method-assign]
+    try:
+        for _ in range(3):
+            out_f, out_d = suite(x.detach(), y, controller=ctrl)
+            assert "F3" not in out_f
+            assert "nonfinite_drop/F3" in out_d
+        assert suite.nonfinite_drops["F3"] == 3
+        assert ctrl.families["F3"].alpha == 0.0 and "rt35_auto_disable" in ctrl.families["F3"].disabled_reason
+    finally:
+        suite._run_families = orig_run  # type: ignore[method-assign]

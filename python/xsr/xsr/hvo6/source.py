@@ -291,9 +291,8 @@ def regularized_lpc(frames: torch.Tensor, order: int, rel_floor: float = 1e-6, a
     return a, ac
 
 
-def lp_residual_kurtosis(x: torch.Tensor, order: int = 18, win: int = 960, hop: int = 240) -> torch.Tensor:
-    """Per-frame kurtosis of the LP residual on a 16 kHz copy, ``[B, N]`` on a centred 15 ms grid.
-    Peaky glottal excitation -> high; Gaussian -> 3; digital silence -> 0 (finite)."""
+def lp_residual_frames(x: torch.Tensor, order: int = 18, win: int = 960, hop: int = 240) -> torch.Tensor:
+    """Centered 15 ms frames of the regularized LPC residual on a 16 kHz copy -> ``[B, N, win//2]``."""
     x16 = decimate(as_fp(x), 3)
     pe = torch.cat([x16[:, :1], x16[:, 1:] - 0.97 * x16[:, :-1]], -1)
     pe = F.pad(pe, (win // 2, win - win // 2))
@@ -303,10 +302,67 @@ def lp_residual_kurtosis(x: torch.Tensor, order: int = 18, win: int = 960, hop: 
     taps = fr.unfold(-1, order + 1, 1)                                # [B, N, win-order, order+1]
     coef = torch.cat([-a.flip(-1), torch.ones_like(a[..., :1])], -1)
     res = (taps * coef[..., None, :]).sum(-1)[..., win // 4: -(win // 4)]
-    res = res - res.mean(-1, keepdim=True)
+    return res - res.mean(-1, keepdim=True)
+
+
+def lp_residual_kurtosis(x: torch.Tensor, order: int = 18, win: int = 960, hop: int = 240) -> torch.Tensor:
+    """Per-frame kurtosis of the LP residual on a 16 kHz copy, ``[B, N]`` on a centred 15 ms grid.
+    Peaky glottal excitation -> high; Gaussian -> 3; digital silence -> 0 (finite)."""
+    res = lp_residual_frames(x, order=order, win=win, hop=hop)
     m2 = (res * res).mean(-1)
     m4 = (res ** 4).mean(-1)
     return m4 / (m2 + 1e-10) ** 2
+
+
+def lp_residual_spectral_flatness(res: torch.Tensor) -> torch.Tensor:
+    """Differentiable Wiener entropy (spectral flatness) of LP-residual frames ``[B, N, L]`` -> ``[B, N]``."""
+    L = res.shape[-1]
+    nfft = 1 << int(math.ceil(math.log2(max(L, 16))))
+    P = complex_power(torch.fft.rfft(res, nfft))
+    tiny = 1e-10
+    geo = torch.exp(torch.log(P + tiny).mean(-1))
+    ari = P.mean(-1) + tiny
+    return (geo / ari).clamp(0.0, 1.0)
+
+
+def lp_residual_analytic_phase_var(res: torch.Tensor) -> torch.Tensor:
+    """Differentiable circular instantaneous-phase variance of the Hilbert analytic LP residual -> ``[B, N]``.
+
+    Uses FFT Hilbert transform + stabilised unit phasors ``U = z / sqrt(|z|^2 + eps^2)`` and
+    returns ``1 - |mean(U_t conj(U_{t-1}))|`` in ``[0, 1]`` (wrap-free, finite on silence, MPS-safe).
+    """
+    L = res.shape[-1]
+    nfft = 1 << int(math.ceil(math.log2(max(L, 16))))
+    R = torch.fft.rfft(res, nfft)
+    # Build full complex FFT spectrum with negative frequencies zeroed (Hilbert analytic signal)
+    n_pos = R.shape[-1]
+    full = torch.zeros(*res.shape[:-1], nfft, dtype=R.dtype, device=res.device)
+    full[..., 0] = R[..., 0]
+    if nfft % 2 == 0:
+        full[..., 1 : n_pos - 1] = 2.0 * R[..., 1 : n_pos - 1]
+        full[..., n_pos - 1] = R[..., n_pos - 1]
+    else:
+        full[..., 1:n_pos] = 2.0 * R[..., 1:n_pos]
+    z = torch.fft.ifft(full, nfft)[..., :L]
+    re, im = z.real, z.imag
+    eps2 = 1e-6 * (re * re + im * im).mean(-1, keepdim=True) + 1e-12
+    mag = torch.sqrt(re * re + im * im + eps2)
+    ur, ui = re / mag, im / mag
+    qr = ur[..., 1:] * ur[..., :-1] + ui[..., 1:] * ui[..., :-1]
+    qi = ui[..., 1:] * ur[..., :-1] - ur[..., 1:] * ui[..., :-1]
+    mr, mi = qr.mean(-1), qi.mean(-1)
+    return (1.0 - torch.sqrt(mr * mr + mi * mi + 1e-12)).clamp(0.0, 1.0)
+
+
+def lp_residual_glottal_asymmetry(res: torch.Tensor) -> torch.Tensor:
+    """Differentiable glottal exit-flow / cycle-peak asymmetry of LP residual ``[B, N, L]`` -> ``[B, N, 2]``."""
+    m2 = (res * res).mean(-1)
+    m3 = (res ** 3).mean(-1)
+    skew = (m3 / (m2 + 1e-8).pow(1.5)).clamp(-10.0, 10.0)
+    pos_pk = F.softplus(res, beta=20.0).amax(-1)
+    neg_pk = F.softplus(-res, beta=20.0).amax(-1)
+    asym = (pos_pk - neg_pk) / (pos_pk + neg_pk + 1e-5)
+    return torch.stack([skew, asym], -1)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -411,13 +467,20 @@ class GlottalSourceLoss(nn.Module):
     family = "F1"
 
     def __init__(self, weights: Optional[Dict[str, float]] = None, use_cycle: bool = True,
-                 mvf_hz: float = 12000.0) -> None:
+                 mvf_hz: float = 12000.0, cycle_w1_blend: float = 0.0, cycle_bank_size: int = 64) -> None:
         super().__init__()
-        self.w = {"posterior": 1.0, "harmonic": 1.0, "plan": 0.5, "cpp": 0.5, "kurtosis": 0.25, "cycle": 0.25}
+        self.w = {
+            "posterior": 1.0, "harmonic": 1.0, "plan": 0.5, "cpp": 0.5, "kurtosis": 0.25, "cycle": 0.25,
+            "lpc_flatness": 0.0, "lpc_phase_var": 0.0, "glottal_asym": 0.0,
+        }
         if weights:
             self.w.update(weights)
         self.use_cycle = bool(use_cycle)
         self.mvf_hz = float(mvf_hz)
+        self.cycle_w1_blend = float(cycle_w1_blend)
+        self.cycle_bank_size = int(cycle_bank_size)
+        self.register_buffer("_cyc_bank_h", torch.zeros(0, 5))
+        self.register_buffer("_cyc_bank_r", torch.zeros(0, 5))
 
     def forward(self, y_hat: torch.Tensor, y: torch.Tensor, f0_ref: Optional[torch.Tensor] = None,
                 voicing_ref: Optional[torch.Tensor] = None, plan_f0: Optional[torch.Tensor] = None,
@@ -470,23 +533,78 @@ class GlottalSourceLoss(nn.Module):
             aux["cpp"] = l_cpp.detach()
             total = total + self.w["cpp"] * l_cpp
 
-            kuh, kur = lp_residual_kurtosis(yh), lp_residual_kurtosis(yr)
-            vk = resample_mask(v_ref, kuh.shape[-1], kuh)
+            res_h, res_r = lp_residual_frames(yh), lp_residual_frames(yr)
+            vk = resample_mask(v_ref, res_h.shape[1], res_h)
+            kuh = (res_h ** 4).mean(-1) / ((res_h * res_h).mean(-1) + 1e-10) ** 2
+            kur = (res_r ** 4).mean(-1) / ((res_r * res_r).mean(-1) + 1e-10) ** 2
             l_kurt = wmean(pseudo_huber(torch.log1p(kuh) - torch.log1p(kur), 0.1), vk).mean() / 0.1
             aux["kurtosis"] = l_kurt.detach()
-            total = total + self.w["kurtosis"] * l_kurt
+            if self.w["kurtosis"] != 0.0:
+                total = total + self.w["kurtosis"] * l_kurt
+
+            if self.w["lpc_flatness"] != 0.0 or self.w["lpc_phase_var"] != 0.0 or self.w["glottal_asym"] != 0.0:
+                fl_h, fl_r = lp_residual_spectral_flatness(res_h), lp_residual_spectral_flatness(res_r).detach()
+                l_flat = wmean(pseudo_huber(fl_h - fl_r, 0.05), vk).mean() / 0.05
+                aux["lpc_flatness"] = l_flat.detach()
+                if self.w["lpc_flatness"] != 0.0:
+                    total = total + self.w["lpc_flatness"] * l_flat
+
+                pv_h, pv_r = lp_residual_analytic_phase_var(res_h), lp_residual_analytic_phase_var(res_r).detach()
+                l_pv = wmean(pseudo_huber(pv_h - pv_r, 0.05), vk).mean() / 0.05
+                aux["lpc_phase_var"] = l_pv.detach()
+                if self.w["lpc_phase_var"] != 0.0:
+                    total = total + self.w["lpc_phase_var"] * l_pv
+
+                ga_h, ga_r = lp_residual_glottal_asymmetry(res_h), lp_residual_glottal_asymmetry(res_r).detach()
+                l_ga = wmean(pseudo_huber(ga_h - ga_r, 0.25).mean(-1), vk).mean() / 0.25
+                aux["glottal_asym"] = l_ga.detach()
+                if self.w["glottal_asym"] != 0.0:
+                    total = total + self.w["glottal_asym"] * l_ga
 
             if self.use_cycle:
-                l_cyc = yh.sum() * 0.0
+                l_cyc_pair = yh.sum() * 0.0
+                cyc_vecs_h, cyc_vecs_r = [], []
                 for b in range(yh.shape[0]):
                     sh = cycle_perturbation(yh[b], fN[b], vN[b])
                     sr_ = cycle_perturbation(yr[b], fN[b], vN[b])
                     if float(sh["n_cycles"]) == 0.0 or float(sr_["n_cycles"]) == 0.0:
                         continue
-                    for k in ("jitter_med_pct", "jitter_p90_pct", "shimmer_med_pct", "shimmer_p90_pct"):
-                        l_cyc = l_cyc + pseudo_huber(torch.log(sh[k] + 1e-3) - torch.log(sr_[k].detach() + 1e-3), 0.1) / 0.1
-                    l_cyc = l_cyc + pseudo_huber(sh["jitter_lag1"] - sr_["jitter_lag1"].detach(), 0.1) / 0.1
-                l_cyc = l_cyc / yh.shape[0]
+                    vh_b = torch.stack([
+                        torch.log(sh["jitter_med_pct"] + 1e-3),
+                        torch.log(sh["jitter_p90_pct"] + 1e-3),
+                        torch.log(sh["shimmer_med_pct"] + 1e-3),
+                        torch.log(sh["shimmer_p90_pct"] + 1e-3),
+                        sh["jitter_lag1"],
+                    ])
+                    vr_b = torch.stack([
+                        torch.log(sr_["jitter_med_pct"].detach() + 1e-3),
+                        torch.log(sr_["jitter_p90_pct"].detach() + 1e-3),
+                        torch.log(sr_["shimmer_med_pct"].detach() + 1e-3),
+                        torch.log(sr_["shimmer_p90_pct"].detach() + 1e-3),
+                        sr_["jitter_lag1"].detach(),
+                    ])
+                    cyc_vecs_h.append(vh_b)
+                    cyc_vecs_r.append(vr_b)
+                    l_cyc_pair = l_cyc_pair + pseudo_huber(vh_b - vr_b, 0.1).sum() / 0.1
+                l_cyc_pair = l_cyc_pair / yh.shape[0]
+                l_cyc = l_cyc_pair
+                if self.cycle_w1_blend > 0.0 and cyc_vecs_h:
+                    ch_mat = torch.stack(cyc_vecs_h, 0)
+                    cr_mat = torch.stack(cyc_vecs_r, 0)
+                    pool_h = torch.cat([ch_mat, self._cyc_bank_h.to(ch_mat)], 0) if self._cyc_bank_h.shape[0] > 0 else ch_mat
+                    pool_r = torch.cat([cr_mat, self._cyc_bank_r.to(cr_mat)], 0) if self._cyc_bank_r.shape[0] > 0 else cr_mat
+                    m_len = min(pool_h.shape[0], pool_r.shape[0])
+                    if m_len >= 2:
+                        sh_s = torch.sort(pool_h[:m_len], dim=0).values
+                        sr_s = torch.sort(pool_r[:m_len], dim=0).values
+                        l_w1 = (sh_s - sr_s).abs().mean() * 5.0
+                        eta = min(max(self.cycle_w1_blend, 0.0), 1.0)
+                        l_cyc = (1.0 - eta) * l_cyc_pair + eta * l_w1
+                        aux["cycle_w1"] = l_w1.detach()
+                    if self.cycle_bank_size > 0:
+                        with torch.no_grad():
+                            self._cyc_bank_h = torch.cat([self._cyc_bank_h.to(ch_mat), ch_mat.detach()], 0)[-self.cycle_bank_size:]
+                            self._cyc_bank_r = torch.cat([self._cyc_bank_r.to(cr_mat), cr_mat.detach()], 0)[-self.cycle_bank_size:]
                 aux["cycle"] = l_cyc.detach()
                 total = total + self.w["cycle"] * l_cyc
         return total, aux
@@ -495,6 +613,7 @@ class GlottalSourceLoss(nn.Module):
 __all__ = [
     "sinc_lowpass", "fir", "decimate", "highpass", "bandpass", "nccf", "f0_grid", "log_f0_posterior", "f0_track",
     "js_divergence", "cdf_distance", "gaussian_log_f0_target", "harmonic_comb_mask", "subband_harmonicity",
-    "harmonic_comb_weights", "cepstral_peak_prominence", "frame_energy_db", "cpp_effort_coupling", "regularized_lpc", "lp_residual_kurtosis",
-    "cycle_perturbation", "GlottalSourceLoss", "DEFAULT_HARMONICITY_BANDS",
+    "harmonic_comb_weights", "cepstral_peak_prominence", "frame_energy_db", "cpp_effort_coupling", "regularized_lpc",
+    "lp_residual_frames", "lp_residual_kurtosis", "lp_residual_spectral_flatness", "lp_residual_analytic_phase_var",
+    "lp_residual_glottal_asymmetry", "cycle_perturbation", "GlottalSourceLoss", "DEFAULT_HARMONICITY_BANDS",
 ]

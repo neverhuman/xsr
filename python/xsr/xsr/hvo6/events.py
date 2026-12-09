@@ -130,13 +130,13 @@ class PerEventConsonantTransportLoss(nn.Module):
     family = "F3"
 
     def __init__(self, pre_ms: float = 20.0, post_ms: float = 40.0, smooth_ms: float = 2.0, max_events: int = 16,
-                 w_transport: float = 1.0, w_energy: float = 0.5, w_lag: float = 0.5) -> None:
+                 w_transport: float = 1.0, w_energy: float = 0.5, w_lag: float = 0.5, w_microjerk: float = 0.0) -> None:
         super().__init__()
         fpm = MS // ENV_FRAME
         self.pre, self.post = int(pre_ms * fpm), int(post_ms * fpm)
         self.k = max(3, int(smooth_ms * fpm))
         self.max_events = int(max_events)
-        self.w = (float(w_transport), float(w_energy), float(w_lag))
+        self.w = (float(w_transport), float(w_energy), float(w_lag), float(w_microjerk))
         self.frame_ms = ENV_FRAME / MS
 
     def _env(self, x: torch.Tensor, cutoff: float, low: bool) -> torch.Tensor:
@@ -160,6 +160,7 @@ class PerEventConsonantTransportLoss(nn.Module):
             vmask = valid.to(yh.dtype)
             total_t = yh.sum() * 0.0
             total_e = yh.sum() * 0.0
+            l_jerk = yh.sum() * 0.0
             cents = {}
             for name, cut, low in (("high", 1500.0, False), ("low", 800.0, True)):
                 eh, er = self._env(yh, cut, low), self._env(yr, cut, low)
@@ -177,12 +178,21 @@ class PerEventConsonantTransportLoss(nn.Module):
                 total_e = total_e + (guard * vmask).sum() / vmask.sum().clamp_min(1.0)
                 t = torch.arange(ph.shape[-1], device=yh.device, dtype=yh.dtype) * self.frame_ms
                 cents[name] = ((ph * t).sum(-1), (pr * t).sum(-1))
+                # Plosive VOT 3rd-order log-energy micro-jerk inside closure-preceded release windows (auth_spec §3.4)
+                if name == "high" and self.w[3] != 0.0 and wh.shape[-1] >= 8:
+                    lh_w = db(mh, -140.0)
+                    lr_w = db(mr, -140.0)
+                    d3h = lh_w[..., 3:] - 3.0 * lh_w[..., 2:-1] + 3.0 * lh_w[..., 1:-2] - lh_w[..., :-3]
+                    d3r = lr_w[..., 3:] - 3.0 * lr_w[..., 2:-1] + 3.0 * lr_w[..., 1:-2] - lr_w[..., :-3]
+                    ins3 = ins[..., 3:] * ins[..., :-3]
+                    j_ev = (pseudo_huber((d3h - d3r) / 5.0, 1.0) * ins3).sum(-1) / ins3.sum(-1).clamp_min(1.0)
+                    l_jerk = (j_ev * vmask).sum() / vmask.sum().clamp_min(1.0)
             lag_h = cents["low"][0] - cents["high"][0]
             lag_r = cents["low"][1] - cents["high"][1]
             l_lag = (pseudo_huber(lag_h - lag_r, 1.0) * vmask).sum() / vmask.sum().clamp_min(1.0)
-            loss = self.w[0] * total_t + self.w[1] * total_e + self.w[2] * l_lag
+            loss = self.w[0] * total_t + self.w[1] * total_e + self.w[2] * l_lag + self.w[3] * l_jerk
         return loss, {"transport_ms": total_t.detach(), "energy": total_e.detach(), "lag": l_lag.detach(),
-                      "valid_events": vmask.sum().detach()}
+                      "vot_microjerk": l_jerk.detach(), "valid_events": vmask.sum().detach()}
 
 
 def onset_slope_loss(y_hat: torch.Tensor, y: torch.Tensor, cutoffs: Sequence[float] = (300.0, 1500.0, 4000.0, 8000.0),

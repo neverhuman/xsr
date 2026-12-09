@@ -162,9 +162,11 @@ class FricationAirLoss(nn.Module):
 
     family = "F2"
 
-    def __init__(self, profile_weight: float = 1.0, air_weight: float = 1.0, delta_db: float = 1.0) -> None:
+    def __init__(self, profile_weight: float = 1.0, air_weight: float = 1.0, delta_db: float = 1.0,
+                 exclude_terms: Sequence[str] = ()) -> None:
         super().__init__()
         self.profile_weight, self.air_weight, self.delta_db = float(profile_weight), float(air_weight), float(delta_db)
+        self.exclude_terms = frozenset(exclude_terms)
 
     def forward(self, y_hat: torch.Tensor, y: torch.Tensor, reference_mask: Optional[torch.Tensor] = None,
                 voicing_ref: Optional[torch.Tensor] = None, cache=None) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
@@ -186,14 +188,16 @@ class FricationAirLoss(nn.Module):
                 pr = db(wmean(Br, m[:, None]), -120.0)
                 lc = (presence * pseudo_huber(ph - pr, self.delta_db).mean(1)).mean() / self.delta_db
                 aux[f"profile/{c}"] = lc.detach()
-                total = total + self.profile_weight * lc
+                if f"profile/{c}" not in self.exclude_terms:
+                    total = total + self.profile_weight * lc
             m = ctx["any_frication"]
             presence = (m.sum(-1) / (m.sum(-1) + 1.0))
             fh, fr = air_features(Ph, m), air_features(Pr, m)
             for k, s in AIR_SCALES.items():
                 lk = (presence * pseudo_huber((fh[k] - fr[k]) / s, 1.0)).mean()
                 aux[f"air/{k}"] = lk.detach()
-                total = total + self.air_weight * lk / len(AIR_SCALES)
+                if f"air/{k}" not in self.exclude_terms:
+                    total = total + self.air_weight * lk / len(AIR_SCALES)
         return total, aux
 
 
@@ -318,9 +322,10 @@ class MaskedCyclicClockExcessLoss(nn.Module):
     family = "F8"
 
     def __init__(self, hops: Sequence[int] = (240, 480, 960, 1920), cells: int = 8, gate: float = 0.5,
-                 knee: float = 1.0) -> None:
+                 knee: float = 1.0, w_prominence: float = 1.0, w_curvature: float = 1.0) -> None:
         super().__init__()
         self.hops, self.cells, self.gate, self.knee = tuple(int(h) for h in hops), int(cells), float(gate), float(knee)
+        self.w_prominence, self.w_curvature = float(w_prominence), float(w_curvature)
 
     def forward(self, y_hat: torch.Tensor, y: torch.Tensor, unvoiced_mask: Optional[torch.Tensor] = None,
                 cache=None) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
@@ -350,7 +355,10 @@ class MaskedCyclicClockExcessLoss(nn.Module):
             fr = fft_freqs(CURV_RES[1], SR, Ph)
             lc = one_sided_huber(spectral_curvature_db(Ph, wf, fr) - spectral_curvature_db(Pr, wf, fr), self.knee).mean()
             aux["prominence"], aux["curvature"] = lp.detach(), lc.detach()
-            total = total + lp + lc
+            if self.w_prominence != 0.0:
+                total = total + self.w_prominence * lp
+            if self.w_curvature != 0.0:
+                total = total + self.w_curvature * lc
         return total, aux
 
 

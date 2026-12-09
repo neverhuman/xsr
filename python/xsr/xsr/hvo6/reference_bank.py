@@ -100,7 +100,8 @@ class ReferenceBankV6:
     # -------------------------------------------------------------------------------
     @classmethod
     def fit(cls, X: np.ndarray, feature_ids: Sequence[str], families: Sequence[str], *, session_ids: Sequence[str],
-            channel_ids: Sequence[str] | None = None, sentinel_fraction: float = 0.30, seed: int = 6,
+            channel_ids: Sequence[str] | None = None, durations_s: Sequence[float] | None = None,
+            sentinel_fraction: float = 0.30, seed: int = 6,
             n_split_half: int = 16, vif_max: float = 10.0, metadata: Mapping[str, Any] | None = None) -> "ReferenceBankV6":
         X = np.asarray(X, dtype=np.float64)
         N, Fn = X.shape
@@ -156,7 +157,21 @@ class ReferenceBankV6:
         else:
             chan = np.ones(Fn)
         vif_pen = np.minimum(1.0, vif_max / np.maximum(vif, 1e-12))
-        reliability = np.clip(sh_rel * vif_pen * chan, 0.0, 1.0)
+        # Length-leakage reliability penalty max(0, 1 - 2*|rho_{l,f}|) (auth_spec §5.1)
+        if durations_s is not None and len(durations_s) == N:
+            dur = np.asarray(durations_s, dtype=np.float64)
+            dur_c = dur - dur.mean()
+            dur_sd = float(np.sqrt(np.mean(dur_c * dur_c)))
+            if dur_sd > 1e-9:
+                xc = Zc - Zc.mean(axis=0, keepdims=True)
+                xsd = np.sqrt(np.mean(xc * xc, axis=0))
+                rho_l = np.where(xsd > 1e-9, np.mean(xc * dur_c[:, None], axis=0) / np.maximum(xsd * dur_sd, 1e-12), 0.0)
+                len_inv = np.clip(1.0 - 2.0 * np.abs(rho_l), 0.0, 1.0)
+            else:
+                len_inv = np.ones(Fn)
+        else:
+            len_inv = np.ones(Fn)
+        reliability = np.clip(sh_rel * vif_pen * chan * len_inv, 0.0, 1.0)
 
         partition = stratified_sentinel_partition(feature_ids, families, sentinel_fraction=sentinel_fraction, seed=seed)
         meta = {"version": BANK_VERSION, "seed": seed, "sentinel_fraction": sentinel_fraction,

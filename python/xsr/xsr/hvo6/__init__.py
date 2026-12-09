@@ -53,6 +53,7 @@ from .auditory import (
     masking_weights,
     true_peak_hinge,
     uniform_filterbank,
+    voiced_compressed_complex_stft_loss,
 )
 from .source import (
     GlottalSourceLoss,
@@ -60,7 +61,11 @@ from .source import (
     cycle_perturbation,
     harmonic_comb_mask,
     log_f0_posterior,
+    lp_residual_analytic_phase_var,
+    lp_residual_frames,
+    lp_residual_glottal_asymmetry,
     lp_residual_kurtosis,
+    lp_residual_spectral_flatness,
     nccf,
     regularized_lpc,
     subband_harmonicity,
@@ -91,6 +96,7 @@ from .coupling import (
     ConditionalBiasedRBFMMDLoss,
     PairedDifferenceCalibrationLoss,
     ProductionCouplingLoss,
+    ShrinkageCovarianceCouplingLoss,
     SlicedW2Loss,
     lagged_cross_moments,
     physiological_state_tracks,
@@ -147,7 +153,10 @@ for _mod_name, _syms in (
         "RhoSchedule", "all_generator_grads", "project_cone", "project_cone_lists",
     )),
     ("content", ("CompleteSpanLatticeCTCLoss", "ContentLossResult")),
-    ("production_loss", ("HplV6ProductionLoss", "Hvo6WaveformFamilySuite", "ProductionLossOutput")),
+    ("production_loss", (
+        "HplV6ProductionLoss", "Hvo6WaveformFamilySuite", "ProductionLossOutput",
+        "SENTINEL_PARTITION_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
+    )),
     ("reference_bank", ("ReferenceBankV6",)),
     ("audit", ("AntiGoodhartSentinelAuditor", "CorruptionBank")),
 ):
