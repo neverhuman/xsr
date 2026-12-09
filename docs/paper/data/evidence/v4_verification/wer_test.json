@@ -1,0 +1,394 @@
+{
+ "human": {
+  "n": 153,
+  "wer_pct": 2.8873917228103947,
+  "cer_pct": 0.9430604982206405,
+  "n_utts_with_errors": 42,
+  "worst": [
+   {
+    "uid": "jenny_18505",
+    "wer": 75.0,
+    "ref": "PALE ROUX (ROUX BLOND)",
+    "hyp": "Pale Rue, Rue Blonde"
+   },
+   {
+    "uid": "jenny_18502",
+    "wer": 66.66666666666667,
+    "ref": "ESCOFFIER ON ROUX",
+    "hyp": "Escoffier Enrou."
+   },
+   {
+    "uid": "jenny_18508",
+    "wer": 50.0,
+    "ref": "BROWN ROUX (ROUX BRUN)",
+    "hyp": "Brown Roo, Roo Brun."
+   },
+   {
+    "uid": "jenny_18503",
+    "wer": 50.0,
+    "ref": "WHITE ROUX (ROUX BLANC)",
+    "hyp": "White Rue, Rue Blanc."
+   },
+   {
+    "uid": "jenny_18602",
+    "wer": 22.22222222222222,
+    "ref": "You can also do this recipe in a multicooker.",
+    "hyp": "You can also do this recipe in a multi-cooker."
+   },
+   {
+    "uid": "jenny_18726",
+    "wer": 20.0,
+    "ref": "Got my pcdl through Barclays.",
+    "hyp": "Got my PCGL through Barclays."
+   },
+   {
+    "uid": "jenny_18595",
+    "wer": 20.0,
+    "ref": "A clean, white towel large enough to cover the paellera",
+    "hyp": "clean white towel large enough to cover the paella."
+   },
+   {
+    "uid": "jenny_18707",
+    "wer": 18.181818181818183,
+    "ref": "At first I was quite terrified by the lift-off itself.",
+    "hyp": "At first I was quite terrified by the liftoff itself."
+   }
+  ]
+ },
+ "v3_s0": {
+  "n": 153,
+  "wer_pct": 3.0798845043310874,
+  "cer_pct": 1.0053380782918149,
+  "n_utts_with_errors": 39,
+  "worst": [
+   {
+    "uid": "jenny_18503",
+    "wer": 100.0,
+    "ref": "WHITE ROUX (ROUX BLANC)",
+    "hyp": "Why true rue blank?"
+   },
+   {
+    "uid": "jenny_18502",
+    "wer": 100.0,
+    "ref": "ESCOFFIER ON ROUX",
+    "hyp": "S. Koffer on Rue"
+   },
+   {
+    "uid": "jenny_18508",
+    "wer": 75.0,
+    "ref": "BROWN ROUX (ROUX BRUN)",
+    "hyp": "Bran Roo Roo Brun."
+   },
+   {
+    "uid": "jenny_18505",
+    "wer": 75.0,
+    "ref": "PALE ROUX (ROUX BLOND)",
+    "hyp": "Pale Roo Roo Blonde."
+   },
+   {
+    "uid": "jenny_18531",
+    "wer": 50.0,
+    "ref": "powdered sugar",
+    "hyp": "Powder Sugar"
+   },
+   {
+    "uid": "jenny_18654",
+    "wer": 33.333333333333336,
+    "ref": "Mastering the art of cooking paellas",
+    "hyp": "Mastering the art of cooking pail as"
+   },
+   {
+    "uid": "jenny_18626",
+    "wer": 28.571428571428573,
+    "ref": "Clean the snails, poultry and rabbit thoroughly.",
+    "hyp": "Clean the snails, poultry and drab it thoroughly."
+   },
+   {
+    "uid": "jenny_18582",
+    "wer": 28.571428571428573,
+    "ref": "World's Best French Toast Recipe on YouTube",
+    "hyp": "World's best French toast recipe on the outtube."
+   }
+  ]
+ },
+ "v3_s1": {
+  "n": 153,
+  "wer_pct": 3.7054860442733397,
+  "cer_pct": 1.2277580071174377,
+  "n_utts_with_errors": 45,
+  "worst": [
+   {
+    "uid": "jenny_18502",
+    "wer": 100.0,
+    "ref": "ESCOFFIER ON ROUX",
+    "hyp": "S. Khafir Anru"
+   },
+   {
+    "uid": "jenny_18508",
+    "wer": 75.0,
+    "ref": "BROWN ROUX (ROUX BRUN)",
+    "hyp": "Bran Roo Roo Brun"
+   },
+   {
+    "uid": "jenny_18505",
+    "wer": 75.0,
+    "ref": "PALE ROUX (ROUX BLOND)",
+    "hyp": "Pale Roo Roo Blonde"
+   },
+   {
+    "uid": "jenny_18503",
+    "wer": 75.0,
+    "ref": "WHITE ROUX (ROUX BLANC)",
+    "hyp": "Why true Ru Blanc?"
+   },
+   {
+    "uid": "jenny_18646",
+    "wer": 33.333333333333336,
+    "ref": "Italians call this texture al dente.",
+    "hyp": "Italians call this texture algent."
+   },
+   {
+    "uid": "jenny_18626",
+    "wer": 28.571428571428573,
+    "ref": "Clean the snails, poultry and rabbit thoroughly.",
+    "hyp": "Clean the snails, poultry and wrap it thoroughly."
+   },
+   {
+    "uid": "jenny_18582",
+    "wer": 28.571428571428573,
+    "ref": "World's Best French Toast Recipe on YouTube",
+    "hyp": "World's best French toast recipe on your top."
+   },
+   {
+    "uid": "jenny_18703",
+    "wer": 25.0,
+    "ref": "Good quality Parmesan cheese may replace the Pecorino for a milder taste.",
+    "hyp": "Good quality parm the Zanchese may replace the Pecorino for a milder taste."
+   }
+  ]
+ },
+ "v3_s2": {
+  "n": 153,
+  "wer_pct": 2.935514918190568,
+  "cer_pct": 0.9786476868327402,
+  "n_utts_with_errors": 36,
+  "worst": [
+   {
+    "uid": "jenny_18502",
+    "wer": 100.0,
+    "ref": "ESCOFFIER ON ROUX",
+    "hyp": "Es kaffir on roue."
+   },
+   {
+    "uid": "jenny_18508",
+    "wer": 75.0,
+    "ref": "BROWN ROUX (ROUX BRUN)",
+    "hyp": "Brang Roo Roo Brun."
+   },
+   {
+    "uid": "jenny_18505",
+    "wer": 75.0,
+    "ref": "PALE ROUX (ROUX BLOND)",
+    "hyp": "Pale Roo Roo Blonde."
+   },
+   {
+    "uid": "jenny_18503",
+    "wer": 75.0,
+    "ref": "WHITE ROUX (ROUX BLANC)",
+    "hyp": "Why true Ru Blanc?"
+   },
+   {
+    "uid": "jenny_18595",
+    "wer": 30.0,
+    "ref": "A clean, white towel large enough to cover the paellera",
+    "hyp": "A clean white towel large enough to cover the pile or a..."
+   },
+   {
+    "uid": "jenny_18626",
+    "wer": 28.571428571428573,
+    "ref": "Clean the snails, poultry and rabbit thoroughly.",
+    "hyp": "Clean the snails, poultry and drab it thoroughly."
+   },
+   {
+    "uid": "jenny_18602",
+    "wer": 22.22222222222222,
+    "ref": "You can also do this recipe in a multicooker.",
+    "hyp": "You can also do this recipe in a multi cooker."
+   },
+   {
+    "uid": "jenny_18586",
+    "wer": 22.22222222222222,
+    "ref": "Valencians consider Valencian paella and seafood paella as authentic.",
+    "hyp": "Valencians consider Valencian pail and seafood pail as authentic."
+   }
+  ]
+ },
+ "v4_s0": {
+  "n": 153,
+  "wer_pct": 2.743022136669875,
+  "cer_pct": 0.8718861209964412,
+  "n_utts_with_errors": 33,
+  "worst": [
+   {
+    "uid": "jenny_18503",
+    "wer": 100.0,
+    "ref": "WHITE ROUX (ROUX BLANC)",
+    "hyp": "Why true rue blank?"
+   },
+   {
+    "uid": "jenny_18502",
+    "wer": 100.0,
+    "ref": "ESCOFFIER ON ROUX",
+    "hyp": "Eskafir Anru."
+   },
+   {
+    "uid": "jenny_18508",
+    "wer": 75.0,
+    "ref": "BROWN ROUX (ROUX BRUN)",
+    "hyp": "Brun Roo Roo Brun."
+   },
+   {
+    "uid": "jenny_18505",
+    "wer": 75.0,
+    "ref": "PALE ROUX (ROUX BLOND)",
+    "hyp": "Pale Roo Roo Blonde."
+   },
+   {
+    "uid": "jenny_18739",
+    "wer": 27.272727272727273,
+    "ref": "And btw a market is not privatly owned as you describe.",
+    "hyp": "And Betwa Market is not privately owned as you describe."
+   },
+   {
+    "uid": "jenny_18602",
+    "wer": 22.22222222222222,
+    "ref": "You can also do this recipe in a multicooker.",
+    "hyp": "You can also do this recipe in a multi-cooker."
+   },
+   {
+    "uid": "jenny_18586",
+    "wer": 22.22222222222222,
+    "ref": "Valencians consider Valencian paella and seafood paella as authentic.",
+    "hyp": "Valencians consider Valencian Piela and Seafood Piela as authentic."
+   },
+   {
+    "uid": "jenny_18726",
+    "wer": 20.0,
+    "ref": "Got my pcdl through Barclays.",
+    "hyp": "Got my pctl through Barclays."
+   }
+  ]
+ },
+ "v4_s1": {
+  "n": 153,
+  "wer_pct": 3.1280076997112607,
+  "cer_pct": 0.9786476868327402,
+  "n_utts_with_errors": 40,
+  "worst": [
+   {
+    "uid": "jenny_18502",
+    "wer": 100.0,
+    "ref": "ESCOFFIER ON ROUX",
+    "hyp": "Escafir Anru."
+   },
+   {
+    "uid": "jenny_18505",
+    "wer": 75.0,
+    "ref": "PALE ROUX (ROUX BLOND)",
+    "hyp": "Pale Roo Roo Blonde."
+   },
+   {
+    "uid": "jenny_18503",
+    "wer": 75.0,
+    "ref": "WHITE ROUX (ROUX BLANC)",
+    "hyp": "White Rue Rue Blank."
+   },
+   {
+    "uid": "jenny_18531",
+    "wer": 50.0,
+    "ref": "powdered sugar",
+    "hyp": "Pouser Sugar"
+   },
+   {
+    "uid": "jenny_18508",
+    "wer": 50.0,
+    "ref": "BROWN ROUX (ROUX BRUN)",
+    "hyp": "Brown Roo Roo Brun."
+   },
+   {
+    "uid": "jenny_18739",
+    "wer": 27.272727272727273,
+    "ref": "And btw a market is not privatly owned as you describe.",
+    "hyp": "and Betwa market is not privately owned as you describe."
+   },
+   {
+    "uid": "jenny_18602",
+    "wer": 22.22222222222222,
+    "ref": "You can also do this recipe in a multicooker.",
+    "hyp": "You can also do this recipe in a multi-cooker."
+   },
+   {
+    "uid": "jenny_18586",
+    "wer": 22.22222222222222,
+    "ref": "Valencians consider Valencian paella and seafood paella as authentic.",
+    "hyp": "Valencians consider Valencian Piela and Seafood Piela as authentic."
+   }
+  ]
+ },
+ "v4_s2": {
+  "n": 153,
+  "wer_pct": 2.743022136669875,
+  "cer_pct": 0.9697508896797153,
+  "n_utts_with_errors": 32,
+  "worst": [
+   {
+    "uid": "jenny_18508",
+    "wer": 100.0,
+    "ref": "BROWN ROUX (ROUX BRUN)",
+    "hyp": "Ranru rubran."
+   },
+   {
+    "uid": "jenny_18502",
+    "wer": 100.0,
+    "ref": "ESCOFFIER ON ROUX",
+    "hyp": "Escafira Enru"
+   },
+   {
+    "uid": "jenny_18505",
+    "wer": 75.0,
+    "ref": "PALE ROUX (ROUX BLOND)",
+    "hyp": "Pale Ruru Blonde."
+   },
+   {
+    "uid": "jenny_18503",
+    "wer": 75.0,
+    "ref": "WHITE ROUX (ROUX BLANC)",
+    "hyp": "Why true Ru Blanc?"
+   },
+   {
+    "uid": "jenny_18535",
+    "wer": 30.0,
+    "ref": "raspberries and/or strawberries and/or blueberries and/or bananas",
+    "hyp": "raspberries and your strawberries and your blueberries and your bananas."
+   },
+   {
+    "uid": "jenny_18739",
+    "wer": 27.272727272727273,
+    "ref": "And btw a market is not privatly owned as you describe.",
+    "hyp": "and Betwa market is not privately owned as you describe."
+   },
+   {
+    "uid": "jenny_18602",
+    "wer": 22.22222222222222,
+    "ref": "You can also do this recipe in a multicooker.",
+    "hyp": "You can also do this recipe in a multi-cooker."
+   },
+   {
+    "uid": "jenny_18586",
+    "wer": 22.22222222222222,
+    "ref": "Valencians consider Valencian paella and seafood paella as authentic.",
+    "hyp": "Valencians consider Valencian Piela and Seafood Piela as authentic."
+   }
+  ]
+ }
+}
