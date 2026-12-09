@@ -229,9 +229,11 @@ class ProductionCouplingLoss(nn.Module):
 
     family = "F5"
 
-    def __init__(self, taus_ms: Sequence[float] = DEFAULT_TAUS_MS, delta: float = 0.1, tremor_beta: float = 0.0) -> None:
+    def __init__(self, taus_ms: Sequence[float] = DEFAULT_TAUS_MS, delta: float = 0.1, tremor_beta: float = 0.0,
+                 w_lagged: float = 1.0, w_pct: float = 1.0) -> None:
         super().__init__()
         self.taus_ms, self.delta, self.tremor_beta = tuple(taus_ms), float(delta), float(tremor_beta)
+        self.w_lagged, self.w_pct = float(w_lagged), float(w_pct)
 
     def forward(self, y_hat: torch.Tensor, y: torch.Tensor, speed: float = 1.0, speed_ref: float = 1.0,
                 cache=None) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
@@ -250,7 +252,11 @@ class ProductionCouplingLoss(nn.Module):
             Ch = production_coupling_tensor(th.values, vh, speed, tremor_beta=self.tremor_beta)
             Cr = production_coupling_tensor(tr.values, tr.valid_mask, speed_ref, tremor_beta=self.tremor_beta)
             l_pct = sum(pseudo_huber(Ch[k] - Cr[k], self.delta).mean() for k in ("slow", "fast")) / (2 * self.delta)
-            loss = l_lag + l_pct
+            loss = yh.sum() * 0.0
+            if self.w_lagged != 0.0:
+                loss = loss + self.w_lagged * l_lag
+            if self.w_pct != 0.0:
+                loss = loss + self.w_pct * l_pct
             if self.tremor_beta and "tremor" in Ch:
                 loss = loss + pseudo_huber(Ch["tremor"] - Cr["tremor"], self.delta).mean()
         return loss, {"lagged": l_lag.detach(), "pct": l_pct.detach()}
@@ -381,6 +387,55 @@ class SlicedW2Loss(nn.Module):
         return loss, {"bank": torch.tensor(float(self.bank.shape[0]))}
 
 
+class ShrinkageCovarianceCouplingLoss(nn.Module):
+    """Differentiable Ledoit-Wolf shrinkage-covariance coupling loss (RFC §3.3 / §4.2).
+
+    Matches shrunk cross-feature covariance ``||Sigma_hat - Sigma_ref||_F^2 / D^2`` over the
+    standardized active-only physiological summary vector ``[B, D]`` stabilized by a detached
+    FIFO memory bank so small GPU batches (`B=4..8`) still yield well-conditioned covariances.
+    """
+
+    family = "F5"
+
+    def __init__(self, dim: int, bank_size: int = 128, shrinkage: float = 0.10) -> None:
+        super().__init__()
+        self.dim = int(dim)
+        self.bank_size = int(bank_size)
+        self.shrinkage = float(shrinkage)
+        self.register_buffer("bank_m", torch.zeros(0, self.dim))
+        self.register_buffer("bank_r", torch.zeros(0, self.dim))
+
+    def _shrunk_cov(self, Z: torch.Tensor) -> torch.Tensor:
+        n, d = Z.shape
+        Zc = Z - Z.mean(0, keepdim=True)
+        S = (Zc.T @ Zc) / max(n - 1, 1)
+        mu = torch.trace(S) / max(d, 1)
+        eye = torch.eye(d, device=Z.device, dtype=Z.dtype)
+        return (1.0 - self.shrinkage) * S + self.shrinkage * mu * eye
+
+    def forward(
+        self, z_model: torch.Tensor, z_ref: torch.Tensor, update_bank: bool = True
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        zm = z_model.float()
+        zr = z_ref.detach().float()
+        pool_m = torch.cat([zm, self.bank_m.to(zm)], 0) if self.bank_m.shape[0] > 0 else zm
+        pool_r = torch.cat([zr, self.bank_r.to(zr)], 0) if self.bank_r.shape[0] > 0 else zr
+        if pool_m.shape[0] < 3 or pool_r.shape[0] < 3:
+            loss = zm.sum() * 0.0
+        else:
+            # Standardize jointly by frozen reference batch+bank scale so every dimension contributes equally
+            mu_r = pool_r.mean(0, keepdim=True)
+            sd_r = pool_r.std(0, unbiased=False, keepdim=True).clamp_min(1e-3)
+            cov_m = self._shrunk_cov(((pool_m - mu_r) / sd_r).clamp(-6.0, 6.0))
+            cov_r = self._shrunk_cov(((pool_r - mu_r) / sd_r).clamp(-6.0, 6.0)).detach()
+            loss = ((cov_m - cov_r) ** 2).mean()
+        if update_bank and self.bank_size > 0:
+            with torch.no_grad():
+                self.bank_m = torch.cat([self.bank_m.to(zm), zm.detach()], 0)[-self.bank_size :]
+                self.bank_r = torch.cat([self.bank_r.to(zr), zr.detach()], 0)[-self.bank_size :]
+        return loss, {"cov_frob": loss.detach(), "bank": torch.tensor(float(self.bank_m.shape[0]))}
+
+
 class PairedDifferenceCalibrationLoss(nn.Module):
     """"Second-take" rule: standardised take-to-take differences ``d = (phi_a - phi_b) / sigma`` of
     a human speaker are ~ N(0, 2); loss ``mean(d)^2 + (var(d) - 2)^2 / 4`` (per feature, averaged).
@@ -448,5 +503,5 @@ def twin_view(x_hat: torch.Tensor, x_ref: Optional[torch.Tensor] = None, generat
 __all__ = [
     "STATE_TRACK_NAMES", "STATE_TRACK_UNITS", "STATE_FRAME_RATE", "physiological_state_tracks", "masked_standardize",
     "DEFAULT_TAUS_MS", "lagged_cross_moments", "production_coupling_tensor", "ProductionCouplingLoss",
-    "ConditionalBiasedRBFMMDLoss", "SlicedW2Loss", "PairedDifferenceCalibrationLoss", "twin_view",
+    "ConditionalBiasedRBFMMDLoss", "SlicedW2Loss", "ShrinkageCovarianceCouplingLoss", "PairedDifferenceCalibrationLoss", "twin_view",
 ]

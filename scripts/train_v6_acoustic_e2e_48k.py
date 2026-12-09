@@ -106,9 +106,11 @@ try:
         FullParameterBudgetController,
         HplV6ProductionLoss,
         Hvo6WaveformFamilySuite,
+        SpeedInvarianceRateLoss,
         assert_train_eval_disjoint,
         load_and_verify_splits,
         project_cone,
+        voiced_compressed_complex_stft_loss,
     )
     from xsr.hvo6.controller import (
         GradientAccumulator,
@@ -502,7 +504,8 @@ def main() -> None:
         ms_mel_loss = MultiScaleMelLoss(V2_48K).to(device)
         erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=voc_cfg.sample_rate).to(device)
         lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples).to(device)
-        hpl_v6 = Hvo6WaveformFamilySuite(sr=voc_cfg.sample_rate).to(device)
+        hpl_v6 = Hvo6WaveformFamilySuite(sr=voc_cfg.sample_rate, enforce_sentinel_split=True).to(device)
+        speed_inv_loss = SpeedInvarianceRateLoss().to(device)
         if not args.no_wavlm:
             wavlm = FrozenWavLMCritic(model_name=args.wavlm_model).to(device)
         if args.jsr_ckpt and args.jsr_spm and os.path.exists(args.jsr_ckpt) and os.path.exists(args.jsr_spm):
@@ -807,18 +810,21 @@ def main() -> None:
                     # Core aligned waveform fidelity (strictly FP32)
                     l_ms_mel = ms_mel_loss(wav_syn_a, wav_real_crop)
                     l_erb_a, _ = erb_ap_loss(wav_syn_a, wav_real_crop)
+                    l_cplx_a = voiced_compressed_complex_stft_loss(wav_syn_a, wav_real_crop, vuv=vuv_a, sr=voc_cfg.sample_rate)
                     l_lvl4_a, _ = lvl4_voc(
                         wav_real_crop, wav_syn_a, f0_a, vuv_a,
                         v4_aux=res_a.source_aux, anchor=res_a.anchor, update_dual=(step >= 500 and micro == 0),
                     )
-                    l_core = l_core + 4.0 * l_ms_mel + 2.5 * l_erb_a + 0.5 * l_lvl4_a
+                    l_core = l_core + 4.0 * l_ms_mel + 2.5 * l_erb_a + 0.3 * l_cplx_a + 0.5 * l_lvl4_a
                     l_auditory = l_auditory + l_ms_mel + l_erb_a
                     stats["l_ms_mel"] += float(l_ms_mel.item()) / float(args.grad_accum)
                     stats["l_erb"] += float(l_erb_a.item()) / float(args.grad_accum)
 
-                    # HPL-v6 F1..F8 physiological families (Route A + Route D two-draw)
+                    # HPL-v6 F1..F8 active-only families (RT-33 sentinel split + RT-35 NaN auto-disable + live speed physics)
                     hpl_fams, _ = hpl_v6(
                         wav_syn_a, wav_real_crop, f0_hz=f0_a, vuv=vuv_a, wav_syn_draw2=wav_d2,
+                        speed=1.0 / max(float(dur_scale_a), 0.25),
+                        controller=controller,
                     )
                     for fk, fv in hpl_fams.items():
                         if fk in fam_shares:
@@ -839,6 +845,27 @@ def main() -> None:
                     Sb = min(wav_free_b.shape[-1], wav_gt.shape[-1])
                     wav_free_b = wav_free_b[:, :Sb]
                     wav_ref_b = wav_gt[:B_rb, :Sb].float()
+
+                    # RFC §2 / §6.3: Rate-invariance loss pairing 1.5x free-run render against detached 1.0x twin
+                    if dur_scale_b < 0.9 and micro == 0:
+                        with torch.no_grad():
+                            out_1x_twin = ac.forward_closed_loop(
+                                phone_ids[:B_rb], phone_lens[:B_rb], spk[:B_rb],
+                                chunk=dec_chunk, text_chunk=tc_choice, max_t100=min(T_max, max(400, args.route_b_frames)),
+                                dur_scale=1.0,
+                            )
+                            cf_t = min(args.route_b_frames, out_1x_twin["mel_raw"].shape[1])
+                            vp_t = out_1x_twin["vocoder_prosody"][:, :cf_t]
+                            va_t = out_1x_twin["vocoder_ap"][:, :cf_t]
+                            f0_t = torch.exp((vp_t[..., 0].float() * ac.wh_lf0_std + ac.wh_lf0_mean).clamp(4.1, 6.4))
+                            vuv_t = vp_t[..., 1].float().clamp(0.0, 1.0)
+                            wav_1x_twin = voc(
+                                out_1x_twin["mel_raw"][:, :cf_t], prosody=vp_t, ap_4band=va_t, f0_hz=f0_t, vuv=vuv_t,
+                                seed=seed1 + 7, return_result=True, route_id="route_b_1x_twin",
+                            ).waveform.float()
+                        l_rate_inv, _ = speed_inv_loss(wav_free_b, wav_1x_twin, speed=1.0 / dur_scale_b)
+                        if torch.isfinite(l_rate_inv).all():
+                            fam_losses["F8"] = (fam_losses["F8"] + 0.5 * l_rate_inv) if "F8" in fam_losses else (0.5 * l_rate_inv)
 
                     if lattice_ctc is not None and jsr_critic is not None:
                         complete_m = out_free["len_100"] <= cf_b

@@ -73,44 +73,48 @@ SR = 48_000
 
 V5_COMPLEX_SUITE = [
     (
-        "c01",
-        "At 7:30 a.m. on December 9, 2026, Dr. Chen paid $1,249.50 for three 48 kHz studio microphones. "
-        "Did the delivery arrive before noon? Yes, right on schedule!",
+        "01-narrative",
+        "Long before dawn broke over the harbor, the old lighthouse keeper climbed the iron stairs, paused to catch his breath, "
+        "and watched the quiet tide sweep past the breakwater.",
     ),
     (
-        "c02",
-        "The HTTP/2 API returned a 200 OK JSON payload over TLS 1.3 in 8.4 milliseconds. "
-        "Meanwhile, the 1-core Rust engine ran at 72.0x real-time using only 122 milliwatts.",
+        "02-frication",
+        "Sarah swiftly sifted shiny seashells beside the misty seashore, listening to soft sizzling breezes brush through dry sagebrush.",
     ),
     (
-        "c03",
-        "First, preheat the oven to 375 degrees Fahrenheit; second, whisk two eggs with a pinch of salt; "
-        "finally, bake for 25 minutes until golden brown.\n\nLet it cool for ten minutes before slicing.",
+        "03-plosives",
+        "Peter picked a peck of crisp pickled peppers, tapped the copper kettle twice, and packed big cardboard crates before tea time.",
     ),
     (
-        "c04",
-        "Wait—are you absolutely certain that version v6.0.0 handles 15.5% interest rates, "
-        "ISO-8601 dates like 2026-12-09, and hyphenated terms like zero-latency?",
+        "04-prosody",
+        "Wait—are you absolutely certain that's what she meant? Yes! Every single emphasis, rising question, and gentle pause matters.",
     ),
     (
-        "c05",
-        "Peter picked a peck of pickled peppers before tea time, while Sarah sold shiny seashells "
-        "smoothly beside the quiet seashore. Crisp plosives and gentle fricatives make speech sound alive.",
+        "05-semiotics",
+        "At 7:30 a.m. on December 9, 2026, Dr. Chen paid $1,249.50 for three 48 kHz studio microphones—an increase of 15.5% over Q3.",
     ),
     (
-        "c06",
-        "In Q3, revenue rose from $4.2 million to $5.8 million—an increase of 38.1%. "
-        "However, operating expenses remained flat at $1.9 million per quarter.\n\nNext year looks even stronger.",
+        "06-technical",
+        "The HTTP/2 API returned a 200 OK JSON payload over TLS 1.3 in 8.4 milliseconds, running AVX2 INT8 GEMM at 74.8x real-time.",
     ),
     (
-        "c07",
-        "Please call 555-0194 or email support@example.org before 5:00 p.m. EST if your package ID "
-        "XSR-4800-B has not cleared customs.",
+        "07-heteronyms",
+        "The wind was too strong to wind the sail, so I read the live report I had read yesterday before taking a bow at the bow of the ship.",
     ),
     (
-        "c08",
-        "Why do human speakers breathe differently between paragraphs than between commas? "
-        "Because phrasing, lung volume, and semantic emphasis shape every single pause.",
+        "08-oov",
+        "During the Reykjavik symposium, Dr. Szczepanski demonstrated the velopharyngeal micro-transducer and a novel Chebyshev-vocoder filterbank.",
+    ),
+    (
+        "09-punctuation",
+        "First, preheat the oven to 375 degrees Fahrenheit; second, whisk two eggs with a pinch of salt; finally, bake for 25 minutes.\n\n"
+        "Let it cool for ten minutes before slicing.",
+    ),
+    (
+        "10-continuity",
+        "Why do human speakers breathe differently between paragraphs than between commas? Because phrasing, lung volume, and semantic emphasis "
+        "shape every single pause across an extended passage.\n\nWhen we read aloud for ten minutes straight, our breath resets naturally at clause "
+        "boundaries while pitch and energy settle gently toward each terminal cadence.",
     ),
 ]
 
@@ -494,12 +498,19 @@ def main() -> int:
     print("[Gate-v6] 9/10 Running `semiotic_v4` + `semiotic_1000`...", flush=True)
     semiotic_res = eval_semiotic_suites(model_dir / "lexicon.tsv", out_dir, rust_encode_bin=args.rust_encode_bin)
 
-    # 10. JPC-frozen + 30% frozen sentinel transfer ratio
-    print("[Gate-v6] 10/10 Evaluating JPC-frozen & 30% frozen-sentinel transfer ratio...", flush=True)
+    # 10. JPC-frozen + 30% frozen sentinel transfer ratio + RFC §6.3 speed-invariance delta
+    print("[Gate-v6] 10/10 Evaluating JPC-frozen, 1.0x vs 1.5x speed invariance, & 30% sentinel transfer...", flush=True)
     jpc_res = None
+    jpc_speed_delta = None
     if args.jpc_frozen and os.path.exists(args.jpc_frozen):
         from build_v5_refbank import score_wavs_jpc_frozen
         jpc_res = score_wavs_jpc_frozen([p for _, _, p in test_items], args.jpc_frozen, workers=1)
+        jpc_c1x = score_wavs_jpc_frozen([p for _, _, p in complex_1x_items], args.jpc_frozen, workers=1)
+        jpc_c15x = score_wavs_jpc_frozen([p for _, _, p in complex_15x_items], args.jpc_frozen, workers=1)
+        p1x = jpc_c1x.get("p_human_mean")
+        p15x = jpc_c15x.get("p_human_mean")
+        if p1x is not None and p15x is not None and math.isfinite(p1x) and math.isfinite(p15x):
+            jpc_speed_delta = round(abs(float(p15x) - float(p1x)), 4)
     sentinel_res = load_sentinel_transfer_ratio(args.sentinel_receipt)
 
     # ------------------------------------------------------------------
@@ -547,6 +558,7 @@ def main() -> int:
         _gate_entry("v6.speed15x_jitter_ratio", j15_rat, "<= 1.35x", (j15_rat <= 1.35) if j15_rat is not None else None),
         _gate_entry("v6.sentinel_30pct_transfer_ratio", s_tr, f">= {args.min_sentinel_transfer:.2f}", (s_tr >= args.min_sentinel_transfer) if s_tr is not None else None),
         _gate_entry("v6.jpc_frozen_p_human", p_h, ">= 0.65", (p_h >= 0.65) if (p_h is not None and math.isfinite(p_h)) else None),
+        _gate_entry("v6.speed15x_p_human_delta", jpc_speed_delta, "<= 0.05", (jpc_speed_delta <= 0.05) if (jpc_speed_delta is not None and math.isfinite(jpc_speed_delta)) else None),
         # Quality & Intelligibility across all 5 suites
         _gate_entry("utmos22.test_153", utmos_test, ">= 4.30", (utmos_test >= 4.30) if utmos_test is not None else None),
         _gate_entry("utmos22.dev_20", utmos_dev, ">= 4.35", (utmos_dev >= 4.35) if utmos_dev is not None else None),

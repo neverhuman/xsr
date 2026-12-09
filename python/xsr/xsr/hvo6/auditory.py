@@ -489,10 +489,55 @@ def feature_matching_loss(real_fmaps, fake_fmaps) -> torch.Tensor:
     return tot / max(n, 1)
 
 
+def voiced_compressed_complex_stft_loss(
+    y_hat: torch.Tensor,
+    y: torch.Tensor,
+    *,
+    vuv: Optional[torch.Tensor] = None,
+    sr: int = SR,
+    f_max_hz: float = 5000.0,
+    resolutions: Sequence[Tuple[int, int, int]] = ((480, 512, 120), (960, 1024, 240), (1920, 2048, 480)),
+    power: float = 0.3,
+) -> torch.Tensor:
+    """Voiced compressed-complex STFT L1 loss ``|S|^0.3 * exp(j*theta)`` gated <= ``f_max_hz`` (RFC §3.1.1).
+
+    Strictly limited to voiced harmonic frames below 5 kHz so it sharpens glottal phase coherence
+    inside the core studio loss without ever fighting stochastic >5 kHz frication phase.
+    """
+    yh, yr = as_fp(y_hat), as_fp(y).detach()
+    n = min(yh.shape[-1], yr.shape[-1])
+    yh, yr = yh[..., :n], yr[..., :n]
+    total = yh.sum() * 0.0
+    with fp32_region(yh.device.type):
+        for win, n_fft, hop in resolutions:
+            if n < win:
+                continue
+            Xh = safe_stft(yh, n_fft, hop, win)
+            Xr = safe_stft(yr, n_fft, hop, win)
+            freqs = fft_freqs(n_fft, sr, Xh.real)
+            fmask = (freqs <= f_max_hz).to(Xh.real.dtype)[None, :, None]
+            if vuv is not None:
+                vm = F.interpolate(vuv.float()[:, None, :], size=Xh.shape[-1], mode="linear", align_corners=False)
+                vm = (vm > 0.5).to(Xh.real.dtype)
+            else:
+                vm = torch.ones((yh.shape[0], 1, Xh.shape[-1]), dtype=Xh.real.dtype, device=yh.device)
+            w = fmask * vm
+            eps2 = 1e-8
+            mh = torch.sqrt(Xh.real * Xh.real + Xh.imag * Xh.imag + eps2)
+            mr = torch.sqrt(Xr.real * Xr.real + Xr.imag * Xr.imag + eps2)
+            sh_scale = mh.pow(power - 1.0)
+            sr_scale = mr.pow(power - 1.0)
+            diff_re = (Xh.real * sh_scale - Xr.real * sr_scale).abs()
+            diff_im = (Xh.imag * sh_scale - Xr.imag * sr_scale).abs()
+            denom = w.sum().clamp_min(1.0)
+            total = total + ((diff_re + diff_im) * w).sum() / denom
+    return total / max(len(resolutions), 1)
+
+
 __all__ = [
     "STFT_RESOLUTIONS_48K", "fft_freqs", "hz_to_erb", "erb_to_hz", "erb_filterbank", "uniform_filterbank",
     "band_power", "SharedFP32STFTCache", "spread_masker", "masking_weights", "masking_weights_bruteforce",
     "oversample", "true_peak_hinge", "estimate_aperiodicity", "aperiodicity_on_grid",
     "AperiodicityAwareERBSpectralLoss", "BandSplitSpectralDiscriminator48k", "discriminator_hinge_loss",
-    "generator_hinge_loss", "feature_matching_loss",
+    "generator_hinge_loss", "feature_matching_loss", "voiced_compressed_complex_stft_loss",
 ]
