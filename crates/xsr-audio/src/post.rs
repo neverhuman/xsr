@@ -111,8 +111,10 @@ impl Hpf4 {
         if !self.enabled {
             return;
         }
-        let (b10, b11, b12, a11, a12) = (self.s1.b0, self.s1.b1, self.s1.b2, self.s1.a1, self.s1.a2);
-        let (b20, b21, b22, a21, a22) = (self.s2.b0, self.s2.b1, self.s2.b2, self.s2.a1, self.s2.a2);
+        let (b10, b11, b12, a11, a12) =
+            (self.s1.b0, self.s1.b1, self.s1.b2, self.s1.a1, self.s1.a2);
+        let (b20, b21, b22, a21, a22) =
+            (self.s2.b0, self.s2.b1, self.s2.b2, self.s2.a1, self.s2.a2);
         let (mut z11, mut z12) = (self.s1.z1, self.s1.z2);
         let (mut z21, mut z22) = (self.s2.z1, self.s2.z2);
         for s in buf.iter_mut() {
@@ -140,8 +142,10 @@ impl Hpf4 {
             }
             return;
         }
-        let (b10, b11, b12, a11, a12) = (self.s1.b0, self.s1.b1, self.s1.b2, self.s1.a1, self.s1.a2);
-        let (b20, b21, b22, a21, a22) = (self.s2.b0, self.s2.b1, self.s2.b2, self.s2.a1, self.s2.a2);
+        let (b10, b11, b12, a11, a12) =
+            (self.s1.b0, self.s1.b1, self.s1.b2, self.s1.a1, self.s1.a2);
+        let (b20, b21, b22, a21, a22) =
+            (self.s2.b0, self.s2.b1, self.s2.b2, self.s2.a1, self.s2.a2);
         let (mut z11, mut z12) = (self.s1.z1, self.s1.z2);
         let (mut z21, mut z22) = (self.s2.z1, self.s2.z2);
         for (dst, &s) in out.iter_mut().zip(input) {
@@ -246,8 +250,8 @@ pub struct TruePeakLimiter4x {
 impl TruePeakLimiter4x {
     pub fn new(sr_hz: u32, ceiling_dbtp: f32, lookahead_ms: f32, release_ms: f32) -> Self {
         let ceiling = 10.0f64.powf(f64::from(ceiling_dbtp) / 20.0) as f32;
-        let lookahead = ((f64::from(sr_hz) * f64::from(lookahead_ms) / 1000.0).round() as usize)
-            .max(1);
+        let lookahead =
+            ((f64::from(sr_hz) * f64::from(lookahead_ms) / 1000.0).round() as usize).max(1);
         let rel_samples = (f64::from(sr_hz) * f64::from(release_ms) / 1000.0).max(1.0);
         let release_coeff = (-1.0 / rel_samples).exp() as f32;
         let phases = build_4x_tp_phases();
