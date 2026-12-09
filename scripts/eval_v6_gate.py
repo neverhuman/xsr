@@ -74,47 +74,64 @@ SR = 48_000
 V5_COMPLEX_SUITE = [
     (
         "01-narrative",
-        "Long before dawn broke over the harbor, the old lighthouse keeper climbed the iron stairs, paused to catch his breath, "
-        "and watched the quiet tide sweep past the breakwater.",
+        '"Did you lock the observatory?" Mara asked. Ellis held up the key, then stopped: a narrow ribbon of light moved beneath the door. '
+        'Nobody spoke. Beyond the glass, something tapped twice against the brass telescope, waited, and tapped again. "That," she whispered, "wasn\'t the wind."',
     ),
     (
         "02-frication",
-        "Sarah swiftly sifted shiny seashells beside the misty seashore, listening to soft sizzling breezes brush through dry sagebrush.",
+        "Silver grasses shivered beside the shallow estuary, their soft shadows shifting across the sand. "
+        "Sylvia listened to the hiss of distant surf and the faint rustle of a fox slipping through the reeds. "
+        "She answered in a whisper, letting the last small syllable settle into silence.",
     ),
     (
         "03-plosives",
-        "Peter picked a peck of crisp pickled peppers, tapped the copper kettle twice, and packed big cardboard crates before tea time.",
+        "Pack the black toolkit beside the battered copper bucket, but keep the brittle glass upright. "
+        "Pete clicked the latch, tapped the brake, and dragged a cracked plank across the deck. "
+        "Three quick knocks brought Greg back. The gate dropped shut with a clipped, abrupt thud.",
     ),
     (
         "04-prosody",
-        "Wait—are you absolutely certain that's what she meant? Yes! Every single emphasis, rising question, and gentle pause matters.",
+        "Are we leaving before sunrise, or after the ferry arrives? Before sunrise—no, wait, I meant after the first bell. "
+        "Bring the blue folder, not the green one. You remembered the tickets, didn't you? Good. Then take a breath, count to three, and tell me what changed.",
     ),
     (
         "05-semiotics",
-        "At 7:30 a.m. on December 9, 2026, Dr. Chen paid $1,249.50 for three 48 kHz studio microphones—an increase of 15.5% over Q3.",
+        "On December 9, 2026, at 7:35 a.m., the sensor reported −12.5 °C beside the northern gate. "
+        "A 2.75 kg parcel cost $18.40 to ship, including a 7.5% surcharge. "
+        "By 14:20, the crew had covered 3.6 km; only 25% of the reserve battery remained.",
     ),
     (
         "06-technical",
-        "The HTTP/2 API returned a 200 OK JSON payload over TLS 1.3 in 8.4 milliseconds, running AVX2 INT8 GEMM at 74.8x real-time.",
+        "The CPU stayed cool while the USB microphone captured audio at 48 kHz. "
+        "Our HTTPS request returned HTTP 503, so the API client saved its JSON response and waited. "
+        "Before restarting the service, compare the SHA-256 digest with the signed release record, then check the cable again.",
     ),
     (
         "07-heteronyms",
-        "The wind was too strong to wind the sail, so I read the live report I had read yesterday before taking a bow at the bow of the ship.",
+        "Please record the record before we present the present to our guest. "
+        "The wind may wind the loose ribbon around the rail. "
+        "Lead the team away from the lead pipe, and give me a minute to inspect that minute crack. "
+        "Context should guide each word toward its intended meaning.",
     ),
     (
         "08-oov",
-        "During the Reykjavik symposium, Dr. Szczepanski demonstrated the velopharyngeal micro-transducer and a novel Chebyshev-vocoder filterbank.",
+        "Niamh and Siobhan met Xochitl near Quetzaltenango before traveling toward Eyjafjallajökull. "
+        "Their field notebook described bioluminescence, chrysanthemum pollen, and the piezoelectric response of quartz. "
+        "Professor Szymon added a careful note about anisotropy, then asked whether the unfamiliar names sounded as vivid aloud as they looked on paper.",
     ),
     (
         "09-punctuation",
-        "First, preheat the oven to 375 degrees Fahrenheit; second, whisk two eggs with a pinch of salt; finally, bake for 25 minutes.\n\n"
-        "Let it cool for ten minutes before slicing.",
+        'The note contained three instructions: close the window; label the samples; leave a light on. '
+        'Anna added a fourth (in unusually tiny writing)—check the attic. '
+        '"Read the whole list," she said, "before you hurry upstairs." '
+        "Outside, the rain paused, resumed, and finally softened to a steady murmur.",
     ),
     (
         "10-continuity",
-        "Why do human speakers breathe differently between paragraphs than between commas? Because phrasing, lung volume, and semantic emphasis "
-        "shape every single pause across an extended passage.\n\nWhen we read aloud for ten minutes straight, our breath resets naturally at clause "
-        "boundaries while pitch and energy settle gently toward each terminal cadence.",
+        "At dawn, Leila found the lighthouse dark and a paper boat resting on its lowest step. Inside lay a tiny brass key.\n\n"
+        '"You came back," said Tomas from the doorway. He carried the lamp they had repaired together the previous winter.\n\n'
+        "Leila turned the key in the cabinet, lifted out the missing lens, and held it toward the pale horizon. The glass caught a thread of gold.\n\n"
+        "Together they climbed the stairs. When the lamp finally shone, a distant fishing boat answered with one clear bell.",
     ),
 ]
 
@@ -256,19 +273,236 @@ def _extract_pauses_ms(y: np.ndarray, sr: int = SR, hop: int = 480) -> list[floa
     return pauses
 
 
-def _envelope_jitter_ratio(y: np.ndarray, sr: int = SR, hop: int = 480) -> float:
-    """Measure normalized short-term voiced envelope jitter (detects 1.5x robotic stutter / instability)."""
-    n_f = len(y) // hop
-    if n_f < 10:
+def _cycle_level_jitter_pct(y: np.ndarray, sr: int = SR) -> float:
+    """Actual pitch-synchronous cycle-level median jitter (%) via ``hvo6.source.cycle_perturbation``."""
+    from xsr.hvo6.source import cycle_perturbation, log_f0_posterior
+
+    if len(y) < int(0.25 * sr):
         return float("nan")
-    frames = y[: n_f * hop].reshape(n_f, hop)
-    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-18)
-    thr = float(np.percentile(rms, 50))
-    act = rms[rms >= thr]
-    if len(act) < 5:
-        return float("nan")
-    log_a = np.log(act + 1e-8)
-    return float(np.mean(np.abs(np.diff(log_a))))
+    with torch.no_grad():
+        wt = torch.from_numpy(np.asarray(y, dtype=np.float32))
+        post = log_f0_posterior(wt[None])
+        f0 = 2.0 ** post["log2f0"][0]
+        v = post["voicing"][0]
+        cp = cycle_perturbation(wt, f0, v, sr=sr)
+        if float(cp["n_cycles"].item()) >= 4.0:
+            val = float(cp["jitter_med_pct"].item())
+            if math.isfinite(val):
+                return val
+    return float("nan")
+
+
+def measure_d1_sibilant_air_db(wavs: list[np.ndarray], sr: int = SR, n_fft: int = 2048, hop: int = 480) -> dict[str, float | None]:
+    """D1: Sibilant upper-octave air energy ratio (12-20 kHz minus 4-12 kHz, dB) & 12-16/16-20 kHz shares."""
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+    m_mid = (freqs >= 4_000.0) & (freqs < 12_000.0)
+    m_air = (freqs >= 12_000.0) & (freqs < 20_000.0)
+    m_12_16 = (freqs >= 12_000.0) & (freqs < 16_000.0)
+    m_16_20 = (freqs >= 16_000.0) & (freqs < 20_000.0)
+    win = np.hanning(n_fft).astype(np.float64)
+    ratios_db: list[float] = []
+    pct_12_16: list[float] = []
+    pct_16_20: list[float] = []
+    for y in wavs:
+        if len(y) < n_fft * 4:
+            continue
+        n_f = 1 + (len(y) - n_fft) // hop
+        p_tot = np.zeros(n_f, dtype=np.float64)
+        p_mid = np.zeros(n_f, dtype=np.float64)
+        p_air = np.zeros(n_f, dtype=np.float64)
+        p_a1 = np.zeros(n_f, dtype=np.float64)
+        p_a2 = np.zeros(n_f, dtype=np.float64)
+        for i in range(n_f):
+            seg = y[i * hop : i * hop + n_fft].astype(np.float64) * win
+            sp = np.fft.rfft(seg)
+            pw = sp.real * sp.real + sp.imag * sp.imag
+            p_tot[i] = float(pw.sum()) + 1e-18
+            p_mid[i] = float(pw[m_mid].sum()) + 1e-18
+            p_air[i] = float(pw[m_air].sum()) + 1e-18
+            p_a1[i] = float(pw[m_12_16].sum())
+            p_a2[i] = float(pw[m_16_20].sum())
+        # Select top-30% sibilant frames by 4-12 kHz energy above -45 dB rel peak
+        pk = float(np.percentile(p_mid, 95)) + 1e-18
+        sib = p_mid >= max(float(np.percentile(p_mid, 70)), pk * 10.0 ** (-4.5))
+        if int(sib.sum()) >= 3:
+            ratios_db.append(10.0 * math.log10(float(p_air[sib].mean()) / float(p_mid[sib].mean())))
+            tot_s = float(p_tot[sib].sum())
+            pct_12_16.append(100.0 * float(p_a1[sib].sum()) / tot_s)
+            pct_16_20.append(100.0 * float(p_a2[sib].sum()) / tot_s)
+    if not ratios_db:
+        return {"sibilant_air_ratio_median_db": None, "air_12_16k_pct": None, "air_16_20k_pct": None}
+    return {
+        "sibilant_air_ratio_median_db": round(float(np.median(ratios_db)), 3),
+        "air_12_16k_pct": round(float(np.median(pct_12_16)), 4),
+        "air_16_20k_pct": round(float(np.median(pct_16_20)), 5),
+    }
+
+
+def measure_d3_stop_release(wavs: list[np.ndarray], sr: int = SR, soft_db: float = 1.0) -> dict[str, Any]:
+    """D3: Stop-release sharpness ``rise20_ms`` (soft dwell between +6 and +26 dB) and ``pre_echo_db``."""
+    from xsr.hvo6.events import detect_onsets, fast_envelope_db
+
+    rises: list[float] = []
+    pre_echos: list[float] = []
+    with torch.no_grad():
+        for y in wavs:
+            if len(y) < int(0.25 * sr):
+                continue
+            wt = torch.from_numpy(np.asarray(y, dtype=np.float32))[None]
+            on = detect_onsets(wt)
+            pos = on["positions"][0][on["valid"][0]]
+            if pos.numel() == 0:
+                continue
+            L = fast_envelope_db(wt, 1500.0)[0]
+            ok = (pos > 2400) & (pos + 1000 < L.numel())
+            pos = pos[ok]
+            if pos.numel() == 0:
+                continue
+            seg = L[pos[:, None] + torch.arange(-480, 720)[None]]
+            floor = L[pos[:, None] + torch.arange(-2160, -960)[None]].mean(-1)
+            pre = L[pos[:, None] + torch.arange(-720, -192)[None]].mean(-1) - floor
+            above = seg >= (floor[:, None] + 26.0)
+            t26 = torch.where(above.any(-1), above.float().argmax(-1), torch.full_like(pos, seg.shape[1] - 49))
+            tgrid = torch.arange(seg.shape[1])[None]
+            wwin = (tgrid <= (t26[:, None] + 48)).float()
+            lo = torch.sigmoid((seg - (floor[:, None] + 6.0)) / soft_db)
+            hi = torch.sigmoid((seg - (floor[:, None] + 26.0)) / soft_db)
+            rise = (lo * (1.0 - hi) * wwin).sum(-1) / (float(sr) / 1000.0)
+            rises.extend(float(v) for v in rise.tolist() if math.isfinite(float(v)))
+            pre_echos.extend(float(v) for v in pre.tolist() if math.isfinite(float(v)))
+    return {
+        "n_releases": len(rises),
+        "rise20_median_ms": round(float(np.median(rises)), 3) if rises else None,
+        "pre_echo_median_db": round(float(np.median(pre_echos)), 3) if pre_echos else None,
+    }
+
+
+def measure_d7_true_peak_ceiling(
+    wavs: list[np.ndarray],
+    sr: int = SR,
+    *,
+    ceiling_dbfs: float = -1.5,
+    margin_db: float = 1.0,
+) -> dict[str, Any]:
+    """D7: 4x oversampled true-peak ceiling contact count (samples within ``margin_db`` of ``ceiling_dbfs``)."""
+    thr = 10.0 ** ((ceiling_dbfs - margin_db) / 20.0)
+    per_file_contacts: list[int] = []
+    max_tp_dbfs: list[float] = []
+    for y in wavs:
+        if len(y) < 32:
+            continue
+        y32 = np.asarray(y, dtype=np.float32)
+        os4 = soxr.resample(y32, sr, sr * 4, quality="HQ")
+        pk = float(np.max(np.abs(os4)))
+        max_tp_dbfs.append(20.0 * math.log10(max(pk, 1e-12)))
+        # Count sample-rate-equivalent contacts (4x contacts / 4) and raw sample contacts
+        n_c = int(np.sum(np.abs(y32) >= thr))
+        n_tp = int(math.ceil(int(np.sum(np.abs(os4) >= thr)) / 4.0))
+        per_file_contacts.append(max(n_c, n_tp))
+    if not per_file_contacts:
+        return {"threshold_dbfs": ceiling_dbfs - margin_db, "max_contacts_per_file": None, "total_contacts": 0, "max_true_peak_dbfs": None}
+    return {
+        "threshold_dbfs": round(ceiling_dbfs - margin_db, 2),
+        "max_contacts_per_file": int(max(per_file_contacts)),
+        "total_contacts": int(sum(per_file_contacts)),
+        "max_true_peak_dbfs": round(float(max(max_tp_dbfs)), 3),
+    }
+
+
+def run_corruption_bank_audit(ref_wav: np.ndarray, sr: int = SR) -> dict[str, Any]:
+    """Run all 14 CorruptionBank localized probes (16 variants) against the active hvo6 + ERB objective."""
+    from xsr.hvo6 import AperiodicityAwareERBSpectralLoss, CorruptionBank, Hvo6WaveformFamilySuite
+
+    y = np.asarray(ref_wav, dtype=np.float64)
+    # Trim to <= 3.0s for fast deterministic audit
+    max_n = int(3.0 * sr)
+    if y.size > max_n:
+        y = y[:max_n]
+    ref_t = torch.from_numpy(y.astype(np.float32))[None]
+    erb = AperiodicityAwareERBSpectralLoss(sr=sr).eval()
+    suite = Hvo6WaveformFamilySuite(sr=sr, enforce_sentinel_split=True, use_twin_view=False).eval()
+
+    @torch.no_grad()
+    def _score(cand_np: np.ndarray) -> float:
+        ct = torch.from_numpy(np.asarray(cand_np, dtype=np.float32))[None]
+        L = min(ct.shape[-1], ref_t.shape[-1])
+        c_s, r_s = ct[:, :L], ref_t[:, :L]
+        l_e, _ = erb(c_s, r_s)
+        fams, _ = suite(c_s, r_s)
+        tot = float(l_e.item()) + sum(float(v.item()) for v in fams.values())
+        # Collapsed-pause shortens waveform; include duration mismatch penalty
+        if abs(ct.shape[-1] - ref_t.shape[-1]) > 0:
+            tot += abs(ct.shape[-1] - ref_t.shape[-1]) / float(sr)
+        return tot
+
+    bank = CorruptionBank(sr=sr, seed=937)
+    sens = bank.sensitivity(_score, y, margin=1e-6)
+    n_total = len(sens)
+    n_sens = sum(1 for v in sens.values() if v["insensitive"] == 0.0)
+    return {
+        "n_probes": n_total,
+        "n_sensitive": n_sens,
+        "sensitive_fraction": round(float(n_sens) / max(float(n_total), 1.0), 4),
+        "probes": {k: {"delta": round(float(v["delta"]), 6), "insensitive": bool(v["insensitive"])} for k, v in sens.items()},
+    }
+
+
+def check_track_a_structural_invariance(
+    model_dir: str | Path,
+    ref_bundle_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Verify Track A frozen v5 structural graph invariance (arch.json topology + optional SafeTensors shape parity)."""
+    mdir = Path(model_dir)
+    arch_p = mdir / "arch.json"
+    if not arch_p.is_file():
+        return {"checked": False, "is_track_a": False, "pass": False, "reasons": ["missing arch.json"]}
+    arch = json.loads(arch_p.read_text(encoding="utf-8"))
+    schema = str(arch.get("schema", ""))
+    is_track_a = (schema == "xsr.bundle/v5")
+    reasons: list[str] = []
+    if is_track_a:
+        voc = arch.get("vocos") or {}
+        ac = arch.get("acoustic") or {}
+        if int(voc.get("d_model", -1)) != 256:
+            reasons.append(f"vocos.d_model={voc.get('d_model')} != 256")
+        if int(voc.get("n_erb_noise", -1)) != 96:
+            reasons.append(f"vocos.n_erb_noise={voc.get('n_erb_noise')} != 96")
+        if bool(voc.get("source_true_v6", False)):
+            reasons.append("vocos.source_true_v6 must be absent/False on Track A")
+        if int((ac.get("decoder") or {}).get("ffn_mult", -1)) != 4:
+            reasons.append(f"acoustic.decoder.ffn_mult={(ac.get('decoder') or {}).get('ffn_mult')} != 4")
+        if int(ac.get("flow_dim", -1)) != 192:
+            reasons.append(f"acoustic.flow_dim={ac.get('flow_dim')} != 192")
+        if bool(ac.get("learned_rate_elastic", False)):
+            reasons.append("acoustic.learned_rate_elastic must be absent/False on Track A")
+
+    if ref_bundle_dir is not None and str(ref_bundle_dir).strip():
+        rdir = Path(ref_bundle_dir)
+        from safetensors import safe_open
+        for fname in ("acoustic.fp32.safetensors", "vocos.fp32.safetensors"):
+            pa, pb = mdir / fname, rdir / fname
+            if not pa.is_file() or not pb.is_file():
+                reasons.append(f"missing {fname} for Track A ref comparison")
+                continue
+            with safe_open(str(pa), framework="pt") as fa, safe_open(str(pb), framework="pt") as fb:
+                ka, kb = sorted(fa.keys()), sorted(fb.keys())
+                if ka != kb:
+                    reasons.append(f"{fname}: key mismatch ({len(ka)} vs {len(kb)})")
+                else:
+                    for k in ka:
+                        sa = tuple(fa.get_slice(k).get_shape())
+                        sb = tuple(fb.get_slice(k).get_shape())
+                        if sa != sb:
+                            reasons.append(f"{fname}:{k} shape {sa} != {sb}")
+                            break
+    return {
+        "checked": True,
+        "schema": schema,
+        "is_track_a": is_track_a,
+        "ref_bundle_dir": str(ref_bundle_dir) if ref_bundle_dir else None,
+        "pass": len(reasons) == 0,
+        "reasons": reasons,
+    }
 
 
 def measure_speed15x_pause_and_jitter(
@@ -276,7 +510,7 @@ def measure_speed15x_pause_and_jitter(
     wavs_15x: list[np.ndarray],
     sr: int = SR,
 ) -> dict[str, Any]:
-    """Audit 1.5x speaking-rate accuracy, sentence pause preservation (fixes 82 ms collapse!), & jitter."""
+    """Audit 1.5x speaking-rate accuracy, sentence pause preservation (fixes 82 ms collapse!), & cycle-level jitter."""
     pauses_1x: list[float] = []
     pauses_15x: list[float] = []
     rate_ratios: list[float] = []
@@ -288,8 +522,8 @@ def measure_speed15x_pause_and_jitter(
         pauses_15x.extend(_extract_pauses_ms(w15, sr=sr))
         if len(w15) > 0:
             rate_ratios.append(float(len(w1)) / float(len(w15)))
-        j1 = _envelope_jitter_ratio(w1, sr=sr)
-        j15 = _envelope_jitter_ratio(w15, sr=sr)
+        j1 = _cycle_level_jitter_pct(w1, sr=sr)
+        j15 = _cycle_level_jitter_pct(w15, sr=sr)
         if math.isfinite(j1):
             jit_1x.append(j1)
         if math.isfinite(j15):
@@ -302,6 +536,8 @@ def measure_speed15x_pause_and_jitter(
         "pause_15x_median_ms": round(float(np.median(pauses_15x)), 1) if pauses_15x else None,
         "n_pauses_15x": len(pauses_15x),
         "effective_speed_median": round(float(np.median(rate_ratios)), 3) if rate_ratios else None,
+        "cycle_jitter_1x_med_pct": round(float(np.median(jit_1x)), 4) if jit_1x else None,
+        "cycle_jitter_15x_med_pct": round(float(np.median(jit_15x)), 4) if jit_15x else None,
         "jitter_15x_to_1x_ratio": round(j_ratio, 3) if j_ratio is not None else None,
     }
 
@@ -311,7 +547,7 @@ def load_sentinel_transfer_ratio(sentinel_receipt_path: str) -> dict[str, Any]:
     if not sentinel_receipt_path or not os.path.exists(sentinel_receipt_path):
         return {"source": None, "transfer_ratio": None, "sentinel_fraction": 0.30}
     data = json.loads(Path(sentinel_receipt_path).read_text(encoding="utf-8"))
-    ratio = data.get("transfer_ratio", data.get("sentinel_transfer_ratio"))
+    ratio = data.get("transfer_ratio", data.get("transfer_ratio_min", data.get("sentinel_transfer_ratio")))
     return {
         "source": sentinel_receipt_path,
         "transfer_ratio": round(float(ratio), 4) if ratio is not None and math.isfinite(float(ratio)) else None,
@@ -361,6 +597,12 @@ def main() -> int:
     ap.add_argument("--max-breath-corr", type=float, default=0.85)
     ap.add_argument("--min-pause-15x-ms", type=float, default=140.0)
     ap.add_argument("--min-sentinel-transfer", type=float, default=0.50)
+    ap.add_argument("--min-d1-air-db", type=float, default=-22.0)
+    ap.add_argument("--max-d3-rise20-ms", type=float, default=4.5)
+    ap.add_argument("--max-d3-pre-echo-db", type=float, default=2.5)
+    ap.add_argument("--max-d7-ceiling-contacts", type=int, default=50)
+    ap.add_argument("--run-corruption-audit", action="store_true", help="Run CorruptionBank 14-probe sanity verification")
+    ap.add_argument("--track-a-ref-bundle", default="", help="Optional Track A v5 reference bundle dir for structural-invariance check")
     ap.add_argument("--whisper-model", default="mobiuslabsgmbh/faster-whisper-large-v3-turbo")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--reuse-renders", action="store_true")
@@ -442,19 +684,24 @@ def main() -> int:
     print(f"[Gate-v6] 3/10 Running 1-core `xsr bench` ({args.bench_iters} iters)...", flush=True)
     bench_res = eval_xsr_bench_1core(args.xsr_bin, args.model, iters=args.bench_iters, prec=args.prec)
 
-    # 4. audit_jenny_l0_v5 + 12 kHz ridge on test_s0
-    print("[Gate-v6] 4/10 Running `audit_jenny_l0_v5` + 12 kHz spectral ridge check...", flush=True)
+    # 4. audit_jenny_l0_v5 + 12 kHz ridge + D1/D3/D7 forensic probes on test_s0 & complex
+    print("[Gate-v6] 4/10 Running `audit_jenny_l0_v5`, 12 kHz ridge, & D1/D3/D7 forensic checks...", flush=True)
     test_wavs = [_read_mono_48k(p) for _, _, p in test_items[:80]]
     l0_audit = audit_set("candidate_v6_test", test_wavs)
     ridge_res = measure_12khz_ridge_db(test_wavs)
 
-    # 5. Breath pairwise correlation on multi-30 + 1.5x pause/jitter audit on v5.0.0-complex
-    print("[Gate-v6] 5/10 Running multi-30 breath pairwise correlation & 1.5x pause/jitter audit...", flush=True)
+    # 5. Breath pairwise correlation on multi-30 + 1.5x pause/cycle-jitter + D1/D3/D7 on complex
+    print("[Gate-v6] 5/10 Running multi-30 breath corr, 1.5x pause/cycle-jitter, & D1/D3/D7 probes...", flush=True)
     multi_wavs = [_read_mono_48k(p) for _, _, p in multi_items]
     breath_res = measure_breath_pairwise_corr(multi_wavs)
     c1x_wavs = [_read_mono_48k(p) for _, _, p in complex_1x_items]
     c15x_wavs = [_read_mono_48k(p) for _, _, p in complex_15x_items]
     speed15x_res = measure_speed15x_pause_and_jitter(c1x_wavs, c15x_wavs)
+    d1_air_res = measure_d1_sibilant_air_db(c1x_wavs + test_wavs[:20])
+    d3_stop_res = measure_d3_stop_release(c1x_wavs + test_wavs[:20])
+    d7_ceil_res = measure_d7_true_peak_ceiling(c1x_wavs + c15x_wavs)
+    track_a_res = check_track_a_structural_invariance(model_dir, args.track_a_ref_bundle or None)
+    corruption_res = run_corruption_bank_audit(test_wavs[0], sr=SR) if (args.run_corruption_audit and test_wavs) else None
 
     # 6. hvo5.transport (2 ms W1) + two_draw cross-seed cos^2
     print("[Gate-v6] 6/10 Running 2 ms W1 consonant transport & two-draw cross-seed cos^2...", flush=True)
@@ -532,6 +779,10 @@ def main() -> int:
     br_cos = breath_res.get("pairwise_cos_median")
     p15_ms = speed15x_res.get("pause_15x_median_ms")
     j15_rat = speed15x_res.get("jitter_15x_to_1x_ratio")
+    d1_air = d1_air_res.get("sibilant_air_ratio_median_db")
+    d3_rise = d3_stop_res.get("rise20_median_ms")
+    d3_pre = d3_stop_res.get("pre_echo_median_db")
+    d7_max_c = d7_ceil_res.get("max_contacts_per_file")
     s_tr = sentinel_res.get("transfer_ratio")
     p_h = jpc_res.get("p_human_mean") if jpc_res is not None else None
 
@@ -555,7 +806,11 @@ def main() -> int:
         _gate_entry("v6.ridge_12khz_median_db", r12_db, f"<= {args.max_ridge_12khz_db:.2f} dB", (r12_db <= args.max_ridge_12khz_db) if r12_db is not None else None),
         _gate_entry("v6.breath_pairwise_cos_multi30", br_cos, f"<= {args.max_breath_corr:.2f} (v5: 0.973)", (br_cos <= args.max_breath_corr) if br_cos is not None else None),
         _gate_entry("v6.speed15x_pause_median_ms", p15_ms, f">= {args.min_pause_15x_ms:.0f} ms (v5: 82 ms)", (p15_ms >= args.min_pause_15x_ms) if p15_ms is not None else None),
-        _gate_entry("v6.speed15x_jitter_ratio", j15_rat, "<= 1.35x", (j15_rat <= 1.35) if j15_rat is not None else None),
+        _gate_entry("v6.speed15x_cycle_jitter_ratio", j15_rat, "<= 1.35x", (j15_rat <= 1.35) if j15_rat is not None else None),
+        _gate_entry("v6.d1_sibilant_air_ratio_db", d1_air, f">= {args.min_d1_air_db:.1f} dB", (d1_air >= args.min_d1_air_db) if d1_air is not None else None),
+        _gate_entry("v6.d3_stop_rise20_ms", d3_rise, f"<= {args.max_d3_rise20_ms:.1f} ms", (d3_rise <= args.max_d3_rise20_ms) if d3_rise is not None else None),
+        _gate_entry("v6.d3_stop_pre_echo_db", d3_pre, f"<= {args.max_d3_pre_echo_db:.1f} dB", (d3_pre <= args.max_d3_pre_echo_db) if d3_pre is not None else None),
+        _gate_entry("v6.d7_ceiling_contacts_max", d7_max_c, f"<= {args.max_d7_ceiling_contacts} (v5: 421)", (d7_max_c <= args.max_d7_ceiling_contacts) if d7_max_c is not None else None),
         _gate_entry("v6.sentinel_30pct_transfer_ratio", s_tr, f">= {args.min_sentinel_transfer:.2f}", (s_tr >= args.min_sentinel_transfer) if s_tr is not None else None),
         _gate_entry("v6.jpc_frozen_p_human", p_h, ">= 0.65", (p_h >= 0.65) if (p_h is not None and math.isfinite(p_h)) else None),
         _gate_entry("v6.speed15x_p_human_delta", jpc_speed_delta, "<= 0.05", (jpc_speed_delta <= 0.05) if (jpc_speed_delta is not None and math.isfinite(jpc_speed_delta)) else None),
@@ -575,6 +830,15 @@ def main() -> int:
         _gate_entry("bench_1core.rtfx_median", bench_res.get("rtfx_median"), f">= {args.min_rtfx:.1f}x RT", (bench_res["rtfx_median"] >= args.min_rtfx) if bench_res.get("rtfx_median") is not None else None),
         _gate_entry("bench_1core.ttfa_ms_median", bench_res.get("ttfa_ms_median"), f"<= {args.max_ttfa_ms:.1f} ms", (bench_res["ttfa_ms_median"] <= args.max_ttfa_ms) if bench_res.get("ttfa_ms_median") is not None else None),
     ]
+    if track_a_res.get("is_track_a") or args.track_a_ref_bundle:
+        gates.append(_gate_entry("v6.track_a_structural_invariance", track_a_res.get("pass"), "True", bool(track_a_res.get("pass"))))
+    if corruption_res is not None:
+        gates.append(_gate_entry(
+            "v6.corruption_bank_14probe",
+            f"{corruption_res['n_sensitive']}/{corruption_res['n_probes']}",
+            ">= 75% sensitive",
+            corruption_res["sensitive_fraction"] >= 0.75,
+        ))
 
     overall_pass = all(g["status"] == "PASS" for g in gates)
     print_v6_gate_table(gates)
@@ -591,6 +855,11 @@ def main() -> int:
         "v6_ridge_12khz": ridge_res,
         "v6_breath_corr": breath_res,
         "v6_speed_15x": speed15x_res,
+        "v6_d1_sibilant_air": d1_air_res,
+        "v6_d3_stop_release": d3_stop_res,
+        "v6_d7_true_peak_ceiling": d7_ceil_res,
+        "v6_track_a_invariance": track_a_res,
+        "v6_corruption_bank_audit": corruption_res,
         "v6_sentinel_transfer": sentinel_res,
         "hvo5_transport": transport_res,
         "two_draw_diversity": two_draw_res,

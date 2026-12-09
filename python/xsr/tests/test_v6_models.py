@@ -321,8 +321,9 @@ def test_v5_vs_v6_param_mac_rebalancing_and_scripts_compile():
     assert ac_v6_p < ac_v5_p
     assert voc_v6_p > voc_v5_p
 
-    # All 3 v6 scripts must syntax-compile cleanly
+    # All 4 v6 scripts must syntax-compile cleanly
     for rel in (
+        "scripts/build_refbank_v6.py",
         "scripts/train_v6_vocoder_48k.py",
         "scripts/train_v6_acoustic_e2e_48k.py",
         "scripts/eval_v6_gate.py",
@@ -585,3 +586,268 @@ def test_rt33_sentinel_partition_zero_grad_and_rt35_nan_disable():
         assert ctrl.families["F3"].alpha == 0.0 and "rt35_auto_disable" in ctrl.families["F3"].disabled_reason
     finally:
         suite._run_families = orig_run  # type: ignore[method-assign]
+
+
+def test_w1_build_refbank_v6_and_roundtrip(tmp_path):
+    """W1 (a): build_refbank_v6.py fail-closed train-only build + ReferenceBankV6 .npz/.sha256 roundtrip."""
+    import hashlib
+    import importlib.util
+    import math
+    import numpy as np
+    import soundfile as sf
+
+    from xsr.hvo6 import load_refbank_v6
+    from xsr.hvo6.splits import compute_manifest_sha256
+
+    spec = importlib.util.spec_from_file_location("build_refbank_v6_mod", str(REPO_ROOT / "scripts/build_refbank_v6.py"))
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    sr = 48_000
+    cache_dir = tmp_path / "cache"
+    (cache_dir / "wav48" / "train").mkdir(parents=True)
+    train_uids = [f"jenny_{i:05d}" for i in range(12)]
+    rows = []
+    t = np.arange(int(0.6 * sr), dtype=np.float32) / sr
+    rng = np.random.default_rng(7)
+    for i, uid in enumerate(train_uids):
+        f0 = 150.0 + 15.0 * (i % 5)
+        w = 0.25 * np.sin(2.0 * math.pi * f0 * t) + 0.10 * np.sin(4.0 * math.pi * f0 * t) + 0.02 * rng.standard_normal(t.size).astype(np.float32)
+        wp = cache_dir / "wav48" / "train" / f"{uid}.flac"
+        sf.write(str(wp), w, sr)
+        rows.append({"uid": uid, "split": "train", "dur_s": 0.6, "n_frames": 60})
+    # Include a forbidden locked_test row in manifest_train to verify it is strictly filtered out!
+    rows.append({"uid": "jenny_18500", "split": "train", "dur_s": 0.6, "n_frames": 60})
+    mf = cache_dir / "manifest_train.jsonl"
+    mf.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    def _sha_l(items):
+        h = hashlib.sha256()
+        for s in items:
+            h.update((s + "\n").encode("utf-8"))
+        return h.hexdigest()
+
+    splits = {
+        "train": train_uids,
+        "controller_dev": ["jenny_18000"],
+        "model_select": ["jenny_18001"],
+        "locked_test": ["jenny_18500"],
+    }
+    sp_payload = {
+        "schema": "xsr.splits/v6",
+        "splits": splits,
+        "split_sha256": {k: _sha_l(v) for k, v in splits.items()},
+    }
+    sp_payload["manifest_sha256"] = compute_manifest_sha256(sp_payload)
+    sp_path = tmp_path / "splits_v6.json"
+    sp_path.write_text(json.dumps(sp_payload), encoding="utf-8")
+
+    out_npz = tmp_path / "refbank_v6.npz"
+    bank, sha = mod.build_refbank_v6(
+        manifest_train=mf, cache_dir=cache_dir, splits_json=sp_path, out_npz=out_npz,
+        max_clips=12, workers=1, sr=sr,
+    )
+    assert out_npz.is_file() and Path(str(out_npz) + ".sha256").is_file()
+    assert len(sha) == 64
+    reloaded = load_refbank_v6(out_npz)
+    assert reloaded.n_samples == 12
+    assert reloaded.feature_ids == bank.feature_ids
+    assert reloaded.quantiles.shape == (len(bank.feature_ids), 65)
+    assert reloaded.state_track_loc.shape == (12,) and reloaded.state_track_scale.shape == (12,)
+    assert reloaded.manifold_24d_quantiles.shape == (24, 65)
+    assert all(len(reloaded.active_feature_ids(f)) >= 1 and len(reloaded.sentinel_feature_ids(f)) >= 1 for f in ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"))
+
+    # Tampering with .sha256 must fail closed!
+    Path(str(out_npz) + ".sha256").write_text("0" * 64 + "  refbank_v6.npz\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        load_refbank_v6(out_npz)
+
+    # Also verify real host refbank_v6.npz if built
+    real_rb = Path("/mnt/xbabe3-external/xsr/v6_studio/refbank/refbank_v6.npz")
+    if real_rb.is_file():
+        rb_real = load_refbank_v6(real_rb)
+        assert rb_real.n_samples >= 100
+        assert rb_real.state_track_loc.shape == (12,) and rb_real.manifold_24d_quantiles.shape == (24, 65)
+
+
+def test_w1_psht_quantile_w1_deadzone_and_center_alignment():
+    """W1 (b): psht_cycle_features, quantile_w1_deadzone, CrossFamilyRankGaussSlicedW2Loss,
+    lagged_cross_moments(ref_loc, ref_scale), and resample_mask(first_center_s=1024/48000)."""
+    import math
+    from xsr.hvo6 import (
+        CrossFamilyRankGaussSlicedW2Loss,
+        lagged_cross_moments,
+        psht_cycle_features,
+        quantile_w1_deadzone,
+        resample_mask,
+    )
+
+    sr = 48_000
+    t = torch.arange(int(0.35 * sr), dtype=torch.float32) / sr
+    y = (0.25 * torch.sin(2.0 * math.pi * 160.0 * t) + 0.12 * torch.sin(4.0 * math.pi * 160.0 * t)
+         + 0.05 * torch.sin(2.0 * math.pi * 4200.0 * t) * (0.5 + 0.5 * torch.sin(2.0 * math.pi * 160.0 * t)))
+    x = torch.stack([y, y * 0.9]).clone().requires_grad_(True)
+    f0 = torch.full((2, 70), 160.0)
+    v = torch.ones((2, 70))
+
+    pf = psht_cycle_features(x, f0, v, sr=sr)
+    for k in ("rps_var", "odd_even", "jit_ac1", "hf_pulse_sync_2_16k"):
+        assert k in pf and torch.isfinite(pf[k]).all()
+    assert (pf["n_cycles"] >= 10).all()
+    loss_p = pf["rps_var"].sum() + pf["odd_even"].sum() + pf["jit_ac1"].sum() + pf["hf_pulse_sync_2_16k"].sum()
+    (gx,) = torch.autograd.grad(loss_p, x)
+    assert torch.isfinite(gx).all() and float(gx.abs().max().item()) > 0.0
+
+    # quantile_w1_deadzone: zero inside dead-zone, finite positive grad outside
+    torch.manual_seed(11)
+    ref_q = torch.linspace(-2.0, 2.0, 65)[None, :].expand(6, 65).clone()  # [D=6, Q=65]
+    z_in = torch.zeros(4, 6, requires_grad=True)
+    l_dz = quantile_w1_deadzone(z_in, ref_q, deadzone=5.0)
+    assert float(l_dz.item()) == 0.0
+    z_out = (torch.randn(4, 6) + 4.0).requires_grad_(True)
+    l_out = quantile_w1_deadzone(z_out, ref_q, deadzone=0.1)
+    (gz,) = torch.autograd.grad(l_out, z_out)
+    assert float(l_out.item()) > 0.0 and torch.isfinite(gz).all() and float(gz.abs().max().item()) > 0.0
+
+    # CrossFamilyRankGaussSlicedW2Loss
+    rg = CrossFamilyRankGaussSlicedW2Loss(dim=6, n_projections=32, bank_size=64)
+    z_r = torch.randn(16, 6)
+    l_rg, _ = rg(z_out, z_r, ref_quantiles=ref_q, update_bank=False)
+    (gz_rg,) = torch.autograd.grad(l_rg, z_out)
+    assert torch.isfinite(l_rg) and torch.isfinite(gz_rg).all() and float(gz_rg.abs().max().item()) > 0.0
+
+    # lagged_cross_moments with frozen ref_loc/ref_scale preserves dynamic range sensitivity
+    S = torch.randn(2, 12, 80)
+    valid = torch.ones(2, 80)
+    loc = torch.zeros(12)
+    sc = torch.ones(12)
+    M_1 = lagged_cross_moments(S, valid, ref_loc=loc, ref_scale=sc)
+    M_2 = lagged_cross_moments(S * 2.0, valid, ref_loc=loc, ref_scale=sc)
+    assert not torch.allclose(M_1, M_2), "Frozen ref_loc/ref_scale must preserve dynamic range sensitivity!"
+
+    # resample_mask with first_center_s = 1024/48000 aligns center=False frames onto center=True grid
+    src = torch.zeros(1, 100)
+    src[0, 48] = 1.0  # centered at 21.333 + 480 = 501.333 ms
+    aligned = resample_mask(src, 205, src, first_center_s=1024.0 / 48000.0, src_hop_s=0.010, dst_hop_s=0.005)
+    assert aligned is not None and aligned.shape == (1, 205)
+    peak_idx = int(aligned[0].argmax().item())
+    assert abs(peak_idx - 100) <= 1, f"Expected peak near 500 ms (idx 100), got {peak_idx}"
+
+
+def test_w1_sentinel_receipt_key_and_eval_loader_and_appendix_a(tmp_path):
+    """W1 (c) & (d): sentinel_receipt.json 'transfer_ratio' key, speed_pause_target, & exact 10 Appendix A prompts."""
+    import importlib.util
+    import numpy as np
+
+    g_spec = importlib.util.spec_from_file_location("eval_v6_gate_w1", str(REPO_ROOT / "scripts/eval_v6_gate.py"))
+    g_mod = importlib.util.module_from_spec(g_spec)
+    assert g_spec.loader is not None
+    g_spec.loader.exec_module(g_mod)
+
+    # 1. sentinel_receipt.json key parity with eval_v6_gate.load_sentinel_transfer_ratio
+    rcpt = tmp_path / "sentinel_receipt.json"
+    rcpt.write_text(json.dumps({
+        "schema": "xsr.sentinel_receipt/v6",
+        "transfer_ratio": 0.742,
+        "transfer_ratio_min": 0.742,
+        "n_active": 29,
+        "n_sentinel": 12,
+        "sentinel_fraction": 0.293,
+    }), encoding="utf-8")
+    loaded_s = g_mod.load_sentinel_transfer_ratio(str(rcpt))
+    assert loaded_s["transfer_ratio"] == pytest.approx(0.742, abs=1e-4)
+    assert loaded_s["n_active"] == 29 and loaded_s["n_sentinel"] == 12
+
+    # Verify both training scripts emit BOTH "transfer_ratio" and "transfer_ratio_min"
+    for rel in ("scripts/train_v6_vocoder_48k.py", "scripts/train_v6_acoustic_e2e_48k.py"):
+        src_txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert '"transfer_ratio": t_agg' in src_txt, f"{rel} missing 'transfer_ratio' key"
+        assert '"transfer_ratio_min": t_agg' in src_txt, f"{rel} missing 'transfer_ratio_min' key"
+        assert "--refbank-v6" in src_txt and "--core-only-adamw" in src_txt
+
+    # 2. Exact 10 Appendix A prompts verbatim check
+    assert len(g_mod.V5_COMPLEX_SUITE) == 10
+    by_id = dict(g_mod.V5_COMPLEX_SUITE)
+    assert by_id["01-narrative"].startswith('"Did you lock the observatory?" Mara asked.')
+    assert "Silver grasses shivered beside the shallow estuary" in by_id["02-frication"]
+    assert "Pack the black toolkit beside the battered copper bucket" in by_id["03-plosives"]
+    assert "Are we leaving before sunrise, or after the ferry arrives?" in by_id["04-prosody"]
+    assert "−12.5 °C" in by_id["05-semiotics"] and "$18.40" in by_id["05-semiotics"]
+    assert "HTTP 503" in by_id["06-technical"] and "SHA-256 digest" in by_id["06-technical"]
+    assert "Please record the record before we present the present" in by_id["07-heteronyms"]
+    assert "Eyjafjallajökull" in by_id["08-oov"] and "Professor Szymon" in by_id["08-oov"]
+    assert "close the window; label the samples; leave a light on." in by_id["09-punctuation"]
+    assert "At dawn, Leila found the lighthouse dark" in by_id["10-continuity"]
+    assert by_id["10-continuity"].count("\n\n") == 3
+
+    # 3. D1 / D3 / D7 probes & Track A invariance helper run cleanly
+    rng = np.random.default_rng(0)
+    w_syn = (0.15 * rng.standard_normal(48_000)).astype(np.float32)
+    d1 = g_mod.measure_d1_sibilant_air_db([w_syn])
+    d3 = g_mod.measure_d3_stop_release([w_syn])
+    d7 = g_mod.measure_d7_true_peak_ceiling([w_syn])
+    assert d1["sibilant_air_ratio_median_db"] is not None
+    assert "n_releases" in d3 and d7["max_contacts_per_file"] is not None
+
+    # 4. speed_pause_target & R1/R3 losses in train_v6_acoustic_e2e_48k.py
+    a_spec = importlib.util.spec_from_file_location("train_v6_ac_w1", str(REPO_ROOT / "scripts/train_v6_acoustic_e2e_48k.py"))
+    a_mod = importlib.util.module_from_spec(a_spec)
+    assert a_spec.loader is not None
+    a_spec.loader.exec_module(a_mod)
+
+    # Sentence pause >= 200 ms & paragraph pause >= 400 ms at 1.5x, never lengthens short pause beyond d1!
+    t_sent = a_mod.speed_pause_target(torch.tensor([240.0]), 1.5, gamma=0.40, floor_ms=200.0)
+    t_para = a_mod.speed_pause_target(torch.tensor([500.0]), 1.5, gamma=0.25, floor_ms=400.0)
+    t_short = a_mod.speed_pause_target(torch.tensor([120.0]), 1.5, gamma=0.40, floor_ms=200.0)
+    assert float(t_sent.item()) >= 200.0
+    assert float(t_para.item()) >= 400.0
+    assert float(t_short.item()) <= 120.0 + 1e-5
+    assert set(a_mod.SPEED_CURRICULUM_V6) == {1.0, 1.25, 1.5, 1.75}
+
+
+def test_w1_rt33_zero_grad_with_twin_view_onset_slope_breath_div_and_psht():
+    """W1 (e): RT-33 zero-grad sentinel invariant STILL holds with twin_view, onset_slope_loss,
+    BatchBreathDiversityLoss, psht=0.30, and free_run_manifold_loss all active."""
+    import math
+    from xsr.hvo6 import Hvo6WaveformFamilySuite, SENTINEL_PARTITION_V6
+
+    suite = Hvo6WaveformFamilySuite(sr=48_000, enforce_sentinel_split=True, use_twin_view=True).train()
+    assert suite.f1_source.w["psht"] == pytest.approx(0.30, abs=1e-6)
+    assert suite.f1_source.w["cpp"] == 0.0 and suite.f1_source.w["kurtosis"] == 0.0
+    assert suite.f3_onset_slope_weight == pytest.approx(0.35, abs=1e-6)
+    assert suite.f3_events.w[2] == 0.0
+    assert suite.f7_breath_div_weight == pytest.approx(0.25, abs=1e-6)
+    assert suite.f7_breath.w[2] == 0.0
+    assert suite.f5_coupling.w_pct == 0.0
+    assert "F1/psht" in SENTINEL_PARTITION_V6["F1"]["active"]
+    assert "F3/onset_slope" in SENTINEL_PARTITION_V6["F3"]["active"]
+    assert "F7/breath_div" in SENTINEL_PARTITION_V6["F7"]["active"]
+
+    sr = 48_000
+    t = torch.arange(16_384, dtype=torch.float32) / sr
+    base = 0.2 * torch.sin(2.0 * math.pi * 170.0 * t)
+    torch.manual_seed(19)
+    x = torch.stack([base + 0.03 * torch.randn_like(base), base + 0.03 * torch.randn_like(base)]).requires_grad_(True)
+    y = torch.stack([base + 0.02 * torch.randn_like(base), base + 0.02 * torch.randn_like(base)])
+
+    # Active pass with twin_view ON
+    fams, diag = suite(x, y, speed=1.5)
+    assert len(fams) == 8 and diag["nonfinite_drops_total"] == 0.0
+    tot = sum(fams.values())
+    (gx,) = torch.autograd.grad(tot, x, retain_graph=True)
+    assert torch.isfinite(gx).all() and float(gx.abs().max().item()) > 0.0
+
+    # Sentinel evaluation pass (twin_view strictly OFF, deterministic)
+    m_a = suite.evaluate_sentinel_metrics(x.detach(), y)
+    m_b = suite.evaluate_sentinel_metrics(x.detach(), y)
+    assert m_a == m_b, "evaluate_sentinel_metrics must be deterministic (twin_view OFF in eval/sentinel!)"
+    assert "F1/psht" in m_a and "F3/onset_slope" in m_a and "F7/breath_div" in m_a
+    assert "F1/cpp" in m_a and "F5/cov" in m_a and "F5/pct" in m_a
+
+    # Route B free_run_manifold_loss finite & differentiable
+    l_man, aux_man = suite.free_run_manifold_loss(x, y)
+    (gx_m,) = torch.autograd.grad(l_man, x)
+    assert torch.isfinite(l_man) and torch.isfinite(gx_m).all()
+    for k in ("qw1_deadzone", "rg_sw2", "mmd", "pdc"):
+        assert k in aux_man and torch.isfinite(aux_man[k])

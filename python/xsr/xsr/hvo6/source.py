@@ -31,6 +31,7 @@ from .contracts import (
     masked_corr,
     pseudo_huber,
     resample_mask,
+    safe_atan2,
     safe_stft,
     sorted_quantile,
     wmean,
@@ -449,6 +450,211 @@ def cycle_perturbation(x: torch.Tensor, f0: torch.Tensor, voicing: torch.Tensor,
 
 
 # --------------------------------------------------------------------------------------------------
+# PSHT Cycle-Harmonic & Glottal Pulse-Synchrony (MPS-safe pure PyTorch FP32/FP64)
+# --------------------------------------------------------------------------------------------------
+_PSHT_KEYS = ("rps_var", "odd_even", "jit_ac1", "hf_pulse_sync_2_16k")
+
+
+def _hilbert_band_envelope(x: torch.Tensor, lo_hz: float, hi_hz: float, sr: int = SR, roll_hz: float = 200.0) -> torch.Tensor:
+    """Differentiable Hilbert amplitude envelope of raised-cosine band ``[lo_hz, hi_hz]`` for ``x [B, T]``."""
+    n = x.shape[-1]
+    nfft = 1 << int(math.ceil(math.log2(max(n, 16))))
+    Xf = torch.fft.rfft(x, nfft)
+    fr = torch.fft.rfftfreq(nfft, d=1.0 / sr).to(device=x.device, dtype=x.dtype)
+    up = ((fr - (lo_hz - roll_hz)) / (2.0 * roll_hz)).clamp(0.0, 1.0)
+    dn = (((hi_hz + roll_hz) - fr) / (2.0 * roll_hz)).clamp(0.0, 1.0)
+    H = (0.5 - 0.5 * torch.cos(math.pi * up)) * (0.5 - 0.5 * torch.cos(math.pi * dn))
+    n_pos = Xf.shape[-1]
+    Z = torch.zeros(x.shape[0], nfft, dtype=Xf.dtype, device=x.device)
+    Z[:, 0] = Xf[:, 0] * H[0]
+    if nfft % 2 == 0:
+        Z[:, 1 : n_pos - 1] = 2.0 * Xf[:, 1 : n_pos - 1] * H[1 : n_pos - 1]
+        Z[:, n_pos - 1] = Xf[:, n_pos - 1] * H[n_pos - 1]
+    else:
+        Z[:, 1:n_pos] = 2.0 * Xf[:, 1:n_pos] * H[1:n_pos]
+    z = torch.fft.ifft(Z, nfft)[..., :n]
+    return torch.sqrt(z.real * z.real + z.imag * z.imag + 1e-12)
+
+
+@torch.no_grad()
+def _psht_cycle_positions(
+    f0_1d: torch.Tensor,
+    v_1d: torch.Tensor,
+    n_samples: int,
+    *,
+    hop_s: float = 0.005,
+    t0_s: float = 0.0,
+    P: int = 128,
+    smooth_frames: int = 7,
+    min_frames: int = 6,
+    max_cycles: int = 64,
+    sr: int = SR,
+) -> Optional[torch.Tensor]:
+    """Compute detached fractional sample positions ``[n_cyc, P]`` for pitch-synchronous harmonic transform."""
+    if f0_1d.numel() < min_frames or n_samples < 64:
+        return None
+    f_cpu = f0_1d.detach().cpu().to(torch.float64).clamp(60.0, 600.0)
+    v_cpu = (v_1d.detach().cpu() > 0.5).tolist()
+    n_fr = len(v_cpu)
+    runs: list[tuple[int, int]] = []
+    i = 0
+    while i < n_fr:
+        if v_cpu[i]:
+            j = i
+            while j < n_fr and v_cpu[j]:
+                j += 1
+            if j - i >= min_frames:
+                runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    if not runs:
+        return None
+    pos_chunks: list[torch.Tensor] = []
+    hop = hop_s * sr
+    t0 = t0_s * sr
+    for a, b in runs:
+        seg_f = f_cpu[a:b]
+        k = min(smooth_frames, seg_f.numel())
+        if k % 2 == 0:
+            k = max(1, k - 1)
+        if k >= 3:
+            seg_f = F.avg_pool1d(F.pad(seg_f[None, None], (k // 2, k // 2), mode="replicate"), k, stride=1)[0, 0]
+        n0 = max(0, int(round(t0 + a * hop)))
+        n1 = min(n_samples - 2, int(round(t0 + (b - 1) * hop)))
+        if n1 - n0 < 32:
+            continue
+        t = torch.arange(n0, n1, dtype=torch.float64)
+        u = ((t - (t0 + a * hop)) / max(hop, 1e-6)).clamp(0.0, float(seg_f.numel() - 1))
+        u0 = u.floor().long().clamp(0, seg_f.numel() - 1)
+        u1 = (u0 + 1).clamp(max=seg_f.numel() - 1)
+        wu = u - u0.to(torch.float64)
+        f_s = seg_f[u0] * (1.0 - wu) + seg_f[u1] * wu
+        theta = torch.cumsum(f_s / float(sr), dim=0)
+        n_cyc = int(math.floor(float(theta[-1] - theta[0]))) - 1
+        if n_cyc < 4:
+            continue
+        tgt = (torch.arange(n_cyc * P, dtype=torch.float64) / float(P)) + theta[0]
+        j_idx = (torch.searchsorted(theta, tgt, right=True) - 1).clamp(0, theta.numel() - 2)
+        denom = (theta[j_idx + 1] - theta[j_idx]).clamp_min(1e-12)
+        frac = ((tgt - theta[j_idx]) / denom).clamp(0.0, 1.0)
+        pos = (t[j_idx] + frac).clamp(0.0, float(n_samples - 2)).view(n_cyc, P)
+        pos_chunks.append(pos)
+    if not pos_chunks:
+        return None
+    all_pos = torch.cat(pos_chunks, dim=0)
+    if all_pos.shape[0] > max_cycles:
+        sel = torch.linspace(0, all_pos.shape[0] - 1, max_cycles).round().long()
+        all_pos = all_pos.index_select(0, sel)
+    return all_pos
+
+
+def psht_cycle_features(
+    x: torch.Tensor,
+    f0: torch.Tensor,
+    voicing: torch.Tensor,
+    *,
+    hop_s: float = 0.005,
+    t0_s: float = 0.0,
+    P: int = 128,
+    min_frames: int = 6,
+    max_cycles: int = 64,
+    sr: int = SR,
+) -> Dict[str, torch.Tensor]:
+    """Differentiable PSHT Cycle-Harmonic & Glottal Pulse-Synchrony features (MPS-safe FP32/FP64).
+
+    Extracts four glottal cycle physics descriptors per utterance in ``x [B, T]`` (or ``[T]``) using
+    detached ``f0`` / ``voicing`` anchor cycle positions (so gradients flow cleanly into ``x``):
+      - ``rps_var``: Relative Phase Shift circular variance across pitch cycles (harmonics k=2..8)
+      - ``odd_even``: Odd-to-even harmonic energy ratio (dB, harmonics k=1..10)
+      - ``jit_ac1``: Lag-1 autocorrelation of cycle-to-cycle relative period deviation
+      - ``hf_pulse_sync_2_16k``: Glottal pulse-synchrony of the 2-16 kHz Hilbert envelope across cycles
+    """
+    squeeze = x.dim() == 1
+    x = as_fp(x)
+    if squeeze:
+        x = x[None]
+        f0 = f0[None] if f0.dim() == 1 else f0
+        voicing = voicing[None] if voicing.dim() == 1 else voicing
+    B, T = x.shape
+    with fp32_region(x.device.type):
+        env_hf = _hilbert_band_envelope(x, 2000.0, 16000.0, sr=sr)
+        out_lists: Dict[str, list[torch.Tensor]] = {k: [] for k in _PSHT_KEYS}
+        ncyc_list: list[torch.Tensor] = []
+        for b in range(B):
+            xb = x[b]
+            zero = xb.sum() * 0.0
+            pos_cpu = _psht_cycle_positions(
+                f0[b], voicing[b], T, hop_s=hop_s, t0_s=t0_s, P=P, min_frames=min_frames, max_cycles=max_cycles, sr=sr,
+            )
+            if pos_cpu is None or pos_cpu.shape[0] < 4:
+                for k in _PSHT_KEYS:
+                    out_lists[k].append(zero)
+                ncyc_list.append(zero.detach())
+                continue
+            pos = pos_cpu.to(device=x.device, dtype=x.dtype)
+            i0 = pos.floor().long().clamp(0, T - 2)
+            a = pos - i0.to(x.dtype)
+            Y = xb[i0] * (1.0 - a) + xb[i0 + 1] * a  # [n_cyc, P]
+            C = torch.fft.rfft(Y, dim=-1) / float(P)  # [n_cyc, P//2 + 1]
+            Pc = C.real * C.real + C.imag * C.imag
+
+            # 1. rps_var: circular variance of harmonic phase relative to k * phase(H1) for k=2..8
+            k_rps = min(8, C.shape[-1] - 1)
+            m1 = torch.sqrt(Pc[:, 1] + 1e-12)
+            u1_r, u1_i = C[:, 1].real / m1, C[:, 1].imag / m1
+            pr, pi = u1_r, -u1_i  # conj(u1)^1
+            rps_vars = []
+            for k in range(2, k_rps + 1):
+                pr_n = pr * u1_r + pi * u1_i
+                pi_n = pi * u1_r - pr * u1_i
+                pr, pi = pr_n, pi_n
+                mk = torch.sqrt(Pc[:, k] + 1e-12)
+                uk_r, uk_i = C[:, k].real / mk, C[:, k].imag / mk
+                rr = uk_r * pr - uk_i * pi
+                ri = uk_r * pi + uk_i * pr
+                R_k = torch.sqrt(rr.mean().square() + ri.mean().square() + 1e-12)
+                rps_vars.append(1.0 - R_k)
+            rps_var = torch.stack(rps_vars).mean() if rps_vars else zero
+
+            # 2. odd_even: odd-to-even harmonic power ratio (dB, k=1..10)
+            k_oe = min(10, C.shape[-1] - 1)
+            e_odd = Pc[:, 1 : k_oe + 1 : 2].sum(-1).mean()
+            e_even = Pc[:, 2 : k_oe + 1 : 2].sum(-1).mean()
+            odd_even = db(e_odd, -100.0) - db(e_even, -100.0)
+
+            # 3. jit_ac1: lag-1 autocorrelation of cycle-to-cycle relative period deviation
+            k_j = min(4, C.shape[-1] - 1)
+            cr = C[1:, 1 : k_j + 1] * torch.conj(C[:-1, 1 : k_j + 1])
+            k_vec = torch.arange(1, k_j + 1, device=x.device, dtype=x.dtype)
+            ang = safe_atan2(cr.imag, cr.real, eps=1e-9) / k_vec
+            w_j = torch.sqrt(cr.real * cr.real + cr.imag * cr.imag + 1e-12)
+            dev = -(ang * w_j).sum(-1) / (w_j.sum(-1) + 1e-10) / (2.0 * math.pi)
+            d0 = dev - dev.mean()
+            jit_ac1 = (d0[1:] * d0[:-1]).sum() / ((d0 * d0).sum() + 1e-8)
+
+            # 4. hf_pulse_sync_2_16k: within-cycle 2-16 kHz envelope correlation across consecutive cycles
+            eb = env_hf[b]
+            E = eb[i0] * (1.0 - a) + eb[i0 + 1] * a
+            Ec = E - E.mean(-1, keepdim=True)
+            num = (Ec[1:] * Ec[:-1]).sum(-1)
+            den = torch.sqrt((Ec[1:] * Ec[1:]).sum(-1) * (Ec[:-1] * Ec[:-1]).sum(-1) + 1e-12)
+            hf_sync = (num / den).mean()
+
+            out_lists["rps_var"].append(rps_var)
+            out_lists["odd_even"].append(odd_even)
+            out_lists["jit_ac1"].append(jit_ac1)
+            out_lists["hf_pulse_sync_2_16k"].append(hf_sync)
+            ncyc_list.append(torch.tensor(float(pos.shape[0]), device=x.device, dtype=x.dtype))
+
+    res = {k: torch.stack(v, dim=0) for k, v in out_lists.items()}
+    res["n_cycles"] = torch.stack(ncyc_list, dim=0)
+    if squeeze:
+        res = {k: v[0] for k, v in res.items()}
+    return res
+
+
+# --------------------------------------------------------------------------------------------------
 # F1 loss
 # --------------------------------------------------------------------------------------------------
 class GlottalSourceLoss(nn.Module):
@@ -471,7 +677,7 @@ class GlottalSourceLoss(nn.Module):
         super().__init__()
         self.w = {
             "posterior": 1.0, "harmonic": 1.0, "plan": 0.5, "cpp": 0.5, "kurtosis": 0.25, "cycle": 0.25,
-            "lpc_flatness": 0.0, "lpc_phase_var": 0.0, "glottal_asym": 0.0,
+            "lpc_flatness": 0.0, "lpc_phase_var": 0.0, "glottal_asym": 0.0, "psht": 0.30,
         }
         if weights:
             self.w.update(weights)
@@ -484,7 +690,8 @@ class GlottalSourceLoss(nn.Module):
 
     def forward(self, y_hat: torch.Tensor, y: torch.Tensor, f0_ref: Optional[torch.Tensor] = None,
                 voicing_ref: Optional[torch.Tensor] = None, plan_f0: Optional[torch.Tensor] = None,
-                plan_voicing: Optional[torch.Tensor] = None, cache=None) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+                plan_voicing: Optional[torch.Tensor] = None, cache=None,
+                ref_first_center_s: float = 0.0, update_bank: bool = True) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         yh, yr = as_fp(y_hat), as_fp(y).detach()
         n = min(yh.shape[-1], yr.shape[-1])
         yh, yr = yh[..., :n], yr[..., :n]
@@ -493,8 +700,12 @@ class GlottalSourceLoss(nn.Module):
             ph = log_f0_posterior(yh)
             with torch.no_grad():
                 pr = log_f0_posterior(yr)
-            v_ref = (pr["voicing"] if voicing_ref is None else resample_mask(voicing_ref, pr["voicing"].shape[-1], yh)).detach()
-            f0r = (2.0 ** pr["log2f0"] if f0_ref is None else resample_mask(f0_ref, pr["voicing"].shape[-1], yh)).detach()
+            v_ref = (pr["voicing"] if voicing_ref is None else resample_mask(
+                voicing_ref, pr["voicing"].shape[-1], yh, first_center_s=ref_first_center_s, dst_hop_s=F0_HOP16 / FS16
+            )).detach()
+            f0r = (2.0 ** pr["log2f0"] if f0_ref is None else resample_mask(
+                f0_ref, pr["voicing"].shape[-1], yh, first_center_s=ref_first_center_s, dst_hop_s=F0_HOP16 / FS16
+            )).detach()
             bw = 1.0 / 32.0
             d_post = js_divergence(ph["posterior"], pr["posterior"]) / math.log(2.0) + cdf_distance(ph["posterior"], pr["posterior"], bw)
             l_post = wmean(d_post, v_ref).mean()
@@ -601,12 +812,25 @@ class GlottalSourceLoss(nn.Module):
                         eta = min(max(self.cycle_w1_blend, 0.0), 1.0)
                         l_cyc = (1.0 - eta) * l_cyc_pair + eta * l_w1
                         aux["cycle_w1"] = l_w1.detach()
-                    if self.cycle_bank_size > 0:
+                    if self.cycle_bank_size > 0 and update_bank:
                         with torch.no_grad():
                             self._cyc_bank_h = torch.cat([self._cyc_bank_h.to(ch_mat), ch_mat.detach()], 0)[-self.cycle_bank_size:]
                             self._cyc_bank_r = torch.cat([self._cyc_bank_r.to(cr_mat), cr_mat.detach()], 0)[-self.cycle_bank_size:]
                 aux["cycle"] = l_cyc.detach()
                 total = total + self.w["cycle"] * l_cyc
+
+            if self.w.get("psht", 0.0) != 0.0:
+                psht_h = psht_cycle_features(yh, fN, vN)
+                with torch.no_grad():
+                    psht_r = psht_cycle_features(yr, fN, vN)
+                valid_p = ((psht_h["n_cycles"] >= 4.0) & (psht_r["n_cycles"] >= 4.0)).to(yh.dtype)
+                psht_scales = (("rps_var", 0.15), ("odd_even", 3.0), ("jit_ac1", 0.25), ("hf_pulse_sync_2_16k", 0.15))
+                l_psht = yh.sum() * 0.0
+                for pk, sc in psht_scales:
+                    d_p = pseudo_huber((psht_h[pk] - psht_r[pk].detach()) / sc, 1.0)
+                    l_psht = l_psht + (d_p * valid_p).sum() / valid_p.sum().clamp_min(1.0) / float(len(psht_scales))
+                aux["psht"] = l_psht.detach()
+                total = total + self.w["psht"] * l_psht
         return total, aux
 
 
@@ -615,5 +839,6 @@ __all__ = [
     "js_divergence", "cdf_distance", "gaussian_log_f0_target", "harmonic_comb_mask", "subband_harmonicity",
     "harmonic_comb_weights", "cepstral_peak_prominence", "frame_energy_db", "cpp_effort_coupling", "regularized_lpc",
     "lp_residual_frames", "lp_residual_kurtosis", "lp_residual_spectral_flatness", "lp_residual_analytic_phase_var",
-    "lp_residual_glottal_asymmetry", "cycle_perturbation", "GlottalSourceLoss", "DEFAULT_HARMONICITY_BANDS",
+    "lp_residual_glottal_asymmetry", "cycle_perturbation", "psht_cycle_features", "GlottalSourceLoss",
+    "DEFAULT_HARMONICITY_BANDS",
 ]

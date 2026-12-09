@@ -281,7 +281,7 @@ class HplV6ProductionLoss(nn.Module):
 #: and evaluated strictly under ``torch.no_grad()`` on ``controller_dev`` for transfer ratio T.
 SENTINEL_PARTITION_V6: dict[str, dict[str, tuple[str, ...]]] = {
     "F1": {
-        "active": ("F1/posterior", "F1/harmonic", "F1/cycle", "F1/lpc_flatness", "F1/lpc_phase_var", "F1/glottal_asym"),
+        "active": ("F1/posterior", "F1/harmonic", "F1/cycle", "F1/lpc_flatness", "F1/lpc_phase_var", "F1/glottal_asym", "F1/psht"),
         "sentinel": ("F1/cpp", "F1/kurtosis"),
     },
     "F2": {
@@ -292,7 +292,7 @@ SENTINEL_PARTITION_V6: dict[str, dict[str, tuple[str, ...]]] = {
         "sentinel": ("F2/profile/diffuse", "F2/air/air_slope_db_oct", "F2/air/scint"),
     },
     "F3": {
-        "active": ("F3/transport_ms", "F3/energy", "F3/vot_microjerk"),
+        "active": ("F3/transport_ms", "F3/energy", "F3/vot_microjerk", "F3/onset_slope"),
         "sentinel": ("F3/lag",),
     },
     "F4": {
@@ -308,7 +308,7 @@ SENTINEL_PARTITION_V6: dict[str, dict[str, tuple[str, ...]]] = {
         "sentinel": ("F6/freq",),
     },
     "F7": {
-        "active": ("F7/shape", "F7/level"),
+        "active": ("F7/shape", "F7/level", "F7/breath_div"),
         "sentinel": ("F7/effort",),
     },
     "F8": {
@@ -316,6 +316,344 @@ SENTINEL_PARTITION_V6: dict[str, dict[str, tuple[str, ...]]] = {
         "sentinel": ("F8/prominence", "F8/curvature"),
     },
 }
+
+
+#: Single-utterance human reference feature specification across all 8 hvo6 families (F1..F8).
+#: Used by ``build_refbank_v6.py``, ``ReferenceBankV6``, and ``AntiGoodhartSentinelAuditor``
+#: so every family has >= 3 single-utterance descriptors for a true 70/30 active/sentinel split.
+UTTERANCE_FEATURE_SPEC_V6: tuple[tuple[str, str], ...] = (
+    # F1: pitch, voicing, glottal source, LP residual & PSHT cycle physics
+    ("F1/f0_med_oct", "F1"),
+    ("F1/voicing_frac", "F1"),
+    ("F1/cpp_db", "F1"),
+    ("F1/lpc_kurtosis", "F1"),
+    ("F1/lpc_flatness", "F1"),
+    ("F1/lpc_phase_var", "F1"),
+    ("F1/psht_rps_var", "F1"),
+    ("F1/psht_hf_sync", "F1"),
+    # F2: frication & upper-octave air band
+    ("F2/air_ratio_db", "F2"),
+    ("F2/edge_ridge_db", "F2"),
+    ("F2/roughness_db", "F2"),
+    ("F2/comod", "F2"),
+    ("F2/air_slope_db_oct", "F2"),
+    ("F2/scint", "F2"),
+    # F3: stop-release & transient sharpness
+    ("F3/onset_rate_hz", "F3"),
+    ("F3/attack_slope_p95_db_ms", "F3"),
+    ("F3/hf_crest_db", "F3"),
+    ("F3/onset_pre_echo_db", "F3"),
+    # F4: vocal tract envelope & nasal balance
+    ("F4/centroid_oct", "F4"),
+    ("F4/low_centroid_oct", "F4"),
+    ("F4/mid_centroid_oct", "F4"),
+    ("F4/tilt_db", "F4"),
+    ("F4/nasal_ratio_db", "F4"),
+    ("F4/flatness_db", "F4"),
+    # F5: coupled physiological state dynamics
+    ("F5/logE_std", "F5"),
+    ("F5/logF0_std", "F5"),
+    ("F5/h1_h2_mean", "F5"),
+    ("F5/pulse_lock_mean", "F5"),
+    ("F5/periodicity_1_4k", "F5"),
+    ("F5/logE_logF0_corr", "F5"),
+    # F6: guarded circular phase coherence & harmonic balance
+    ("F6/phase_time_coh", "F6"),
+    ("F6/phase_freq_coh", "F6"),
+    ("F6/psht_odd_even_db", "F6"),
+    # F7: breath, room tone & respiratory dynamic range
+    ("F7/breath_frac", "F7"),
+    ("F7/room_tone_frac", "F7"),
+    ("F7/pause_level_db", "F7"),
+    ("F7/speech_dyn_range_db", "F7"),
+    # F8: cyclostationary clock excess & peak ceiling
+    ("F8/clock_480", "F8"),
+    ("F8/clock_240", "F8"),
+    ("F8/hf_ratio_db", "F8"),
+    ("F8/true_peak_dbfs", "F8"),
+)
+
+
+@torch.no_grad()
+def extract_utterance_features_v6(
+    wav: torch.Tensor,
+    sr: int = 48_000,
+    *,
+    return_state: bool = False,
+) -> dict[str, float] | tuple[dict[str, float], dict[str, Any]]:
+    """Extract all 41 single-utterance F1..F8 human/model descriptors from one 48 kHz waveform.
+
+    Accepts ``wav`` as ``[T]`` or ``[1, T]`` (numpy or torch).  Always returns finite floats.
+    When ``return_state=True``, also returns ``{"state_tracks": [12, N], "valid_mask": [N], "manifold_24d": [24]}``.
+    """
+    import numpy as _np
+    from .auditory import SharedFP32STFTCache, fft_freqs
+    from .contracts import complex_power, db, masked_corr, safe_stft
+    from .coupling import physiological_state_tracks
+    from .events import detect_onsets, fast_envelope_db, respiratory_state_masks
+    from .source import (
+        SOURCE_RES,
+        cepstral_peak_prominence,
+        lp_residual_analytic_phase_var,
+        lp_residual_frames,
+        lp_residual_spectral_flatness,
+        psht_cycle_features,
+    )
+    from .stochastic import air_features
+
+    if not isinstance(wav, torch.Tensor):
+        w = torch.as_tensor(_np.asarray(wav, dtype=_np.float32))
+    else:
+        w = wav.detach().float()
+    if w.dim() == 1:
+        w = w[None]
+    elif w.shape[0] > 1:
+        w = w[:1]
+    T = int(w.shape[-1])
+    dur_s = max(float(T) / float(sr), 1e-3)
+    cache = SharedFP32STFTCache()
+
+    # 12-track physiological state (200 Hz)
+    tr = physiological_state_tracks(w, cache=cache)
+    S = tr.values  # [1, 12, N]
+    v = tr.valid_mask  # [1, N]
+    v_sum = v.sum(-1).clamp_min(1.0)
+    mu12 = (S * v[:, None, :]).sum(-1) / v_sum[:, None]  # [1, 12]
+    var12 = (((S - mu12[..., None]) ** 2) * v[:, None, :]).sum(-1) / v_sum[:, None]
+    sd12 = torch.sqrt(var12 + 1e-4)  # [1, 12]
+    m24 = torch.cat([mu12[0], sd12[0]], dim=-1)  # [24]
+
+    # F1: source, CPP, LP residual, PSHT
+    P = cache.power(w, SOURCE_RES)
+    N = min(P.shape[-1], v.shape[-1])
+    P = P[..., :N]
+    vN = v[..., :N]
+    f0_hz = 2.0 ** S[:, 1, :N]
+    cpp = cepstral_peak_prominence(P, sr=sr)
+    cpp_mean = float(((cpp * vN).sum() / vN.sum().clamp_min(1.0)).item())
+
+    res = lp_residual_frames(w)
+    vk = torch.nn.functional.interpolate(vN[:, None, :], size=res.shape[1], mode="linear", align_corners=False)[:, 0]
+    m2 = (res * res).mean(-1)
+    kurt = torch.log1p((res ** 4).mean(-1) / (m2 + 1e-10) ** 2)
+    flat_lp = lp_residual_spectral_flatness(res)
+    pvar_lp = lp_residual_analytic_phase_var(res)
+    vk_sum = vk.sum().clamp_min(1.0)
+    lpc_kurt_v = float(((kurt * vk).sum() / vk_sum).item())
+    lpc_flat_v = float(((flat_lp * vk).sum() / vk_sum).item())
+    lpc_pvar_v = float(((pvar_lp * vk).sum() / vk_sum).item())
+
+    psht_f = psht_cycle_features(w, f0_hz, vN, sr=sr)
+    voiced_f0 = S[0, 1, :N][vN[0] > 0.5]
+    f0_med_oct = float(voiced_f0.median().item()) if voiced_f0.numel() > 0 else float(mu12[0, 1].item())
+
+    # F2: air-band features
+    P_air = cache.power(w, (1920, 2048, 480))
+    air_d = air_features(P_air)
+
+    # F3: onset / transient sharpness
+    on = detect_onsets(w)
+    n_onsets = float(on["valid"].sum().item())
+    env_hi = fast_envelope_db(w, 1500.0)[0]  # [T]
+    dlt2 = max(1, int(round(0.002 * sr)))
+    if env_hi.numel() > dlt2:
+        sl2 = (env_hi[dlt2:] - env_hi[:-dlt2]) / 2.0  # dB/ms
+        k95 = min(sl2.numel() - 1, int(0.95 * sl2.numel()))
+        attack_p95 = float(torch.sort(sl2).values[k95].item())
+    else:
+        attack_p95 = 0.0
+    eh_s = torch.sort(env_hi).values
+    hf_crest = float((eh_s[min(eh_s.numel() - 1, int(0.99 * eh_s.numel()))] - eh_s[eh_s.numel() // 2]).item())
+    pre_echo_vals: list[float] = []
+    if n_onsets > 0:
+        pos_valid = on["positions"][0][on["valid"][0]]
+        for p0 in pos_valid.tolist():
+            if p0 > 2400 and p0 + 1000 < env_hi.numel():
+                fl = float(env_hi[p0 - 2160 : p0 - 960].mean().item())
+                pr = float(env_hi[p0 - 720 : p0 - 192].mean().item()) - fl
+                pre_echo_vals.append(pr)
+    pre_echo_db = float(_np.mean(pre_echo_vals)) if pre_echo_vals else 0.0
+
+    # F5: logE-logF0 lag-0 correlation
+    ef_corr = float(masked_corr(S[:, 0, :N], S[:, 1, :N], vN, eps=1e-4)[0].item())
+
+    # F6: guarded circular phase coherence (time & frequency) on voiced harmonic bins
+    X_ph = safe_stft(w, 1024, 240, 960)  # [1, F, Np]
+    f_ph = fft_freqs(1024, sr, X_ph)
+    sel_ph = (f_ph >= 100.0) & (f_ph <= 4000.0)
+    Xs = X_ph[:, sel_ph, :]
+    Np_ph = min(Xs.shape[-1], vN.shape[-1])
+    Xs = Xs[..., :Np_ph]
+    vp = vN[:, None, :Np_ph]
+    mag_s = torch.sqrt(complex_power(Xs) + 1e-12)
+    ur, ui = Xs.real / mag_s, Xs.imag / mag_s
+    if Np_ph >= 2:
+        tr_c = ur[..., 1:] * ur[..., :-1] + ui[..., 1:] * ui[..., :-1]
+        ti_c = ui[..., 1:] * ur[..., :-1] - ur[..., 1:] * ui[..., :-1]
+        wt = vp[..., 1:] * vp[..., :-1]
+        wt_s = wt.sum().clamp_min(1.0)
+        mr_t = (tr_c * wt).sum() / wt_s
+        mi_t = (ti_c * wt).sum() / wt_s
+        ph_time_coh = float(torch.sqrt(mr_t * mr_t + mi_t * mi_t + 1e-12).item())
+    else:
+        ph_time_coh = 0.0
+    if Xs.shape[1] >= 2:
+        fr_c = ur[:, 1:, :] * ur[:, :-1, :] + ui[:, 1:, :] * ui[:, :-1, :]
+        fi_c = ui[:, 1:, :] * ur[:, :-1, :] - ur[:, 1:, :] * ui[:, :-1, :]
+        wf = vp.expand_as(fr_c)
+        wf_s = wf.sum().clamp_min(1.0)
+        mr_f = (fr_c * wf).sum() / wf_s
+        mi_f = (fi_c * wf).sum() / wf_s
+        ph_freq_coh = float(torch.sqrt(mr_f * mr_f + mi_f * mi_f + 1e-12).item())
+    else:
+        ph_freq_coh = 0.0
+
+    # F7: respiratory states & dynamic range
+    rst = respiratory_state_masks(w, voicing=vN, onset_mask=on["mask"])
+    lev10 = rst["level_db"][0]
+    lev_s = torch.sort(lev10).values
+    p10_db = float(lev_s[min(lev_s.numel() - 1, int(0.10 * lev_s.numel()))].item())
+    p95_db = float(lev_s[min(lev_s.numel() - 1, int(0.95 * lev_s.numel()))].item())
+
+    # F8: unvoiced 4-12 kHz cyclic envelope modulation excess at hop 480 & 240 + true peak
+    um = (1.0 - vN).clamp(0.0, 1.0)
+    P_clk = cache.power(w, (480, 512, 120))
+    f_clk = fft_freqs(512, sr, P_clk)
+    hi_clk = (f_clk >= 4000.0) & (f_clk <= 12000.0)
+    e_clk = db(P_clk[:, hi_clk].sum(1), -120.0)  # [1, N_clk] at 400 Hz
+    um_c = torch.nn.functional.interpolate(um[:, None, :], size=e_clk.shape[-1], mode="linear", align_corners=False)[:, 0]
+    ec_c = (e_clk - e_clk.mean(-1, keepdim=True)) * um_c
+    n_c = ec_c.shape[-1]
+    if n_c >= 16:
+        E_spec = complex_power(torch.fft.rfft(ec_c, dim=-1))[0]
+        f_mod = torch.fft.rfftfreq(n_c, d=120.0 / float(sr)).to(E_spec)
+        med_bg = float(E_spec[1:].median().item()) + 1e-12
+        def _line_excess(hz: float) -> float:
+            m_l = (f_mod >= hz - 5.0) & (f_mod <= hz + 5.0)
+            if not bool(m_l.any()):
+                return 0.0
+            return float(10.0 * math.log10((float(E_spec[m_l].max().item()) + 1e-12) / med_bg))
+        clk_480 = _line_excess(sr / 480.0)
+        clk_240 = _line_excess(sr / 240.0)
+    else:
+        clk_480 = clk_240 = 0.0
+    tp_db = float(20.0 * math.log10(max(float(w.abs().max().item()), 1e-8)))
+
+    feats: dict[str, float] = {
+        "F1/f0_med_oct": f0_med_oct,
+        "F1/voicing_frac": float(vN.mean().item()),
+        "F1/cpp_db": cpp_mean,
+        "F1/lpc_kurtosis": lpc_kurt_v,
+        "F1/lpc_flatness": lpc_flat_v,
+        "F1/lpc_phase_var": lpc_pvar_v,
+        "F1/psht_rps_var": float(psht_f["rps_var"][0].item()),
+        "F1/psht_hf_sync": float(psht_f["hf_pulse_sync_2_16k"][0].item()),
+        "F2/air_ratio_db": float(air_d["air_ratio_db"][0].item()),
+        "F2/edge_ridge_db": float(air_d["edge_ridge_db"][0].item()),
+        "F2/roughness_db": float(air_d["roughness_db"][0].item()),
+        "F2/comod": float(air_d["comod"][0].item()),
+        "F2/air_slope_db_oct": float(air_d["air_slope_db_oct"][0].item()),
+        "F2/scint": float(air_d["scint"][0].item()),
+        "F3/onset_rate_hz": n_onsets / dur_s,
+        "F3/attack_slope_p95_db_ms": attack_p95,
+        "F3/hf_crest_db": hf_crest,
+        "F3/onset_pre_echo_db": pre_echo_db,
+        "F4/centroid_oct": float(mu12[0, 2].item()),
+        "F4/low_centroid_oct": float(mu12[0, 3].item()),
+        "F4/mid_centroid_oct": float(mu12[0, 4].item()),
+        "F4/tilt_db": float(mu12[0, 5].item()),
+        "F4/nasal_ratio_db": float(mu12[0, 8].item()),
+        "F4/flatness_db": float(mu12[0, 7].item()),
+        "F5/logE_std": float(sd12[0, 0].item()),
+        "F5/logF0_std": float(sd12[0, 1].item()),
+        "F5/h1_h2_mean": float(mu12[0, 10].item()),
+        "F5/pulse_lock_mean": float(mu12[0, 11].item()),
+        "F5/periodicity_1_4k": float(mu12[0, 9].item()),
+        "F5/logE_logF0_corr": ef_corr,
+        "F6/phase_time_coh": ph_time_coh,
+        "F6/phase_freq_coh": ph_freq_coh,
+        "F6/psht_odd_even_db": float(psht_f["odd_even"][0].item()),
+        "F7/breath_frac": float(rst["breath"].mean().item()),
+        "F7/room_tone_frac": float(rst["room_tone"].mean().item()),
+        "F7/pause_level_db": p10_db,
+        "F7/speech_dyn_range_db": p95_db - p10_db,
+        "F8/clock_480": clk_480,
+        "F8/clock_240": clk_240,
+        "F8/hf_ratio_db": float(mu12[0, 6].item()),
+        "F8/true_peak_dbfs": tp_db,
+    }
+    # Guarantee finite floats for every entry
+    feats = {k: (float(val) if math.isfinite(float(val)) else 0.0) for k, val in feats.items()}
+    if return_state:
+        return feats, {
+            "state_tracks": S[0].detach().cpu().numpy().astype(_np.float32),
+            "valid_mask": v[0].detach().cpu().numpy().astype(_np.float32),
+            "manifold_24d": m24.detach().cpu().numpy().astype(_np.float64),
+        }
+    return feats
+
+
+def load_refbank_v6(path: str | Any) -> Any:
+    """Load a frozen :class:`ReferenceBankV6` from either ``refbank_v6.npz`` (verifying ``.sha256`` if present)
+    or ``<prefix>.safetensors`` + ``<prefix>.json``.  Attaches ``state_track_loc`` / ``state_track_scale``
+    and ``manifold_24d_*`` arrays when present.
+    """
+    import hashlib
+    import json
+    from pathlib import Path
+    import numpy as _np
+    from .reference_bank import ReferenceBankV6
+
+    p = Path(path)
+    if p.suffix == ".npz":
+        if not p.is_file():
+            raise FileNotFoundError(f"refbank_v6 not found: {p}")
+        sha_path = Path(str(p) + ".sha256")
+        if sha_path.is_file():
+            expected = sha_path.read_text(encoding="utf-8").strip().split()[0]
+            actual = hashlib.sha256(p.read_bytes()).hexdigest()
+            if actual != expected:
+                raise ValueError(f"refbank_v6 SHA-256 mismatch for {p}: expected {expected}, got {actual}")
+        with _np.load(str(p), allow_pickle=False) as z:
+            meta = json.loads(str(z["meta_json"].item()))
+            bank = ReferenceBankV6(
+                feature_ids=list(meta["feature_ids"]),
+                families=list(meta["families"]),
+                median=_np.asarray(z["median"], dtype=_np.float64),
+                mad=_np.asarray(z["mad"], dtype=_np.float64),
+                iqr=_np.asarray(z["iqr"], dtype=_np.float64),
+                quantiles=_np.asarray(z["quantiles"], dtype=_np.float64),
+                covariance=_np.asarray(z["covariance"], dtype=_np.float64),
+                whitening=_np.asarray(z["whitening"], dtype=_np.float64),
+                shrinkage=float(meta["shrinkage"]),
+                noise_floor=_np.asarray(z["noise_floor"], dtype=_np.float64),
+                split_half_reliability=_np.asarray(z["split_half_reliability"], dtype=_np.float64),
+                vif=_np.asarray(z["vif"], dtype=_np.float64),
+                channel_invariance=_np.asarray(z["channel_invariance"], dtype=_np.float64),
+                reliability=_np.asarray(z["reliability"], dtype=_np.float64),
+                partition=dict(meta["partition"]),
+                n_samples=int(meta["n_samples"]),
+                n_sessions=int(meta["n_sessions"]),
+                metadata=dict(meta.get("metadata") or {}),
+            )
+            for extra_k in (
+                "state_track_loc", "state_track_scale",
+                "manifold_24d_median", "manifold_24d_mad", "manifold_24d_quantiles", "manifold_24d_noise_floor",
+            ):
+                if extra_k in z.files:
+                    arr = _np.asarray(z[extra_k], dtype=_np.float64)
+                    setattr(bank, extra_k, arr)
+                    bank.metadata[extra_k] = arr.tolist()
+        return bank
+
+    bank = ReferenceBankV6.load(p)
+    for extra_k in (
+        "state_track_loc", "state_track_scale",
+        "manifold_24d_median", "manifold_24d_mad", "manifold_24d_quantiles", "manifold_24d_noise_floor",
+    ):
+        if extra_k in bank.metadata:
+            setattr(bank, extra_k, _np.asarray(bank.metadata[extra_k], dtype=_np.float64))
+    return bank
 
 
 def compute_signed_overshoot(
@@ -399,21 +737,42 @@ def sentinel_partition_sha256() -> str:
 
 class Hvo6WaveformFamilySuite(nn.Module):
     """Differentiable F1..F8 physiological waveform loss suite enforcing RT-33 (active/sentinel split),
-    RT-35 (non-finite drop tracking + auto-disable), and Dual-RFC upgrades (SWD+Cov joint manifold,
-    LP-residual phase/flatness/asymmetry, cycle W1 stochasticity blend, plosive VOT micro-jerk, and
-    rate-invariant coupling with ``tremor_beta=0.0``).
+    RT-35 (non-finite drop tracking + auto-disable), and v6 breakthrough upgrades:
+    PSHT cycle-harmonic & pulse-synchrony (F1), onset_slope_loss (F3), BatchBreathDiversityLoss (F7),
+    non-circular twin_view (train-only), frozen ReferenceBankV6 scaling (F5), and Route B
+    free_run_manifold_loss (quantile_w1_deadzone + CrossFamilyRankGaussSlicedW2Loss +
+    ConditionalBiasedRBFMMDLoss + PairedDifferenceCalibrationLoss).
     """
 
-    def __init__(self, sr: int = 48_000, *, enforce_sentinel_split: bool = True, max_consec_nonfinite: int = 5):
+    def __init__(
+        self,
+        sr: int = 48_000,
+        *,
+        enforce_sentinel_split: bool = True,
+        max_consec_nonfinite: int = 5,
+        use_twin_view: bool = True,
+    ):
         super().__init__()
         from .auditory import SharedFP32STFTCache
         from .coupling import (
+            ConditionalBiasedRBFMMDLoss,
+            CrossFamilyRankGaussSlicedW2Loss,
+            PairedDifferenceCalibrationLoss,
             ProductionCouplingLoss,
             ShrinkageCovarianceCouplingLoss,
             SlicedW2Loss,
             physiological_state_tracks,
+            quantile_w1_deadzone,
+            twin_view,
         )
-        from .events import BreathAndRespiratoryLoss, PerEventConsonantTransportLoss
+        from .events import (
+            BatchBreathDiversityLoss,
+            BreathAndRespiratoryLoss,
+            PerEventConsonantTransportLoss,
+            breath_shapes,
+            onset_slope_loss,
+            respiratory_state_masks,
+        )
         from .phase import GuardedCircularPhaseLoss
         from .source import GlottalSourceLoss
         from .stochastic import (
@@ -426,22 +785,29 @@ class Hvo6WaveformFamilySuite(nn.Module):
 
         self.sr = int(sr)
         self.enforce_sentinel_split = bool(enforce_sentinel_split)
+        self.use_twin_view = bool(use_twin_view)
         self.partition = SENTINEL_PARTITION_V6
         self.partition_sha256 = sentinel_partition_sha256()
         self.max_consec_nonfinite = int(max_consec_nonfinite)
         self.nonfinite_drops: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
         self._consec_nonfinite: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
+        self.last_support_counts: dict[str, int] = {f: 1 for f in NOMINAL_FAMILY_SHARES}
 
         self._stft_cache_cls = SharedFP32STFTCache
         self._tex_emb = stochastic_texture_embedding
         self._state_tracks = physiological_state_tracks
+        self._onset_slope_loss = onset_slope_loss
+        self._twin_view = twin_view
+        self._breath_shapes = breath_shapes
+        self._resp_masks = respiratory_state_masks
+        self._quantile_w1_deadzone = quantile_w1_deadzone
 
         if self.enforce_sentinel_split:
             # Physically mask every sentinel sub-term to weight=0.0 so ZERO gradient can ever leak!
             self.f1_source = GlottalSourceLoss(
                 weights={
                     "posterior": 1.0, "harmonic": 1.0, "cpp": 0.0, "kurtosis": 0.0, "cycle": 0.35,
-                    "lpc_flatness": 0.35, "lpc_phase_var": 0.50, "glottal_asym": 0.35,
+                    "lpc_flatness": 0.35, "lpc_phase_var": 0.50, "glottal_asym": 0.35, "psht": 0.30,
                 },
                 use_cycle=True, mvf_hz=12_000.0, cycle_w1_blend=0.70,
             )
@@ -456,20 +822,70 @@ class Hvo6WaveformFamilySuite(nn.Module):
             self.f8_clock = MaskedCyclicClockExcessLoss(w_prominence=0.0, w_curvature=0.0)
         else:
             self.f1_source = GlottalSourceLoss(
-                weights={"lpc_flatness": 0.35, "lpc_phase_var": 0.50, "glottal_asym": 0.35},
+                weights={"lpc_flatness": 0.35, "lpc_phase_var": 0.50, "glottal_asym": 0.35, "psht": 0.30},
                 use_cycle=True, mvf_hz=12_000.0, cycle_w1_blend=0.70,
             )
             self.f2_fric = FricationAirLoss()
             self.f3_events = PerEventConsonantTransportLoss(w_microjerk=0.5)
-            self.f4_tract = VocalTractLoss(tremor_beta=0.0) if False else VocalTractLoss()
+            self.f4_tract = VocalTractLoss()
             self.f5_coupling = ProductionCouplingLoss(tremor_beta=0.0)
             self.f6_phase = GuardedCircularPhaseLoss()
             self.f7_breath = BreathAndRespiratoryLoss()
             self.f8_clock = MaskedCyclicClockExcessLoss()
+
         self.f2_two_draw = TargetAnchoredTwoDrawKernelLoss(dim=94)
+        self.f3_onset_slope_weight = 0.35
+        self.f7_breath_div = BatchBreathDiversityLoss(target=0.85, scale=0.02)
+        self.f7_breath_div_weight = 0.25
+
         # Joint manifold matching over 24D active-only physiological state summary (12 means + 12 stds)
         self.f5_swd = SlicedW2Loss(dim=24, n_projections=128, bank_size=1024, seed=6)
         self.f5_cov = ShrinkageCovarianceCouplingLoss(dim=24, bank_size=128, shrinkage=0.10)
+        # Route B free-run manifold losses
+        self.f5_mmd = ConditionalBiasedRBFMMDLoss(dim=24, min_events=4, min_utts=2)
+        self.f5_pdc = PairedDifferenceCalibrationLoss()
+        self.f5_rg_sw2 = CrossFamilyRankGaussSlicedW2Loss(dim=24, n_projections=128, bank_size=1024, seed=6)
+
+        # Frozen ReferenceBankV6 buffers (populated via set_reference_bank)
+        self.register_buffer("_ref_state_loc", torch.zeros(12))
+        self.register_buffer("_ref_state_scale", torch.ones(12))
+        self.register_buffer("_has_ref_state", torch.zeros((), dtype=torch.bool))
+        self.register_buffer("_ref_m24_q", torch.zeros(24, 65))
+        self.register_buffer("_ref_m24_mad", torch.ones(24))
+        self.register_buffer("_ref_m24_nf", torch.zeros(24))
+        self.register_buffer("_has_ref_m24", torch.zeros((), dtype=torch.bool))
+        self.register_buffer("_mmd_ref_bank", torch.zeros(0, 24))
+        self.register_buffer("_mmd_ref_utts", torch.zeros(0, dtype=torch.long))
+        self._mmd_utt_counter = 0
+
+    @torch.no_grad()
+    def set_reference_bank(self, ref_bank: Any) -> None:
+        """Load frozen 12-track state loc/scale and 24D manifold quantiles from a :class:`ReferenceBankV6`."""
+        if ref_bank is None:
+            return
+        meta = getattr(ref_bank, "metadata", {}) or {}
+        loc = getattr(ref_bank, "state_track_loc", meta.get("state_track_loc"))
+        sc = getattr(ref_bank, "state_track_scale", meta.get("state_track_scale"))
+        if loc is not None and sc is not None:
+            self._ref_state_loc.copy_(torch.as_tensor(loc, dtype=self._ref_state_loc.dtype, device=self._ref_state_loc.device))
+            self._ref_state_scale.copy_(
+                torch.as_tensor(sc, dtype=self._ref_state_scale.dtype, device=self._ref_state_scale.device).clamp_min(1e-4)
+            )
+            self._has_ref_state.fill_(True)
+        mq = getattr(ref_bank, "manifold_24d_quantiles", meta.get("manifold_24d_quantiles"))
+        mmad = getattr(ref_bank, "manifold_24d_mad", meta.get("manifold_24d_mad"))
+        mnf = getattr(ref_bank, "manifold_24d_noise_floor", meta.get("manifold_24d_noise_floor"))
+        if mq is not None:
+            self._ref_m24_q.copy_(torch.as_tensor(mq, dtype=self._ref_m24_q.dtype, device=self._ref_m24_q.device))
+            if mmad is not None:
+                self._ref_m24_mad.copy_(
+                    torch.as_tensor(mmad, dtype=self._ref_m24_mad.dtype, device=self._ref_m24_mad.device).clamp_min(1e-4)
+                )
+            if mnf is not None:
+                self._ref_m24_nf.copy_(
+                    torch.as_tensor(mnf, dtype=self._ref_m24_nf.dtype, device=self._ref_m24_nf.device).clamp_min(0.0)
+                )
+            self._has_ref_m24.fill_(True)
 
     def _active_manifold_summary(self, wav: torch.Tensor, cache) -> torch.Tensor:
         """Utterance-level 24D active physiological state summary (12 voiced track means + 12 stds)."""
@@ -481,6 +897,20 @@ class Hvo6WaveformFamilySuite(nn.Module):
         sd = torch.sqrt(var + 1e-4)
         return torch.cat([mu, sd], dim=-1)  # [B, 24]
 
+    def _resolve_ref_state(self, ref_bank: Any, device: torch.device, dtype: torch.dtype) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        if ref_bank is not None:
+            meta = getattr(ref_bank, "metadata", {}) or {}
+            loc = getattr(ref_bank, "state_track_loc", meta.get("state_track_loc"))
+            sc = getattr(ref_bank, "state_track_scale", meta.get("state_track_scale"))
+            if loc is not None and sc is not None:
+                return (
+                    torch.as_tensor(loc, device=device, dtype=dtype),
+                    torch.as_tensor(sc, device=device, dtype=dtype).clamp_min(1e-4),
+                )
+        if bool(self._has_ref_state.item()):
+            return self._ref_state_loc.to(device=device, dtype=dtype), self._ref_state_scale.to(device=device, dtype=dtype)
+        return None, None
+
     def _run_families(
         self,
         wav_syn: torch.Tensor,
@@ -491,22 +921,51 @@ class Hvo6WaveformFamilySuite(nn.Module):
         wav_syn_draw2: torch.Tensor | None = None,
         speed: float = 1.0,
         update_banks: bool = True,
+        apply_twin_view: bool = False,
+        f0_first_center_s: float = 0.0,
+        ref_bank: Any = None,
     ) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
+        from .coupling import _shift_crop_pad
+
         y_hat = wav_syn.float()
         y_ref = wav_gt.float()
+        y_d2 = wav_syn_draw2.float() if wav_syn_draw2 is not None else None
+        eff_f0_t0 = float(f0_first_center_s)
+
+        # Optional non-circular twin_view applied identically to (y_hat, y_ref[, y_d2]) during training only
+        if apply_twin_view and self.training and self.use_twin_view and y_hat.shape[-1] >= 64:
+            ms = min(480, max(0, y_hat.shape[-1] // 16))
+            (y_hat, y_ref), tv_p = self._twin_view(y_hat, y_ref, max_shift=ms, return_params=True)
+            if y_d2 is not None:
+                y_d2 = _shift_crop_pad(y_d2, int(tv_p["shift"]), 48) * tv_p["gain"].to(y_d2.dtype)
+            eff_f0_t0 = eff_f0_t0 + float(tv_p["shift"]) / float(self.sr)
+
         cache = self._stft_cache_cls()
 
-        l_f1, d1 = self.f1_source(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv, cache=cache)
+        l_f1, d1 = self.f1_source(
+            y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv, cache=cache,
+            ref_first_center_s=eff_f0_t0, update_bank=update_banks,
+        )
         l_f2, d2 = self.f2_fric(y_hat, y_ref, voicing_ref=vuv, cache=cache)
-        if wav_syn_draw2 is not None:
+        if y_d2 is not None:
             z1 = self._tex_emb(y_hat)
-            z2 = self._tex_emb(wav_syn_draw2.float())
+            z2 = self._tex_emb(y_d2)
             zr = self._tex_emb(y_ref).detach()
             l_td, _ = self.f2_two_draw(z1, z2, zr)
             l_f2 = l_f2 + 0.5 * l_td
+
         l_f3, d3 = self.f3_events(y_hat, y_ref)
+        d3 = dict(d3)
+        l_os = self._onset_slope_loss(y_hat, y_ref)
+        l_f3 = l_f3 + self.f3_onset_slope_weight * l_os
+        d3["onset_slope"] = l_os.detach()
+
         l_f4, d4 = self.f4_tract(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv, cache=cache)
-        l_f5, d5 = self.f5_coupling(y_hat, y_ref, speed=speed, speed_ref=1.0, cache=cache)
+
+        ref_loc, ref_scale = self._resolve_ref_state(ref_bank, y_hat.device, y_hat.dtype)
+        l_f5, d5 = self.f5_coupling(
+            y_hat, y_ref, speed=speed, speed_ref=1.0, cache=cache, ref_loc=ref_loc, ref_scale=ref_scale,
+        )
         # Joint manifold matching (Sliced W2 + Shrinkage-Covariance Coupling) on 24D active state summary
         zm_sum = self._active_manifold_summary(y_hat, cache)
         with torch.no_grad():
@@ -523,8 +982,38 @@ class Hvo6WaveformFamilySuite(nn.Module):
         d5["cov"] = l_cov.detach()
 
         l_f6, d6 = self.f6_phase(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv)
-        l_f7, d7 = self.f7_breath(y_hat, y_ref, voicing_ref=vuv)
+
+        with torch.no_grad():
+            resp_states = self._resp_masks(y_ref, voicing=vuv)
+        l_f7, d7 = self.f7_breath(y_hat, y_ref, states=resp_states, voicing_ref=vuv)
+        d7 = dict(d7)
+        if y_hat.shape[0] >= 2:
+            b_mask = resp_states["breath"]
+            with torch.no_grad():
+                ref_b_shapes, _ = self._breath_shapes(y_ref, b_mask)
+            syn_b_shapes, syn_b_pres = self._breath_shapes(y_hat, b_mask)
+            l_bdiv, _ = self.f7_breath_div(syn_b_shapes, presence=syn_b_pres, ref_shapes=ref_b_shapes)
+            l_f7 = l_f7 + self.f7_breath_div_weight * l_bdiv
+            d7["breath_div"] = l_bdiv.detach()
+        else:
+            d7["breath_div"] = y_hat.new_zeros(())
+
         l_f8, d8 = self.f8_clock(y_hat, y_ref, cache=cache)
+
+        # Record batch event support counts for controller.set_step_factors(support=...)
+        B_cur = int(y_hat.shape[0])
+        n_on = int(float(d3.get("valid_events", torch.tensor(0.0)).detach().item()))
+        breath_mass = float(resp_states["breath"].sum().item())
+        self.last_support_counts = {
+            "F1": B_cur,
+            "F2": B_cur,
+            "F3": max(n_on, B_cur),  # onset_slope_loss is always supported on speech clips
+            "F4": B_cur,
+            "F5": B_cur,
+            "F6": B_cur,
+            "F7": B_cur if (breath_mass > 0.05 or B_cur > 0) else 0,
+            "F8": B_cur,
+        }
 
         raw = {"F1": l_f1, "F2": l_f2, "F3": l_f3, "F4": l_f4, "F5": l_f5, "F6": l_f6, "F7": l_f7, "F8": l_f8}
         sub_metrics: dict[str, float] = {}
@@ -536,6 +1025,105 @@ class Hvo6WaveformFamilySuite(nn.Module):
                         sub_metrics[f"{fam}/{sk}"] = val
         return raw, sub_metrics
 
+    def free_run_manifold_loss(
+        self,
+        wav_free: torch.Tensor,
+        wav_ref: torch.Tensor,
+        *,
+        wav_free_draw2: torch.Tensor | None = None,
+        ref_bank: Any = None,
+        utt_ids: torch.Tensor | None = None,
+        cond_ids: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Stage 3 Route B free-run distributional manifold objective.
+
+        Combines:
+          - ``quantile_w1_deadzone`` against frozen 65-pt human quantiles with ``2 * delta_f`` dead-zone,
+          - ``CrossFamilyRankGaussSlicedW2Loss`` spanning cross-family 24D utterance summaries,
+          - ``ConditionalBiasedRBFMMDLoss`` (whitened multi-bandwidth RBF MMD^2 with FIFO reference pool),
+          - ``PairedDifferenceCalibrationLoss`` (second-take variance calibration).
+        """
+        yf = wav_free.float()
+        yr = wav_ref.float().detach()
+        cache = self._stft_cache_cls()
+        zm = self._active_manifold_summary(yf, cache)
+        with torch.no_grad():
+            zr = self._active_manifold_summary(yr, cache)
+
+        B = zm.shape[0]
+        # Resolve frozen 65-pt quantiles, robust MAD scale, and split-half noise floor
+        ref_q = ref_mad = ref_nf = None
+        if ref_bank is not None:
+            meta = getattr(ref_bank, "metadata", {}) or {}
+            mq = getattr(ref_bank, "manifold_24d_quantiles", meta.get("manifold_24d_quantiles"))
+            mmad = getattr(ref_bank, "manifold_24d_mad", meta.get("manifold_24d_mad"))
+            mnf = getattr(ref_bank, "manifold_24d_noise_floor", meta.get("manifold_24d_noise_floor"))
+            if mq is not None:
+                ref_q = torch.as_tensor(mq, device=zm.device, dtype=zm.dtype)
+                if mmad is not None:
+                    ref_mad = torch.as_tensor(mmad, device=zm.device, dtype=zm.dtype).clamp_min(1e-4)
+                if mnf is not None:
+                    ref_nf = torch.as_tensor(mnf, device=zm.device, dtype=zm.dtype).clamp_min(0.0)
+        elif bool(self._has_ref_m24.item()):
+            ref_q = self._ref_m24_q.to(device=zm.device, dtype=zm.dtype)
+            ref_mad = self._ref_m24_mad.to(device=zm.device, dtype=zm.dtype)
+            ref_nf = self._ref_m24_nf.to(device=zm.device, dtype=zm.dtype)
+
+        # 1. CDM v2 1D quantile_w1_deadzone
+        if ref_q is not None:
+            dz = 2.0 * ref_nf if ref_nf is not None else 0.0
+            l_qw1 = self._quantile_w1_deadzone(zm, ref_q, deadzone=dz, scale=ref_mad)
+        else:
+            from .contracts import sorted_quantile
+            qs = torch.linspace(0.0, 1.0, 65, device=zr.device, dtype=zr.dtype)
+            emp_q = sorted_quantile(zr, qs, dim=0).T.contiguous()
+            l_qw1 = self._quantile_w1_deadzone(zm, emp_q, deadzone=0.0)
+
+        # 2. CrossFamilyRankGaussSlicedW2Loss
+        l_rg_sw2, _ = self.f5_rg_sw2(zm, zr, ref_quantiles=ref_q, update_bank=self.training)
+
+        # 3. ConditionalBiasedRBFMMDLoss (with detached FIFO ref bank for small batches)
+        m_utt = utt_ids.to(zm.device) if utt_ids is not None else torch.arange(B, device=zm.device, dtype=torch.long)
+        with torch.no_grad():
+            new_r_utts = torch.arange(
+                self._mmd_utt_counter, self._mmd_utt_counter + zr.shape[0], device=zm.device, dtype=torch.long
+            )
+            self._mmd_utt_counter += int(zr.shape[0])
+            if self._mmd_ref_bank.shape[0] > 0:
+                zr_pool = torch.cat([self._mmd_ref_bank.to(zr), zr], dim=0)[-64:]
+                ru_pool = torch.cat([self._mmd_ref_utts.to(new_r_utts), new_r_utts], dim=0)[-64:]
+            else:
+                zr_pool, ru_pool = zr, new_r_utts
+            if self.training:
+                self._mmd_ref_bank = zr_pool.detach()
+                self._mmd_ref_utts = ru_pool.detach()
+        l_mmd, mmd_aux = self.f5_mmd(
+            zm, zr_pool, m_utt, ru_pool,
+            model_cond=cond_ids,
+            ref_cond=None if cond_ids is None else torch.zeros(zr_pool.shape[0], dtype=torch.long, device=zm.device),
+        )
+
+        # 4. PairedDifferenceCalibrationLoss (second-take calibration)
+        sigma_pdc = ref_mad if ref_mad is not None else zr_pool.std(dim=0, unbiased=False).clamp_min(1e-2)
+        if wav_free_draw2 is not None:
+            zm2 = self._active_manifold_summary(wav_free_draw2.float(), cache)
+            l_pdc, _ = self.f5_pdc(zm, zm2, sigma=sigma_pdc)
+        elif B >= 4:
+            half = B // 2
+            l_pdc, _ = self.f5_pdc(zm[:half], zm[half : 2 * half], sigma=sigma_pdc)
+        else:
+            l_pdc = zm.sum() * 0.0
+
+        total = 0.50 * l_qw1 + 0.30 * l_rg_sw2 + 0.50 * l_mmd + 0.15 * l_pdc
+        aux = {
+            "qw1_deadzone": l_qw1.detach(),
+            "rg_sw2": l_rg_sw2.detach(),
+            "mmd": l_mmd.detach(),
+            "mmd_supported": mmd_aux["supported"].detach(),
+            "pdc": l_pdc.detach(),
+        }
+        return total, aux
+
     def forward(
         self,
         wav_syn: torch.Tensor,
@@ -546,9 +1134,13 @@ class Hvo6WaveformFamilySuite(nn.Module):
         wav_syn_draw2: torch.Tensor | None = None,
         speed: float = 1.0,
         controller: FullParameterBudgetController | None = None,
+        f0_first_center_s: float = 0.0,
+        ref_bank: Any = None,
     ) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
         raw, _ = self._run_families(
-            wav_syn, wav_gt, f0_hz=f0_hz, vuv=vuv, wav_syn_draw2=wav_syn_draw2, speed=speed, update_banks=True,
+            wav_syn, wav_gt, f0_hz=f0_hz, vuv=vuv, wav_syn_draw2=wav_syn_draw2,
+            speed=speed, update_banks=True, apply_twin_view=True,
+            f0_first_center_s=f0_first_center_s, ref_bank=ref_bank,
         )
         fams: dict[str, torch.Tensor] = {}
         diag: dict[str, float] = {}
@@ -578,10 +1170,16 @@ class Hvo6WaveformFamilySuite(nn.Module):
         *,
         f0_hz: torch.Tensor | None = None,
         vuv: torch.Tensor | None = None,
+        f0_first_center_s: float = 0.0,
+        ref_bank: Any = None,
     ) -> dict[str, float]:
-        """Compute detached per-feature active AND frozen-sentinel errors on ``controller_dev`` (RT-33)."""
+        """Compute detached per-feature active AND frozen-sentinel errors on ``controller_dev`` (RT-33).
+        Twin-view augmentation is strictly OFF during evaluation/sentinel audits.
+        """
         _, sub_metrics = self._run_families(
-            wav_syn, wav_gt, f0_hz=f0_hz, vuv=vuv, wav_syn_draw2=None, speed=1.0, update_banks=False,
+            wav_syn, wav_gt, f0_hz=f0_hz, vuv=vuv, wav_syn_draw2=None,
+            speed=1.0, update_banks=False, apply_twin_view=False,
+            f0_first_center_s=f0_first_center_s, ref_bank=ref_bank,
         )
         return sub_metrics
 
@@ -589,6 +1187,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
 __all__ = [
     "HPL_VERSION", "Route", "PairingType", "ROUTE_PAIRINGS", "CORE_GROUPS", "PROTECTED_GROUPS", "PairingError",
     "LossPiece", "ProductionLossOutput", "HplV6ProductionLoss",
-    "SENTINEL_PARTITION_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
-    "compute_sentinel_active_correlations", "Hvo6WaveformFamilySuite",
+    "SENTINEL_PARTITION_V6", "UTTERANCE_FEATURE_SPEC_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
+    "compute_sentinel_active_correlations", "extract_utterance_features_v6", "load_refbank_v6",
+    "Hvo6WaveformFamilySuite",
 ]

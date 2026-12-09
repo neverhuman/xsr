@@ -431,18 +431,52 @@ def masked_corr(a: torch.Tensor, b: torch.Tensor, w: Optional[torch.Tensor] = No
     return cov / torch.sqrt((va + eps) * (vb + eps))
 
 
-def resample_mask(mask: Optional[torch.Tensor], n: int, like: torch.Tensor) -> Optional[torch.Tensor]:
-    """Resample a ``[B, M]`` (or ``[B, T]``) soft mask to ``n`` frames (area / linear)."""
+def resample_mask(
+    mask: Optional[torch.Tensor],
+    n: int,
+    like: torch.Tensor,
+    first_center_s: float = 0.0,
+    src_hop_s: float = 0.010,
+    dst_hop_s: Optional[float] = None,
+    dst_first_center_s: float = 0.0,
+) -> Optional[torch.Tensor]:
+    """Resample a ``[B, M]`` (or ``[B, T]``) soft mask to ``n`` frames (area / linear).
+
+    When ``first_center_s != 0.0`` (e.g. ``1024 / 48000 = 21.333 ms`` for ``center=False`` cached
+    48 kHz STFT tracks) or ``dst_hop_s`` is given, source frame centres
+    ``first_center_s + i * src_hop_s`` are aligned onto destination centres
+    ``dst_first_center_s + j * dst_hop_s`` via linear interpolation (MPS-safe, FP32/FP64).
+    When ``first_center_s == 0.0``, ``dst_first_center_s == 0.0`` and ``dst_hop_s is None``,
+    preserves exact backwards-compatible area/linear interpolation.
+    """
     if mask is None:
         return None
     m = mask.to(device=like.device, dtype=like.dtype)
     if m.dim() == 1:
         m = m[None]
-    if m.shape[-1] == n:
+    M = m.shape[-1]
+    if abs(float(first_center_s)) > 0.0 or abs(float(dst_first_center_s)) > 0.0 or dst_hop_s is not None:
+        if M == 0 or n <= 0:
+            return m.new_zeros(m.shape[0], max(n, 0))
+        if M == 1:
+            return m.expand(m.shape[0], n).clone()
+        sh = float(src_hop_s)
+        if dst_hop_s is not None:
+            dh = float(dst_hop_s)
+        else:
+            total_s = (M - 1) * sh + 2.0 * abs(float(first_center_s))
+            dh = total_s / max(n - 1, 1)
+        t_dst = float(dst_first_center_s) + torch.arange(n, device=m.device, dtype=m.dtype) * dh
+        idx = ((t_dst - float(first_center_s)) / sh).clamp(0.0, float(M - 1))
+        i0 = idx.floor().long().clamp(0, M - 1)
+        i1 = (i0 + 1).clamp(max=M - 1)
+        w = idx - i0.to(m.dtype)
+        return m.index_select(-1, i0) * (1.0 - w)[None, :] + m.index_select(-1, i1) * w[None, :]
+    if M == n:
         return m
-    mode = "area" if m.shape[-1] > n else "linear"
+    mode = "area" if M > n else "linear"
     kw = {} if mode == "area" else {"align_corners": False}
-    if mode == "area" and m.device.type == "mps" and (m.shape[-1] % n != 0):
+    if mode == "area" and m.device.type == "mps" and (M % n != 0):
         return torch.nn.functional.interpolate(m.detach().cpu()[:, None], size=n, mode=mode, **kw)[:, 0].to(
             device=like.device, dtype=like.dtype
         )

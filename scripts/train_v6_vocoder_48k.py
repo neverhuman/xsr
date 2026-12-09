@@ -65,13 +65,16 @@ try:
         AntiGoodhartSentinelAuditor,
         AperiodicityAwareERBSpectralLoss,
         BandSplitSpectralDiscriminator48k,
+        CoreOnlyAdamWController,
         FullParameterBudgetController,
         HplV6ProductionLoss,
         Hvo6WaveformFamilySuite,
         assert_train_eval_disjoint,
         compute_sentinel_active_correlations,
         compute_signed_overshoot,
+        extract_utterance_features_v6,
         load_and_verify_splits,
+        load_refbank_v6,
         project_cone,
         sentinel_partition_sha256,
         voiced_compressed_complex_stft_loss,
@@ -80,6 +83,8 @@ try:
         GradientAccumulator,
         RhoSchedule,
         all_generator_grads,
+        need_from_deficit,
+        support_from_count,
     )
     HAS_HVO6 = True
     _HVO6_IMPORT_ERR: Exception | None = None
@@ -446,6 +451,8 @@ def main() -> None:
     ap.add_argument("--exclude-uids", default="")
     ap.add_argument("--splits-json", default="", help="Verified splits_v6.json (required fail-closed unless --allow-unsplit-smoke)")
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
+    ap.add_argument("--refbank-v6", default="", help="Frozen ReferenceBankV6 (.npz or prefix) for signed z-offsets, r_f, & frozen coupling scale")
+    ap.add_argument("--core-only-adamw", action="store_true", help="Use CoreOnlyAdamWController (Adam moments see core gradients only)")
     ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
     ap.add_argument("--resume", default="")
     ap.add_argument("--seed", type=int, default=20260601)
@@ -567,8 +574,21 @@ def main() -> None:
     ms_mel = MultiScaleMelLoss(V2_48K).to(device)
     erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=cfg.sample_rate).to(device)
     lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=cfg.win_samples).to(device)
-    hpl_v6 = Hvo6WaveformFamilySuite(sr=cfg.sample_rate, enforce_sentinel_split=True).to(device)
-    sentinel_auditor = AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6)
+    hpl_v6 = Hvo6WaveformFamilySuite(sr=cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True).to(device)
+
+    refbank_v6 = None
+    if args.refbank_v6:
+        refbank_v6 = load_refbank_v6(args.refbank_v6)
+        hpl_v6.set_reference_bank(refbank_v6)
+        sentinel_auditor = AntiGoodhartSentinelAuditor.from_bank(refbank_v6)
+        print(
+            f"[Stage1-v6] Loaded ReferenceBankV6 ({args.refbank_v6}): n_samples={refbank_v6.n_samples}, "
+            f"n_features={len(refbank_v6.feature_ids)}, active={len(refbank_v6.active_feature_ids())}, "
+            f"sentinel={len(refbank_v6.sentinel_feature_ids())}",
+            flush=True,
+        )
+    else:
+        sentinel_auditor = AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6)
     print(
         f"[Stage1-v6] RT-33 Active/Frozen-Sentinel split ENABLED (partition_sha256={hpl_v6.partition_sha256[:16]}...)",
         flush=True,
@@ -588,6 +608,17 @@ def main() -> None:
     rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
     fam_shares = dict(NOMINAL_FAMILY_SHARES)
     controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
+    if refbank_v6 is not None:
+        fam_rel = {f: float(refbank_v6.family_reliability(f)) for f in fam_shares}
+        controller.set_step_factors(reliability=fam_rel)
+        print(f"[Stage1-v6] Set controller reliability r_f from ReferenceBankV6: {fam_rel}", flush=True)
+    family_need: dict[str, float] = {f: 1.0 for f in fam_shares}
+    core_only_opt: CoreOnlyAdamWController | None = None
+    if args.core_only_adamw:
+        core_only_opt = CoreOnlyAdamWController(
+            gen_params, controller, lr=args.lr, betas=(0.8, 0.99), weight_decay=1e-4,
+        )
+        print("[Stage1-v6] Enabled CoreOnlyAdamWController (update-space core-only Adam moments)", flush=True)
 
     if use_diff_lr:
         new_prefixes = ("head.", "source_ctrl_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
@@ -771,6 +802,7 @@ def main() -> None:
 
     step = start_step
     t0 = time.time()
+    anchor_baseline_l1: float | None = None
     log_f = open(out_dir / f"train_vocoder_v6_{args.arch}.jsonl", "a", encoding="utf-8")
 
     while step < args.steps:
@@ -866,6 +898,8 @@ def main() -> None:
                     vuv=vuv,
                     wav_syn_draw2=wav_syn_2s,
                     controller=controller,
+                    f0_first_center_s=1024.0 / float(cfg.sample_rate),
+                    ref_bank=refbank_v6,
                 )
                 l_hpl_log = sum(fam_shares[k] * v for k, v in hpl_diag.items() if k in fam_shares)
 
@@ -890,22 +924,37 @@ def main() -> None:
                 acc_erb += float(l_erb.item()) / float(args.grad_accum)
                 acc_hpl += float(l_hpl_log) / float(args.grad_accum)
 
-        # 4. FullParameterBudgetController combine + cone projection + apply
+        # 4. Update detached step factors (support v_f, need s_f) + Controller combine/apply (or CoreOnlyAdamW)
+        step_support = {
+            f: support_from_count(hpl_v6.last_support_counts.get(f, 0), 1)
+            for f in fam_shares
+        }
+        controller.set_step_factors(support=step_support, need=family_need)
         reduced = grad_acc.finalize(mean_over_micro=True)
         g0 = reduced["core"]
         protected = {"core": g0, "auditory": reduced["auditory"]}
         fam_grads = {k: v for k, v in reduced.items() if k in fam_shares}
-        ctrl_step = controller.combine(g0, fam_grads, protected=protected)
 
         if use_disc:
             torch.nn.utils.clip_grad_norm_(disc_params, 2.0)
             opt_d.step()
             sched_d.step()
 
-        if controller.apply(ctrl_step):
-            torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
-            opt_g.step()
-            sched_g.step()
+        if core_only_opt is not None:
+            core_only_opt.lr = args.lr * _lr_mult(step)
+            co_info = core_only_opt.step(g0, fam_grads, protected=protected)
+            ctrl_ok = bool(not co_info.get("skipped", False) and co_info.get("cone_ok", True))
+            ctrl_reason = str(co_info.get("cone_reason", co_info.get("reason", "core_only_ok")))
+            ctrl_min_cos = 0.0
+        else:
+            ctrl_step = controller.combine(g0, fam_grads, protected=protected)
+            ctrl_ok = bool(ctrl_step.ok)
+            ctrl_reason = str(ctrl_step.reason)
+            ctrl_min_cos = float(ctrl_step.diagnostics.get("min_protected_cos", 0.0))
+            if controller.apply(ctrl_step):
+                torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
+                opt_g.step()
+                sched_g.step()
 
         # EMA & Pure Convex SWA updates
         with torch.no_grad():
@@ -937,9 +986,9 @@ def main() -> None:
                 "g_adv": round(acc_adv, 4),
                 "wlm": round(acc_wlm, 4),
                 "rho": round(controller.rho, 4),
-                "ctrl_ok": ctrl_step.ok,
-                "ctrl_reason": ctrl_step.reason,
-                "min_cos": round(float(ctrl_step.diagnostics.get("min_protected_cos", 0.0)), 4),
+                "ctrl_ok": ctrl_ok,
+                "ctrl_reason": ctrl_reason,
+                "min_cos": round(ctrl_min_cos, 4),
                 "nan_drops": dict(hpl_v6.nonfinite_drops),
                 "sps": round(sps, 2),
             }
@@ -1009,7 +1058,9 @@ def main() -> None:
                     if cdev_rows:
                         was_tr = voc_ema.training
                         voc_ema.eval()
-                        acc_m: dict[str, list[float]] = {}
+                        acc_gen: dict[str, list[float]] = {}
+                        acc_ref: dict[str, list[float]] = {}
+                        cdev_mel_l1s: list[float] = []
                         lf0_m, lf0_s = float(wh["log_f0_mean"]), max(float(wh["log_f0_std"]), 0.05)
                         le_m, le_s = float(wh["log_e_mean"]), max(float(wh["log_e_std"]), 0.25)
                         with torch.no_grad():
@@ -1029,33 +1080,91 @@ def main() -> None:
                                 Sc = min(len(gt_c), res_c.waveform.shape[-1])
                                 gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
                                 syn_ct = res_c.waveform[:, :Sc].float()
-                                sm = hpl_v6.evaluate_sentinel_metrics(syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c)
-                                for mk, mv in sm.items():
-                                    acc_m.setdefault(mk, []).append(mv)
+                                cdev_mel_l1s.append(float(ms_mel(syn_ct, gt_ct).item()))
+                                if refbank_v6 is not None:
+                                    gf = extract_utterance_features_v6(syn_ct, sr=cfg.sample_rate)
+                                    rf = extract_utterance_features_v6(gt_ct, sr=cfg.sample_rate)
+                                    for mk, mv in gf.items():
+                                        acc_gen.setdefault(mk, []).append(mv)
+                                    for mk, mv in rf.items():
+                                        acc_ref.setdefault(mk, []).append(mv)
+                                else:
+                                    sm = hpl_v6.evaluate_sentinel_metrics(
+                                        syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
+                                        f0_first_center_s=1024.0 / float(cfg.sample_rate),
+                                    )
+                                    sm_r = hpl_v6.evaluate_sentinel_metrics(
+                                        gt_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
+                                        f0_first_center_s=1024.0 / float(cfg.sample_rate),
+                                    )
+                                    for mk, mv in sm.items():
+                                        acc_gen.setdefault(mk, []).append(mv)
+                                    for mk, mv in sm_r.items():
+                                        acc_ref.setdefault(mk, []).append(mv)
                         if was_tr:
                             voc_ema.train()
-                        mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_m.items() if vs}
-                        audits = sentinel_auditor.record_refresh(mean_m, step=step)
+
+                        cur_anchor_l1 = float(np.mean(cdev_mel_l1s)) if cdev_mel_l1s else float("nan")
+                        if anchor_baseline_l1 is None and math.isfinite(cur_anchor_l1):
+                            anchor_baseline_l1 = cur_anchor_l1
+                        anchor_ok = (
+                            math.isfinite(cur_anchor_l1)
+                            and math.isfinite(ev["dev_wav_l1"])
+                            and (anchor_baseline_l1 is None or cur_anchor_l1 <= anchor_baseline_l1 * 1.05 + 0.05)
+                        )
+                        wer_ok = math.isfinite(ev["dev_w1_2ms"]) and (ev["dev_w1_2ms"] <= 6.0)
+
+                        if refbank_v6 is not None:
+                            z_offsets: dict[str, float] = {}
+                            for fid in refbank_v6.feature_ids:
+                                vals = acc_gen.get(fid)
+                                if vals:
+                                    med_g = float(np.median(vals))
+                                    z_offsets[fid] = float(refbank_v6.robust_z(np.array([med_g]), [fid])[0])
+                            audits = sentinel_auditor.record_refresh(z_offsets, step=step)
+                            # Update per-family calibrated dead-zone need s_f from controller_dev deficits
+                            for fam_k in fam_shares:
+                                act_ids = refbank_v6.active_feature_ids(fam_k)
+                                zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
+                                if zs:
+                                    family_need[fam_k] = need_from_deficit(
+                                        float(np.mean(zs)), refbank_v6.family_noise_floor(fam_k), width=1.0,
+                                    )
+                            n_act = len(refbank_v6.active_feature_ids())
+                            n_sen = len(refbank_v6.sentinel_feature_ids())
+                        else:
+                            mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
+                            audits = sentinel_auditor.record_refresh(mean_m, step=step)
+                            n_act = sum(len(v["active"]) for v in SENTINEL_PARTITION_V6.values())
+                            n_sen = sum(len(v["sentinel"]) for v in SENTINEL_PARTITION_V6.values())
+
                         deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
                         if audits and t_agg is not None:
-                            rho_sched.evaluate(wer_ok=True, anchor_ok=math.isfinite(ev["dev_wav_l1"]), transfer_ratio=t_agg)
-                        _corr = compute_sentinel_active_correlations(acc_m, SENTINEL_PARTITION_V6)
+                            rho_sched.evaluate(wer_ok=wer_ok, anchor_ok=anchor_ok, transfer_ratio=t_agg)
+                        _corr = compute_sentinel_active_correlations(acc_gen, sentinel_auditor.partition)
+                        signed_ov = compute_signed_overshoot(acc_gen, acc_ref, sentinel_auditor.partition)
                         receipt = {
                             "schema": "xsr.sentinel_receipt/v6",
                             "step": step,
                             "evidence_split": "controller_dev",
                             "splits_manifest_sha256": splits_payload["manifest_sha256"],
                             "partition_sha256": hpl_v6.partition_sha256,
+                            "refbank_v6": str(args.refbank_v6),
                             "n_utts": len(cdev_rows),
+                            "n_active": n_act,
+                            "n_sentinel": n_sen,
+                            "sentinel_fraction": round(float(n_sen) / max(float(n_act + n_sen), 1.0), 3),
+                            "transfer_ratio": t_agg,
                             "transfer_ratio_min": t_agg,
+                            "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
+                            "anchor_ok": bool(anchor_ok),
+                            "wer_ok": bool(wer_ok),
                             "rho_after": controller.rho,
+                            "family_need": {k: round(v, 4) for k, v in family_need.items()},
                             "trust_deltas": deltas,
                             "sentinel_active_correlation": _corr,
-                            "signed_overshoot_delta_m": compute_signed_overshoot(acc_m, acc_m, SENTINEL_PARTITION_V6) if not audits else {
-                                f: round(abs(a.delta_active) + abs(a.delta_sentinel) if math.isfinite(a.delta_sentinel) else abs(a.delta_active), 4)
-                                for f, a in audits.items()
-                            },
+                            "signed_overshoot_delta_m": signed_ov,
                             "nonfinite_drops": dict(hpl_v6.nonfinite_drops),
                             "families": {f: {
                                 "delta_active": a.delta_active,
@@ -1067,7 +1176,11 @@ def main() -> None:
                             } for f, a in audits.items()},
                         }
                         (out_dir / "sentinel_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-                        print(f"  >>> [SENTINEL controller_dev step {step}] T_min={t_agg} rho={controller.rho:.3f} drops={sum(hpl_v6.nonfinite_drops.values())}", flush=True)
+                        print(
+                            f"  >>> [SENTINEL controller_dev step {step}] T={t_agg} anchor_l1={cur_anchor_l1:.4f} "
+                            f"(ok={anchor_ok}) rho={controller.rho:.3f} drops={sum(hpl_v6.nonfinite_drops.values())}",
+                            flush=True,
+                        )
             except Exception as exc:
                 print(f"  [DEV L1 warning] {exc}", flush=True)
 

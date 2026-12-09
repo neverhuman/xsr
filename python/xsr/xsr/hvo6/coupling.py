@@ -30,9 +30,11 @@ from .contracts import (
     as_fp,
     complex_power,
     db,
+    deadzone_huber,
     fp32_region,
     pseudo_huber,
     safe_stft,
+    sorted_quantile,
     wmean,
 )
 from .source import (
@@ -151,12 +153,23 @@ DEFAULT_TAUS_MS = (-40, -20, 0, 20, 40, 80)
 
 
 def lagged_cross_moments(S: torch.Tensor, valid: torch.Tensor, taus_ms: Sequence[float] = DEFAULT_TAUS_MS,
-                         frame_ms: float = 5.0, segment_ids: Optional[torch.Tensor] = None) -> torch.Tensor:
+                         frame_ms: float = 5.0, segment_ids: Optional[torch.Tensor] = None,
+                         ref_loc: Optional[torch.Tensor] = None, ref_scale: Optional[torch.Tensor] = None) -> torch.Tensor:
     """Signed lagged cross-moments ``M[b, tau, c, d] = E[z_c(t) z_d(t + tau)]`` -> ``[B, n_tau, C, C]``.
+
+    When frozen ``ref_loc`` and ``ref_scale`` (from :class:`ReferenceBankV6`, shape ``[C]``) are
+    supplied, standardises with the frozen corpus location/scale instead of per-utterance
+    self-standardisation so dynamic-range compression cannot hide.  Defaults to ``None``
+    (backwards-compatible per-utterance ``masked_standardize``).
 
     Lags are applied by slicing inside each row; frame pairs count only if both frames are valid
     (and share a segment id when ``segment_ids`` is given), so no lag crosses an utterance boundary."""
-    z = masked_standardize(S, valid)
+    if ref_loc is not None and ref_scale is not None:
+        loc = torch.as_tensor(ref_loc, device=S.device, dtype=S.dtype).reshape(1, -1, 1)
+        sc = torch.as_tensor(ref_scale, device=S.device, dtype=S.dtype).reshape(1, -1, 1).clamp_min(1e-4)
+        z = (S - loc) / sc
+    else:
+        z = masked_standardize(S, valid)
     N = z.shape[-1]
     out = []
     for tau in taus_ms:
@@ -236,7 +249,8 @@ class ProductionCouplingLoss(nn.Module):
         self.w_lagged, self.w_pct = float(w_lagged), float(w_pct)
 
     def forward(self, y_hat: torch.Tensor, y: torch.Tensor, speed: float = 1.0, speed_ref: float = 1.0,
-                cache=None) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+                cache=None, ref_loc: Optional[torch.Tensor] = None,
+                ref_scale: Optional[torch.Tensor] = None) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         yh, yr = as_fp(y_hat), as_fp(y).detach()
         with fp32_region(yh.device.type):
             with torch.no_grad():
@@ -246,8 +260,8 @@ class ProductionCouplingLoss(nn.Module):
             # Aligned pairs share the reference voicing mask (reference-driven constants only);
             # unaligned pairs fall back to each render's own detached voicing.
             vh = tr.valid_mask if aligned and th.values.shape == tr.values.shape else th.valid_mask
-            Mh = lagged_cross_moments(th.values, vh, self.taus_ms)
-            Mr = lagged_cross_moments(tr.values, tr.valid_mask, self.taus_ms)
+            Mh = lagged_cross_moments(th.values, vh, self.taus_ms, ref_loc=ref_loc, ref_scale=ref_scale)
+            Mr = lagged_cross_moments(tr.values, tr.valid_mask, self.taus_ms, ref_loc=ref_loc, ref_scale=ref_scale)
             l_lag = pseudo_huber(Mh - Mr, self.delta).mean() / self.delta
             Ch = production_coupling_tensor(th.values, vh, speed, tremor_beta=self.tremor_beta)
             Cr = production_coupling_tensor(tr.values, tr.valid_mask, speed_ref, tremor_beta=self.tremor_beta)
@@ -436,6 +450,131 @@ class ShrinkageCovarianceCouplingLoss(nn.Module):
         return loss, {"cov_frob": loss.detach(), "bank": torch.tensor(float(self.bank_m.shape[0]))}
 
 
+def quantile_w1_deadzone(
+    x_hat: torch.Tensor,
+    ref_quantiles: torch.Tensor,
+    deadzone: float | torch.Tensor = 0.0,
+    scale: Optional[float | torch.Tensor] = None,
+    bank: Optional[torch.Tensor] = None,
+    knee: float = 1.0,
+) -> torch.Tensor:
+    """CDM v2 1-D rank-OT loss against 65-pt human quantiles with split-half dead-zone ``2 * delta_f``.
+
+    100% MPS-safe (ranks computed via ``torch.argsort`` + ``scatter_``, no ``searchsorted``).
+    Supports 1-D ``x_hat [B]`` with ``ref_quantiles [Q]`` OR 2-D ``x_hat [B, D]`` with
+    ``ref_quantiles [D, Q]`` (matching :attr:`ReferenceBankV6.quantiles`).
+    """
+    xh = as_fp(x_hat)
+    rq = torch.as_tensor(ref_quantiles, device=xh.device, dtype=xh.dtype).detach()
+    if xh.dim() == 1:
+        v = xh[:, None]
+        r = rq.reshape(-1, 1)  # [Q, 1]
+    else:
+        v = xh  # [B, D]
+        D = v.shape[1]
+        if rq.dim() == 1:
+            r = rq[:, None].expand(-1, D)
+        elif rq.shape[0] == D:
+            r = rq.T.contiguous()  # [D, Q] -> [Q, D]
+        elif rq.shape[1] == D:
+            r = rq.contiguous()    # already [Q, D]
+        else:
+            raise ValueError(f"ref_quantiles shape {tuple(rq.shape)} incompatible with x_hat shape {tuple(v.shape)}")
+    n, D = v.shape
+    Q = r.shape[0]
+    if n == 0 or Q == 0:
+        return xh.sum() * 0.0
+    r = torch.sort(r, dim=0).values
+    with torch.no_grad():
+        pool = v.detach() if bank is None else torch.cat([v.detach(), bank.detach().to(v).reshape(-1, D)], dim=0)
+        total = pool.shape[0]
+        order = torch.argsort(pool, dim=0, stable=True)
+        ranks = torch.empty_like(order)
+        ar = torch.arange(total, device=v.device)[:, None].expand_as(order).contiguous()
+        ranks.scatter_(0, order, ar)
+        u = (ranks[:n].to(v.dtype) + 0.5) / float(total)
+        pos = (u * float(Q) - 0.5).clamp(0.0, float(Q - 1))
+        lo = pos.floor().long().clamp(0, Q - 1)
+        hi = (lo + 1).clamp(max=Q - 1)
+        frac = pos - lo.to(v.dtype)
+        tgt = r.gather(0, lo) + frac * (r.gather(0, hi) - r.gather(0, lo))
+    if scale is None:
+        q25_i = int(round(0.25 * (Q - 1)))
+        q75_i = int(round(0.75 * (Q - 1)))
+        sc = ((r[q75_i] - r[q25_i]).abs() / 1.349).clamp_min(1e-4)[None, :]
+    else:
+        sc = torch.as_tensor(scale, device=v.device, dtype=v.dtype).clamp_min(1e-4)
+        if sc.dim() == 1:
+            sc = sc[None, :]
+    dz = torch.as_tensor(deadzone, device=v.device, dtype=v.dtype).clamp_min(0.0)
+    if dz.dim() == 1:
+        dz = dz[None, :]
+    return deadzone_huber((v - tgt) / sc, dz, knee=knee).mean()
+
+
+def _rank_gauss_mps_safe(v: torch.Tensor, ref_q: torch.Tensor) -> torch.Tensor:
+    """Piecewise-linear CDF + normal inverse CDF mapping ``v [B, D]`` using ``ref_q [D, Q]`` (MPS-safe).
+
+    Outside ``[q_min, q_max]``, extends linearly in robust scale units so out-of-range model outputs
+    retain a strong, finite restoring gradient instead of saturating at zero.
+    """
+    Q = ref_q.shape[1]
+    rq = torch.sort(ref_q.detach().to(device=v.device, dtype=v.dtype), dim=1).values  # [D, Q]
+    vc = v.clamp(rq[:, 0][None, :], rq[:, -1][None, :])
+    with torch.no_grad():
+        j = (vc.detach()[:, :, None] >= rq[None, :, :]).sum(-1).clamp(1, Q - 1)  # [B, D]
+        q0 = rq.T.gather(0, j - 1)
+        q1 = rq.T.gather(0, j)
+        q25 = rq[:, int(round(0.25 * (Q - 1)))]
+        q75 = rq[:, int(round(0.75 * (Q - 1)))]
+        tail_scale = ((q75 - q25).abs() / 1.349).clamp_min(1e-4)[None, :]
+    u = ((j - 1).to(v.dtype) + (vc - q0) / (q1 - q0).clamp_min(1e-6) + 0.5) / float(Q)
+    u_arg = (2.0 * u - 1.0).clamp(-0.999, 0.999)
+    try:
+        z_in = math.sqrt(2.0) * torch.erfinv(u_arg)
+    except (NotImplementedError, RuntimeError):
+        z_in = (math.sqrt(2.0) * torch.erfinv(u_arg.cpu())).to(device=v.device, dtype=v.dtype)
+    return z_in + (v - vc) / tail_scale
+
+
+class CrossFamilyRankGaussSlicedW2Loss(nn.Module):
+    """Rank-Gauss normalized Sliced Wasserstein-2 spanning cross-family utterance summaries on Route B.
+
+    Each feature dimension is mapped through the frozen human CDF (65-pt quantiles) into ``N(0, 1)``
+    before projecting along ``K`` unit directions with a FIFO memory bank (MPS-safe).
+    """
+
+    family = "F5"
+
+    def __init__(self, dim: int, n_projections: int = 128, bank_size: int = 1024, seed: int = 6) -> None:
+        super().__init__()
+        self.dim = int(dim)
+        self.sw2 = SlicedW2Loss(dim=dim, n_projections=n_projections, bank_size=bank_size, seed=seed)
+
+    def forward(
+        self,
+        z_model: torch.Tensor,
+        z_ref: torch.Tensor,
+        *,
+        ref_quantiles: Optional[torch.Tensor] = None,
+        update_bank: bool = True,
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        zm = as_fp(z_model)
+        zr = as_fp(z_ref).detach()
+        if zm.shape[0] == 0 or zr.shape[0] == 0:
+            return zm.sum() * 0.0, {"bank": torch.tensor(float(self.sw2.bank.shape[0]))}
+        if ref_quantiles is not None:
+            rq = torch.as_tensor(ref_quantiles, device=zm.device, dtype=zm.dtype).detach()
+            if rq.shape[0] != zm.shape[1] and rq.shape[1] == zm.shape[1]:
+                rq = rq.T.contiguous()
+        else:
+            qs = torch.linspace(0.0, 1.0, 65, device=zr.device, dtype=zr.dtype)
+            rq = sorted_quantile(zr, qs, dim=0).T.contiguous()  # [D, 65]
+        gm = _rank_gauss_mps_safe(zm, rq)
+        gr = _rank_gauss_mps_safe(zr, rq).detach()
+        return self.sw2(gm, gr, update_bank=update_bank)
+
+
 class PairedDifferenceCalibrationLoss(nn.Module):
     """"Second-take" rule: standardised take-to-take differences ``d = (phi_a - phi_b) / sigma`` of
     a human speaker are ~ N(0, 2); loss ``mean(d)^2 + (var(d) - 2)^2 / 4`` (per feature, averaged).
@@ -503,5 +642,6 @@ def twin_view(x_hat: torch.Tensor, x_ref: Optional[torch.Tensor] = None, generat
 __all__ = [
     "STATE_TRACK_NAMES", "STATE_TRACK_UNITS", "STATE_FRAME_RATE", "physiological_state_tracks", "masked_standardize",
     "DEFAULT_TAUS_MS", "lagged_cross_moments", "production_coupling_tensor", "ProductionCouplingLoss",
-    "ConditionalBiasedRBFMMDLoss", "SlicedW2Loss", "ShrinkageCovarianceCouplingLoss", "PairedDifferenceCalibrationLoss", "twin_view",
+    "ConditionalBiasedRBFMMDLoss", "SlicedW2Loss", "ShrinkageCovarianceCouplingLoss", "quantile_w1_deadzone",
+    "CrossFamilyRankGaussSlicedW2Loss", "PairedDifferenceCalibrationLoss", "twin_view",
 ]
