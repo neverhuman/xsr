@@ -1,7 +1,7 @@
-% Page-1 Hero Figure: 30-System TTS Pareto Frontier (v5 Super-Loss vs Inference Speed, Power & Cloud Cost)
+% Page-1 Hero Figure: v5 Super-Loss vs speed (x real-time); latest XSR version only (scripts/plot_v5_hero.py)
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.72\textwidth]{figures/v5_superloss_speed_cost_pareto.pdf}%
-\caption{\ct{30-system TTS Pareto frontier: human waveform authenticity (\texttt{v5 Super-Loss} $\downarrow$, inverted so higher is better) vs.\ inference throughput (\texttt{RTFx} $\uparrow$, log scale).} Real human speech anchors the top purple band (Jenny 48\,kHz~$=0.017$, LibriTTS-R 24\,kHz~$=0.066$). Shipped Pure-Rust INT8 \xsr{}~v5.0.0 (\textbf{57.25\,MiB}, native 48\,kHz) cuts \texttt{v5 Super-Loss} by \textbf{92.5\%} relative to \xsr{}~v4.0.0 ($1.733\to\mathbf{0.130}$), ranking \textbf{\#1 among all 48\,kHz studio and $\ge 10\times$ RT streaming engines} while streaming at \textbf{72.0\x{} RT} (\textbf{9.78\,ms} TTFA, \textbf{76\,mW}, \textbf{\$0.0088/1M chars}) on a single Apple~M3~Ultra core.}
+\includegraphics[width=0.72\textwidth]{figures/v5_hero_superloss_speed.pdf}%
+\caption{\ct{30-system human-authenticity vs.\ speed: \texttt{v5 Super-Loss} (lower is more human; axis inverted so the most human-like systems sit at the top) vs.\ median throughput in $\times$ real-time (log scale).} Grey points are 25 open-source TTS systems (CPU systems on one core, GPU systems at GPU speed); real human speech anchors the top band (Jenny 48\,kHz~$=0.017$, LibriTTS-R 24\,kHz~$=0.066$). Shipped Pure-Rust INT8 \xsr{}~v5.0.0 (\textbf{57.25\,MiB}, native 48\,kHz) scores \textbf{0.130}, a \textbf{92.5\%} reduction from the previous release's $1.733$, ranking \textbf{\#1 among all 48\,kHz studio and $\ge 10\times$ RT streaming engines} while streaming at \textbf{72.0\x{} RT} (\textbf{9.78\,ms} TTFA, \textbf{76\,mW}, \textbf{\$0.0088/1M chars}) on a single Apple~M3~Ultra core.}
 \label{fig:v5_hero}
 \end{figure}

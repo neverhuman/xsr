@@ -7,9 +7,9 @@ Strictly data-driven from:
   - `/mnt/xbabe3-external/xsr/v5_studio/experiments.db` (`xsr-ledger` real Stage 1B -> 2 -> 3 -> 4 DiLoCo trajectory)
 
 Plots emitted (both dark PNG in `--png-dir` and white DOPE v3 vector PDF in `--pdf-dir`):
-  1. `v5_superloss_speed_cost_pareto` — Hero Fig 1: v5 Super-Loss (↓) vs 1-Core RTFx (↑) w/ Human Band, Power & $/1M Chars
-  2. `v5_superloss_breakdown`         — Forensic Anatomy: Blind 60-250 Hz Hop-Clock Peaks, 8-PC Tiling, JPC-Frozen & UTMOS22
-  3. `v5_power_cost_economics`        — Continuous 1x RT Power (mW) & Self-Hosted Cloud Cost ($/1M Chars vs Commercial APIs)
+  1. (hero) `v5_hero_superloss_speed` — rendered by `scripts/plot_v5_hero.py` (v5 Super-Loss vs × real-time, latest XSR version only)
+  2. `v5_superloss_breakdown`         — (v5-only XSR) Forensic Anatomy: Blind 60-250 Hz Hop-Clock Peaks, 8-PC Tiling, JPC-Frozen & UTMOS22
+  3. `v5_power_cost_economics`        — (v5-only XSR) Continuous 1x RT Power (mW) & Self-Hosted Cloud Cost ($/1M Chars vs Commercial APIs)
   4. `v5_longitudinal_progression`    — v1.1 -> v2.0 -> v3.0 -> v4.0 -> v5.0 -> Human L0 across Quality, Forensics & Efficiency
   5. `v5_diloco_convergence`          — Multi-Stage Heterogeneous 3-Node DiLoCo + Pure Convex SWA Convergence (from xsr-ledger)
 """
@@ -95,7 +95,7 @@ def _apply_style(theme: str) -> dict[str, str]:
     return c
 
 
-def _save_fig(fig: plt.Figure, out_path: Path, dpi: int = 220) -> None:
+def _save_fig(fig: plt.Figure, out_path: Path, dpi: int = 300) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight", facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -147,131 +147,17 @@ def _find_v5_entry(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
-def plot_1_pareto(entries: list[dict[str, Any]], theme: str, out_path: Path) -> None:
-    """Hero Figure 1: v5 Super-Loss (↓) vs Inference Speed RTFx (↑) with Human Band, Power & $/1M Chars."""
-    c = _apply_style(theme)
-    fig, ax = plt.subplots(figsize=(10.6, 5.8))
-
-    humans = [e for e in entries if e["category"] == "real_human"]
-    h_lo = min(e["v5_super_loss"]["composite_score"] for e in humans) if humans else 0.017
-    h_hi = max(e["v5_super_loss"]["composite_score"] for e in humans) if humans else 0.066
-
-    ax.axhspan(0.0, h_hi * 1.15, color=c["band"], alpha=0.14, zorder=1)
-    ax.axhline(h_lo, color=c["human"], linestyle=":", linewidth=1.3, zorder=2)
-    ax.axhline(h_hi, color=c["human"], linestyle="--", linewidth=1.2, zorder=2)
-    ax.text(
-        0.0052, h_hi + 0.032,
-        f"Real Human Speech Band (Jenny 48k = {h_lo:.3f}, LibriTTS-R 24k = {h_hi:.3f})",
-        fontsize=8.1, fontweight="bold", color=c["human"], va="top",
-    )
-
-    label_ids = {
-        "xsr_v5_0_0_int8", "xsr_v5_s1b_preview", "xsr_v4_0_0", "xsr_v3_0_0",
-        "coqui_vits_ljs", "piper_amy_medium", "piper_lessac_med", "parler_mini_v1",
-        "kokoro_82m", "kokoro_82m_gpu", "matcha_vocos", "qwen3_tts_06b_mlx",
-        "silero_v3", "f5_tts", "pocket_tts", "phonon_31m", "nano_edge_v23",
-        "supertonic_3", "bark_small", "pivo_1_4m",
-    }
-    offsets = {
-        "xsr_v5_0_0_int8": (-24, -36),
-        "xsr_v5_s1b_preview": (-24, -36),
-        "xsr_v4_0_0": (10, 4),
-        "xsr_v3_0_0": (-92, -3),
-        "coqui_vits_ljs": (8, 6),
-        "piper_amy_medium": (-18, 12),
-        "piper_lessac_med": (-24, -14),
-        "parler_mini_v1": (8, -14),
-        "kokoro_82m": (-72, 10),
-        "kokoro_82m_gpu": (10, -2),
-        "matcha_vocos": (9, 8),
-        "qwen3_tts_06b_mlx": (9, 4),
-        "silero_v3": (-68, 9),
-        "f5_tts": (8, 5),
-        "pocket_tts": (8, 3),
-        "phonon_31m": (-66, 4),
-        "nano_edge_v23": (-28, 13),
-        "supertonic_3": (8, 3),
-        "bark_small": (8, 4),
-        "pivo_1_4m": (-52, -4),
-    }
-
-    plotted_cats: set[str] = set()
-    for e in entries:
-        if e["category"] == "real_human":
-            continue
-        p = e["performance"]
-        rtfx = p.get("rtfx_med")
-        if rtfx is None or rtfx <= 0:
-            continue
-        sl = e["v5_super_loss"]["composite_score"]
-        mb = float(p.get("artifact_mb") or 80.0)
-        size = float(np.clip(38.0 + 36.0 * math.log10(max(mb, 5.0)), 45.0, 220.0))
-
-        eid = e["engine_id"]
-        if eid.startswith("xsr_v5"):
-            color, marker, z, lbl_cat, size = c["xsr_v5"], "*", 10, "XSR v5.0.0 (48 kHz Pure-Rust INT8)", 320.0
-        elif eid == "xsr_v4_0_0":
-            color, marker, z, lbl_cat = c["xsr_v4"], "D", 7, "XSR v3 / v4 (Prior Pure-Rust)"
-        elif eid.startswith("xsr_"):
-            color, marker, z, lbl_cat = c["xsr_old"], "D", 6, "XSR v3 / v4 (Prior Pure-Rust)"
-        elif e["category"] == "oss_gpu":
-            color, marker, z, lbl_cat = c["gpu"], "^", 5, "Open-Source TTS (GPU)"
-        else:
-            color, marker, z, lbl_cat = c["cpu"], "o", 4, "Open-Source TTS (1-Core CPU)"
-
-        leg = lbl_cat if lbl_cat not in plotted_cats else None
-        plotted_cats.add(lbl_cat)
-        ax.scatter(
-            rtfx, sl, s=size, c=color, marker=marker, alpha=0.92,
-            edgecolors=c["bar_edge"] if eid.startswith("xsr_") else c["fig_bg"],
-            linewidths=1.4 if eid.startswith("xsr_v5") else 0.7,
-            label=leg, zorder=z,
-        )
-
-        if eid in label_ids:
-            dx, dy = offsets.get(eid, (7, 5))
-            txt = _short_name(e)
-            if eid.startswith("xsr_v5"):
-                econ = e.get("economics") or {}
-                pwr = econ.get("continuous_1x_rt_power_mw")
-                cst = econ.get("cost_usd_per_1m_chars")
-                extra = f"\n{rtfx:.1f}x RT | {pwr:.0f} mW | ${cst:.4f}/1M ch" if (pwr and cst) else f"\n{rtfx:.1f}x RT"
-                txt = f"{txt} ({sl:.3f}){extra}"
-            ax.annotate(
-                txt, (rtfx, sl), xytext=(dx, dy), textcoords="offset points",
-                fontsize=8.3 if eid.startswith("xsr_v5") else 7.2,
-                fontweight="bold" if eid.startswith("xsr_") else "normal",
-                color=c["xsr_v5"] if eid.startswith("xsr_v5") else (c["xsr_v4"] if eid == "xsr_v4_0_0" else c["text"]),
-                arrowprops={"arrowstyle": "-", "color": c["edge"], "lw": 0.7} if eid.startswith("xsr_v5") else None,
-                zorder=11,
-            )
-
-    ax.set_xscale("log")
-    ax.set_xlim(0.004, 1100.0)
-    ax.set_ylim(-0.04, 1.92)
-    ax.invert_yaxis()  # Lower v5 Super-Loss = HIGHER (top-right = Pareto ideal!)
-    ax.grid(True, which="both", alpha=0.45)
-    ax.set_xlabel("Inference Throughput (RTFx, log scale — higher is faster →)", fontsize=10, fontweight="bold")
-    ax.set_ylabel("v5 Super-Loss ↓ (inverted: higher = closer to human speech ↑)", fontsize=10, fontweight="bold")
-    ax.set_title(
-        f"30-System TTS Pareto Frontier: Human Authenticity (v5 Super-Loss) vs Speed, Power & Cost",
-        fontsize=12, fontweight="bold", pad=12,
-    )
-    ax.legend(loc="lower left", frameon=True, facecolor=c["ax_bg"], edgecolor=c["edge"], fontsize=8.2)
-    _save_fig(fig, out_path)
-
-
 def plot_2_forensic_breakdown(entries: list[dict[str, Any]], theme: str, out_path: Path) -> None:
     """2-panel forensic anatomy: Blind 60-250 Hz hop-clock envelope peaks + 8-PC tiling vs UTMOS22."""
     c = _apply_style(theme)
     # Pick representative top + worst + flagship systems
     keep_ids = [
         "real_human_jenny_l0_48k", "real_human_librittsr_24k",
-        "xsr_v5_0_0_int8", "xsr_v5_s1b_preview",
+        "xsr_v5_0_0_int8",
         "coqui_vits_ljs", "piper_amy_medium", "parler_mini_v1", "kokoro_82m",
         "matcha_vocos", "qwen3_tts_06b_mlx", "silero_v3", "soprano_1_1_gpu",
-        "xsr_v3_0_0", "f5_tts", "pocket_tts", "phonon_31m", "nano_edge_v23",
-        "supertonic_3", "bark_small", "xsr_v4_0_0", "pivo_1_4m",
+        "f5_tts", "pocket_tts", "phonon_31m", "nano_edge_v23",
+        "supertonic_3", "bark_small", "pivo_1_4m",
     ]
     by_id = {e["engine_id"]: e for e in entries}
     sel = [by_id[k] for k in keep_ids if k in by_id]
@@ -289,41 +175,45 @@ def plot_2_forensic_breakdown(entries: list[dict[str, Any]], theme: str, out_pat
             return c["human"]
         if e["engine_id"].startswith("xsr_v5"):
             return c["xsr_v5"]
-        if e["engine_id"] == "xsr_v4_0_0":
-            return c["xsr_v4"]
         if e["category"] == "oss_gpu":
             return c["gpu"]
         return c["cpu"]
 
     cols = [_bar_col(e) for e in sel]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 6.4), sharey=True)
-    fig.subplots_adjust(wspace=0.08)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.0, 7.4), sharey=True)
+    fig.subplots_adjust(wspace=0.10, bottom=0.14, top=0.90)
 
     bars1 = ax1.barh(y, env_db, color=cols, height=0.72, alpha=0.9)
     ax1.axvline(1.85, color=c["human"], linestyle="--", lw=1.2, label="Human Ceiling (~1.85 dB)")
     for i, (b, val, fr) in enumerate(zip(bars1, env_db, freqs)):
-        ax1.text(val + 0.18, b.get_y() + b.get_height() / 2, f"+{val:.1f} dB @ {fr:.0f} Hz", va="center", fontsize=7.3, color=c["text"])
+        ax1.text(val + 0.18, b.get_y() + b.get_height() / 2, f"+{val:.1f} dB @ {fr:.0f} Hz", va="center", fontsize=9.6, color=c["text"])
     ax1.set_yticks(y)
-    ax1.set_yticklabels(names, fontsize=8.3)
+    ax1.set_yticklabels(names, fontsize=10.2)
     ax1.invert_yaxis()
-    ax1.set_xlim(0, 18.2)
-    ax1.set_xlabel("Max 1 ms Envelope Clock Prominence (60–250 Hz, dB ↓)", fontsize=9.2, fontweight="bold")
-    ax1.set_title("Blind Hop-Clock Exposure (Exact Vocoder Frame Rate)", fontsize=10.5, fontweight="bold")
+    ax1.set_xlim(0, 20.5)
+    ax1.set_xlabel("Envelope clock prominence, 60–250 Hz\n(dB, lower is better)", fontsize=10.6, fontweight="bold")
+    ax1.set_title("Hidden hop-clock (vocoder frame rate)", fontsize=12, fontweight="bold")
     ax1.grid(True, axis="x", alpha=0.45)
-    ax1.legend(loc="upper right", fontsize=8.0, facecolor=c["ax_bg"], edgecolor=c["edge"])
+    ax1.legend(loc="upper right", fontsize=9.6, facecolor=c["ax_bg"], edgecolor=c["edge"])
 
     bars2 = ax2.barh(y, t8pc, color=cols, height=0.72, alpha=0.9)
     ax2.axvline(18.8, color=c["human"], linestyle="--", lw=1.2, label="Human Jenny L0 (18.8%)")
     for b, val, um in zip(bars2, t8pc, utmos):
-        ax2.text(val + 1.0, b.get_y() + b.get_height() / 2, f"{val:.1f}%  (MOS {um:.2f})", va="center", fontsize=7.3, color=c["text"])
-    ax2.set_xlim(0, 114.0)
-    ax2.set_xlabel("Max 8-PC Frication Tile Capture (4–8 kHz, % ↓)", fontsize=9.2, fontweight="bold")
-    ax2.set_title("Why High UTMOS22 Still Hides Hop-Clock Tiling", fontsize=10.5, fontweight="bold")
+        ax2.text(val + 1.0, b.get_y() + b.get_height() / 2, f"{val:.1f}%  (MOS {um:.2f})", va="center", fontsize=9.6, color=c["text"])
+    ax2.set_xlim(0, 125.0)
+    ax2.set_xlabel("Max 8-PC frication tile capture, 4–8 kHz\n(%, lower is better)", fontsize=10.6, fontweight="bold")
+    ax2.set_title("Hop-clock tiling hides behind high UTMOS22", fontsize=12, fontweight="bold")
     ax2.grid(True, axis="x", alpha=0.45)
-    ax2.legend(loc="upper right", fontsize=8.0, facecolor=c["ax_bg"], edgecolor=c["edge"])
+    ax2.legend(loc="upper right", fontsize=9.6, facecolor=c["ax_bg"], edgecolor=c["edge"])
 
-    fig.suptitle("v5 Super-Loss Forensic Anatomy: Exposing Neural Vocoder Clock Artifacts Across 20+ Engines", fontsize=12.2, fontweight="bold", y=0.98)
+    fig.suptitle("v5 Super-Loss forensic anatomy: hidden vocoder clock artifacts across 19 systems", fontsize=13.5, fontweight="bold", y=0.98)
+    for _ax in fig.axes:
+        _ax.set_axisbelow(True)
+    for _t in fig.axes[0].get_yticklabels():
+        if _t.get_text().startswith("XSR"):
+            _t.set_fontweight("bold")
+            _t.set_color(c["xsr_v5"])
     _save_fig(fig, out_path)
 
 
@@ -331,7 +221,7 @@ def plot_3_power_cost_economics(entries: list[dict[str, Any]], theme: str, out_p
     """2-panel inference economics: Continuous 1x RT Power (mW) & Cloud Inference Cost ($/1M chars, log scale)."""
     c = _apply_style(theme)
     keep_ids = [
-        "xsr_v5_0_0_int8", "xsr_v5_s1b_preview", "xsr_v4_0_0", "xsr_v3_0_0",
+        "xsr_v5_0_0_int8",
         "nano_edge_v23", "pivo_1_4m", "phonon_31m", "kitten_nano",
         "piper_lessac_med", "matcha_vocos", "piper_amy_medium",
         "kokoro_82m", "supertonic_3", "silero_v3", "pocket_tts",
@@ -351,29 +241,27 @@ def plot_3_power_cost_economics(entries: list[dict[str, Any]], theme: str, out_p
     def _bar_col(e: dict[str, Any]) -> str:
         if e["engine_id"].startswith("xsr_v5"):
             return c["xsr_v5"]
-        if e["engine_id"].startswith("xsr_"):
-            return c["xsr_old"]
         if e["category"] == "oss_gpu":
             return c["gpu"]
         return c["cpu"]
 
     cols = [_bar_col(e) for e in sel]
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.4, 6.2), sharey=True)
-    fig.subplots_adjust(wspace=0.08)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.0, 7.0), sharey=True)
+    fig.subplots_adjust(wspace=0.10, bottom=0.14, top=0.90)
 
     # Panel A: Power (mW, log scale)
     ax1.barh(y, pwr_mw, color=cols, height=0.72, alpha=0.9)
     ax1.set_xscale("log")
     ax1.set_xlim(10.0, 2.5e7)
     ax1.set_yticks(y)
-    ax1.set_yticklabels(names, fontsize=8.3)
+    ax1.set_yticklabels(names, fontsize=10.2)
     ax1.invert_yaxis()
     for i, (pw, bh) in enumerate(zip(pwr_mw, batt_h)):
         p_txt = f"{pw/1000.0:.2f} W" if pw >= 1000.0 else f"{pw:.0f} mW"
         b_txt = f" ({bh:.0f}h)" if (bh is not None and bh >= 5.0) else ""
-        ax1.text(pw * 1.18, i, f"{p_txt}{b_txt}", va="center", fontsize=7.3, color=c["text"])
-    ax1.set_xlabel("Continuous 1× RT Active Power (mW = mJ/audio-sec, log scale ↓)", fontsize=9.2, fontweight="bold")
-    ax1.set_title("Active Power Draw & 70 Wh Battery Life", fontsize=10.5, fontweight="bold")
+        ax1.text(pw * 1.18, i, f"{p_txt}{b_txt}", va="center", fontsize=9.6, color=c["text"])
+    ax1.set_xlabel("Continuous 1× real-time power\n(mW, log scale, lower is better)", fontsize=10.6, fontweight="bold")
+    ax1.set_title("Active power and 70 Wh battery life", fontsize=12, fontweight="bold")
     ax1.grid(True, axis="x", which="both", alpha=0.4)
 
     # Panel B: Cloud Inference Cost ($/1M chars, log scale + Commercial API lines)
@@ -384,13 +272,19 @@ def plot_3_power_cost_economics(entries: list[dict[str, Any]], theme: str, out_p
     ax2.axvline(165.0, color=c["accent"], linestyle=":", lw=1.4, label="ElevenLabs Scale ($165 / 1M ch)")
     for i, cst in enumerate(cost_1m):
         c_txt = f"${cst:.4f}" if cst < 0.1 else f"${cst:.2f}"
-        ax2.text(cst * 1.22, i, c_txt, va="center", fontsize=7.3, color=c["text"])
-    ax2.set_xlabel("Self-Hosted Cloud Inference Cost (USD / 1M Characters, log scale ↓)", fontsize=9.2, fontweight="bold")
-    ax2.set_title("Cloud Cost vs Commercial TTS APIs (950 chars/min)", fontsize=10.5, fontweight="bold")
+        ax2.text(cst * 1.22, i, c_txt, va="center", fontsize=9.6, color=c["text"])
+    ax2.set_xlabel("Self-hosted cost\n(USD per 1M characters, log scale, lower is better)", fontsize=10.6, fontweight="bold")
+    ax2.set_title("Cloud cost vs commercial TTS APIs", fontsize=12, fontweight="bold")
     ax2.grid(True, axis="x", which="both", alpha=0.4)
-    ax2.legend(loc="upper right", fontsize=8.0, facecolor=c["ax_bg"], edgecolor=c["edge"])
+    ax2.legend(loc="upper right", fontsize=9.6, facecolor=c["ax_bg"], edgecolor=c["edge"])
 
-    fig.suptitle("TTS Inference Economics: Continuous 1× RT Energy & Cloud $/1M Character Cost", fontsize=12.2, fontweight="bold", y=0.98)
+    fig.suptitle("TTS inference economics: 1× real-time power and cloud cost per 1M characters", fontsize=13.5, fontweight="bold", y=0.98)
+    for _ax in fig.axes:
+        _ax.set_axisbelow(True)
+    for _t in fig.axes[0].get_yticklabels():
+        if _t.get_text().startswith("XSR"):
+            _t.set_fontweight("bold")
+            _t.set_color(c["xsr_v5"])
     _save_fig(fig, out_path)
 
 
@@ -582,12 +476,18 @@ def main() -> int:
     pdf_dir = Path(args.pdf_dir)
 
     jobs = [
-        ("v5_superloss_speed_cost_pareto", lambda th, out: plot_1_pareto(entries, th, out)),
         ("v5_superloss_breakdown", lambda th, out: plot_2_forensic_breakdown(entries, th, out)),
         ("v5_power_cost_economics", lambda th, out: plot_3_power_cost_economics(entries, th, out)),
         ("v5_longitudinal_progression", lambda th, out: plot_4_longitudinal(entries, hsi_v5, th, out)),
         ("v5_diloco_convergence", lambda th, out: plot_5_diloco_convergence(ledger_db, th, out)),
     ]
+    # v5-only hero (Super-Loss vs x real-time); reads the compiled CSV next to the JSON leaderboard.
+    import plot_v5_hero
+    csv_path = Path(args.leaderboard).with_suffix(".csv")
+    hero_rows = plot_v5_hero.load(str(csv_path))
+    plot_v5_hero.plot(hero_rows, "dark", str(png_dir / "v5_hero_superloss_speed.png"))
+    plot_v5_hero.plot(hero_rows, "light", str(pdf_dir / "v5_hero_superloss_speed.pdf"))
+    print("[generate_v5_plots] Rendered v5_hero_superloss_speed.{png,pdf}")
     for stem, fn in jobs:
         fn("dark", png_dir / f"{stem}.png")
         fn("paper", png_dir / f"{stem}.pdf")
