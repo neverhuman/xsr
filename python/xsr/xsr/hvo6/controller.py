@@ -84,11 +84,16 @@ def _as_list(x: torch.Tensor | Sequence[torch.Tensor]) -> list[torch.Tensor]:
     return list(x)
 
 
+def _fp64(t: torch.Tensor) -> torch.Tensor:
+    """Convert tensor to detached FP64 cleanly (offloading MPS to unified-memory CPU)."""
+    return t.detach().cpu().to(torch.float64) if t.device.type == "mps" else t.detach().to(torch.float64)
+
+
 def list_maxabs(xs: Sequence[torch.Tensor]) -> float:
     m = 0.0
     for t in xs:
         if t.numel():
-            m = max(m, float(t.detach().abs().max().to(torch.float64)))
+            m = max(m, float(t.detach().abs().max().item()))
     return m
 
 
@@ -100,7 +105,7 @@ def list_dot(xs: Sequence[torch.Tensor], ys: Sequence[torch.Tensor], sx: float =
     """FP64 inner product ``<xs/sx, ys/sy>`` accumulated tensor-by-tensor."""
     acc = 0.0
     for a, b in zip(xs, ys, strict=True):
-        acc += float(torch.dot(a.detach().reshape(-1).to(torch.float64) / sx, b.detach().reshape(-1).to(torch.float64) / sy))
+        acc += float(torch.dot(_fp64(a).reshape(-1) / sx, _fp64(b).reshape(-1) / sy))
     return acc
 
 
@@ -111,13 +116,18 @@ def list_norm(xs: Sequence[torch.Tensor]) -> float:
         return 0.0 if s == 0.0 else math.inf
     acc = 0.0
     for t in xs:
-        v = t.detach().reshape(-1).to(torch.float64) / s
+        v = _fp64(t).reshape(-1) / s
         acc += float(torch.dot(v, v))
     return s * math.sqrt(acc)
 
 
 def zeros_like_list(params: Sequence[torch.Tensor], dtype: torch.dtype | None = None) -> GradList:
-    return [torch.zeros_like(p, dtype=dtype or p.dtype) for p in params]
+    out: GradList = []
+    for p in params:
+        dt = dtype or p.dtype
+        dev = torch.device("cpu") if (dt == torch.float64 and p.device.type == "mps") else p.device
+        out.append(torch.zeros(p.shape, dtype=dt, device=dev))
+    return out
 
 
 # ======================================================================================
@@ -155,13 +165,13 @@ class _UnitVec:
         else:
             acc = 0.0
             for t in self.xs:
-                v = t.detach().reshape(-1).to(torch.float64) / self.scale
+                v = _fp64(t).reshape(-1) / self.scale
                 acc += float(torch.dot(v, v))
             self.norm = math.sqrt(acc)
 
     def chunk(self, i: int) -> torch.Tensor:
         """FP64 chunk ``i`` of the unit vector."""
-        return (self.xs[i].detach().reshape(-1).to(torch.float64) / self.scale) / self.norm
+        return (_fp64(self.xs[i]).reshape(-1) / self.scale) / self.norm
 
 
 def _lincomb_chunk(units: Sequence[_UnitVec], coeffs: Sequence[float], i: int, base: torch.Tensor | None = None) -> torch.Tensor:
@@ -260,11 +270,16 @@ def project_cone_lists(
     zeros_k = np.zeros(k)
 
     def _cast(chunks: Sequence[torch.Tensor]) -> list[torch.Tensor]:
-        return [c.reshape(t.shape).to(out_dtype or t.dtype) for c, t in zip(chunks, h)]
+        res_out: list[torch.Tensor] = []
+        for c, t in zip(chunks, h):
+            dt = out_dtype or t.dtype
+            dev = torch.device("cpu") if (dt == torch.float64 and t.device.type == "mps") else t.device
+            res_out.append(c.reshape(t.shape).to(device=dev, dtype=dt))
+        return res_out
 
     def failed(reason: str, sv: np.ndarray | None = None) -> ConeResult:
         return ConeResult(
-            [torch.zeros_like(t, dtype=out_dtype or t.dtype) for t in h], False, reason, zeros_k.copy(), {}, math.inf,
+            zeros_like_list(h, dtype=out_dtype), False, reason, zeros_k.copy(), {}, math.inf,
             sv if sv is not None else np.zeros(0),
         )
 
@@ -275,12 +290,12 @@ def project_cone_lists(
         return failed("unrepresentable_norm")
     units = [_UnitVec(g) for g in normals]
     if hu.zero:
-        return ConeResult([t.detach().clone().to(out_dtype or t.dtype) for t in h], True, "zero_input", zeros_k.copy(),
+        return ConeResult(_cast([_fp64(t).reshape(-1) for t in h]), True, "zero_input", zeros_k.copy(),
                           {"stationarity": 0.0, "primal": 0.0, "dual": 0.0, "complementarity": 0.0, "gap": 0.0, "moreau": 0.0},
                           0.0, np.zeros(0))
     live = [j for j in range(k) if not units[j].zero]
     if not live:
-        return ConeResult([t.detach().clone().to(out_dtype or t.dtype) for t in h], True, "no_constraints", zeros_k.copy(),
+        return ConeResult(_cast([_fp64(t).reshape(-1) for t in h]), True, "no_constraints", zeros_k.copy(),
                           {"stationarity": 0.0, "primal": 0.0, "dual": 0.0, "complementarity": 0.0, "gap": 0.0, "moreau": 0.0},
                           0.0, np.zeros(0))
 
@@ -507,7 +522,7 @@ class LossLedger:
             base_or_auxiliary = "auxiliary" if owner in NOMINAL_FAMILY_SHARES else "core"
         if base_or_auxiliary == "auxiliary" and owner not in NOMINAL_FAMILY_SHARES:
             raise ValueError(f"auxiliary loss {loss_id!r} must be owned by a family F1..F8, got {owner!r}")
-        raw = float(scalar.detach().to(torch.float64))
+        raw = float(scalar.detach().item())
         self.entries[loss_id] = LedgerEntry(
             loss_id=loss_id, owner=owner, route=str(route), pairing_type=str(pairing_type),
             base_or_auxiliary=base_or_auxiliary, raw_value=raw, controller_version=self.controller_version, **meta,
@@ -923,7 +938,7 @@ class FullParameterBudgetController:
                 continue
             scale = self.rho * g0n * c_f / d_f
             for acc, g in zip(h_raw, gl):
-                acc.add_(g.to(torch.float64) * scale)
+                acc.add_(_fp64(g) * scale)
             hf_norm = scale * nf
             sum_hf += hf_norm
             diag["families"][f] = {"norm": nf, "d": d_f, "c": c_f, "h_norm": hf_norm}
@@ -938,10 +953,10 @@ class FullParameterBudgetController:
             if not list_all_finite(gl):
                 self._log(diag, skip=False)
                 return ControllerStep([g.clone() for g in g0l], zero_h, False, False, f"nonfinite_protected:{name}", diag)
-            normals.append([g.to(torch.float64) for g in gl])
+            normals.append([_fp64(g) for g in gl])
             names.append(name)
         if "core" not in names:
-            normals.append([g.to(torch.float64) for g in g0l])
+            normals.append([_fp64(g) for g in g0l])
             names.append("core")
         if len(normals) > 3:
             raise ValueError("at most three protected normals (content, auditory, core)")
@@ -955,8 +970,8 @@ class FullParameterBudgetController:
         h_star, clip = radial_ceiling(res.vector, allowance)
         diag["radial_factor"] = clip
 
-        # Final checks on the actual vector that will be written (in parameter dtype).
-        h_final = [h.to(p.dtype) for h, p in zip(h_star, self.params)]
+        # Final checks on the actual vector that will be written (in parameter dtype & device).
+        h_final = [h.to(device=p.device, dtype=p.dtype) for h, p in zip(h_star, self.params)]
         hn = list_norm(h_final)
         ok = math.isfinite(hn) and hn <= allowance * (1 + 1e-12)
         min_cos = math.inf
@@ -1093,10 +1108,10 @@ class CoreOnlyAdamWController:
                     continue
                 s = rho * d0n * coeff[f] / d_f
                 for a, x in zip(aux, pg):
-                    a.add_(x.to(torch.float64) * s)
-            normals = [[g.to(torch.float64) for g in self.budget._zero_fill(gl)] for gl in (protected or {}).values()]
+                    a.add_(_fp64(x) * s)
+            normals = [[_fp64(g) for g in self.budget._zero_fill(gl)] for gl in (protected or {}).values()]
             if not protected or "core" not in protected:
-                normals.append([g.to(torch.float64) for g in g0])
+                normals.append([_fp64(g) for g in g0])
             # Descent update delta = -x with x in {x : g_j^T x >= 0}  <=>  g_j^T delta <= 0.
             res = project_cone_lists(aux, normals, out_dtype=torch.float64)
             info["cone_ok"], info["cone_reason"] = res.ok, res.reason
@@ -1104,7 +1119,7 @@ class CoreOnlyAdamWController:
         else:
             x = zeros_like_list(self.params, dtype=torch.float64)
             info["cone_ok"], info["cone_reason"] = True, "no_aux"
-        delta_aux = [-xi.to(p.dtype) for xi, p in zip(x, self.params)]
+        delta_aux = [-xi.to(device=p.device, dtype=p.dtype) for xi, p in zip(x, self.params)]
         info["aux_norm"] = list_norm(delta_aux)
         for p, d0, da in zip(self.params, delta0, delta_aux):
             if self.wd:

@@ -280,7 +280,7 @@ class ConditionalBiasedRBFMMDLoss(nn.Module):
 
     @torch.no_grad()
     def freeze(self, z_ref_bank: torch.Tensor) -> None:
-        z = z_ref_bank.detach().to(torch.float64)
+        z = z_ref_bank.detach().cpu().to(torch.float64)
         mu = z.mean(0)
         zc = z - mu
         C = zc.T @ zc / max(z.shape[0] - 1, 1)
