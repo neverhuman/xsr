@@ -1,9 +1,11 @@
 //! JSR-exact per-row centered INT8 (`PackedI8`) and FP32 (`PackedF32`) weight packing.
 
+#[cfg(not(target_arch = "aarch64"))]
+use crate::gemm_i8;
 use crate::{
-    add_layer_norm_quantize_row, add_scaled, gemm_f32, gemm_i8, layer_norm,
-    layer_norm_quantize_row, layer_norm_silu_quantize_row, quantize_row, relu2_inplace,
-    relu2_quantize_row, silu_inplace, silu_quantize_row, Isa,
+    add_layer_norm_quantize_rows, add_scaled, gemm_f32, layer_norm, layer_norm_quantize_rows,
+    layer_norm_silu_quantize_rows, quantize_rows, relu2_inplace, relu2_quantize_rows, silu_inplace,
+    silu_quantize_rows, Isa,
 };
 use xsr_core::XsrError;
 
@@ -286,6 +288,8 @@ impl Linear {
 #[derive(Debug, Default)]
 pub struct QuantScratch {
     pub a: Vec<i8>,
+    #[cfg(target_arch = "aarch64")]
+    pub a_pack: Vec<i8>,
     pub sa: Vec<f32>,
     pub ca: Vec<f32>,
     pub row_tmp: Vec<f32>,
@@ -304,21 +308,24 @@ impl QuantScratch {
         }
     }
 
-    pub fn run_linear(&mut self, isa: Isa, lin: &Linear, x: &[f32], rows: usize, out: &mut [f32]) {
-        if rows == 0 {
-            return;
+    #[inline]
+    fn dispatch_gemm_i8(&mut self, isa: Isa, p: &PackedI8, rows: usize, out: &mut [f32]) {
+        let kp = p.kp;
+        #[cfg(target_arch = "aarch64")]
+        {
+            crate::gemm_i8_with_pack(
+                isa,
+                p,
+                &self.a[..rows * kp],
+                &self.sa[..rows],
+                &self.ca[..rows],
+                rows,
+                out,
+                &mut self.a_pack,
+            );
         }
-        if let Some(p) = &lin.q {
-            let kp = p.kp;
-            let k = p.k;
-            self.ensure_i8_bufs(rows, kp);
-            for r in 0..rows {
-                let dst = &mut self.a[r * kp..(r + 1) * kp];
-                let (s, c) = quantize_row(isa, &x[r * k..(r + 1) * k], &mut dst[..k]);
-                dst[k..].fill(0);
-                self.sa[r] = s;
-                self.ca[r] = c;
-            }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
             gemm_i8(
                 isa,
                 p,
@@ -328,6 +335,28 @@ impl QuantScratch {
                 rows,
                 out,
             );
+        }
+    }
+
+    pub fn run_linear(&mut self, isa: Isa, lin: &Linear, x: &[f32], rows: usize, out: &mut [f32]) {
+        if rows == 0 {
+            return;
+        }
+        if let Some(p) = &lin.q {
+            let kp = p.kp;
+            let k = p.k;
+            self.ensure_i8_bufs(rows, kp);
+            quantize_rows(
+                isa,
+                x,
+                rows,
+                k,
+                kp,
+                &mut self.a[..rows * kp],
+                &mut self.sa[..rows],
+                &mut self.ca[..rows],
+            );
+            self.dispatch_gemm_i8(isa, p, rows, out);
         } else if let Some(f) = &lin.f {
             gemm_f32(isa, f, x, rows, out);
         } else {
@@ -358,29 +387,20 @@ impl QuantScratch {
                 self.row_tmp.resize(k, 0.0);
             }
             let row_tmp = &mut self.row_tmp[..k];
-            for r in 0..rows {
-                let dst = &mut self.a[r * kp..(r + 1) * kp];
-                let (s, c) = layer_norm_quantize_row(
-                    isa,
-                    &x[r * k..(r + 1) * k],
-                    g,
-                    b,
-                    row_tmp,
-                    &mut dst[..k],
-                );
-                dst[k..].fill(0);
-                self.sa[r] = s;
-                self.ca[r] = c;
-            }
-            gemm_i8(
+            layer_norm_quantize_rows(
                 isa,
-                p,
-                &self.a[..rows * kp],
-                &self.sa[..rows],
-                &self.ca[..rows],
+                x,
+                g,
+                b,
                 rows,
-                out,
+                k,
+                kp,
+                row_tmp,
+                &mut self.a[..rows * kp],
+                &mut self.sa[..rows],
+                &mut self.ca[..rows],
             );
+            self.dispatch_gemm_i8(isa, p, rows, out);
         } else if let Some(f) = &lin.f {
             let k = f.k;
             if self.f32_tmp.len() < rows * k {
@@ -419,32 +439,22 @@ impl QuantScratch {
                 self.row_tmp.resize(k, 0.0);
             }
             let row_tmp = &mut self.row_tmp[..k];
-            for r in 0..rows {
-                let xr = &mut x[r * k..(r + 1) * k];
-                let dst = &mut self.a[r * kp..(r + 1) * kp];
-                let (s, c) = add_layer_norm_quantize_row(
-                    isa,
-                    xr,
-                    &y_add[r * k..(r + 1) * k],
-                    alpha,
-                    g,
-                    b,
-                    row_tmp,
-                    &mut dst[..k],
-                );
-                dst[k..].fill(0);
-                self.sa[r] = s;
-                self.ca[r] = c;
-            }
-            gemm_i8(
+            add_layer_norm_quantize_rows(
                 isa,
-                p,
-                &self.a[..rows * kp],
-                &self.sa[..rows],
-                &self.ca[..rows],
+                x,
+                y_add,
+                alpha,
+                g,
+                b,
                 rows,
-                out,
+                k,
+                kp,
+                row_tmp,
+                &mut self.a[..rows * kp],
+                &mut self.sa[..rows],
+                &mut self.ca[..rows],
             );
+            self.dispatch_gemm_i8(isa, p, rows, out);
         } else if let Some(f) = &lin.f {
             let k = f.k;
             if self.f32_tmp.len() < rows * k {
@@ -485,29 +495,20 @@ impl QuantScratch {
                 self.row_tmp.resize(k, 0.0);
             }
             let row_tmp = &mut self.row_tmp[..k];
-            for r in 0..rows {
-                let dst = &mut self.a[r * kp..(r + 1) * kp];
-                let (s, c) = layer_norm_silu_quantize_row(
-                    isa,
-                    &x[r * k..(r + 1) * k],
-                    g,
-                    b,
-                    row_tmp,
-                    &mut dst[..k],
-                );
-                dst[k..].fill(0);
-                self.sa[r] = s;
-                self.ca[r] = c;
-            }
-            gemm_i8(
+            layer_norm_silu_quantize_rows(
                 isa,
-                p,
-                &self.a[..rows * kp],
-                &self.sa[..rows],
-                &self.ca[..rows],
+                x,
+                g,
+                b,
                 rows,
-                out,
+                k,
+                kp,
+                row_tmp,
+                &mut self.a[..rows * kp],
+                &mut self.sa[..rows],
+                &mut self.ca[..rows],
             );
+            self.dispatch_gemm_i8(isa, p, rows, out);
         } else if let Some(f) = &lin.f {
             let k = f.k;
             if self.f32_tmp.len() < rows * k {
@@ -538,22 +539,17 @@ impl QuantScratch {
             let kp = p.kp;
             let k = p.k;
             self.ensure_i8_bufs(rows, kp);
-            for r in 0..rows {
-                let dst = &mut self.a[r * kp..(r + 1) * kp];
-                let (s, c) = silu_quantize_row(isa, &mut x[r * k..(r + 1) * k], &mut dst[..k]);
-                dst[k..].fill(0);
-                self.sa[r] = s;
-                self.ca[r] = c;
-            }
-            gemm_i8(
+            silu_quantize_rows(
                 isa,
-                p,
-                &self.a[..rows * kp],
-                &self.sa[..rows],
-                &self.ca[..rows],
+                x,
                 rows,
-                out,
+                k,
+                kp,
+                &mut self.a[..rows * kp],
+                &mut self.sa[..rows],
+                &mut self.ca[..rows],
             );
+            self.dispatch_gemm_i8(isa, p, rows, out);
         } else if let Some(f) = &lin.f {
             let k = f.k;
             silu_inplace(isa, &mut x[..rows * k]);
@@ -579,22 +575,17 @@ impl QuantScratch {
             let kp = p.kp;
             let k = p.k;
             self.ensure_i8_bufs(rows, kp);
-            for r in 0..rows {
-                let dst = &mut self.a[r * kp..(r + 1) * kp];
-                let (s, c) = relu2_quantize_row(isa, &mut x[r * k..(r + 1) * k], &mut dst[..k]);
-                dst[k..].fill(0);
-                self.sa[r] = s;
-                self.ca[r] = c;
-            }
-            gemm_i8(
+            relu2_quantize_rows(
                 isa,
-                p,
-                &self.a[..rows * kp],
-                &self.sa[..rows],
-                &self.ca[..rows],
+                x,
                 rows,
-                out,
+                k,
+                kp,
+                &mut self.a[..rows * kp],
+                &mut self.sa[..rows],
+                &mut self.ca[..rows],
             );
+            self.dispatch_gemm_i8(isa, p, rows, out);
         } else if let Some(f) = &lin.f {
             let k = f.k;
             relu2_inplace(isa, &mut x[..rows * k]);

@@ -38,7 +38,7 @@ impl Isa {
         }
     }
 
-    pub fn detect() -> Isa {
+    pub fn detect_native() -> Isa {
         if Isa::Avx2Fma.is_available() {
             Isa::Avx2Fma
         } else if Isa::Neon.is_available() {
@@ -46,6 +46,22 @@ impl Isa {
         } else {
             Isa::Scalar
         }
+    }
+
+    pub fn detect_with_override(env_isa: Option<&str>) -> Isa {
+        if let Some(raw) = env_isa {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "scalar" => return Isa::Scalar,
+                "avx2" | "avx2fma" if Isa::Avx2Fma.is_available() => return Isa::Avx2Fma,
+                "neon" if Isa::Neon.is_available() => return Isa::Neon,
+                _ => {}
+            }
+        }
+        Self::detect_native()
+    }
+
+    pub fn detect() -> Isa {
+        Self::detect_with_override(std::env::var("XSR_ISA").ok().as_deref())
     }
 
     pub fn name(self) -> &'static str {
@@ -161,6 +177,234 @@ pub fn relu2_quantize_row(isa: Isa, x: &mut [f32], out_q: &mut [i8]) -> (f32, f3
     scalar::relu2_quantize_row(x, out_q, 127.0)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn quantize_rows(
+    isa: Isa,
+    x: &[f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::quantize_rows(x, rows, k, kp, out_q, sa, ca, 127.0);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::quantize_rows(x, rows, k, kp, out_q, sa, ca, 127.0);
+        return;
+    }
+    let _ = isa;
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = scalar::quantize_row(&x[r * k..(r + 1) * k], &mut dst[..k], 127.0);
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn layer_norm_quantize_rows(
+    isa: Isa,
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::layer_norm_quantize_rows(x, g, b, rows, k, kp, row_tmp, out_q, sa, ca, 127.0);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::layer_norm_quantize_rows(x, g, b, rows, k, kp, row_tmp, out_q, sa, ca, 127.0);
+        return;
+    }
+    let _ = isa;
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = scalar::layer_norm_quantize_row(
+            &x[r * k..(r + 1) * k],
+            g,
+            b,
+            row_tmp,
+            &mut dst[..k],
+            127.0,
+        );
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_layer_norm_quantize_rows(
+    isa: Isa,
+    x: &mut [f32],
+    y_add: &[f32],
+    alpha: f32,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::add_layer_norm_quantize_rows(
+            x, y_add, alpha, g, b, rows, k, kp, row_tmp, out_q, sa, ca, 127.0,
+        );
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::add_layer_norm_quantize_rows(
+            x, y_add, alpha, g, b, rows, k, kp, row_tmp, out_q, sa, ca, 127.0,
+        );
+        return;
+    }
+    let _ = isa;
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = scalar::add_layer_norm_quantize_row(
+            &mut x[r * k..(r + 1) * k],
+            &y_add[r * k..(r + 1) * k],
+            alpha,
+            g,
+            b,
+            row_tmp,
+            &mut dst[..k],
+            127.0,
+        );
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn layer_norm_silu_quantize_rows(
+    isa: Isa,
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::layer_norm_silu_quantize_rows(
+            x, g, b, rows, k, kp, row_tmp, out_q, sa, ca, 127.0,
+        );
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::layer_norm_silu_quantize_rows(
+            x, g, b, rows, k, kp, row_tmp, out_q, sa, ca, 127.0,
+        );
+        return;
+    }
+    let _ = isa;
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = scalar::layer_norm_silu_quantize_row(
+            &x[r * k..(r + 1) * k],
+            g,
+            b,
+            row_tmp,
+            &mut dst[..k],
+            127.0,
+        );
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn silu_quantize_rows(
+    isa: Isa,
+    x: &mut [f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::silu_quantize_rows(x, rows, k, kp, out_q, sa, ca, 127.0);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::silu_quantize_rows(x, rows, k, kp, out_q, sa, ca, 127.0);
+        return;
+    }
+    let _ = isa;
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = scalar::silu_quantize_row(&mut x[r * k..(r + 1) * k], &mut dst[..k], 127.0);
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn relu2_quantize_rows(
+    isa: Isa,
+    x: &mut [f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::relu2_quantize_rows(x, rows, k, kp, out_q, sa, ca, 127.0);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::relu2_quantize_rows(x, rows, k, kp, out_q, sa, ca, 127.0);
+        return;
+    }
+    let _ = isa;
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = scalar::relu2_quantize_row(&mut x[r * k..(r + 1) * k], &mut dst[..k], 127.0);
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
 pub fn gemm_i8(
     isa: Isa,
     w: &PackedI8,
@@ -181,6 +425,25 @@ pub fn gemm_i8(
         return;
     }
     let _ = isa;
+    scalar::gemm_i8(w, a, sa, ca, rows, out);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemm_i8_with_pack(
+    isa: Isa,
+    w: &PackedI8,
+    a: &[i8],
+    sa: &[f32],
+    ca: &[f32],
+    rows: usize,
+    out: &mut [f32],
+    a_pack: &mut Vec<i8>,
+) {
+    if isa == Isa::Neon {
+        aarch64_neon::gemm_i8_with_pack(w, a, sa, ca, rows, out, a_pack);
+        return;
+    }
     scalar::gemm_i8(w, a, sa, ca, rows, out);
 }
 
@@ -382,6 +645,42 @@ pub fn glu(isa: Isa, x: &[f32], d: usize, out: &mut [f32]) {
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn depthwise_conv_rows(
+    isa: Isa,
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    rows: usize,
+    kernel: usize,
+    d: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::depthwise_conv_rows(out, bias, hist, cur, weight, rows, kernel, d);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::depthwise_conv_rows(out, bias, hist, cur, weight, rows, kernel, d);
+        return;
+    }
+    for i in 0..rows {
+        scalar::depthwise_conv_frame(
+            &mut out[i * d..(i + 1) * d],
+            bias,
+            hist,
+            cur,
+            weight,
+            i,
+            kernel,
+            d,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn depthwise_conv_frame(
     isa: Isa,
     out: &mut [f32],
@@ -437,6 +736,41 @@ pub fn depthwise_conv_dilated_frame(
     let _ = isa;
     scalar::depthwise_conv_dilated_frame(
         out, bias, hist, cur, weight, frame_idx, kernel, dilation, d,
+    );
+}
+
+/// Chunk-local bounded lookahead dilated depthwise Conv1d over `rows` frames (strict unfused = 0-ULP!).
+#[allow(clippy::too_many_arguments)]
+pub fn depthwise_conv_dilated_lookahead_rows(
+    isa: Isa,
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    rows: usize,
+    kernel: usize,
+    dilation: usize,
+    lookahead: usize,
+    d: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if isa == Isa::Avx2Fma {
+        x86_avx2::depthwise_conv_dilated_lookahead_rows(
+            out, bias, hist, cur, weight, rows, kernel, dilation, lookahead, d,
+        );
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Neon {
+        aarch64_neon::depthwise_conv_dilated_lookahead_rows(
+            out, bias, hist, cur, weight, rows, kernel, dilation, lookahead, d,
+        );
+        return;
+    }
+    let _ = isa;
+    scalar::depthwise_conv_dilated_lookahead_rows(
+        out, bias, hist, cur, weight, rows, kernel, dilation, lookahead, d,
     );
 }
 
@@ -951,6 +1285,80 @@ mod tests {
                     s_ref[i].to_bits(),
                     s_simd[i].to_bits(),
                     "softmax elem mismatch len={len} i={i}"
+                );
+            }
+        }
+
+        // 7. Chunk-local lookahead dilated depthwise Conv1d 0-ULP parity (v6 FlowMelRefiner block 0)
+        for &(d_dw, dil, la) in &[(256usize, 1usize, 1usize), (192, 2, 1), (259, 1, 1)] {
+            let k_dw = 5usize;
+            let total_pad = (k_dw - 1) * dil;
+            let pad_l = total_pad - la;
+            let dw_rows = 17usize;
+            let dw_hist: Vec<f32> = (0..pad_l * d_dw)
+                .map(|i| (((i * 29 + 7) % 401) as f32 / 200.0) - 1.0)
+                .collect();
+            let dw_cur: Vec<f32> = (0..dw_rows * d_dw)
+                .map(|i| (((i * 53 + 19) % 613) as f32 / 306.0) - 1.0)
+                .collect();
+            let dw_w: Vec<f32> = (0..k_dw * d_dw)
+                .map(|i| (((i * 41 + 3) % 251) as f32 / 125.0) - 1.0)
+                .collect();
+            let dw_b: Vec<f32> = (0..d_dw).map(|i| (i as f32) * 0.002 - 0.1).collect();
+            let mut o_s = vec![0.0f32; dw_rows * d_dw];
+            let mut o_v = vec![0.0f32; dw_rows * d_dw];
+            depthwise_conv_dilated_lookahead_rows(
+                Isa::Scalar,
+                &mut o_s,
+                &dw_b,
+                &dw_hist,
+                &dw_cur,
+                &dw_w,
+                dw_rows,
+                k_dw,
+                dil,
+                la,
+                d_dw,
+            );
+            depthwise_conv_dilated_lookahead_rows(
+                isa, &mut o_v, &dw_b, &dw_hist, &dw_cur, &dw_w, dw_rows, k_dw, dil, la, d_dw,
+            );
+            for i in 0..dw_rows * d_dw {
+                assert_eq!(
+                    o_s[i].to_bits(),
+                    o_v[i].to_bits(),
+                    "dw_dilated_lookahead mismatch d={d_dw} dil={dil} la={la} i={i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn isa_env_override_and_vnni_default_off_gate() {
+        assert_eq!(Isa::detect_with_override(Some("scalar")), Isa::Scalar);
+        assert_eq!(Isa::detect_with_override(Some("SCALAR")), Isa::Scalar);
+        assert_eq!(Isa::detect_with_override(None), Isa::detect_native());
+        assert_eq!(
+            Isa::detect_with_override(Some("auto")),
+            Isa::detect_native()
+        );
+        if Isa::Avx2Fma.is_available() {
+            assert_eq!(Isa::detect_with_override(Some("avx2")), Isa::Avx2Fma);
+            assert_eq!(Isa::detect_with_override(Some("avx2fma")), Isa::Avx2Fma);
+        }
+        if Isa::Neon.is_available() {
+            assert_eq!(Isa::detect_with_override(Some("neon")), Isa::Neon);
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert!(!x86_avx2::vnni_env_enabled(None));
+            assert!(!x86_avx2::vnni_env_enabled(Some("0")));
+            assert!(!x86_avx2::vnni_env_enabled(Some("true")));
+            assert!(x86_avx2::vnni_env_enabled(Some("1")));
+            if std::env::var("XSR_ENABLE_VNNI").ok().as_deref() != Some("1") {
+                assert!(
+                    !x86_avx2::has_avx512_vnni(),
+                    "RT-23: AVX-512 VNNI must be default-off unless XSR_ENABLE_VNNI=1"
                 );
             }
         }

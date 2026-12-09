@@ -508,3 +508,46 @@ pub fn depthwise_conv_dilated_frame(
         }
     }
 }
+
+/// Chunk-local bounded lookahead dilated depthwise Conv1d (strict unfused mul+add = 0-ULP!).
+#[allow(clippy::too_many_arguments)]
+pub fn depthwise_conv_dilated_lookahead_rows(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    rows: usize,
+    kernel: usize,
+    dilation: usize,
+    lookahead: usize,
+    d: usize,
+) {
+    let total_pad = (kernel - 1) * dilation;
+    let la = lookahead.min(total_pad);
+    let pad_l = total_pad - la;
+    assert_eq!(hist.len(), pad_l * d);
+    for i in 0..rows {
+        let o = &mut out[i * d..(i + 1) * d];
+        o.copy_from_slice(bias);
+        for tap in 0..kernel {
+            let pos = i + tap * dilation;
+            if pos < pad_l {
+                let src = &hist[pos * d..(pos + 1) * d];
+                let wt = &weight[tap * d..(tap + 1) * d];
+                for c in 0..d {
+                    o[c] += src[c] * wt[c];
+                }
+            } else {
+                let xi = pos - pad_l;
+                if xi < rows {
+                    let src = &cur[xi * d..(xi + 1) * d];
+                    let wt = &weight[tap * d..(tap + 1) * d];
+                    for c in 0..d {
+                        o[c] += src[c] * wt[c];
+                    }
+                }
+            }
+        }
+    }
+}

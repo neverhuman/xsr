@@ -14,7 +14,7 @@ use xsr_audio::portable_math::{exp_portable, sin_cos_portable, tanh_portable};
 use xsr_audio::{BroadcastPostProcessor, CausalHarmonicSource, PortableIstft, PortableIstft512};
 use xsr_core::XsrError;
 use xsr_kernels::{
-    add_scaled, apply_film_tanh, depthwise_conv_dilated_frame, depthwise_conv_frame, dot,
+    add_scaled, apply_film_tanh, depthwise_conv_dilated_frame, depthwise_conv_rows, dot,
     layer_norm, silu_inplace, Isa, Precision, QuantScratch,
 };
 use xsr_text::{
@@ -297,19 +297,7 @@ fn run_dw_causal_stream(
     out: &mut [f32],
 ) {
     let km1 = dw.k - 1;
-    for i in 0..rows {
-        depthwise_conv_frame(
-            isa,
-            &mut out[i * dw.d..(i + 1) * dw.d],
-            &dw.b,
-            hist,
-            x,
-            &dw.w,
-            i,
-            dw.k,
-            dw.d,
-        );
-    }
+    depthwise_conv_rows(isa, out, &dw.b, hist, x, &dw.w, rows, dw.k, dw.d);
     if rows >= km1 {
         hist.copy_from_slice(&x[(rows - km1) * dw.d..rows * dw.d]);
     } else if rows > 0 {
@@ -380,29 +368,9 @@ fn run_dw_dilated_lookahead_stream(
     let la = lookahead.min(total_pad);
     let pad_l = total_pad - la;
     assert_eq!(hist.len(), pad_l * d);
-    for i in 0..rows {
-        let o = &mut out[i * d..(i + 1) * d];
-        o.copy_from_slice(&dw.b);
-        for tap in 0..k {
-            let pos = i + tap * dilation;
-            if pos < pad_l {
-                let src = &hist[pos * d..(pos + 1) * d];
-                let wt = &dw.w[tap * d..(tap + 1) * d];
-                for c in 0..d {
-                    o[c] += src[c] * wt[c];
-                }
-            } else {
-                let xi = pos - pad_l;
-                if xi < rows {
-                    let src = &x[xi * d..(xi + 1) * d];
-                    let wt = &dw.w[tap * d..(tap + 1) * d];
-                    for c in 0..d {
-                        o[c] += src[c] * wt[c];
-                    }
-                }
-            }
-        }
-    }
+    xsr_kernels::depthwise_conv_dilated_lookahead_rows(
+        isa, out, &dw.b, hist, x, &dw.w, rows, k, dilation, la, d,
+    );
     if pad_l > 0 {
         if rows >= pad_l {
             hist.copy_from_slice(&x[(rows - pad_l) * d..rows * d]);
@@ -646,6 +614,9 @@ pub struct XsrStream {
     v4_frame_meta_queue: VecDeque<(f32, f32, f32)>, // (gv, vuv_t, g_sil)
     v6_frame_params_queue: VecDeque<(f32, f32, [f32; 4], [f32; 2])>, // (f0_hz, vuv_t, ap4, ar_z)
     v6_exc_noise_hf_hist: Vec<f32>,
+    v6_hf_active_spans: VecDeque<(usize, usize)>,
+    v6_hf_pushed_samples: usize,
+    v6_hf_win_start: usize,
     v6_hf_band_mask: Vec<f64>,
     v4_pending_g_erb: Vec<f32>,       // flat [N_pending * n_erb]
     v4_pending_meta: Vec<(f32, f32)>, // (vuv_t, g_sil)
@@ -928,13 +899,21 @@ impl XsrStream {
             let spec_row =
                 &self.v3_pending_specs_flat[s_off * spec_stride..(s_off + 1) * spec_stride];
             let noise_win = &self.v3_exc_noise_hist[h_off..h_off + win_len];
-            let hf_win = if h_off + win_len <= self.v6_exc_noise_hf_hist.len() {
-                let cand = &self.v6_exc_noise_hf_hist[h_off..h_off + win_len];
-                if cand != noise_win {
-                    Some(cand)
+            let win_start = self.v6_hf_win_start;
+            while let Some(&(_, end_s)) = self.v6_hf_active_spans.front() {
+                if end_s <= win_start {
+                    self.v6_hf_active_spans.pop_front();
                 } else {
-                    None
+                    break;
                 }
+            }
+            let hf_win = if h_off + win_len <= self.v6_exc_noise_hf_hist.len()
+                && self
+                    .v6_hf_active_spans
+                    .front()
+                    .is_some_and(|&(start_s, _)| start_s < win_start + win_len)
+            {
+                Some(&self.v6_exc_noise_hf_hist[h_off..h_off + win_len])
             } else {
                 None
             };
@@ -951,6 +930,7 @@ impl XsrStream {
                 &mut self.ws.pcm_f32,
             );
             h_off += hop;
+            self.v6_hf_win_start += hop;
             s_off += 1;
         }
         if h_off > 0 {
@@ -1017,41 +997,70 @@ impl XsrStream {
                 &mut self.ws.conf.q,
             );
             if vc.use_hns {
-                let exc_b = grow_f32(&mut self.ws.exc_batch, emit_in * hop);
-                for t in 0..emit_in {
-                    if is_v4 || is_v5 {
-                        if self.v4_exc_harm_head + hop <= self.v4_exc_harm_flat.len() {
-                            exc_b[t * hop..(t + 1) * hop].copy_from_slice(
-                                &self.v4_exc_harm_flat
-                                    [self.v4_exc_harm_head..self.v4_exc_harm_head + hop],
-                            );
-                            self.v4_exc_harm_head += hop;
+                if is_v6 && exc_stride > 1 {
+                    let ef = grow_f32(&mut self.ws.exc_feat, emit_in * exc_dim);
+                    let need = emit_in * exc_dim;
+                    let avail = self
+                        .v4_exc_harm_flat
+                        .len()
+                        .saturating_sub(self.v4_exc_harm_head);
+                    let take = avail.min(need);
+                    if take > 0 {
+                        ef[..take].copy_from_slice(
+                            &self.v4_exc_harm_flat
+                                [self.v4_exc_harm_head..self.v4_exc_harm_head + take],
+                        );
+                        self.v4_exc_harm_head += take;
+                    }
+                    if take < need {
+                        ef[take..need].fill(0.0);
+                    }
+                    if self.v4_exc_harm_head > 0 {
+                        if self.v4_exc_harm_head == self.v4_exc_harm_flat.len() {
+                            self.v4_exc_harm_flat.clear();
+                            self.v4_exc_harm_head = 0;
+                        } else if self.v4_exc_harm_head >= 16 * exc_dim {
+                            self.v4_exc_harm_flat.drain(..self.v4_exc_harm_head);
+                            self.v4_exc_harm_head = 0;
+                        }
+                    }
+                } else {
+                    let exc_b = grow_f32(&mut self.ws.exc_batch, emit_in * hop);
+                    for t in 0..emit_in {
+                        if is_v4 || is_v5 {
+                            if self.v4_exc_harm_head + hop <= self.v4_exc_harm_flat.len() {
+                                exc_b[t * hop..(t + 1) * hop].copy_from_slice(
+                                    &self.v4_exc_harm_flat
+                                        [self.v4_exc_harm_head..self.v4_exc_harm_head + hop],
+                                );
+                                self.v4_exc_harm_head += hop;
+                            } else {
+                                exc_b[t * hop..(t + 1) * hop].fill(0.0);
+                            }
+                        } else if let Some(patch) = self.exc_queue.pop_front() {
+                            exc_b[t * hop..(t + 1) * hop].copy_from_slice(&patch);
                         } else {
                             exc_b[t * hop..(t + 1) * hop].fill(0.0);
                         }
-                    } else if let Some(patch) = self.exc_queue.pop_front() {
-                        exc_b[t * hop..(t + 1) * hop].copy_from_slice(&patch);
-                    } else {
-                        exc_b[t * hop..(t + 1) * hop].fill(0.0);
                     }
-                }
-                if (is_v4 || is_v5) && self.v4_exc_harm_head > 0 {
-                    if self.v4_exc_harm_head == self.v4_exc_harm_flat.len() {
-                        self.v4_exc_harm_flat.clear();
-                        self.v4_exc_harm_head = 0;
-                    } else if self.v4_exc_harm_head >= 16 * hop {
-                        self.v4_exc_harm_flat.drain(..self.v4_exc_harm_head);
-                        self.v4_exc_harm_head = 0;
+                    if (is_v4 || is_v5) && self.v4_exc_harm_head > 0 {
+                        if self.v4_exc_harm_head == self.v4_exc_harm_flat.len() {
+                            self.v4_exc_harm_flat.clear();
+                            self.v4_exc_harm_head = 0;
+                        } else if self.v4_exc_harm_head >= 16 * hop {
+                            self.v4_exc_harm_flat.drain(..self.v4_exc_harm_head);
+                            self.v4_exc_harm_head = 0;
+                        }
                     }
-                }
-                if exc_stride > 1 {
-                    let ef = grow_f32(&mut self.ws.exc_feat, emit_in * exc_dim);
-                    let eb = &self.ws.exc_batch[..emit_in * hop];
-                    for t in 0..emit_in {
-                        let src = &eb[t * hop..(t + 1) * hop];
-                        let dst = &mut ef[t * exc_dim..(t + 1) * exc_dim];
-                        for i in 0..exc_dim {
-                            dst[i] = src[i * exc_stride];
+                    if exc_stride > 1 {
+                        let ef = grow_f32(&mut self.ws.exc_feat, emit_in * exc_dim);
+                        let eb = &self.ws.exc_batch[..emit_in * hop];
+                        for t in 0..emit_in {
+                            let src = &eb[t * hop..(t + 1) * hop];
+                            let dst = &mut ef[t * exc_dim..(t + 1) * exc_dim];
+                            for i in 0..exc_dim {
+                                dst[i] = src[i * exc_stride];
+                            }
                         }
                     }
                 }
@@ -1411,7 +1420,7 @@ impl XsrStream {
                         b_dec,
                         &mut self.ws.v4_noise_mod_tmp[..hop],
                     );
-                    let _ = CausalHarmonicSource::apply_v6_hf_noise_gate(
+                    let hf_active = CausalHarmonicSource::apply_v6_hf_noise_gate(
                         &self.ws.v4_noise_mod_tmp[..hop],
                         &self.ws.v6_c1_tmp[..hop],
                         &self.ws.v6_s1_tmp[..hop],
@@ -1420,11 +1429,16 @@ impl XsrStream {
                         hf_gate_phase,
                         &mut self.ws.v6_noise_hf_tmp[..hop],
                     );
+                    if hf_active {
+                        let s0 = self.v6_hf_pushed_samples;
+                        self.v6_hf_active_spans.push_back((s0, s0 + hop));
+                    }
                     self.v4_exc_noise_head += hop;
                 } else {
                     self.ws.v4_noise_mod_tmp[..hop].fill(0.0);
                     self.ws.v6_noise_hf_tmp[..hop].fill(0.0);
                 }
+                self.v6_hf_pushed_samples += hop;
                 self.v3_exc_noise_hist
                     .extend_from_slice(&self.ws.v4_noise_mod_tmp[..hop]);
                 self.v6_exc_noise_hf_hist
@@ -2738,13 +2752,20 @@ impl XsrStream {
         } else {
             (3.8, 6.6)
         };
+        let exc_stride = vc.effective_exc_stride();
+        let exc_dim = hop / exc_stride;
         let (h_base, n_base, c_base, s_base) = if self.hns.is_some() && (is_v5 || is_v4) {
             let hb0 = self.v4_exc_harm_flat.len();
             let nb0 = self.v4_exc_noise_flat.len();
             let cb0 = self.v4_exc_c1_flat.len();
             let sb0 = self.v4_exc_s1_flat.len();
             let add = valid_100 * hop;
-            self.v4_exc_harm_flat.resize(hb0 + add, 0.0);
+            let add_h = if is_v6 && exc_stride > 1 {
+                valid_100 * exc_dim
+            } else {
+                add
+            };
+            self.v4_exc_harm_flat.resize(hb0 + add_h, 0.0);
             self.v4_exc_noise_flat.resize(nb0 + add, 0.0);
             if !is_v6 {
                 self.v4_exc_c1_flat.resize(cb0 + add, 0.0);
@@ -2754,7 +2775,7 @@ impl XsrStream {
         } else {
             (0, 0, 0, 0)
         };
-        if is_v6 {
+        if is_v6 && exc_stride == 1 {
             if self.ws.v6_c1_tmp.len() < hop {
                 self.ws.v6_c1_tmp.resize(hop, 0.0);
             }
@@ -2800,19 +2821,32 @@ impl XsrStream {
                     let off = t * hop;
                     // Trunk input carrier uses base (sigma=0) harmonics; live AR(1) jit/shim
                     // is synthesized post-head from `source_ctrl_head[6..7]` using `v6_hns_synth`.
-                    let _ = hns.push_frame_v6_harmonics(
-                        f0_hz,
-                        vuv_t,
-                        &ap4,
-                        &m.vocos.ap_alpha,
-                        0.0,
-                        0.0,
-                        [0.0, 0.0],
-                        f_hmax_v5,
-                        &mut self.v4_exc_harm_flat[h_base + off..h_base + off + hop],
-                        &mut self.ws.v6_c1_tmp[..hop],
-                        &mut self.ws.v6_s1_tmp[..hop],
-                    );
+                    if exc_stride > 1 {
+                        let off_h = t * exc_dim;
+                        let _ = hns.push_frame_v6_harmonics_strided(
+                            f0_hz,
+                            vuv_t,
+                            &ap4,
+                            &m.vocos.ap_alpha,
+                            f_hmax_v5,
+                            exc_stride,
+                            &mut self.v4_exc_harm_flat[h_base + off_h..h_base + off_h + exc_dim],
+                        );
+                    } else {
+                        let _ = hns.push_frame_v6_harmonics(
+                            f0_hz,
+                            vuv_t,
+                            &ap4,
+                            &m.vocos.ap_alpha,
+                            0.0,
+                            0.0,
+                            [0.0, 0.0],
+                            f_hmax_v5,
+                            &mut self.v4_exc_harm_flat[h_base + off..h_base + off + hop],
+                            &mut self.ws.v6_c1_tmp[..hop],
+                            &mut self.ws.v6_s1_tmp[..hop],
+                        );
+                    }
                     hns.sample_noise_hop(
                         &mut self.v4_exc_noise_flat[n_base + off..n_base + off + hop],
                     );
@@ -3342,6 +3376,9 @@ impl XsrEngine {
             } else {
                 Vec::new()
             },
+            v6_hf_active_spans: VecDeque::new(),
+            v6_hf_pushed_samples: pad_l_v3,
+            v6_hf_win_start: 0,
             v6_hf_band_mask,
             v4_pending_g_erb: Vec::with_capacity(16 * 96),
             v4_pending_meta: Vec::with_capacity(16),
