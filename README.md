@@ -54,9 +54,9 @@ We benchmarked **28 open-weight TTS engines** (across 1-core CPU and GPU) alongs
 
 Our blind hop-agnostic **`v5 Super-Loss`** (`xsr.hpl_v5_superloss/v1`) exposes the **High-MOS Vocoder Clock Paradox**: engines scoring `UTMOS22 4.15–4.46` routinely hide `+6 to +14 dB` hop-rate envelope clocks and `65–82%` frame-clocked frication tiling artifacts that a held-out acoustic classifier flags immediately.
 
-![30-System TTS Pareto Frontier: v5 Super-Loss vs Speed, Power & Cloud Cost](docs/plots/v5/v5_superloss_speed_cost_pareto.png)
+![XSR v5: v5 Super-Loss (human authenticity, lower is more human) vs speed in x real-time, 30-system benchmark](docs/plots/v5/v5_hero_superloss_speed.png)
 
-![v5 Super-Loss Forensic Anatomy Across 20+ Engines](docs/plots/v5/v5_superloss_breakdown.png)
+![v5 Super-Loss Forensic Anatomy Across 19 Systems](docs/plots/v5/v5_superloss_breakdown.png)
 
 ![TTS Inference Economics: Continuous 1x RT Power & Cloud $/1M Character Cost](docs/plots/v5/v5_power_cost_economics.png)
 
@@ -93,7 +93,7 @@ Our blind hop-agnostic **`v5 Super-Loss`** (`xsr.hpl_v5_superloss/v1`) exposes t
 
 ## Longitudinal Progression (`v1.1.0 → v2.0.0 → v3.0.0 → v4.0.0 → v5.0.0 → Human L0`)
 
-![XSR Longitudinal Progression v1.1 to v5.0.0 to Human L0](docs/plots/v5/v5_longitudinal_progression.png)
+![XSR Longitudinal Progression v1.1 to v5.0.0 to Human L0 (version-history chart)](docs/plots/v5/v5_longitudinal_progression.png)
 
 ![Heterogeneous DiLoCo & Pure Convex SWA Convergence Ledger](docs/plots/v5/v5_diloco_convergence.png)
 
