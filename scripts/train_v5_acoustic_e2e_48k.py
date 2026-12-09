@@ -1352,7 +1352,7 @@ def main() -> None:
                     and hpl_v5 is not None
                     and tract_loss is not None
                 ):
-                    use_gt_voc_a = use_pred_pros_a or (step % 5 == 0)
+                    use_gt_voc_a = use_pred_pros_a or (step % 3 == 0)
                     cf_a = min(128, int(mel_lens.min().item()), T_a)
                     cf_a = max(32, (cf_a // 4) * 4)
                     n_s = (cf_a - 1) * 480 + 1920
@@ -1552,6 +1552,9 @@ def main() -> None:
                     bal_losses["fr_jsr_ctc"] = l_jsr_ctc
 
             l_adv_pros_legacy = mel_gt.new_zeros(())
+            l_wav_clarity = mel_gt.new_zeros(())
+            if args.stage == 3 and wav_syn_a is not None and wav_syn_a.requires_grad:
+                l_wav_clarity = 3.0 * l_ms_mel + (1.8 * l_wavlm_a if l_wavlm_a.requires_grad else 0.0)
             # Warm up discriminators before injecting adversarial gradients into G (50 steps if warm-started, else 200),
             # and NEVER multiply losses by ramp before GradientShareBalancer (that cancels ramp and causes 1/ramp explosion!).
             # Instead, ramp the balancer share itself smoothly from 0.05x -> 1.0x!
@@ -1582,6 +1585,7 @@ def main() -> None:
                         _, wf_ag, fm_ra, fm_fa = wav_disc(wav_real_crop.detach(), wav_syn_a, no_grad_real=True)
                         lw_adv_a, lw_fm_a = hinge_gen_fm_loss(wf_ag, fm_ra, fm_fa)
                         bal_losses["wav_adv"] = lw_adv_a + 2.5 * lw_fm_a
+                        l_wav_clarity = l_wav_clarity + ramp * (0.25 * lw_adv_a + 1.25 * lw_fm_a)
 
                     # Unpaired TriDiscriminatorV4 adversarial hinge on Route B free-running audio (ZERO paired FM!)
                     if wav_disc is not None and wav_ref_b is not None and wav_free_b is not None and "y_fr" in anchors:
@@ -1600,7 +1604,7 @@ def main() -> None:
             l_aux_injected = mel_gt.new_zeros(())
             pcgrad_info: dict[str, float] = {}
             if wav_syn_a is not None and wav_syn_a.requires_grad and l_hpl_a.requires_grad:
-                l_speech_anchor = mel_gt.new_zeros(())
+                l_speech_anchor = l_wav_clarity if l_wav_clarity.requires_grad else mel_gt.new_zeros(())
                 for k in ("ms_mel", "lvl4_voc", "wav_adv", "jsr_feat"):
                     if k in bal_losses and balancer.weight(k) is not None:
                         l_speech_anchor = l_speech_anchor + balancer.weight(k) * bal_losses[k]
@@ -1631,7 +1635,7 @@ def main() -> None:
                 + 0.6 * l_mcr
                 + 0.05 * out_a["balancer"]
                 + (ramp * 0.25 * l_adv_pros_legacy if use_g_adv else 0.0)
-                + (1.2 * l_wavlm_a if args.stage == 3 and l_wavlm_a.requires_grad else 0.0)
+                + l_wav_clarity
                 + l_balanced
                 + l_aux_injected
                 + l_bd_sparse
