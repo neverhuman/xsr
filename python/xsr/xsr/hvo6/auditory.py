@@ -308,9 +308,9 @@ def aperiodicity_on_grid(ap: FeatureTrack, fc: torch.Tensor, hop: int, n_frames:
         a = a[:, None, :]
     Fb = a.shape[1]
     if Fb > 1:
-        fi = (fc.to(torch.float64) / (sr / 2) * (Fb - 1)).round().long().clamp(0, Fb - 1).to(a.device)
+        fi = (fc.detach().cpu().to(torch.float64) / (sr / 2) * (Fb - 1)).round().long().clamp(0, Fb - 1).to(a.device)
         a = a.index_select(1, fi)
-    t = (torch.arange(n_frames, device=a.device, dtype=torch.float64) * hop / sr - ap.first_center_s) / ap.hop_s
+    t = ((torch.arange(n_frames, dtype=torch.float64) * hop / sr - ap.first_center_s) / ap.hop_s).to(device=a.device, dtype=torch.float32)
     t = t.clamp(0, a.shape[-1] - 1)
     i0 = t.floor().long()
     i1 = (i0 + 1).clamp(max=a.shape[-1] - 1)

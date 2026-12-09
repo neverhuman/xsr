@@ -139,8 +139,9 @@ class FeatureTrack:
 
     def times(self) -> torch.Tensor:
         """Frame centre times in seconds, ``[N]``."""
-        n = torch.arange(self.n_frames, device=self.values.device, dtype=torch.float64)
-        return (self.first_center_s + n * self.hop_s).to(self.values.dtype if self.values.is_floating_point() else torch.float32)
+        n = torch.arange(self.n_frames, dtype=torch.float64)
+        out_dtype = self.values.dtype if self.values.is_floating_point() else torch.float32
+        return (self.first_center_s + n * self.hop_s).to(device=self.values.device, dtype=out_dtype)
 
     def center_sample(self, n: int) -> float:
         return (self.first_center_s + n * self.hop_s) * self.sample_rate
@@ -441,6 +442,10 @@ def resample_mask(mask: Optional[torch.Tensor], n: int, like: torch.Tensor) -> O
         return m
     mode = "area" if m.shape[-1] > n else "linear"
     kw = {} if mode == "area" else {"align_corners": False}
+    if mode == "area" and m.device.type == "mps" and (m.shape[-1] % n != 0):
+        return torch.nn.functional.interpolate(m.detach().cpu()[:, None], size=n, mode=mode, **kw)[:, 0].to(
+            device=like.device, dtype=like.dtype
+        )
     return torch.nn.functional.interpolate(m[:, None], size=n, mode=mode, **kw)[:, 0]
 
 
