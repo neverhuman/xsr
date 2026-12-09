@@ -1,0 +1,108 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "soprano_1_1_gpu",
+  "display_name": "Soprano 1.1 80M (RTX 3090 GPU)",
+  "category": "oss_gpu",
+  "architecture": {
+    "family": "Autoregressive Latent Codec",
+    "vocoder_type": "Vocos-32k Decoder",
+    "params_m": 80.0,
+    "precision": "BF16 CUDA",
+    "license": "Apache-2.0",
+    "source_id": "ekwek/Soprano-1.1-80M"
+  },
+  "audio_format": {
+    "native_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 48,
+    "total_audio_sec": 262.72
+  },
+  "performance": {
+    "hardware_class": "gpu_cuda",
+    "host_device": "NVIDIA RTX 3090",
+    "threads": null,
+    "streaming": true,
+    "rtfx_med": 2.91,
+    "rtfx_pooled": 2.95,
+    "ttfb_ms_med": 109.67,
+    "lead_silence_ms_med": 35.0,
+    "true_ttfa_ms_med": 146.35,
+    "peak_rss_mb": 2008.6,
+    "artifact_mb": 320.0
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v1",
+    "composite_score": 0.4528,
+    "term_breakdown": {
+      "term_tile": 0.0995,
+      "term_env_clock": 0.2145,
+      "term_cyc_clock": 0.0,
+      "term_pct_coupling": 0.0653,
+      "term_midband_clarity": 0.0374,
+      "term_glottal_lpr": 0.0002,
+      "term_fric_erb": 0.0102,
+      "term_tract": 0.0094,
+      "term_utmos": 0.0163,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.00423,
+      "max_clock_s_hop_sweep": 0.00796,
+      "worst_clock_hop_ms": 16.0,
+      "env_100hz_db": 0.74,
+      "env_200hz_db": 0.242,
+      "env_300hz_db": 1.176,
+      "max_env_prom_db_60_250hz": 5.175,
+      "peak_env_freq_hz": 187.5,
+      "tile_8pc_10ms_pct": 24.96,
+      "max_tile_8pc_hop_sweep_pct": 29.06,
+      "fric_erb_dist": 0.2031,
+      "tract_slope_dist": 0.3135,
+      "gci_r_med": 0.3269,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.5844,
+      "midband_cepstral_sharpness": 4.572,
+      "pct_joint_coupling_dist": 0.544,
+      "glottal_lpr_kurtosis_dist": 0.0035
+    },
+    "tier_b_studio_fullband": null,
+    "formula_version_sha256": "8510a76b982d6efb08b31fa78665b8b19a4b390859186fbb339366485c936673"
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.2048,
+    "utmos22_median": 4.3067,
+    "utmos22_p10": 3.8807,
+    "utmos22_max": 4.4887,
+    "wer_pct": 2.96,
+    "wer_judge": "openai/whisper-large-v3-turbo",
+    "utmos_judge": "tarepan/SpeechMOS:utmos22_strong"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T19:04:08Z",
+    "git_sha": "2f414fc",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_gpu/soprano_1_1_gpu/dev_clean100_cased",
+    "wav_manifest_sha256": "2afeda1c6a23572649bdf04c9d16a45349fbff5351936ddb59593efe21a72b92",
+    "notes": "Waveform-measured on 48 clips (262.7s) with CPU-only v6 Super-Loss & 12-track PCT evaluator on host 'xbabe3'."
+  },
+  "economics": {
+    "active_duty_pct": 34.364,
+    "active_power_profile_w": 210.0,
+    "continuous_1x_rt_power_mw": 72164.95,
+    "energy_mj_per_audio_sec": 72164.95,
+    "est_70wh_battery_hours": null,
+    "cloud_instance_type": "AWS g5.xlarge (1 GPU)",
+    "cloud_hourly_usd": 1.006,
+    "cost_usd_per_1m_chars": 6.065,
+    "cost_usd_per_1000_audio_hrs": 345.7
+  }
+}

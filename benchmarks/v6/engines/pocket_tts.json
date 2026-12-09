@@ -1,0 +1,108 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "pocket_tts",
+  "display_name": "Kyutai Pocket-TTS (100M, 24 kHz)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "Continuous Flow-Matching CALM",
+    "vocoder_type": "Mimi Codec Decoder (24 kHz)",
+    "params_m": 100.0,
+    "precision": "FP32 PyTorch",
+    "license": "CC-BY-4.0",
+    "source_id": "kyutai/pocket-tts"
+  },
+  "audio_format": {
+    "native_sr_hz": 24000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 60,
+    "total_audio_sec": 295.04
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "threads": 1,
+    "streaming": true,
+    "rtfx_med": 1.603,
+    "rtfx_pooled": 1.482,
+    "ttfb_ms_med": 2870.39,
+    "lead_silence_ms_med": 215.0,
+    "true_ttfa_ms_med": 2981.69,
+    "peak_rss_mb": 1020.2,
+    "artifact_mb": 430.14
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v1",
+    "composite_score": 0.5728,
+    "term_breakdown": {
+      "term_tile": 0.0849,
+      "term_env_clock": 0.4784,
+      "term_cyc_clock": 0.0,
+      "term_pct_coupling": 0.0,
+      "term_midband_clarity": 0.0,
+      "term_glottal_lpr": 0.0,
+      "term_fric_erb": 0.0044,
+      "term_tract": 0.0051,
+      "term_utmos": 0.0,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.01207,
+      "max_clock_s_hop_sweep": 0.01611,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 1.403,
+      "env_200hz_db": 9.574,
+      "env_300hz_db": 1.46,
+      "max_env_prom_db_60_250hz": 9.574,
+      "peak_env_freq_hz": 199.95,
+      "tile_8pc_10ms_pct": 27.01,
+      "max_tile_8pc_hop_sweep_pct": 27.43,
+      "fric_erb_dist": 0.0888,
+      "tract_slope_dist": 0.1697,
+      "gci_r_med": 0.4685,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": null,
+      "midband_cepstral_sharpness": null,
+      "pct_joint_coupling_dist": null,
+      "glottal_lpr_kurtosis_dist": null
+    },
+    "tier_b_studio_fullband": null,
+    "formula_version_sha256": "8510a76b982d6efb08b31fa78665b8b19a4b390859186fbb339366485c936673"
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.3874,
+    "utmos22_median": 4.428,
+    "utmos22_p10": 4.198,
+    "utmos22_max": 4.4971,
+    "wer_pct": 3.321,
+    "wer_judge": "Systran/faster-whisper-small.en",
+    "utmos_judge": "tarepan/SpeechMOS:utmos22_strong"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-08T23:06:42Z",
+    "git_sha": "6099585",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "v5_migrated_pending_wav_rescore",
+    "source_receipt_path": "benchmarks/v5/engines/pocket_tts.json",
+    "wav_manifest_sha256": "cec02395e1c67c26063c06a7fbed8ec7865edf5342738a5939e3cb57f749e2c5",
+    "notes": "Migrated from verified v5 receipt with canonical v6 WER+clock composite; awaiting shard WAV rescore for PCT/PSHT/LPR/air_12khz. (Evaluated on 60 clips (295.0s) with CPU-only v5 Super-Loss evaluator.)"
+  },
+  "economics": {
+    "active_duty_pct": 62.383,
+    "active_power_profile_w": 10.0,
+    "continuous_1x_rt_power_mw": 6238.3,
+    "energy_mj_per_audio_sec": 6238.3,
+    "est_70wh_battery_hours": 11.2,
+    "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+    "cloud_hourly_usd": 0.0445,
+    "cost_usd_per_1m_chars": 0.487,
+    "cost_usd_per_1000_audio_hrs": 27.76
+  }
+}

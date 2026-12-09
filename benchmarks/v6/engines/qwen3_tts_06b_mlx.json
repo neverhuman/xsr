@@ -1,0 +1,108 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "qwen3_tts_06b_mlx",
+  "display_name": "Qwen3-TTS 0.6B (MLX Metal)",
+  "category": "oss_gpu",
+  "architecture": {
+    "family": "Autoregressive Audio Codec LLM",
+    "vocoder_type": "Neural Codec Decoder (24 kHz)",
+    "params_m": 600.0,
+    "precision": "BF16/4-bit MLX",
+    "license": "Apache-2.0",
+    "source_id": "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+  },
+  "audio_format": {
+    "native_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 48,
+    "total_audio_sec": 444.8
+  },
+  "performance": {
+    "hardware_class": "gpu_metal",
+    "host_device": "Apple M4 Max (MLX)",
+    "threads": null,
+    "streaming": true,
+    "rtfx_med": 4.41,
+    "rtfx_pooled": 4.41,
+    "ttfb_ms_med": 72.09,
+    "lead_silence_ms_med": 435.0,
+    "true_ttfa_ms_med": 510.47,
+    "peak_rss_mb": 1299.5,
+    "artifact_mb": 720.0
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v1",
+    "composite_score": 0.3126,
+    "term_breakdown": {
+      "term_tile": 0.1502,
+      "term_env_clock": 0.0722,
+      "term_cyc_clock": 0.003,
+      "term_pct_coupling": 0.0452,
+      "term_midband_clarity": 0.0,
+      "term_glottal_lpr": 0.0012,
+      "term_fric_erb": 0.0104,
+      "term_tract": 0.0179,
+      "term_utmos": 0.0125,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.0104,
+      "max_clock_s_hop_sweep": 0.01892,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.527,
+      "env_200hz_db": 0.061,
+      "env_300hz_db": 1.203,
+      "max_env_prom_db_60_250hz": 2.804,
+      "peak_env_freq_hz": 250.0,
+      "tile_8pc_10ms_pct": 31.88,
+      "max_tile_8pc_hop_sweep_pct": 34.69,
+      "fric_erb_dist": 0.2075,
+      "tract_slope_dist": 0.5983,
+      "gci_r_med": 0.4674,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.2248,
+      "midband_cepstral_sharpness": 4.849,
+      "pct_joint_coupling_dist": 0.3769,
+      "glottal_lpr_kurtosis_dist": 0.0233
+    },
+    "tier_b_studio_fullband": null,
+    "formula_version_sha256": "8510a76b982d6efb08b31fa78665b8b19a4b390859186fbb339366485c936673"
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.239,
+    "utmos22_median": 4.4295,
+    "utmos22_p10": 3.777,
+    "utmos22_max": 4.541,
+    "wer_pct": 2.59,
+    "wer_judge": "openai/whisper-large-v3-turbo",
+    "utmos_judge": "tarepan/SpeechMOS:utmos22_strong"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T19:04:08Z",
+    "git_sha": "2f414fc",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_m4max_cased/qwen3_tts_06b_mlx/dev_clean100_cased",
+    "wav_manifest_sha256": "fe7c48ec3e86f95efb4a3ed7e7b3773d00b970272d2a4891e86466cf0fe115ce",
+    "notes": "Waveform-measured on 48 clips (444.8s) with CPU-only v6 Super-Loss & 12-track PCT evaluator on host 'xbabe3'."
+  },
+  "economics": {
+    "active_duty_pct": 22.676,
+    "active_power_profile_w": 28.0,
+    "continuous_1x_rt_power_mw": 6349.21,
+    "energy_mj_per_audio_sec": 6349.21,
+    "est_70wh_battery_hours": 11.0,
+    "cloud_instance_type": "Apple Silicon Metal GPU",
+    "cloud_hourly_usd": 0.65,
+    "cost_usd_per_1m_chars": 2.5858,
+    "cost_usd_per_1000_audio_hrs": 147.39
+  }
+}

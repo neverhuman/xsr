@@ -1,0 +1,108 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "kokoro_82m_gpu",
+  "display_name": "Kokoro-82M (FP32 RTX 4090 GPU)",
+  "category": "oss_gpu",
+  "architecture": {
+    "family": "StyleTTS2-Derived Non-AR",
+    "vocoder_type": "ISTFTNet (24 kHz)",
+    "params_m": 82.0,
+    "precision": "FP32 CUDA",
+    "license": "Apache-2.0",
+    "source_id": "hexgrad/Kokoro-82M"
+  },
+  "audio_format": {
+    "native_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 48,
+    "total_audio_sec": 327.48
+  },
+  "performance": {
+    "hardware_class": "gpu_cuda",
+    "host_device": "NVIDIA RTX 4090",
+    "threads": null,
+    "streaming": false,
+    "rtfx_med": 67.13,
+    "rtfx_pooled": 65.87,
+    "ttfb_ms_med": 99.17,
+    "lead_silence_ms_med": 325.0,
+    "true_ttfa_ms_med": 425.74,
+    "peak_rss_mb": 2623.6,
+    "artifact_mb": 327.0
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v1",
+    "composite_score": 0.2776,
+    "term_breakdown": {
+      "term_tile": 0.0581,
+      "term_env_clock": 0.1437,
+      "term_cyc_clock": 0.0001,
+      "term_pct_coupling": 0.0641,
+      "term_midband_clarity": 0.0,
+      "term_glottal_lpr": 0.0,
+      "term_fric_erb": 0.0025,
+      "term_tract": 0.0089,
+      "term_utmos": 0.0,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.01149,
+      "max_clock_s_hop_sweep": 0.01804,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.839,
+      "env_200hz_db": 3.995,
+      "env_300hz_db": 0.396,
+      "max_env_prom_db_60_250hz": 3.995,
+      "peak_env_freq_hz": 199.95,
+      "tile_8pc_10ms_pct": 21.68,
+      "max_tile_8pc_hop_sweep_pct": 24.46,
+      "fric_erb_dist": 0.0504,
+      "tract_slope_dist": 0.2982,
+      "gci_r_med": 0.4035,
+      "pause_grid_db": 1.103,
+      "psht_periodicity_2_4k": 0.318,
+      "midband_cepstral_sharpness": 4.831,
+      "pct_joint_coupling_dist": 0.5343,
+      "glottal_lpr_kurtosis_dist": 0.0
+    },
+    "tier_b_studio_fullband": null,
+    "formula_version_sha256": "8510a76b982d6efb08b31fa78665b8b19a4b390859186fbb339366485c936673"
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.5099,
+    "utmos22_median": 4.5174,
+    "utmos22_p10": 4.4795,
+    "utmos22_max": 4.5435,
+    "wer_pct": 1.85,
+    "wer_judge": "openai/whisper-large-v3-turbo",
+    "utmos_judge": "tarepan/SpeechMOS:utmos22_strong"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T19:04:08Z",
+    "git_sha": "2f414fc",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_gpu/kokoro_82m_gpu/dev_clean100_cased",
+    "wav_manifest_sha256": "a1c94f15d066ef80fa28233ee58d53e7fb179599936baee718271cec0f34dbf7",
+    "notes": "Waveform-measured on 48 clips (327.5s) with CPU-only v6 Super-Loss & 12-track PCT evaluator on host 'xbabe3'."
+  },
+  "economics": {
+    "active_duty_pct": 1.49,
+    "active_power_profile_w": 190.0,
+    "continuous_1x_rt_power_mw": 2830.33,
+    "energy_mj_per_audio_sec": 2830.33,
+    "est_70wh_battery_hours": null,
+    "cloud_instance_type": "AWS g5.xlarge (1 GPU)",
+    "cloud_hourly_usd": 1.006,
+    "cost_usd_per_1m_chars": 0.2629,
+    "cost_usd_per_1000_audio_hrs": 14.99
+  }
+}

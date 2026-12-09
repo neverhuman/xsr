@@ -1,0 +1,98 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "real_human_librittsr_24k",
+  "display_name": "Real Human LibriTTS-R dev-clean (24 kHz)",
+  "category": "real_human",
+  "architecture": {
+    "family": "Human Audiobook Recording",
+    "vocoder_type": "Natural Vocal Tract (24 kHz Restored)",
+    "params_m": null,
+    "precision": "PCM16/FLAC",
+    "license": "CC-BY-4.0",
+    "source_id": "openslr/libritts_r"
+  },
+  "audio_format": {
+    "native_sr_hz": 24000,
+    "panel_name": "librittsr_dev_clean100_24k",
+    "n_utts": 48,
+    "total_audio_sec": 365.52
+  },
+  "performance": {
+    "hardware_class": "ground_truth",
+    "host_device": "Human Audiobook (24 kHz LibriTTS-R)",
+    "threads": null,
+    "streaming": null,
+    "rtfx_med": null,
+    "rtfx_pooled": null,
+    "ttfb_ms_med": null,
+    "lead_silence_ms_med": null,
+    "true_ttfa_ms_med": null,
+    "peak_rss_mb": null,
+    "artifact_mb": null
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v1",
+    "composite_score": 0.0306,
+    "term_breakdown": {
+      "term_tile": 0.0216,
+      "term_env_clock": 0.0,
+      "term_cyc_clock": 0.0,
+      "term_pct_coupling": 0.0,
+      "term_midband_clarity": 0.0,
+      "term_glottal_lpr": 0.0,
+      "term_fric_erb": 0.0,
+      "term_tract": 0.0,
+      "term_utmos": 0.009,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.01033,
+      "max_clock_s_hop_sweep": 0.01727,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.114,
+      "env_200hz_db": 1.486,
+      "env_300hz_db": 0.682,
+      "max_env_prom_db_60_250hz": 1.55,
+      "peak_env_freq_hz": 200.93,
+      "tile_8pc_10ms_pct": 19.48,
+      "max_tile_8pc_hop_sweep_pct": 20.4,
+      "fric_erb_dist": 0.0,
+      "tract_slope_dist": 0.0,
+      "gci_r_med": 0.3013,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.3598,
+      "midband_cepstral_sharpness": 3.54,
+      "pct_joint_coupling_dist": 0.0,
+      "glottal_lpr_kurtosis_dist": 0.0
+    },
+    "tier_b_studio_fullband": null,
+    "formula_version_sha256": "8510a76b982d6efb08b31fa78665b8b19a4b390859186fbb339366485c936673"
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.27,
+    "utmos22_median": 4.3088,
+    "utmos22_p10": 4.1023,
+    "utmos22_max": 4.4971,
+    "wer_pct": 2.392,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "utmos_judge": "tarepan/SpeechMOS:utmos22_strong"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T19:04:07Z",
+    "git_sha": "2f414fc",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/tmp/xsr_v6_bench_wavs/real_human_librittsr_24k",
+    "wav_manifest_sha256": "425dfe0aa22ec897af4454d85f0c7889205966be0606068aa41a871010ae8635",
+    "notes": "Waveform-measured on 48 clips (365.5s) with CPU-only v6 Super-Loss & 12-track PCT evaluator on host 'xbabe3'."
+  },
+  "economics": null
+}

@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xsr.audio/schemas/tts_benchmark_entry.v6.schema.json",
+  "title": "XSR v6.0.0 TTS Super-Loss, Physiological Coupling & Inference Economics Benchmark Entry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "engine_id",
+    "display_name",
+    "category",
+    "architecture",
+    "audio_format",
+    "performance",
+    "v6_super_loss",
+    "anti_goodhart_sentinel",
+    "perceptual",
+    "provenance"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "xsr.tts_benchmark_entry/v6"
+    },
+    "engine_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 2
+    },
+    "category": {
+      "type": "string",
+      "enum": ["real_human", "xsr", "oss_cpu", "oss_gpu"]
+    },
+    "architecture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "vocoder_type", "params_m", "precision", "license", "source_id"],
+      "properties": {
+        "family": { "type": "string" },
+        "vocoder_type": { "type": "string" },
+        "params_m": { "type": ["number", "null"], "minimum": 0 },
+        "precision": { "type": "string" },
+        "license": { "type": "string" },
+        "source_id": { "type": "string" }
+      }
+    },
+    "audio_format": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["native_sr_hz", "panel_name", "n_utts", "total_audio_sec"],
+      "properties": {
+        "native_sr_hz": { "type": "integer", "minimum": 8000, "maximum": 96000 },
+        "panel_name": { "type": "string", "minLength": 1 },
+        "n_utts": { "type": "integer", "minimum": 1 },
+        "total_audio_sec": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "performance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hardware_class",
+        "host_device",
+        "threads",
+        "streaming",
+        "rtfx_med",
+        "rtfx_pooled",
+        "ttfb_ms_med",
+        "lead_silence_ms_med",
+        "true_ttfa_ms_med",
+        "peak_rss_mb",
+        "artifact_mb"
+      ],
+      "properties": {
+        "hardware_class": { "type": "string", "enum": ["ground_truth", "cpu_1core", "gpu_cuda", "gpu_metal"] },
+        "host_device": { "type": "string" },
+        "threads": { "type": ["integer", "null"], "minimum": 1 },
+        "streaming": { "type": ["boolean", "null"] },
+        "rtfx_med": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "rtfx_pooled": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "ttfb_ms_med": { "type": ["number", "null"], "minimum": 0 },
+        "lead_silence_ms_med": { "type": ["number", "null"], "minimum": 0 },
+        "true_ttfa_ms_med": { "type": ["number", "null"], "minimum": 0 },
+        "peak_rss_mb": { "type": ["number", "null"], "minimum": 0 },
+        "artifact_mb": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "v6_super_loss": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "formula_version",
+        "formula_version_sha256",
+        "composite_score",
+        "term_breakdown",
+        "tier_a_common_band",
+        "tier_b_studio_fullband"
+      ],
+      "properties": {
+        "formula_version": { "const": "xsr.hpl_v6_superloss/v1" },
+        "formula_version_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "composite_score": { "type": "number", "minimum": 0 },
+        "term_breakdown": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "term_tile",
+            "term_env_clock",
+            "term_cyc_clock",
+            "term_pct_coupling",
+            "term_midband_clarity",
+            "term_glottal_lpr",
+            "term_fric_erb",
+            "term_tract",
+            "term_utmos",
+            "term_wer"
+          ],
+          "properties": {
+            "term_tile": { "type": "number", "minimum": 0 },
+            "term_env_clock": { "type": "number", "minimum": 0 },
+            "term_cyc_clock": { "type": "number", "minimum": 0 },
+            "term_pct_coupling": { "type": "number", "minimum": 0 },
+            "term_midband_clarity": { "type": "number", "minimum": 0 },
+            "term_glottal_lpr": { "type": "number", "minimum": 0 },
+            "term_fric_erb": { "type": "number", "minimum": 0 },
+            "term_tract": { "type": "number", "minimum": 0 },
+            "term_utmos": { "type": "number", "minimum": 0 },
+            "term_wer": { "type": "number", "minimum": 0 }
+          }
+        },
+        "tier_a_common_band": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "clock_s_10ms",
+            "max_clock_s_hop_sweep",
+            "worst_clock_hop_ms",
+            "env_100hz_db",
+            "env_200hz_db",
+            "env_300hz_db",
+            "max_env_prom_db_60_250hz",
+            "peak_env_freq_hz",
+            "tile_8pc_10ms_pct",
+            "max_tile_8pc_hop_sweep_pct",
+            "fric_erb_dist",
+            "tract_slope_dist",
+            "gci_r_med",
+            "pause_grid_db",
+            "psht_periodicity_2_4k",
+            "midband_cepstral_sharpness",
+            "pct_joint_coupling_dist",
+            "glottal_lpr_kurtosis_dist"
+          ],
+          "properties": {
+            "clock_s_10ms": { "type": "number", "minimum": 0 },
+            "max_clock_s_hop_sweep": { "type": "number", "minimum": 0 },
+            "worst_clock_hop_ms": { "type": "number", "exclusiveMinimum": 0 },
+            "env_100hz_db": { "type": "number" },
+            "env_200hz_db": { "type": "number" },
+            "env_300hz_db": { "type": "number" },
+            "max_env_prom_db_60_250hz": { "type": "number" },
+            "peak_env_freq_hz": { "type": "number", "minimum": 0 },
+            "tile_8pc_10ms_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+            "max_tile_8pc_hop_sweep_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+            "fric_erb_dist": { "type": "number", "minimum": 0 },
+            "tract_slope_dist": { "type": "number", "minimum": 0 },
+            "gci_r_med": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "pause_grid_db": { "type": ["number", "null"], "minimum": 0 },
+            "psht_periodicity_2_4k": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "midband_cepstral_sharpness": { "type": ["number", "null"], "minimum": 0 },
+            "pct_joint_coupling_dist": { "type": ["number", "null"], "minimum": 0 },
+            "glottal_lpr_kurtosis_dist": { "type": ["number", "null"], "minimum": 0 }
+          }
+        },
+        "tier_b_studio_fullband": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "air_12khz_ridge_db",
+            "tile_8pc_8_12k_pct",
+            "tile_8pc_12_16k_pct",
+            "clock_s_8_12k",
+            "env_100hz_8_12k_db"
+          ],
+          "properties": {
+            "air_12khz_ridge_db": { "type": ["number", "null"], "minimum": 0 },
+            "tile_8pc_8_12k_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+            "tile_8pc_12_16k_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+            "clock_s_8_12k": { "type": ["number", "null"], "minimum": 0 },
+            "env_100hz_8_12k_db": { "type": ["number", "null"] }
+          }
+        }
+      }
+    },
+    "anti_goodhart_sentinel": {
+      "description": "Strictly held-out Anti-Goodhart evaluation metrics. NEVER used in training targets or composite v6_super_loss.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "excluded_from_training_target",
+        "sentinel_version",
+        "frozen_sentinel_p_human",
+        "jpc_frozen_p_human_mean",
+        "jpc_frozen_p_human_median"
+      ],
+      "properties": {
+        "excluded_from_training_target": { "const": true },
+        "sentinel_version": { "type": ["string", "null"] },
+        "frozen_sentinel_p_human": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "jpc_frozen_p_human_mean": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "jpc_frozen_p_human_median": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+      }
+    },
+    "perceptual": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["utmos22_mean", "utmos22_median", "utmos22_p10", "utmos22_max", "utmos_judge", "wer_pct", "wer_judge"],
+      "properties": {
+        "utmos22_mean": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
+        "utmos22_median": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
+        "utmos22_p10": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
+        "utmos22_max": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
+        "utmos_judge": { "type": ["string", "null"] },
+        "wer_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "wer_judge": { "type": ["string", "null"] }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "measured_utc",
+        "git_sha",
+        "host_os_arch",
+        "host_tag",
+        "scoring_mode",
+        "source_receipt_path",
+        "wav_manifest_sha256",
+        "notes"
+      ],
+      "properties": {
+        "measured_utc": { "type": "string", "minLength": 10 },
+        "git_sha": { "type": "string" },
+        "host_os_arch": { "type": "string" },
+        "host_tag": { "type": "string", "minLength": 1 },
+        "scoring_mode": {
+          "type": "string",
+          "enum": ["waveform_measured", "v5_migrated_pending_wav_rescore"]
+        },
+        "source_receipt_path": { "type": "string" },
+        "wav_manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "notes": { "type": "string" }
+      }
+    },
+    "economics": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "active_duty_pct",
+        "active_power_profile_w",
+        "continuous_1x_rt_power_mw",
+        "energy_mj_per_audio_sec",
+        "est_70wh_battery_hours",
+        "cloud_instance_type",
+        "cloud_hourly_usd",
+        "cost_usd_per_1m_chars",
+        "cost_usd_per_1000_audio_hrs"
+      ],
+      "properties": {
+        "active_duty_pct": { "type": ["number", "null"], "minimum": 0 },
+        "active_power_profile_w": { "type": ["number", "null"], "minimum": 0 },
+        "continuous_1x_rt_power_mw": { "type": ["number", "null"], "minimum": 0 },
+        "energy_mj_per_audio_sec": { "type": ["number", "null"], "minimum": 0 },
+        "est_70wh_battery_hours": { "type": ["number", "null"], "minimum": 0 },
+        "cloud_instance_type": { "type": ["string", "null"] },
+        "cloud_hourly_usd": { "type": ["number", "null"], "minimum": 0 },
+        "cost_usd_per_1m_chars": { "type": ["number", "null"], "minimum": 0 },
+        "cost_usd_per_1000_audio_hrs": { "type": ["number", "null"], "minimum": 0 }
+      }
+    }
+  }
+}

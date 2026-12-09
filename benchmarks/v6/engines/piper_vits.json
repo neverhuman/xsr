@@ -1,0 +1,108 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "piper_vits",
+  "display_name": "Piper VITS lessac-medium (ONNX)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "VITS End-to-End Flow/VAE",
+    "vocoder_type": "HiFi-GAN (22.05 kHz)",
+    "params_m": 15.8,
+    "precision": "FP32 ONNX",
+    "license": "MIT",
+    "source_id": "rhasspy/piper-voices:en_US-lessac-medium"
+  },
+  "audio_format": {
+    "native_sr_hz": 16000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 48,
+    "total_audio_sec": 266.3
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "Apple M4 Max",
+    "threads": 1,
+    "streaming": false,
+    "rtfx_med": 18.36,
+    "rtfx_pooled": 19.0,
+    "ttfb_ms_med": 292.94,
+    "lead_silence_ms_med": 59.86,
+    "true_ttfa_ms_med": 355.94,
+    "peak_rss_mb": 576.2,
+    "artifact_mb": 60.28
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v1",
+    "composite_score": 0.2192,
+    "term_breakdown": {
+      "term_tile": 0.1438,
+      "term_env_clock": 0.0216,
+      "term_cyc_clock": 0.0,
+      "term_pct_coupling": 0.0245,
+      "term_midband_clarity": 0.0,
+      "term_glottal_lpr": 0.0084,
+      "term_fric_erb": 0.0089,
+      "term_tract": 0.0084,
+      "term_utmos": 0.0036,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.00697,
+      "max_clock_s_hop_sweep": 0.01387,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.579,
+      "env_200hz_db": 0.254,
+      "env_300hz_db": 0.157,
+      "max_env_prom_db_60_250hz": 1.96,
+      "peak_env_freq_hz": 137.45,
+      "tile_8pc_10ms_pct": 28.88,
+      "max_tile_8pc_hop_sweep_pct": 33.98,
+      "fric_erb_dist": 0.1775,
+      "tract_slope_dist": 0.2789,
+      "gci_r_med": 0.4325,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.3117,
+      "midband_cepstral_sharpness": 4.578,
+      "pct_joint_coupling_dist": 0.2042,
+      "glottal_lpr_kurtosis_dist": 0.1688
+    },
+    "tier_b_studio_fullband": null,
+    "formula_version_sha256": "8510a76b982d6efb08b31fa78665b8b19a4b390859186fbb339366485c936673"
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.3182,
+    "utmos22_median": 4.4005,
+    "utmos22_p10": 4.0771,
+    "utmos22_max": 4.471,
+    "wer_pct": 2.748,
+    "wer_judge": "openai/whisper-large-v3-turbo",
+    "utmos_judge": "tarepan/SpeechMOS:utmos22_strong"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T19:04:08Z",
+    "git_sha": "2f414fc",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_m4max_cased/piper_vits/dev_clean100_cased",
+    "wav_manifest_sha256": "9843604e22162fc5def605c551f219b835f99d29dbb1c66226cdf63ba578f71b",
+    "notes": "Waveform-measured on 48 clips (266.3s) with CPU-only v6 Super-Loss & 12-track PCT evaluator on host 'xbabe3'."
+  },
+  "economics": {
+    "active_duty_pct": 5.447,
+    "active_power_profile_w": 4.5,
+    "continuous_1x_rt_power_mw": 245.1,
+    "energy_mj_per_audio_sec": 245.1,
+    "est_70wh_battery_hours": 285.6,
+    "cloud_instance_type": "AWS c7g.large (1 ARM vCPU)",
+    "cloud_hourly_usd": 0.0363,
+    "cost_usd_per_1m_chars": 0.0347,
+    "cost_usd_per_1000_audio_hrs": 1.98
+  }
+}

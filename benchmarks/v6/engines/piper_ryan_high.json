@@ -1,0 +1,108 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "piper_ryan_high",
+  "display_name": "Piper en_US-ryan-high (VITS, 22.05 kHz)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "VITS End-to-End Flow/VAE",
+    "vocoder_type": "HiFi-GAN High (22.05 kHz)",
+    "params_m": 28.0,
+    "precision": "FP32 ONNX",
+    "license": "MIT",
+    "source_id": "rhasspy/piper-voices:en_US-ryan-high"
+  },
+  "audio_format": {
+    "native_sr_hz": 22050,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 100,
+    "total_audio_sec": 510.63
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "threads": 1,
+    "streaming": false,
+    "rtfx_med": 1.556,
+    "rtfx_pooled": 1.534,
+    "ttfb_ms_med": 3330.14,
+    "lead_silence_ms_med": 5.0,
+    "true_ttfa_ms_med": 3335.14,
+    "peak_rss_mb": 509.1,
+    "artifact_mb": 132.35
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v1",
+    "composite_score": 0.2206,
+    "term_breakdown": {
+      "term_tile": 0.0748,
+      "term_env_clock": 0.0206,
+      "term_cyc_clock": 0.0,
+      "term_pct_coupling": 0.0,
+      "term_midband_clarity": 0.0,
+      "term_glottal_lpr": 0.0,
+      "term_fric_erb": 0.0372,
+      "term_tract": 0.022,
+      "term_utmos": 0.0038,
+      "term_wer": 0.0622
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.00466,
+      "max_clock_s_hop_sweep": 0.00705,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.692,
+      "env_200hz_db": 1.089,
+      "env_300hz_db": 0.701,
+      "max_env_prom_db_60_250hz": 1.944,
+      "peak_env_freq_hz": 83.74,
+      "tile_8pc_10ms_pct": 21.41,
+      "max_tile_8pc_hop_sweep_pct": 26.31,
+      "fric_erb_dist": 0.7437,
+      "tract_slope_dist": 0.7343,
+      "gci_r_med": 0.4309,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": null,
+      "midband_cepstral_sharpness": null,
+      "pct_joint_coupling_dist": null,
+      "glottal_lpr_kurtosis_dist": null
+    },
+    "tier_b_studio_fullband": null,
+    "formula_version_sha256": "8510a76b982d6efb08b31fa78665b8b19a4b390859186fbb339366485c936673"
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.3163,
+    "utmos22_median": 4.4008,
+    "utmos22_p10": 4.0897,
+    "utmos22_max": 4.4769,
+    "wer_pct": 5.72,
+    "wer_judge": "Systran/faster-whisper-small.en",
+    "utmos_judge": "tarepan/SpeechMOS:utmos22_strong"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-08T23:06:42Z",
+    "git_sha": "6099585",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "v5_migrated_pending_wav_rescore",
+    "source_receipt_path": "benchmarks/v5/engines/piper_ryan_high.json",
+    "wav_manifest_sha256": "1fc0cdac20191e5ccc0bbb48fe13b346b914f440fea9e519eddf07215bbd798c",
+    "notes": "Migrated from verified v5 receipt with canonical v6 WER+clock composite; awaiting shard WAV rescore for PCT/PSHT/LPR/air_12khz. (Evaluated on 100 clips (510.6s) with CPU-only v5 Super-Loss evaluator.)"
+  },
+  "economics": {
+    "active_duty_pct": 64.267,
+    "active_power_profile_w": 10.0,
+    "continuous_1x_rt_power_mw": 6426.74,
+    "energy_mj_per_audio_sec": 6426.74,
+    "est_70wh_battery_hours": 10.9,
+    "cloud_instance_type": "AWS c7i.large (1 x86 vCPU)",
+    "cloud_hourly_usd": 0.0445,
+    "cost_usd_per_1m_chars": 0.5017,
+    "cost_usd_per_1000_audio_hrs": 28.6
+  }
+}
