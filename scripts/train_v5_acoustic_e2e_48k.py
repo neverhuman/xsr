@@ -1093,7 +1093,7 @@ def main() -> None:
     d_params = list(pros_disc.parameters()) + list(mel_disc.parameters()) + list(cond_pros_critics.parameters())
     if wav_disc is not None:
         d_params += list(wav_disc.parameters())
-    opt_d = torch.optim.AdamW(d_params, lr=args.lr * 0.7, betas=(0.8, 0.99), weight_decay=1e-4)
+    opt_d = torch.optim.AdamW(d_params, lr=max(args.lr, args.voc_lr) * 1.1, betas=(0.8, 0.99), weight_decay=1e-4)
 
     def _lr_mult(st: int) -> float:
         warm = min(1500, max(1, args.steps // 10))

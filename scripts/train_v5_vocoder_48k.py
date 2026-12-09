@@ -439,7 +439,7 @@ def main() -> None:
         )
     else:
         opt_g = torch.optim.AdamW(voc.parameters(), lr=args.lr, betas=(0.8, 0.99), weight_decay=1e-4)
-    opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr * 0.8, betas=(0.8, 0.99), weight_decay=1e-4)
+    opt_d = torch.optim.AdamW(disc.parameters(), lr=args.lr * 1.1, betas=(0.8, 0.99), weight_decay=1e-4)
 
     def _lr_mult(step: int) -> float:
         warm = min(500, max(100, args.steps // 10))
@@ -619,20 +619,22 @@ def main() -> None:
                 "lvl4_phys": l_lvl4,
             }
             if use_disc:
-                disc_ramp = min(1.0, (step - args.disc_start) / 2000.0)
+                disc_ramp = 1.0 if (args.init_disc and os.path.exists(args.init_disc)) else min(1.0, max(0.05, (step - args.disc_start) / 1000.0))
+                speech_balancer.shares["adv_fm"] = speech_balancer.base_shares["adv_fm"] * disc_ramp
                 for p in disc.parameters():
                     p.requires_grad_(False)
                 with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
                     _, yf_g, fm_r, fm_f = disc(wav_gt_s, wav_syn_s, no_grad_real=True)
                     l_adv, l_fm = hinge_gen_fm_loss(yf_g, fm_r, fm_f)
-                speech_terms["adv_fm"] = disc_ramp * (1.5 * l_adv + 3.0 * l_fm)
+                speech_terms["adv_fm"] = 1.5 * l_adv + 3.0 * l_fm
                 acc_adv += float(l_adv.item()) / float(args.grad_accum)
 
             if use_wavlm and (step % 2 == 0):
-                w_ramp = min(1.0, (step - args.wavlm_start) / 2000.0)
+                w_ramp = 1.0 if (args.init_disc and os.path.exists(args.init_disc)) else min(1.0, max(0.05, (step - args.wavlm_start) / 1000.0))
+                speech_balancer.shares["wavlm"] = speech_balancer.base_shares["wavlm"] * w_ramp
                 with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
                     l_wlm = wavlm.feature_matching_loss(wav_gt_s, wav_syn_s)
-                speech_terms["wavlm"] = w_ramp * l_wlm.float()
+                speech_terms["wavlm"] = l_wlm.float()
                 acc_wlm += float(l_wlm.item()) / float(args.grad_accum)
 
             l_speech, _ = speech_balancer.combine(
