@@ -656,7 +656,7 @@ def main() -> None:
         "schema": "xsr.run_config.vocoder/v6",
         "worker_id": args.worker_id,
         "arch": args.arch,
-        "preset": preset,
+        "preset": preset_name,
         "seed": args.seed,
         "crop_frames": args.crop_frames,
         "splits_manifest_sha256": splits_payload["manifest_sha256"] if splits_payload is not None else "",
