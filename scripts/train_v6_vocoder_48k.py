@@ -686,7 +686,7 @@ def main() -> None:
                 if _p_rows:
                     _v5_ref = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V5"]).to(device).eval()
                     _wck0 = torch.load(args.warmstart_v5, map_location="cpu", weights_only=False)
-                    _v5_ref.load_state_dict(_extract_vocoder_sd(_wck0), strict=True)
+                    _v5_ref.load_state_dict(_extract_state_dict(_wck0), strict=True)
                     _v5_ref.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
                     voc.eval()
                     _m5_l, _m6_l, _m56_l, _r5_l, _r6_l = [], [], [], [], []
