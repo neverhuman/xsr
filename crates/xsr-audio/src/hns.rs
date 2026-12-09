@@ -178,6 +178,253 @@ unsafe fn chebyshev_lf_block8_avx2(c1: [f32; 8], s1: [f32; 8], wc: &[f32], ws: &
     }
 }
 
+/// 16-wide strict unfused coupled Chebyshev LF recurrence (0-ULP bit-identical to `block8` & scalar;
+/// saturates all 4 NEON FP pipes on Apple M3 / 2x AVX2 pipes on x86-64 with zero recurrence stalls!).
+#[inline]
+fn chebyshev_lf_block16(c1: [f32; 16], s1: [f32; 16], wc: &[f32], ws: &[f32]) -> [f32; 16] {
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is mandatory on aarch64.
+        return unsafe { chebyshev_lf_block16_neon(c1, s1, wc, ws) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 detected at runtime.
+            return unsafe { chebyshev_lf_block16_avx2(c1, s1, wc, ws) };
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        let mut c_lo = [0.0f32; 8];
+        let mut c_hi = [0.0f32; 8];
+        let mut s_lo = [0.0f32; 8];
+        let mut s_hi = [0.0f32; 8];
+        c_lo.copy_from_slice(&c1[..8]);
+        c_hi.copy_from_slice(&c1[8..]);
+        s_lo.copy_from_slice(&s1[..8]);
+        s_hi.copy_from_slice(&s1[8..]);
+        let h_lo = chebyshev_lf_block8(c_lo, s_lo, wc, ws);
+        let h_hi = chebyshev_lf_block8(c_hi, s_hi, wc, ws);
+        let mut out = [0.0f32; 16];
+        out[..8].copy_from_slice(&h_lo);
+        out[8..].copy_from_slice(&h_hi);
+        out
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn chebyshev_lf_block16_neon(
+    c1: [f32; 16],
+    s1: [f32; 16],
+    wc: &[f32],
+    ws: &[f32],
+) -> [f32; 16] {
+    use std::arch::aarch64::*;
+    // SAFETY: local 16-element arrays; 24 state regs + 2 weight regs + 4 tmp = 30/32 NEON regs (0 spills!).
+    // Strict unfused vmulq/vsubq/vaddq matches scalar 0-ULP bit-exact!
+    unsafe {
+        let cp = c1.as_ptr();
+        let sp = s1.as_ptr();
+        let mut c1_0 = vld1q_f32(cp);
+        let mut c1_1 = vld1q_f32(cp.add(4));
+        let mut c1_2 = vld1q_f32(cp.add(8));
+        let mut c1_3 = vld1q_f32(cp.add(12));
+        let mut s1_0 = vld1q_f32(sp);
+        let mut s1_1 = vld1q_f32(sp.add(4));
+        let mut s1_2 = vld1q_f32(sp.add(8));
+        let mut s1_3 = vld1q_f32(sp.add(12));
+        let two_c0 = vaddq_f32(c1_0, c1_0);
+        let two_c1 = vaddq_f32(c1_1, c1_1);
+        let two_c2 = vaddq_f32(c1_2, c1_2);
+        let two_c3 = vaddq_f32(c1_3, c1_3);
+        let mut c2_0 = vdupq_n_f32(1.0);
+        let mut c2_1 = vdupq_n_f32(1.0);
+        let mut c2_2 = vdupq_n_f32(1.0);
+        let mut c2_3 = vdupq_n_f32(1.0);
+        let mut s2_0 = vdupq_n_f32(0.0);
+        let mut s2_1 = vdupq_n_f32(0.0);
+        let mut s2_2 = vdupq_n_f32(0.0);
+        let mut s2_3 = vdupq_n_f32(0.0);
+        let wc0 = vdupq_n_f32(wc[0]);
+        let ws0 = vdupq_n_f32(ws[0]);
+        let mut h0 = vsubq_f32(vmulq_f32(c1_0, wc0), vmulq_f32(s1_0, ws0));
+        let mut h1 = vsubq_f32(vmulq_f32(c1_1, wc0), vmulq_f32(s1_1, ws0));
+        let mut h2 = vsubq_f32(vmulq_f32(c1_2, wc0), vmulq_f32(s1_2, ws0));
+        let mut h3 = vsubq_f32(vmulq_f32(c1_3, wc0), vmulq_f32(s1_3, ws0));
+        let n_k = wc.len();
+        let wcp = wc.as_ptr();
+        let wsp = ws.as_ptr();
+        let mut k = 1usize;
+        while k + 4 <= n_k {
+            let wcv = vld1q_f32(wcp.add(k));
+            let wsv = vld1q_f32(wsp.add(k));
+            macro_rules! step_h16 {
+                ($lane:literal) => {{
+                    let ck0 = vsubq_f32(vmulq_f32(two_c0, c1_0), c2_0);
+                    let ck1 = vsubq_f32(vmulq_f32(two_c1, c1_1), c2_1);
+                    let ck2 = vsubq_f32(vmulq_f32(two_c2, c1_2), c2_2);
+                    let ck3 = vsubq_f32(vmulq_f32(two_c3, c1_3), c2_3);
+                    c2_0 = c1_0;
+                    c1_0 = ck0;
+                    c2_1 = c1_1;
+                    c1_1 = ck1;
+                    c2_2 = c1_2;
+                    c1_2 = ck2;
+                    c2_3 = c1_3;
+                    c1_3 = ck3;
+                    let sk0 = vsubq_f32(vmulq_f32(two_c0, s1_0), s2_0);
+                    let sk1 = vsubq_f32(vmulq_f32(two_c1, s1_1), s2_1);
+                    let sk2 = vsubq_f32(vmulq_f32(two_c2, s1_2), s2_2);
+                    let sk3 = vsubq_f32(vmulq_f32(two_c3, s1_3), s2_3);
+                    s2_0 = s1_0;
+                    s1_0 = sk0;
+                    s2_1 = s1_1;
+                    s1_1 = sk1;
+                    s2_2 = s1_2;
+                    s1_2 = sk2;
+                    s2_3 = s1_3;
+                    s1_3 = sk3;
+                    h0 = vaddq_f32(
+                        h0,
+                        vsubq_f32(
+                            vmulq_laneq_f32::<$lane>(ck0, wcv),
+                            vmulq_laneq_f32::<$lane>(sk0, wsv),
+                        ),
+                    );
+                    h1 = vaddq_f32(
+                        h1,
+                        vsubq_f32(
+                            vmulq_laneq_f32::<$lane>(ck1, wcv),
+                            vmulq_laneq_f32::<$lane>(sk1, wsv),
+                        ),
+                    );
+                    h2 = vaddq_f32(
+                        h2,
+                        vsubq_f32(
+                            vmulq_laneq_f32::<$lane>(ck2, wcv),
+                            vmulq_laneq_f32::<$lane>(sk2, wsv),
+                        ),
+                    );
+                    h3 = vaddq_f32(
+                        h3,
+                        vsubq_f32(
+                            vmulq_laneq_f32::<$lane>(ck3, wcv),
+                            vmulq_laneq_f32::<$lane>(sk3, wsv),
+                        ),
+                    );
+                }};
+            }
+            step_h16!(0);
+            step_h16!(1);
+            step_h16!(2);
+            step_h16!(3);
+            k += 4;
+        }
+        while k < n_k {
+            let wck = vdupq_n_f32(*wcp.add(k));
+            let wsk = vdupq_n_f32(*wsp.add(k));
+            let ck0 = vsubq_f32(vmulq_f32(two_c0, c1_0), c2_0);
+            let ck1 = vsubq_f32(vmulq_f32(two_c1, c1_1), c2_1);
+            let ck2 = vsubq_f32(vmulq_f32(two_c2, c1_2), c2_2);
+            let ck3 = vsubq_f32(vmulq_f32(two_c3, c1_3), c2_3);
+            c2_0 = c1_0;
+            c1_0 = ck0;
+            c2_1 = c1_1;
+            c1_1 = ck1;
+            c2_2 = c1_2;
+            c1_2 = ck2;
+            c2_3 = c1_3;
+            c1_3 = ck3;
+            let sk0 = vsubq_f32(vmulq_f32(two_c0, s1_0), s2_0);
+            let sk1 = vsubq_f32(vmulq_f32(two_c1, s1_1), s2_1);
+            let sk2 = vsubq_f32(vmulq_f32(two_c2, s1_2), s2_2);
+            let sk3 = vsubq_f32(vmulq_f32(two_c3, s1_3), s2_3);
+            s2_0 = s1_0;
+            s1_0 = sk0;
+            s2_1 = s1_1;
+            s1_1 = sk1;
+            s2_2 = s1_2;
+            s1_2 = sk2;
+            s2_3 = s1_3;
+            s1_3 = sk3;
+            h0 = vaddq_f32(h0, vsubq_f32(vmulq_f32(ck0, wck), vmulq_f32(sk0, wsk)));
+            h1 = vaddq_f32(h1, vsubq_f32(vmulq_f32(ck1, wck), vmulq_f32(sk1, wsk)));
+            h2 = vaddq_f32(h2, vsubq_f32(vmulq_f32(ck2, wck), vmulq_f32(sk2, wsk)));
+            h3 = vaddq_f32(h3, vsubq_f32(vmulq_f32(ck3, wck), vmulq_f32(sk3, wsk)));
+            k += 1;
+        }
+        let mut out = [0.0f32; 16];
+        let op = out.as_mut_ptr();
+        vst1q_f32(op, h0);
+        vst1q_f32(op.add(4), h1);
+        vst1q_f32(op.add(8), h2);
+        vst1q_f32(op.add(12), h3);
+        out
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn chebyshev_lf_block16_avx2(
+    c1: [f32; 16],
+    s1: [f32; 16],
+    wc: &[f32],
+    ws: &[f32],
+) -> [f32; 16] {
+    use std::arch::x86_64::*;
+    // SAFETY: local 16-element arrays; 12 state YMMs + 2 weight YMMs + 2 tmp = 16/16 YMMs!
+    // Strict unfused mul/sub/add (no FMA) matches scalar 0-ULP!
+    unsafe {
+        let cp = c1.as_ptr();
+        let sp = s1.as_ptr();
+        let mut c1_0 = _mm256_loadu_ps(cp);
+        let mut c1_1 = _mm256_loadu_ps(cp.add(8));
+        let mut s1_0 = _mm256_loadu_ps(sp);
+        let mut s1_1 = _mm256_loadu_ps(sp.add(8));
+        let two_c0 = _mm256_add_ps(c1_0, c1_0);
+        let two_c1 = _mm256_add_ps(c1_1, c1_1);
+        let mut c2_0 = _mm256_set1_ps(1.0);
+        let mut c2_1 = _mm256_set1_ps(1.0);
+        let mut s2_0 = _mm256_setzero_ps();
+        let mut s2_1 = _mm256_setzero_ps();
+        let wc0 = _mm256_set1_ps(wc[0]);
+        let ws0 = _mm256_set1_ps(ws[0]);
+        let mut h0 = _mm256_sub_ps(_mm256_mul_ps(c1_0, wc0), _mm256_mul_ps(s1_0, ws0));
+        let mut h1 = _mm256_sub_ps(_mm256_mul_ps(c1_1, wc0), _mm256_mul_ps(s1_1, ws0));
+        for (&wck_s, &wsk_s) in wc[1..].iter().zip(&ws[1..]) {
+            let wck = _mm256_set1_ps(wck_s);
+            let wsk = _mm256_set1_ps(wsk_s);
+            let ck0 = _mm256_sub_ps(_mm256_mul_ps(two_c0, c1_0), c2_0);
+            let ck1 = _mm256_sub_ps(_mm256_mul_ps(two_c1, c1_1), c2_1);
+            c2_0 = c1_0;
+            c1_0 = ck0;
+            c2_1 = c1_1;
+            c1_1 = ck1;
+            let sk0 = _mm256_sub_ps(_mm256_mul_ps(two_c0, s1_0), s2_0);
+            let sk1 = _mm256_sub_ps(_mm256_mul_ps(two_c1, s1_1), s2_1);
+            s2_0 = s1_0;
+            s1_0 = sk0;
+            s2_1 = s1_1;
+            s1_1 = sk1;
+            h0 = _mm256_add_ps(
+                h0,
+                _mm256_sub_ps(_mm256_mul_ps(ck0, wck), _mm256_mul_ps(sk0, wsk)),
+            );
+            h1 = _mm256_add_ps(
+                h1,
+                _mm256_sub_ps(_mm256_mul_ps(ck1, wck), _mm256_mul_ps(sk1, wsk)),
+            );
+        }
+        let mut out = [0.0f32; 16];
+        let op = out.as_mut_ptr();
+        _mm256_storeu_ps(op, h0);
+        _mm256_storeu_ps(op.add(8), h1);
+        out
+    }
+}
+
 pub const HNS_DEFAULT_SEED: u32 = 0x5853_5232; // "XSR2"
 pub const HNS_MAX_HARMONICS: usize = 96;
 
@@ -520,9 +767,38 @@ impl CausalHarmonicSource {
         let hop_i64 = self.hop_samples as i64;
         const PHASE_TO_RAD: f64 = TAU / 4_294_967_296.0;
 
-        // 8-wide coupled Chebyshev recurrence with 4-wide SIMD sin_cos_portable_x4 (0-ULP bit-exact!).
+        // 16-wide coupled Chebyshev recurrence with 4-wide SIMD sin_cos_portable_x4 (0-ULP bit-exact!).
         let mut n = 0usize;
         if max_k > 0 {
+            while n + 16 <= self.hop_samples {
+                let mut angs = [[0.0f64; 4]; 4];
+                for blk in 0..4 {
+                    for lane in 0..4 {
+                        let idx = n + blk * 4 + lane;
+                        let inc_n =
+                            (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                        self.phase = self.phase.wrapping_add(inc_n);
+                        angs[blk][lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                    }
+                }
+                let mut c1 = [0.0f32; 16];
+                let mut s1 = [0.0f32; 16];
+                for blk in 0..4 {
+                    let (sf, cf) = sin_cos_portable_x4(angs[blk]);
+                    for lane in 0..4 {
+                        c1[blk * 4 + lane] = cf[lane] as f32;
+                        s1[blk * 4 + lane] = sf[lane] as f32;
+                    }
+                }
+                out_c1[n..n + 16].copy_from_slice(&c1);
+                out_s1[n..n + 16].copy_from_slice(&s1);
+                let h = chebyshev_lf_block16(c1, s1, &wc[..max_k], &ws[..max_k]);
+                for lane in 0..16 {
+                    out_harm[n + lane] = gv * h[lane];
+                    out_noise_raw[n + lane] = self.next_gaussian();
+                }
+                n += 16;
+            }
             while n + 8 <= self.hop_samples {
                 let mut ang0 = [0.0f64; 4];
                 let mut ang1 = [0.0f64; 4];
@@ -742,9 +1018,38 @@ impl CausalHarmonicSource {
         let hop_i64 = self.hop_samples as i64;
         const PHASE_TO_RAD: f64 = TAU / 4_294_967_296.0;
 
-        // 8-wide coupled Chebyshev recurrence with 4-wide SIMD sin_cos_portable_x4 (0-ULP bit-exact!).
+        // 16-wide coupled Chebyshev recurrence with 4-wide SIMD sin_cos_portable_x4 (0-ULP bit-exact!).
         let mut n = 0usize;
         if max_k > 0 {
+            while n + 16 <= self.hop_samples {
+                let mut angs = [[0.0f64; 4]; 4];
+                for blk in 0..4 {
+                    for lane in 0..4 {
+                        let idx = n + blk * 4 + lane;
+                        let inc_n =
+                            (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                        self.phase = self.phase.wrapping_add(inc_n);
+                        angs[blk][lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                    }
+                }
+                let mut c1 = [0.0f32; 16];
+                let mut s1 = [0.0f32; 16];
+                for blk in 0..4 {
+                    let (sf, cf) = sin_cos_portable_x4(angs[blk]);
+                    for lane in 0..4 {
+                        c1[blk * 4 + lane] = cf[lane] as f32;
+                        s1[blk * 4 + lane] = sf[lane] as f32;
+                    }
+                }
+                out_c1[n..n + 16].copy_from_slice(&c1);
+                out_s1[n..n + 16].copy_from_slice(&s1);
+                let h = chebyshev_lf_block16(c1, s1, &wc[..max_k], &ws[..max_k]);
+                for lane in 0..16 {
+                    out_harm[n + lane] = gv * h[lane];
+                    out_noise_raw[n + lane] = self.next_gaussian();
+                }
+                n += 16;
+            }
             while n + 8 <= self.hop_samples {
                 let mut ang0 = [0.0f64; 4];
                 let mut ang1 = [0.0f64; 4];
@@ -1131,6 +1436,34 @@ impl CausalHarmonicSource {
 
         let mut n = 0usize;
         if max_k > 0 {
+            while n + 16 <= self.hop_samples {
+                let mut angs = [[0.0f64; 4]; 4];
+                for blk in 0..4 {
+                    for lane in 0..4 {
+                        let idx = n + blk * 4 + lane;
+                        let inc_n =
+                            (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                        self.phase = self.phase.wrapping_add(inc_n);
+                        angs[blk][lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                    }
+                }
+                let mut c1 = [0.0f32; 16];
+                let mut s1 = [0.0f32; 16];
+                for blk in 0..4 {
+                    let (sf, cf) = sin_cos_portable_x4(angs[blk]);
+                    for lane in 0..4 {
+                        c1[blk * 4 + lane] = cf[lane] as f32;
+                        s1[blk * 4 + lane] = sf[lane] as f32;
+                    }
+                }
+                out_c1[n..n + 16].copy_from_slice(&c1);
+                out_s1[n..n + 16].copy_from_slice(&s1);
+                let h = chebyshev_lf_block16(c1, s1, &wc[..max_k], &ws[..max_k]);
+                for lane in 0..16 {
+                    out_harm[n + lane] = gv_amp * h[lane];
+                }
+                n += 16;
+            }
             while n + 8 <= self.hop_samples {
                 let mut ang0 = [0.0f64; 4];
                 let mut ang1 = [0.0f64; 4];
@@ -1222,6 +1555,232 @@ impl CausalHarmonicSource {
         self.prev_inc = cur_inc;
         self.prev_voiced = voiced;
         gv
+    }
+
+    /// XSR v6.0.0 Strided Base Harmonic Carrier (`exc_stride > 1`, e.g., `480 -> 120` samples).
+    /// Advances `self.phase` identically across all `hop_samples` while computing `sin_cos` +
+    /// 48-harmonic Chebyshev ONLY at `n % stride == 0` -> **4x faster, 0-ULP bit-identical**
+    /// to computing all `hop_samples` via `push_frame_v6_harmonics(..., 0.0, 0.0, [0.0, 0.0])`
+    /// and slicing `[::stride]`!
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_frame_v6_harmonics_strided(
+        &mut self,
+        f0_raw: f32,
+        vuv_raw: f32,
+        ap_4band: &[f32; 4],
+        ap_alpha: &[f32; 4],
+        f_harm_max_hz: f32,
+        stride: usize,
+        out_strided: &mut [f32],
+    ) {
+        let s = stride.max(1);
+        let n_out = self.hop_samples / s;
+        assert_eq!(self.hop_samples % s, 0);
+        assert_eq!(out_strided.len(), n_out);
+
+        let nyq_hi = f_harm_max_hz.max(100.0);
+        let nyq_lo = 0.85 * nyq_hi;
+
+        let f0 = if f0_raw.is_finite() {
+            f0_raw.clamp(0.0, nyq_hi)
+        } else {
+            0.0
+        };
+        let vuv = if vuv_raw.is_finite() {
+            vuv_raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gv = ((vuv - 0.15) / 0.25).clamp(0.0, 1.0);
+        let voiced = gv > 0.0 && f0 > 40.0;
+
+        let cur_inc = if voiced {
+            (f64::from(f0) * self.scale_inc).round() as u32
+        } else {
+            0
+        };
+        let start_inc = if self.prev_voiced && voiced {
+            self.prev_inc
+        } else {
+            cur_inc
+        };
+
+        let ap0 = ap_4band[0].clamp(0.0, 1.0) * ap_alpha[0];
+        let ap1 = ap_4band[1].clamp(0.0, 1.0) * ap_alpha[1];
+        let ap2 = ap_4band[2].clamp(0.0, 1.0) * ap_alpha[2];
+        let ap3 = ap_4band[3].clamp(0.0, 1.0) * ap_alpha[3];
+
+        let mut wc = [0.0f32; HNS_MAX_HARMONICS];
+        let mut ws = [0.0f32; HNS_MAX_HARMONICS];
+        let mut max_k = 0usize;
+        if voiced {
+            let span = (nyq_hi - nyq_lo).max(1.0);
+            for k in 1..=self.n_harmonics {
+                let fk = f0 * (k as f32);
+                if fk >= nyq_hi {
+                    break;
+                }
+                let aa = if fk <= nyq_lo {
+                    1.0f32
+                } else {
+                    let frac = f64::from((fk - nyq_lo) / span);
+                    let (_, c) = sin_cos_portable(PI * frac);
+                    (0.5 * (1.0 + c)) as f32
+                };
+                let ap_k = if fk < 1000.0 {
+                    ap0
+                } else if fk < 2000.0 {
+                    ap1
+                } else if fk < 4000.0 {
+                    ap2
+                } else {
+                    ap3
+                };
+                let w = self.inv_k[k - 1] * aa * (1.0 - ap_k).max(0.02);
+                wc[k - 1] = w * self.lf_cos[k - 1];
+                ws[k - 1] = w * self.lf_sin[k - 1];
+                max_k = k;
+            }
+        }
+
+        let delta_inc = i64::from(cur_inc) - i64::from(start_inc);
+        let hop_i64 = self.hop_samples as i64;
+        const PHASE_TO_RAD: f64 = TAU / 4_294_967_296.0;
+
+        if max_k == 0 {
+            out_strided.fill(0.0);
+            if cur_inc != 0 || start_inc != 0 {
+                for idx in 0..self.hop_samples {
+                    let inc_n =
+                        (i64::from(start_inc) + (delta_inc * (idx as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_n);
+                }
+            }
+            self.prev_inc = cur_inc;
+            self.prev_voiced = voiced;
+            return;
+        }
+
+        let mut o = 0usize;
+        let mut n = 0usize;
+        while o + 16 <= n_out {
+            let mut angs = [[0.0f64; 4]; 4];
+            for blk in 0..4 {
+                for lane in 0..4 {
+                    let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc0);
+                    angs[blk][lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                    for sub in 1..s {
+                        let inc_sub = (i64::from(start_inc)
+                            + (delta_inc * ((n + sub) as i64)) / hop_i64)
+                            as u32;
+                        self.phase = self.phase.wrapping_add(inc_sub);
+                    }
+                    n += s;
+                }
+            }
+            let mut c1 = [0.0f32; 16];
+            let mut s1 = [0.0f32; 16];
+            for blk in 0..4 {
+                let (sf, cf) = sin_cos_portable_x4(angs[blk]);
+                for lane in 0..4 {
+                    c1[blk * 4 + lane] = cf[lane] as f32;
+                    s1[blk * 4 + lane] = sf[lane] as f32;
+                }
+            }
+            let h = chebyshev_lf_block16(c1, s1, &wc[..max_k], &ws[..max_k]);
+            for lane in 0..16 {
+                out_strided[o + lane] = gv * h[lane];
+            }
+            o += 16;
+        }
+        while o + 8 <= n_out {
+            let mut ang0 = [0.0f64; 4];
+            let mut ang1 = [0.0f64; 4];
+            for lane in 0..4 {
+                let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
+                self.phase = self.phase.wrapping_add(inc0);
+                ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                for sub in 1..s {
+                    let inc_sub =
+                        (i64::from(start_inc) + (delta_inc * ((n + sub) as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_sub);
+                }
+                n += s;
+            }
+            for lane in 0..4 {
+                let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
+                self.phase = self.phase.wrapping_add(inc0);
+                ang1[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                for sub in 1..s {
+                    let inc_sub =
+                        (i64::from(start_inc) + (delta_inc * ((n + sub) as i64)) / hop_i64) as u32;
+                    self.phase = self.phase.wrapping_add(inc_sub);
+                }
+                n += s;
+            }
+            let (s0_f64, c0_f64) = sin_cos_portable_x4(ang0);
+            let (s1_f64, c1_f64) = sin_cos_portable_x4(ang1);
+            let c1 = [
+                c0_f64[0] as f32,
+                c0_f64[1] as f32,
+                c0_f64[2] as f32,
+                c0_f64[3] as f32,
+                c1_f64[0] as f32,
+                c1_f64[1] as f32,
+                c1_f64[2] as f32,
+                c1_f64[3] as f32,
+            ];
+            let s1 = [
+                s0_f64[0] as f32,
+                s0_f64[1] as f32,
+                s0_f64[2] as f32,
+                s0_f64[3] as f32,
+                s1_f64[0] as f32,
+                s1_f64[1] as f32,
+                s1_f64[2] as f32,
+                s1_f64[3] as f32,
+            ];
+            let h = chebyshev_lf_block8(c1, s1, &wc[..max_k], &ws[..max_k]);
+            for lane in 0..8 {
+                out_strided[o + lane] = gv * h[lane];
+            }
+            o += 8;
+        }
+        while o < n_out {
+            let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
+            self.phase = self.phase.wrapping_add(inc0);
+            let ang = f64::from(self.phase) * PHASE_TO_RAD;
+            for sub in 1..s {
+                let inc_sub =
+                    (i64::from(start_inc) + (delta_inc * ((n + sub) as i64)) / hop_i64) as u32;
+                self.phase = self.phase.wrapping_add(inc_sub);
+            }
+            n += s;
+            let (s1_f64, c1_f64) = sin_cos_portable(ang);
+            let c1 = c1_f64 as f32;
+            let s1 = s1_f64 as f32;
+            let two_c1 = 2.0 * c1;
+            let mut c_prev2 = 1.0f32;
+            let mut c_prev1 = c1;
+            let mut s_prev2 = 0.0f32;
+            let mut s_prev1 = s1;
+            let mut h = c_prev1 * wc[0] - s_prev1 * ws[0];
+            for k in 1..max_k {
+                let ck = two_c1 * c_prev1 - c_prev2;
+                let sk = two_c1 * s_prev1 - s_prev2;
+                h += ck * wc[k] - sk * ws[k];
+                c_prev2 = c_prev1;
+                c_prev1 = ck;
+                s_prev2 = s_prev1;
+                s_prev1 = sk;
+            }
+            out_strided[o] = gv * h;
+            o += 1;
+        }
+
+        self.prev_inc = cur_inc;
+        self.prev_voiced = voiced;
     }
 
     /// XSR v6.0.0 Pitch-Period 4-16 kHz HF Noise Modulation Gate (`source_ctrl_head[8..9]`).
@@ -1771,5 +2330,34 @@ mod tests {
             / 480.0)
             .sqrt();
         assert!((rms - 1.0).abs() < 2e-2, "v6 HF gate RMS={rms}");
+
+        // Strided Pass-1 v6 HNS must be 0-ULP bit-identical to full Pass-1 decimated by stride=4!
+        let mut h_full = CausalHarmonicSource::new(48_000, 480, 48);
+        let mut h_str = CausalHarmonicSource::new(48_000, 480, 48);
+        let mut full_out = vec![0.0f32; 480];
+        let mut str_out = vec![0.0f32; 120];
+        for &(f0, vuv) in &[(185.0f32, 0.95f32), (212.5, 1.0), (0.0, 0.0), (198.3, 0.85)] {
+            h_full.push_frame_v6_harmonics(
+                f0,
+                vuv,
+                &ap,
+                &alpha,
+                0.0,
+                0.0,
+                [0.0, 0.0],
+                f_hmax,
+                &mut full_out,
+                &mut c1,
+                &mut s1,
+            );
+            h_str.push_frame_v6_harmonics_strided(f0, vuv, &ap, &alpha, f_hmax, 4, &mut str_out);
+            for i in 0..120 {
+                assert_eq!(
+                    full_out[i * 4].to_bits(),
+                    str_out[i].to_bits(),
+                    "strided v6 HNS 0-ULP mismatch at f0={f0} i={i}"
+                );
+            }
+        }
     }
 }

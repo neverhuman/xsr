@@ -11,13 +11,22 @@ const I8_PREFETCH: usize = 2048;
 
 static HAS_AVX512_VNNI: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// RT-23: AVX-512 VNNI dispatch is opt-in via `XSR_ENABLE_VNNI=1` until 0-ULP verified on
+/// real AVX-512 VNNI silicon (or Intel SDE `-spr`), keeping default x86 on 100%-tested AVX2.
 #[inline]
-fn has_avx512_vnni() -> bool {
+pub(crate) fn vnni_env_enabled(val: Option<&str>) -> bool {
+    matches!(val, Some("1"))
+}
+
+#[inline]
+pub(crate) fn has_avx512_vnni() -> bool {
     let v = HAS_AVX512_VNNI.load(std::sync::atomic::Ordering::Relaxed);
     if v != 0 {
         return v == 2;
     }
-    let ok = std::arch::is_x86_feature_detected!("avx512vnni")
+    let opt_in = vnni_env_enabled(std::env::var("XSR_ENABLE_VNNI").ok().as_deref());
+    let ok = opt_in
+        && std::arch::is_x86_feature_detected!("avx512vnni")
         && std::arch::is_x86_feature_detected!("avx512vl")
         && std::arch::is_x86_feature_detected!("avx512bw")
         && std::arch::is_x86_feature_detected!("avx512f");
@@ -77,6 +86,267 @@ pub(crate) fn silu_quantize_row(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (
 pub(crate) fn relu2_quantize_row(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> (f32, f32) {
     // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
     unsafe { relu2_quantize_row_avx2(x, out_q, qmax) }
+}
+
+pub(crate) fn quantize_rows(
+    x: &[f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { quantize_rows_avx2(x, rows, k, kp, out_q, sa, ca, qmax) }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layer_norm_quantize_rows(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { layer_norm_quantize_rows_avx2(x, g, b, rows, k, kp, row_tmp, out_q, sa, ca, qmax) }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_layer_norm_quantize_rows(
+    x: &mut [f32],
+    y_add: &[f32],
+    alpha: f32,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe {
+        add_layer_norm_quantize_rows_avx2(
+            x, y_add, alpha, g, b, rows, k, kp, row_tmp, out_q, sa, ca, qmax,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layer_norm_silu_quantize_rows(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe {
+        layer_norm_silu_quantize_rows_avx2(x, g, b, rows, k, kp, row_tmp, out_q, sa, ca, qmax)
+    }
+}
+
+pub(crate) fn silu_quantize_rows(
+    x: &mut [f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { silu_quantize_rows_avx2(x, rows, k, kp, out_q, sa, ca, qmax) }
+}
+
+pub(crate) fn relu2_quantize_rows(
+    x: &mut [f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { relu2_quantize_rows_avx2(x, rows, k, kp, out_q, sa, ca, qmax) }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn quantize_rows_avx2(
+    x: &[f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = quantize_row_avx2(&x[r * k..(r + 1) * k], &mut dst[..k], qmax);
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn layer_norm_quantize_rows_avx2(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = layer_norm_quantize_row_avx2(
+            &x[r * k..(r + 1) * k],
+            g,
+            b,
+            row_tmp,
+            &mut dst[..k],
+            qmax,
+        );
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn add_layer_norm_quantize_rows_avx2(
+    x: &mut [f32],
+    y_add: &[f32],
+    alpha: f32,
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = add_layer_norm_quantize_row_avx2(
+            &mut x[r * k..(r + 1) * k],
+            &y_add[r * k..(r + 1) * k],
+            alpha,
+            g,
+            b,
+            row_tmp,
+            &mut dst[..k],
+            qmax,
+        );
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn layer_norm_silu_quantize_rows_avx2(
+    x: &[f32],
+    g: Option<&[f32]>,
+    b: Option<&[f32]>,
+    rows: usize,
+    k: usize,
+    kp: usize,
+    row_tmp: &mut [f32],
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = layer_norm_silu_quantize_row_avx2(
+            &x[r * k..(r + 1) * k],
+            g,
+            b,
+            row_tmp,
+            &mut dst[..k],
+            qmax,
+        );
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn silu_quantize_rows_avx2(
+    x: &mut [f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = silu_quantize_row_avx2(&mut x[r * k..(r + 1) * k], &mut dst[..k], qmax);
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
+}
+
+#[target_feature(enable = "avx2,fma")]
+fn relu2_quantize_rows_avx2(
+    x: &mut [f32],
+    rows: usize,
+    k: usize,
+    kp: usize,
+    out_q: &mut [i8],
+    sa: &mut [f32],
+    ca: &mut [f32],
+    qmax: f32,
+) {
+    for r in 0..rows {
+        let dst = &mut out_q[r * kp..(r + 1) * kp];
+        let (s, c) = relu2_quantize_row_avx2(&mut x[r * k..(r + 1) * k], &mut dst[..k], qmax);
+        dst[k..].fill(0);
+        sa[r] = s;
+        ca[r] = c;
+    }
 }
 
 #[inline]
@@ -1362,6 +1632,117 @@ fn attention_weighted_sum_avx2(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn depthwise_conv_rows(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    rows: usize,
+    kernel: usize,
+    d: usize,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe { dw_conv_rows_avx2(out, bias, hist, cur, weight, rows, kernel, d) }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn dw_conv_rows_avx2(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    rows: usize,
+    kernel: usize,
+    d: usize,
+) {
+    if rows == 0 {
+        return;
+    }
+    let km1 = kernel - 1;
+    assert!(out.len() >= rows * d && cur.len() >= rows * d && bias.len() == d);
+    assert!(weight.len() >= kernel * d && hist.len() >= km1 * d);
+    // Weight-stationary 8-wide AVX2 path for k=7 (Vocos ConvNeXt): keeps all 7 taps of weights +
+    // bias resident in 8 YMM regs across all `rows` frames (0-ULP exact!).
+    if kernel == 7 && d % 8 == 0 && rows >= 8 {
+        let bp = bias.as_ptr();
+        let wp = weight.as_ptr();
+        let hp = hist.as_ptr();
+        let cp = cur.as_ptr();
+        let op = out.as_mut_ptr();
+        let mut c = 0usize;
+        while c < d {
+            unsafe {
+                let b0 = _mm256_loadu_ps(bp.add(c));
+                let w0 = _mm256_loadu_ps(wp.add(c));
+                let w1 = _mm256_loadu_ps(wp.add(d + c));
+                let w2 = _mm256_loadu_ps(wp.add(2 * d + c));
+                let w3 = _mm256_loadu_ps(wp.add(3 * d + c));
+                let w4 = _mm256_loadu_ps(wp.add(4 * d + c));
+                let w5 = _mm256_loadu_ps(wp.add(5 * d + c));
+                let w6 = _mm256_loadu_ps(wp.add(6 * d + c));
+                for i in 0..6 {
+                    let s = |tap: usize| -> *const f32 {
+                        if i + tap < 6 {
+                            hp.add((i + tap) * d + c)
+                        } else {
+                            cp.add((i + tap - 6) * d + c)
+                        }
+                    };
+                    let mut o0 = _mm256_fmadd_ps(_mm256_loadu_ps(s(0)), w0, b0);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(s(1)), w1, o0);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(s(2)), w2, o0);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(s(3)), w3, o0);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(s(4)), w4, o0);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(s(5)), w5, o0);
+                    o0 = _mm256_fmadd_ps(_mm256_loadu_ps(s(6)), w6, o0);
+                    _mm256_storeu_ps(op.add(i * d + c), o0);
+                }
+                let mut x0 = _mm256_loadu_ps(cp.add(c));
+                let mut x1 = _mm256_loadu_ps(cp.add(d + c));
+                let mut x2 = _mm256_loadu_ps(cp.add(2 * d + c));
+                let mut x3 = _mm256_loadu_ps(cp.add(3 * d + c));
+                let mut x4 = _mm256_loadu_ps(cp.add(4 * d + c));
+                let mut x5 = _mm256_loadu_ps(cp.add(5 * d + c));
+                for i in 6..rows {
+                    let x6 = _mm256_loadu_ps(cp.add(i * d + c));
+                    let mut o0 = _mm256_fmadd_ps(x0, w0, b0);
+                    o0 = _mm256_fmadd_ps(x1, w1, o0);
+                    o0 = _mm256_fmadd_ps(x2, w2, o0);
+                    o0 = _mm256_fmadd_ps(x3, w3, o0);
+                    o0 = _mm256_fmadd_ps(x4, w4, o0);
+                    o0 = _mm256_fmadd_ps(x5, w5, o0);
+                    o0 = _mm256_fmadd_ps(x6, w6, o0);
+                    _mm256_storeu_ps(op.add(i * d + c), o0);
+                    x0 = x1;
+                    x1 = x2;
+                    x2 = x3;
+                    x3 = x4;
+                    x4 = x5;
+                    x5 = x6;
+                }
+            }
+            c += 8;
+        }
+        return;
+    }
+    for i in 0..rows {
+        dw_conv_avx2(
+            &mut out[i * d..(i + 1) * d],
+            bias,
+            hist,
+            cur,
+            weight,
+            i,
+            kernel,
+            d,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn depthwise_conv_frame(
     out: &mut [f32],
     bias: &[f32],
@@ -1613,4 +1994,120 @@ fn dw_conv_dilated_avx2(
             out[c] += src[c] * wt[c];
         }
     }
+}
+
+/// 16-wide AVX2 chunk-local bounded lookahead dilated depthwise Conv1d (strict unfused mul+add = 0-ULP!).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn depthwise_conv_dilated_lookahead_rows(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    rows: usize,
+    kernel: usize,
+    dilation: usize,
+    lookahead: usize,
+    d: usize,
+) {
+    // SAFETY: Caller verified `Isa::Avx2Fma.is_available()`.
+    unsafe {
+        dw_conv_dilated_lookahead_avx2(
+            out, bias, hist, cur, weight, rows, kernel, dilation, lookahead, d,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+fn dw_conv_dilated_lookahead_avx2(
+    out: &mut [f32],
+    bias: &[f32],
+    hist: &[f32],
+    cur: &[f32],
+    weight: &[f32],
+    rows: usize,
+    kernel: usize,
+    dilation: usize,
+    lookahead: usize,
+    d: usize,
+) {
+    assert_eq!(bias.len(), d);
+    assert!(weight.len() >= kernel * d && out.len() >= rows * d && cur.len() >= rows * d);
+    let total_pad = (kernel - 1) * dilation;
+    let la = lookahead.min(total_pad);
+    let pad_l = total_pad - la;
+    assert_eq!(hist.len(), pad_l * d);
+    if kernel <= 16 {
+        let mut src_ptrs = [std::ptr::null::<f32>(); 16];
+        let mut w_ptrs = [std::ptr::null::<f32>(); 16];
+        for i in 0..rows {
+            let mut n_active = 0usize;
+            for tap in 0..kernel {
+                let pos = i + tap * dilation;
+                if pos < pad_l {
+                    src_ptrs[n_active] = unsafe { hist.as_ptr().add(pos * d) };
+                    w_ptrs[n_active] = unsafe { weight.as_ptr().add(tap * d) };
+                    n_active += 1;
+                } else {
+                    let xi = pos - pad_l;
+                    if xi < rows {
+                        src_ptrs[n_active] = unsafe { cur.as_ptr().add(xi * d) };
+                        w_ptrs[n_active] = unsafe { weight.as_ptr().add(tap * d) };
+                        n_active += 1;
+                    }
+                }
+            }
+            let op = unsafe { out.as_mut_ptr().add(i * d) };
+            let bp = bias.as_ptr();
+            let mut c = 0usize;
+            while c + 16 <= d {
+                unsafe {
+                    let mut o0 = _mm256_loadu_ps(bp.add(c));
+                    let mut o1 = _mm256_loadu_ps(bp.add(c + 8));
+                    for t in 0..n_active {
+                        let sp = src_ptrs[t];
+                        let wp = w_ptrs[t];
+                        let p0 =
+                            _mm256_mul_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)));
+                        let p1 = _mm256_mul_ps(
+                            _mm256_loadu_ps(sp.add(c + 8)),
+                            _mm256_loadu_ps(wp.add(c + 8)),
+                        );
+                        o0 = _mm256_add_ps(o0, p0);
+                        o1 = _mm256_add_ps(o1, p1);
+                    }
+                    _mm256_storeu_ps(op.add(c), o0);
+                    _mm256_storeu_ps(op.add(c + 8), o1);
+                }
+                c += 16;
+            }
+            while c + 8 <= d {
+                unsafe {
+                    let mut o0 = _mm256_loadu_ps(bp.add(c));
+                    for t in 0..n_active {
+                        let sp = src_ptrs[t];
+                        let wp = w_ptrs[t];
+                        let p0 =
+                            _mm256_mul_ps(_mm256_loadu_ps(sp.add(c)), _mm256_loadu_ps(wp.add(c)));
+                        o0 = _mm256_add_ps(o0, p0);
+                    }
+                    _mm256_storeu_ps(op.add(c), o0);
+                }
+                c += 8;
+            }
+            while c < d {
+                let mut acc = bias[c];
+                for t in 0..n_active {
+                    acc += unsafe { *src_ptrs[t].add(c) * *w_ptrs[t].add(c) };
+                }
+                unsafe { *op.add(c) = acc };
+                c += 1;
+            }
+        }
+        return;
+    }
+    scalar::depthwise_conv_dilated_lookahead_rows(
+        out, bias, hist, cur, weight, rows, kernel, dilation, lookahead, d,
+    );
 }

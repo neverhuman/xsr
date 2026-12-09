@@ -4,8 +4,8 @@
 use xsr_core::manifest::ConformerArch;
 use xsr_kernels::{
     add_scaled, attention_scores_tile8, attention_weighted_sum, build_rope_inv_freq,
-    build_rope_table_with_inv_freq, depthwise_conv_frame, glu, layer_norm, softmax_exp_inplace,
-    Isa, QuantScratch, KT_TILE,
+    build_rope_table_with_inv_freq, depthwise_conv_rows, glu, layer_norm, softmax_exp_inplace, Isa,
+    QuantScratch, KT_TILE,
 };
 
 use crate::layers::{ConformerBlockW, ConformerTrunkW, Norm};
@@ -338,10 +338,7 @@ fn run_block_streaming(
         let km1 = b.dw.k - 1;
         let hist = &mut cache.conv_hist[li * km1 * d..(li + 1) * km1 * d];
         let dw_out = grow(&mut ws.ln, rows * d);
-        for i in 0..rows {
-            let o = &mut dw_out[i * d..(i + 1) * d];
-            depthwise_conv_frame(isa, o, &b.dw.b, hist, g, &b.dw.w, i, b.dw.k, d);
-        }
+        depthwise_conv_rows(isa, dw_out, &b.dw.b, hist, g, &b.dw.w, rows, b.dw.k, d);
         if rows >= km1 {
             hist.copy_from_slice(&g[(rows - km1) * d..rows * d]);
         } else if rows > 0 {
