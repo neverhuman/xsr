@@ -1162,11 +1162,16 @@ def warmstart_vocos_v6_from_v5(
             n_cp = min(src.shape[0], dst.shape[0])
             if k.endswith(".norm.weight") or k in ("in_norm.weight", "final_norm.weight"):
                 dst.fill_(1.0)
+                dst[:n_cp].copy_(src[:n_cp])
+                # RT-36: compensate LayerNorm variance dilation when zero-padded channels widen d_src -> d_dst
+                if dst.shape[0] > src.shape[0] and src.shape[0] > 0:
+                    dst[:n_cp].mul_((float(src.shape[0]) / float(dst.shape[0])) ** 0.5)
             elif k.endswith(".gamma"):
                 dst.fill_(float(voc_v6.cfg.layer_scale_init))
+                dst[:n_cp].copy_(src[:n_cp])
             else:
                 dst.zero_()
-            dst[:n_cp].copy_(src[:n_cp])
+                dst[:n_cp].copy_(src[:n_cp])
             partial += 1
             continue
 
@@ -1186,13 +1191,30 @@ def warmstart_vocos_v6_from_v5(
             partial += 1
             continue
 
-        # 7. Conv1d (in_conv, dw)
+        # 7. Conv1d (in_conv, dw) with RT-36 exact lookahead tap alignment!
         if dst.ndim == 3 and src.ndim == 3:
             c0 = min(src.shape[0], dst.shape[0])
             c1 = min(src.shape[1], dst.shape[1])
             ck = min(src.shape[2], dst.shape[2])
             dst.zero_()
-            dst[:c0, :c1, :ck].copy_(src[:c0, :c1, :ck])
+            if k == "in_conv.weight":
+                # v5 had lookahead=cfg.lookahead on in_conv; v6 moves lookahead_blocks into blocks[0..la-1].
+                v5_in_la = int(voc_v6.cfg.lookahead)
+                d_la = v5_in_la - int(voc_v6.in_conv_lookahead)
+                if d_la > 0 and d_la < ck:
+                    dst[:c0, :c1, d_la:ck].copy_(src[:c0, :c1, : ck - d_la])
+                else:
+                    dst[:c0, :c1, :ck].copy_(src[:c0, :c1, :ck])
+            elif k.startswith("blocks.") and k.endswith(".dw.weight"):
+                parts = k.split(".")
+                b_idx = int(parts[1]) if len(parts) > 2 and parts[1].isdigit() else -1
+                la = int(getattr(voc_v6.blocks[b_idx], "lookahead", 0)) if 0 <= b_idx < len(voc_v6.blocks) else 0
+                if la > 0 and la < ck:
+                    dst[:c0, :c1, : ck - la].copy_(src[:c0, :c1, la:ck])
+                else:
+                    dst[:c0, :c1, :ck].copy_(src[:c0, :c1, :ck])
+            else:
+                dst[:c0, :c1, :ck].copy_(src[:c0, :c1, :ck])
             partial += 1
             continue
 

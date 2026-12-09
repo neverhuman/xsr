@@ -156,6 +156,7 @@ for _mod_name, _syms in (
     ("production_loss", (
         "HplV6ProductionLoss", "Hvo6WaveformFamilySuite", "ProductionLossOutput",
         "SENTINEL_PARTITION_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
+        "compute_sentinel_active_correlations",
     )),
     ("reference_bank", ("ReferenceBankV6",)),
     ("audit", ("AntiGoodhartSentinelAuditor", "CorruptionBank")),

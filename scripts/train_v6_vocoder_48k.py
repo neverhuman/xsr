@@ -69,6 +69,7 @@ try:
         HplV6ProductionLoss,
         Hvo6WaveformFamilySuite,
         assert_train_eval_disjoint,
+        compute_sentinel_active_correlations,
         compute_signed_overshoot,
         load_and_verify_splits,
         project_cone,
@@ -646,6 +647,92 @@ def main() -> None:
     )
     if splits_payload is not None:
         assert_train_eval_disjoint([r["uid"] for r in ds_short.rows], splits_payload, label="vocoder_ds_short")
+    # RT-37: log exact active train UID set + sha256 & partition_sha256 into run_config.json
+    import hashlib as _hl
+    _train_uids_sorted = sorted(r["uid"] for r in ds_short.rows)
+    _train_uids_sha = _hl.sha256("\n".join(_train_uids_sorted).encode("utf-8")).hexdigest()
+    _ws_sha = _hl.sha256(Path(args.warmstart_v5).read_bytes()).hexdigest() if args.warmstart_v5 and os.path.isfile(args.warmstart_v5) else ""
+    run_cfg_payload = {
+        "schema": "xsr.run_config.vocoder/v6",
+        "worker_id": args.worker_id,
+        "arch": args.arch,
+        "preset": preset,
+        "seed": args.seed,
+        "crop_frames": args.crop_frames,
+        "splits_manifest_sha256": splits_payload["manifest_sha256"] if splits_payload is not None else "",
+        "splits_train_allowed_count": len(allowed_uids) if allowed_uids is not None else 0,
+        "actual_train_uid_count": len(_train_uids_sorted),
+        "actual_train_uid_sha256": _train_uids_sha,
+        "filtered_short_utts_below_crop": (len(allowed_uids) - len(_train_uids_sorted)) if allowed_uids is not None else 0,
+        "warmstart_v5_path": args.warmstart_v5,
+        "warmstart_v5_sha256": _ws_sha,
+        "sentinel_partition_sha256": hpl_v6.partition_sha256,
+    }
+    (out_dir / "run_config.json").write_text(json.dumps(run_cfg_payload, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"[Stage1-v6] RT-37 run_config.json: actual_train_uids={len(_train_uids_sorted)} "
+        f"(sha={_train_uids_sha[:16]}..., crop_frames={args.crop_frames})",
+        flush=True,
+    )
+
+    # RT-36: Step-0 parity receipt (v5 vs warm-started v6 on 20 controller_dev clips)
+    if args.warmstart_v5 and args.arch == "v6" and not args.resume and splits_payload is not None:
+        try:
+            _dev_mpath = cache_dir / "manifest_dev.jsonl"
+            if _dev_mpath.is_file():
+                _cdev_uids = set(splits_payload["splits"]["controller_dev"])
+                _p_rows = [json.loads(ln) for ln in _dev_mpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                _p_rows = [r for r in _p_rows if r["uid"] in _cdev_uids][:20]
+                if _p_rows:
+                    _v5_ref = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V5"]).to(device).eval()
+                    _wck0 = torch.load(args.warmstart_v5, map_location="cpu", weights_only=False)
+                    _v5_ref.load_state_dict(_extract_vocoder_sd(_wck0), strict=True)
+                    _v5_ref.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
+                    voc.eval()
+                    _m5_l, _m6_l, _m56_l, _r5_l, _r6_l = [], [], [], [], []
+                    _lf0_m, _lf0_s = float(wh["log_f0_mean"]), max(float(wh["log_f0_std"]), 0.05)
+                    _le_m, _le_s = float(wh["log_e_mean"]), max(float(wh["log_e_std"]), 0.25)
+                    with torch.no_grad():
+                        for r in _p_rows:
+                            with np.load(str(cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")) as z:
+                                _mel = torch.from_numpy(z["mel"].astype(np.float32)).unsqueeze(0).to(device)
+                                _f0 = torch.from_numpy(z["f0_hz"].astype(np.float32)).unsqueeze(0).to(device)
+                                _vuv = torch.from_numpy(z["vuv"].astype(np.float32)).unsqueeze(0).to(device)
+                                _lf0z = (z["log_f0_hz"].astype(np.float32) - _lf0_m) / _lf0_s
+                                _lez = (z["log_e_raw"].astype(np.float32) - _le_m) / _le_s
+                                _pros = torch.from_numpy(np.stack([_lf0z, z["vuv"].astype(np.float32), _lez], axis=-1)).unsqueeze(0).to(device)
+                                _ap = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
+                            _gt, _ = sf.read(str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac"), dtype="float32")
+                            _w5 = _v5_ref(_mel, prosody=_pros, ap_4band=_ap, f0_hz=_f0, vuv=_vuv, seed=0x5853_5236).float()
+                            _w6 = voc(_mel, prosody=_pros, ap_4band=_ap, f0_hz=_f0, vuv=_vuv, seed=0x5853_5236).float()
+                            _S = min(len(_gt), _w5.shape[-1], _w6.shape[-1])
+                            _gtt = torch.from_numpy(_gt[:_S]).unsqueeze(0).to(device)
+                            _m5_l.append(float(ms_mel(_w5[:, :_S], _gtt)))
+                            _m6_l.append(float(ms_mel(_w6[:, :_S], _gtt)))
+                            _m56_l.append(float(ms_mel(_w6[:, :_S], _w5[:, :_S])))
+                            _r5_l.append(float(_w5[:, :_S].pow(2).mean().sqrt().item()))
+                            _r6_l.append(float(_w6[:, :_S].pow(2).mean().sqrt().item()))
+                    voc.train()
+                    del _v5_ref
+                    _parity = {
+                        "schema": "xsr.step0_warmstart_parity/v6",
+                        "evidence_split": "controller_dev",
+                        "n_utts": len(_p_rows),
+                        "v5_to_gt_mel_l1": round(float(np.mean(_m5_l)), 4),
+                        "v6_step0_to_gt_mel_l1": round(float(np.mean(_m6_l)), 4),
+                        "v6_step0_to_v5_mel_l1": round(float(np.mean(_m56_l)), 4),
+                        "rms_v5_mean": round(float(np.mean(_r5_l)), 5),
+                        "rms_v6_step0_mean": round(float(np.mean(_r6_l)), 5),
+                    }
+                    (out_dir / "step0_v5_vs_v6_parity.json").write_text(json.dumps(_parity, indent=2) + "\n", encoding="utf-8")
+                    print(
+                        f"[Stage1-v6] RT-36 Step-0 parity (n={len(_p_rows)} controller_dev): "
+                        f"v5->gt={_parity['v5_to_gt_mel_l1']:.4f} | v6_step0->gt={_parity['v6_step0_to_gt_mel_l1']:.4f} | "
+                        f"v6_step0->v5={_parity['v6_step0_to_v5_mel_l1']:.4f} | rms={_parity['rms_v5_mean']:.4f} vs {_parity['rms_v6_step0_mean']:.4f}",
+                        flush=True,
+                    )
+        except Exception as _exc:
+            print(f"[Stage1-v6] RT-36 step-0 parity warning: {_exc}", flush=True)
     dl_short = DataLoader(
         ds_short, batch_size=args.batch_size, shuffle=True, num_workers=args.workers,
         pin_memory=(device.type == "cuda"), drop_last=True, persistent_workers=(args.workers > 0),
@@ -953,6 +1040,7 @@ def main() -> None:
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
                         if audits and t_agg is not None:
                             rho_sched.evaluate(wer_ok=True, anchor_ok=math.isfinite(ev["dev_wav_l1"]), transfer_ratio=t_agg)
+                        _corr = compute_sentinel_active_correlations(acc_m, SENTINEL_PARTITION_V6)
                         receipt = {
                             "schema": "xsr.sentinel_receipt/v6",
                             "step": step,
@@ -963,6 +1051,7 @@ def main() -> None:
                             "transfer_ratio_min": t_agg,
                             "rho_after": controller.rho,
                             "trust_deltas": deltas,
+                            "sentinel_active_correlation": _corr,
                             "signed_overshoot_delta_m": compute_signed_overshoot(acc_m, acc_m, SENTINEL_PARTITION_V6) if not audits else {
                                 f: round(abs(a.delta_active) + abs(a.delta_sentinel) if math.isfinite(a.delta_sentinel) else abs(a.delta_active), 4)
                                 for f, a in audits.items()
