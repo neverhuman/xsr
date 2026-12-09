@@ -238,7 +238,10 @@ def _pca8_tile_capture(wav: np.ndarray, sr: int, f_lo: float, f_hi: float, tile_
 
 
 def _extract_state_dict(ckpt: dict[str, Any]) -> dict[str, torch.Tensor]:
-    for key in ("swa", "ema", "vocoder_ema", "model", "vocoder", "vocos"):
+    # RT-2 fix: always prefer vocoder-specific sub-dicts before generic acoustic `swa`/`ema`/`model`
+    # so combined archives like `v5_0_0_champion_archive.pt` (which contain both `ema` acoustic
+    # and `vocoder_ema` vocoder) never silently load acoustic weights into the vocoder.
+    for key in ("vocoder_swa", "vocoder_ema", "vocoder", "vocos", "swa", "ema", "model"):
         if key in ckpt and isinstance(ckpt[key], dict):
             return ckpt[key]
     return ckpt
@@ -462,22 +465,44 @@ def main() -> None:
 
     anchor_sd: dict[str, torch.Tensor] | None = None
     use_diff_lr = False
-    if args.diloco_anchor and os.path.exists(args.diloco_anchor) and not args.resume:
+    if args.diloco_anchor and not args.resume:
+        if not os.path.exists(args.diloco_anchor):
+            raise FileNotFoundError(f"--diloco-anchor not found (fail-closed): {args.diloco_anchor}")
         ack = torch.load(args.diloco_anchor, map_location="cpu", weights_only=False)
         asd = _extract_state_dict(ack)
         miss, unexp = voc.load_state_dict(asd, strict=False)
+        matched = len(voc.state_dict()) - len(miss)
+        if matched < int(0.90 * len(voc.state_dict())):
+            raise RuntimeError(
+                f"DiLoCo vocoder anchor coverage too low ({matched}/{len(voc.state_dict())}); "
+                f"check sub-dict keys in {args.diloco_anchor}"
+            )
         anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
-        print(f"[Stage1-v6] Loaded DiLoCo anchor {args.diloco_anchor} (missing={len(miss)}, unexp={len(unexp)})", flush=True)
-    elif args.warmstart_v5 and os.path.exists(args.warmstart_v5) and not args.resume:
+        print(f"[Stage1-v6] Loaded DiLoCo anchor {args.diloco_anchor} (matched={matched}/{len(voc.state_dict())}, missing={len(miss)}, unexp={len(unexp)})", flush=True)
+    elif args.warmstart_v5 and not args.resume:
+        if not os.path.exists(args.warmstart_v5):
+            raise FileNotFoundError(f"--warmstart-v5 not found (fail-closed): {args.warmstart_v5}")
         wck = torch.load(args.warmstart_v5, map_location="cpu", weights_only=False)
         wsd = _extract_state_dict(wck)
         if cfg.source_true_v6:
             ws_stats = warmstart_vocos_v6_from_v5(voc, wsd)
-            print(f"[Stage1-v6] Surgical v5->v6 warmstart from {args.warmstart_v5}: {ws_stats}", flush=True)
+            covered = int(ws_stats.get("exact", 0)) + int(ws_stats.get("partial", 0))
+            if len(wsd) == 0 or covered < int(0.90 * len(wsd)):
+                raise RuntimeError(
+                    f"RT-2 fail-closed: v5->v6 vocoder warmstart covered only {covered}/{len(wsd)} "
+                    f"source tensors from {args.warmstart_v5}: {ws_stats}"
+                )
+            print(f"[Stage1-v6] Surgical v5->v6 warmstart from {args.warmstart_v5} ({covered}/{len(wsd)} tensors): {ws_stats}", flush=True)
             use_diff_lr = True
         else:
             miss, unexp = voc.load_state_dict(wsd, strict=False)
-            print(f"[Stage1-v6] Loaded v5 init from {args.warmstart_v5} (missing={len(miss)}, unexp={len(unexp)})", flush=True)
+            matched = len(voc.state_dict()) - len(miss)
+            if len(wsd) == 0 or matched < int(0.90 * len(wsd)):
+                raise RuntimeError(
+                    f"RT-2 fail-closed: v5 vocoder init matched only {matched}/{len(wsd)} tensors "
+                    f"from {args.warmstart_v5} (missing={len(miss)}, unexp={len(unexp)})"
+                )
+            print(f"[Stage1-v6] Loaded v5 init from {args.warmstart_v5} (matched={matched}/{len(wsd)}, missing={len(miss)}, unexp={len(unexp)})", flush=True)
     voc.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
     if anchor_sd is None:
         anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}

@@ -328,3 +328,38 @@ def test_v5_vs_v6_param_mac_rebalancing_and_scripts_compile():
         "scripts/eval_v6_gate.py",
     ):
         py_compile.compile(str(REPO_ROOT / rel), doraise=True)
+
+
+def test_rt2_warmstart_extracts_vocoder_subdict_and_covers_90pct():
+    """RT-2 regression test: combined archive with acoustic `ema` + `vocoder_ema` MUST extract vocoder."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "train_v6_vocoder_48k_mod", str(REPO_ROOT / "scripts/train_v6_vocoder_48k.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    ac_v5 = XsrAcousticModel(ACOUSTIC_PRESETS["XSR_V5_48K_STUDIO"])
+    voc_v5 = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V5"])
+    voc_v6 = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V6"])
+
+    combined_archive = {
+        "model": ac_v5.state_dict(),
+        "ema": ac_v5.state_dict(),
+        "vocoder": voc_v5.state_dict(),
+        "vocoder_ema": voc_v5.state_dict(),
+    }
+    extracted = mod._extract_state_dict(combined_archive)
+    assert "head.weight" in extracted and "blocks.0.pw1.weight" in extracted
+    assert len(extracted) == len(voc_v5.state_dict())
+
+    ws_stats = warmstart_vocos_v6_from_v5(voc_v6, extracted)
+    covered = int(ws_stats["exact"]) + int(ws_stats["partial"])
+    assert covered >= int(0.90 * len(extracted)), f"Expected >=90% coverage, got {covered}/{len(extracted)}: {ws_stats}"
+
+    # Verify v5-arch load also gets 100% match from the extracted dict
+    voc_v5_target = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V5"])
+    miss, unexp = voc_v5_target.load_state_dict(extracted, strict=False)
+    assert len(miss) == 0 and len(unexp) == 0
