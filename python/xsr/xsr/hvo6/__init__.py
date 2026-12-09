@@ -88,9 +88,11 @@ from .events import (
     PerEventConsonantTransportLoss,
     breath_shapes,
     detect_onsets,
+    log_duration_loss,
     onset_slope_loss,
     respiratory_state_masks,
     soft_reset_cumulative_effort,
+    speed_pause_target,
 )
 from .tract import VelopharyngealPortFluxLoss, VocalTractLoss, pitch_aware_cepstral_envelope
 from .coupling import (
@@ -129,7 +131,8 @@ LANE1_EXPORTS = [
     "FricationAirLoss", "MaskedCyclicClockExcessLoss", "SpeedInvarianceRateLoss", "TargetAnchoredTwoDrawKernelLoss",
     "air_features", "frication_contexts", "full_band_profile", "stochastic_texture_embedding",
     "BatchBreathDiversityLoss", "BreathAndRespiratoryLoss", "PerEventConsonantTransportLoss", "breath_shapes",
-    "detect_onsets", "onset_slope_loss", "respiratory_state_masks", "soft_reset_cumulative_effort",
+    "detect_onsets", "log_duration_loss", "onset_slope_loss", "respiratory_state_masks",
+    "soft_reset_cumulative_effort", "speed_pause_target",
     "VelopharyngealPortFluxLoss", "VocalTractLoss", "pitch_aware_cepstral_envelope",
     "STATE_TRACK_NAMES", "ConditionalBiasedRBFMMDLoss", "CrossFamilyRankGaussSlicedW2Loss",
     "PairedDifferenceCalibrationLoss", "ProductionCouplingLoss", "ShrinkageCovarianceCouplingLoss",
@@ -167,7 +170,7 @@ for _mod_name, _syms in (
         "extract_utterance_features_v6", "load_refbank_v6",
     )),
     ("reference_bank", ("ReferenceBankV6",)),
-    ("audit", ("AntiGoodhartSentinelAuditor", "CorruptionBank")),
+    ("audit", ("AntiGoodhartSentinelAuditor", "CorruptionBank", "read_transfer_ratio")),
 ):
     _mod = AVAILABLE_LANE2.get(_mod_name)
     if _mod is not None:
