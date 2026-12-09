@@ -110,6 +110,7 @@ try:
         Hvo6WaveformFamilySuite,
         SpeedInvarianceRateLoss,
         assert_train_eval_disjoint,
+        compute_sentinel_active_correlations,
         compute_signed_overshoot,
         load_and_verify_splits,
         project_cone,
@@ -463,6 +464,21 @@ def main() -> None:
     )
     if splits_payload is not None:
         assert_train_eval_disjoint([r["uid"] for r in ds.rows], splits_payload, label=f"acoustic_s{args.stage}_ds")
+    import hashlib as _hl
+    _e2e_uids_sorted = sorted(r["uid"] for r in ds.rows)
+    _e2e_uids_sha = _hl.sha256("\n".join(_e2e_uids_sorted).encode("utf-8")).hexdigest()
+    (out_dir / "run_config.json").write_text(json.dumps({
+        "schema": f"xsr.run_config.e2e_stage{args.stage}/v6",
+        "worker_id": args.worker_id,
+        "stage": args.stage,
+        "arch": args.arch,
+        "ac_preset": ac_preset,
+        "voc_preset": voc_preset,
+        "seed": args.seed,
+        "splits_manifest_sha256": splits_payload["manifest_sha256"] if splits_payload is not None else "",
+        "actual_train_uid_count": len(_e2e_uids_sorted),
+        "actual_train_uid_sha256": _e2e_uids_sha,
+    }, indent=2) + "\n", encoding="utf-8")
     sampler = BucketBatchSampler(ds, batch_size=args.batch_size, seed=args.seed)
     dl = DataLoader(
         ds, batch_sampler=sampler, num_workers=args.workers, collate_fn=collate_v5,
@@ -1073,6 +1089,7 @@ def main() -> None:
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
                         if audits and t_agg is not None:
                             rho_sched.evaluate(wer_ok=True, anchor_ok=True, transfer_ratio=t_agg)
+                        _corr = compute_sentinel_active_correlations(acc_m, SENTINEL_PARTITION_V6)
                         receipt = {
                             "schema": "xsr.sentinel_receipt/v6",
                             "stage": 3,
@@ -1084,6 +1101,7 @@ def main() -> None:
                             "transfer_ratio_min": t_agg,
                             "rho_after": controller.rho,
                             "trust_deltas": deltas,
+                            "sentinel_active_correlation": _corr,
                             "signed_overshoot_delta_m": compute_signed_overshoot(acc_m, acc_m, SENTINEL_PARTITION_V6) if not audits else {
                                 f: round(abs(a.delta_active) + abs(a.delta_sentinel) if math.isfinite(a.delta_sentinel) else abs(a.delta_active), 4)
                                 for f, a in audits.items()

@@ -300,8 +300,8 @@ SENTINEL_PARTITION_V6: dict[str, dict[str, tuple[str, ...]]] = {
         "sentinel": ("F4/delta2", "F4/subglottal"),
     },
     "F5": {
-        "active": ("F5/lagged", "F5/swd", "F5/cov"),
-        "sentinel": ("F5/pct",),
+        "active": ("F5/lagged", "F5/swd"),
+        "sentinel": ("F5/pct", "F5/cov"),
     },
     "F6": {
         "active": ("F6/time",),
@@ -340,6 +340,54 @@ def compute_signed_overshoot(
         if terms:
             out[fam] = round(float(_np.mean(terms)), 4)
     return out
+
+
+def compute_sentinel_active_correlations(
+    per_clip_metrics: Mapping[str, Sequence[float]],
+    partition: Mapping[str, Mapping[str, Sequence[str]]] = SENTINEL_PARTITION_V6,
+    *,
+    warn_threshold: float = 0.60,
+) -> dict[str, Any]:
+    """RT-39: Compute per-clip Pearson ``r(sentinel, active)`` per family on ``controller_dev``."""
+    import numpy as _np
+
+    per_family_max: dict[str, float] = {}
+    flagged: list[dict[str, Any]] = []
+    pairs: dict[str, dict[str, float]] = {}
+    for fam, spec in sorted(partition.items()):
+        fam_pairs: dict[str, float] = {}
+        max_abs = 0.0
+        for s_key in spec["sentinel"]:
+            s_vals = per_clip_metrics.get(s_key)
+            if not s_vals or len(s_vals) < 3:
+                continue
+            sa = _np.asarray(s_vals, dtype=_np.float64)
+            if float(_np.std(sa)) < 1e-12:
+                continue
+            for a_key in spec["active"]:
+                a_vals = per_clip_metrics.get(a_key)
+                if not a_vals or len(a_vals) != len(s_vals):
+                    continue
+                aa = _np.asarray(a_vals, dtype=_np.float64)
+                if float(_np.std(aa)) < 1e-12:
+                    continue
+                r = float(_np.corrcoef(sa, aa)[0, 1])
+                if math.isfinite(r):
+                    pair_name = f"{s_key}~{a_key}"
+                    fam_pairs[pair_name] = round(r, 4)
+                    if abs(r) > max_abs:
+                        max_abs = abs(r)
+                    if abs(r) > warn_threshold:
+                        flagged.append({"family": fam, "sentinel": s_key, "active": a_key, "r": round(r, 4)})
+        if fam_pairs:
+            per_family_max[fam] = round(max_abs, 4)
+            pairs[fam] = fam_pairs
+    return {
+        "warn_threshold": float(warn_threshold),
+        "per_family_max_abs_r": per_family_max,
+        "flagged_gt_threshold": flagged,
+        "pairs": pairs,
+    }
 
 
 def sentinel_partition_sha256() -> str:
@@ -465,7 +513,11 @@ class Hvo6WaveformFamilySuite(nn.Module):
             zr_sum = self._active_manifold_summary(y_ref, cache)
         l_swd, _ = self.f5_swd(zm_sum, zr_sum, update_bank=update_banks)
         l_cov, _ = self.f5_cov(zm_sum, zr_sum, update_bank=update_banks)
-        l_f5 = l_f5 + 0.25 * l_swd + 0.25 * l_cov
+        # RT-39: when enforce_sentinel_split=True, F5/cov is held out as sentinel (0 grad!) so it cannot co-train F5/pct
+        if self.enforce_sentinel_split:
+            l_f5 = l_f5 + 0.25 * l_swd
+        else:
+            l_f5 = l_f5 + 0.25 * l_swd + 0.25 * l_cov
         d5 = dict(d5)
         d5["swd"] = l_swd.detach()
         d5["cov"] = l_cov.detach()
@@ -537,5 +589,6 @@ class Hvo6WaveformFamilySuite(nn.Module):
 __all__ = [
     "HPL_VERSION", "Route", "PairingType", "ROUTE_PAIRINGS", "CORE_GROUPS", "PROTECTED_GROUPS", "PairingError",
     "LossPiece", "ProductionLossOutput", "HplV6ProductionLoss",
-    "SENTINEL_PARTITION_V6", "sentinel_partition_sha256", "compute_signed_overshoot", "Hvo6WaveformFamilySuite",
+    "SENTINEL_PARTITION_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
+    "compute_sentinel_active_correlations", "Hvo6WaveformFamilySuite",
 ]
