@@ -1,0 +1,958 @@
+#!/usr/bin/env python3
+"""Stage 2/3 + SmoothQuant/QAT v6: Joint 4-Route E2E Training (`--arch v5` Track A OR `--arch v6` Track B).
+
+Implements the complete XSR v6.0.0 4-route joint training architecture:
+  - Route A (Aligned): Teacher-forced coarse mel + OT-CFM flows (`ClausePlan`, `Duration`, `Prosody`,
+    `FlowMelRefiner` shortcut) + aligned vocoder (`SynthesisTrainingResult(route_id="route_a")`)
+    + `AperiodicityAwareERBSpectralLoss` + `BandSplitSpectralDiscriminator48k` + `HplV6ProductionLoss`.
+  - Route B (Free-Run): Differentiable `forward_closed_loop` at 1.0x AND 1.5x (`dur_scale=0.667`)
+    + `CompleteSpanLatticeCTCLoss` (complete-span lexical/phoneme lattice CTC) + 1.0x & 1.5x
+    pause-hierarchy monotonicity hinge (fixes 82 ms 1.5x pause collapse!) + `FreeRunProsodyLoss`.
+  - Route C (Streaming & Multi-Sentence Crops): Streaming chunk consistency (`[4, 8, 16]` vs full
+    context) + multi-sentence paragraph crops + stochastic 4-dim breath-timbre diversity regularization.
+  - Route D (Target-Anchored Two-Draw): Independent seeded draws (`route_d_draw1`, `route_d_draw2`)
+    returning immutable `SynthesisTrainingResult` objects (zero draw-2 overwrite race!).
+
+Controlled end-to-end by `FullParameterBudgetController` + `project_cone` (3 protected normals:
+`content`, `auditory`, `core`) + earned adaptive `RhoSchedule`, Pure Convex SWA (`--swa-start`),
+and DiLoCo anchor/worker delta persistence (`--diloco-anchor`).
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import math
+import os
+import random
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+import numpy as np
+import soundfile as sf
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO_ROOT / "python" / "xsr"))
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from train_v5_acoustic_e2e_48k import (
+    DEFAULT_EXCLUDE_UIDS,
+    BucketBatchSampler,
+    MultiSentenceJennyDatasetV5,
+    RealBreathRoomBank,
+    build_token_and_pack_weights,
+    build_whitened_prosody_pack,
+    calibrate_and_apply_smoothquant,
+    collate_v5,
+    pause_hierarchy_monotonicity_hinge,
+)
+from xsr.audio_profile import V2_48K
+from xsr.g2p import (
+    B_COMMA_ID,
+    B_PARAGRAPH_ID,
+    BREATH_ID,
+    BREATH_SOFT_ID,
+    EXCLAMATION_ID,
+    QUESTION_ID,
+    SP_LONG_ID,
+)
+from xsr.hvo4.bank import ReferenceBank
+from xsr.hvo4.dhnd import HumanNormDistance
+from xsr.hvo4.freerun import FreeRunProsodyLoss
+from xsr.living_voice_loss_v4 import (
+    ArticulationRhythmLossV4,
+    JsrWaveformCriticV4,
+    LivingVoiceVocoderLossV4,
+    MultiScaleMelDeltaPatchGAN,
+    MultiScaleProsodyDiscriminatorV4,
+    TriDiscriminatorV4,
+    differentiable_ssl_frechet_distance,
+    pack_seam_continuity_loss,
+)
+from xsr.models.acoustic import (
+    ACOUSTIC_PRESETS,
+    XsrAcousticModel,
+    estimate_acoustic_macs_per_sec,
+    warmstart_acoustic_v6_from_v5,
+)
+from xsr.models.vocos import (
+    VOCOS_PRESETS,
+    MultiScaleMelLoss,
+    SynthesisTrainingResult,
+    XsrVocos,
+    estimate_vocos_macs_per_sec,
+    warmstart_vocos_v6_from_v5,
+)
+from xsr.qat import apply_int8_qat
+from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_gen_fm_loss
+
+# Clean v6 hvo6 imports (Lanes 1 & 2)
+try:
+    from xsr.hvo6 import (
+        AperiodicityAwareERBSpectralLoss,
+        BandSplitSpectralDiscriminator48k,
+        CompleteSpanLatticeCTCLoss,
+        FullParameterBudgetController,
+        HplV6ProductionLoss,
+        project_cone,
+    )
+    from xsr.hvo6.controller import (
+        GradientAccumulator,
+        RhoSchedule,
+        all_generator_grads,
+    )
+    HAS_HVO6 = True
+    _HVO6_IMPORT_ERR: Exception | None = None
+except Exception as _exc:
+    HAS_HVO6 = False
+    _HVO6_IMPORT_ERR = _exc
+    AperiodicityAwareERBSpectralLoss = None  # type: ignore[assignment,misc]
+    BandSplitSpectralDiscriminator48k = None  # type: ignore[assignment,misc]
+    CompleteSpanLatticeCTCLoss = None  # type: ignore[assignment,misc]
+    FullParameterBudgetController = None  # type: ignore[assignment,misc]
+    HplV6ProductionLoss = None  # type: ignore[assignment,misc]
+    project_cone = None  # type: ignore[assignment,misc]
+    GradientAccumulator = None  # type: ignore[assignment,misc]
+    RhoSchedule = None  # type: ignore[assignment,misc]
+    all_generator_grads = None  # type: ignore[assignment,misc]
+
+
+ARCH_PRESETS = {
+    "v5": ("XSR_V5_48K_STUDIO", "NSF_VOCOS_48K_V5"),
+    "v6": ("XSR_V6_48K_STUDIO", "NSF_VOCOS_48K_V6"),
+}
+
+
+def _select_device(requested: str = "auto") -> tuple[torch.device, torch.dtype]:
+    if requested == "cuda" or (requested == "auto" and torch.cuda.is_available()):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        return torch.device("cuda"), torch.bfloat16
+    if requested == "mps" or (requested == "auto" and hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+        return torch.device("mps"), torch.bfloat16
+    return torch.device("cpu"), torch.float32
+
+
+def _extract_sd(ck: dict[str, Any], keys: tuple[str, ...]) -> dict[str, torch.Tensor]:
+    for k in keys:
+        if k in ck and isinstance(ck[k], dict):
+            return ck[k]
+    return ck
+
+
+def _call_disc(disc: nn.Module, wav_real: torch.Tensor, wav_fake: torch.Tensor, *, no_grad_real: bool = False):
+    try:
+        return disc(wav_real, wav_fake, no_grad_real=no_grad_real)
+    except TypeError:
+        return disc(wav_real, wav_fake)
+
+
+def pause_floor_15x_loss(
+    pred_durs_15x: torch.Tensor,
+    phone_ids: torch.Tensor,
+    txt_pad: torch.Tensor,
+    *,
+    min_sent_frames: float = 16.0,
+    min_para_frames: float = 24.0,
+    min_comma_frames: float = 8.0,
+) -> torch.Tensor:
+    """Explicit 1.5x speed pause floor & hierarchy guard (prevents v5's 82 ms pause collapse!)."""
+    d = pred_durs_15x.float()
+    valid = ~txt_pad
+    loss = d.new_zeros(())
+    m_c = valid & (phone_ids == B_COMMA_ID)
+    m_s = valid & ((phone_ids == SP_LONG_ID) | (phone_ids == QUESTION_ID) | (phone_ids == EXCLAMATION_ID))
+    m_p = valid & (phone_ids == B_PARAGRAPH_ID)
+    if m_c.any():
+        loss = loss + F.relu(min_comma_frames - d[m_c]).mean() * 0.15
+    if m_s.any():
+        loss = loss + F.relu(min_sent_frames - d[m_s]).mean() * 0.25
+    if m_p.any():
+        loss = loss + F.relu(min_para_frames - d[m_p]).mean() * 0.25
+    l_mono, _ = pause_hierarchy_monotonicity_hinge(d, phone_ids, txt_pad)
+    return loss + l_mono
+
+
+def breath_timbre_diversity_loss(
+    mel_post_1: torch.Tensor,
+    mel_post_2: torch.Tensor,
+    phone_ids: torch.Tensor,
+    durs_100: torch.Tensor,
+    *,
+    target_max_cos: float = 0.80,
+) -> torch.Tensor:
+    """Encourage independent 4-dim breath-timbre draws to produce genuinely distinct breath spectra.
+
+    Penalizes excess cosine similarity above `target_max_cos` (breaking v5's 0.973 templated breaths!)
+    ONLY over frames belonging to `<breath>` / `<breath_soft>` tokens.
+    """
+    B, T, _ = mel_post_1.shape
+    m1 = mel_post_1.float()
+    m2 = mel_post_2.float()
+    pids = phone_ids.detach().cpu().tolist()
+    durs = durs_100.detach().cpu().tolist()
+    penalties = []
+    for b in range(B):
+        cur = 0
+        for p, d in zip(pids[b], durs[b]):
+            end = min(T, cur + int(d))
+            if p in (BREATH_ID, BREATH_SOFT_ID) and (end - cur) >= 4:
+                v1 = m1[b, cur:end].mean(dim=0)
+                v2 = m2[b, cur:end].mean(dim=0)
+                cos = F.cosine_similarity(v1.unsqueeze(0), v2.unsqueeze(0), dim=-1).squeeze(0)
+                penalties.append(F.relu(cos - target_max_cos).square())
+            cur = end
+            if cur >= T:
+                break
+    if not penalties:
+        return m1.new_zeros(())
+    return torch.stack(penalties).mean()
+
+
+def _update_convex_swa(
+    swa_sd: dict[str, torch.Tensor] | None,
+    model_sd: dict[str, torch.Tensor],
+    swa_count: int,
+) -> dict[str, torch.Tensor]:
+    """Pure Convex SWA running average: theta_swa = (1 - 1/n) * theta_swa + (1/n) * theta."""
+    if swa_sd is None or swa_count <= 1:
+        return {k: v.detach().cpu().float().clone() if v.is_floating_point() else v.detach().cpu().clone() for k, v in model_sd.items()}
+    alpha = 1.0 / float(swa_count)
+    for k, v in model_sd.items():
+        if v.is_floating_point():
+            swa_sd[k].mul_(1.0 - alpha).add_(v.detach().cpu().float(), alpha=alpha)
+        else:
+            swa_sd[k] = v.detach().cpu().clone()
+    return swa_sd
+
+
+def save_diloco_e2e_delta(
+    out_path: Path,
+    ac_sd: dict[str, torch.Tensor],
+    ac_anchor: dict[str, torch.Tensor],
+    voc_sd: dict[str, torch.Tensor] | None,
+    voc_anchor: dict[str, torch.Tensor] | None,
+    *,
+    worker_id: str,
+    step: int,
+    arch: str,
+) -> Path:
+    def _diff(cur: dict[str, torch.Tensor], anc: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        return {
+            k: (v.detach().cpu().float() - anc[k].detach().cpu().float()).contiguous()
+            for k, v in cur.items()
+            if k in anc and anc[k].shape == v.shape and v.is_floating_point()
+        }
+
+    payload: dict[str, Any] = {
+        "schema": "xsr.diloco_e2e_delta/v6",
+        "worker_id": worker_id,
+        "step": int(step),
+        "arch": arch,
+        "acoustic_delta": _diff(ac_sd, ac_anchor),
+    }
+    if voc_sd is not None and voc_anchor is not None:
+        payload["vocoder_delta"] = _diff(voc_sd, voc_anchor)
+    tmp = out_path.with_suffix(".pt.tmp")
+    torch.save(payload, tmp)
+    os.replace(tmp, out_path)
+    return out_path
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--stage", type=int, choices=[2, 3], required=True)
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6"], help="Track A (v5) or Track B (v6)")
+    ap.add_argument("--preset", default="", help="Optional acoustic preset override")
+    ap.add_argument("--vocos-preset", default="", help="Optional vocoder preset override")
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
+    ap.add_argument("--cache-dir", required=True)
+    ap.add_argument("--align-json", required=True)
+    ap.add_argument("--breath-bank", default="")
+    ap.add_argument("--refbank", default="")
+    ap.add_argument("--exclude-uids", default=DEFAULT_EXCLUDE_UIDS)
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--init-acoustic", default="")
+    ap.add_argument("--init-vocoder", default="")
+    ap.add_argument("--warmstart-v5-acoustic", default="", help="Warm-start Track B acoustic from v5 champion weights")
+    ap.add_argument("--warmstart-v5-vocoder", default="", help="Warm-start Track B vocoder from v5 champion weights")
+    ap.add_argument("--diloco-anchor", default="", help="DiLoCo anchor E2E checkpoint for delta tracking")
+    ap.add_argument("--worker-id", default="worker0")
+    ap.add_argument("--init-disc", default="")
+    ap.add_argument("--resume", default="")
+    ap.add_argument("--jsr-ckpt", default="")
+    ap.add_argument("--jsr-spm", default="")
+    ap.add_argument("--steps", type=int, default=40_000)
+    ap.add_argument("--batch-size", type=int, default=6)
+    ap.add_argument("--grad-accum", type=int, default=2)
+    ap.add_argument("--lr", type=float, default=1.5e-4)
+    ap.add_argument("--voc-lr", type=float, default=4.0e-5)
+    ap.add_argument("--disc-start", type=int, default=1_500)
+    ap.add_argument("--multi-sentence-prob", type=float, default=0.55)
+    ap.add_argument("--max-frames", type=int, default=2000)
+    ap.add_argument("--route-b-frames", type=int, default=320)
+    ap.add_argument("--route-d-every", type=int, default=2, help="Target-anchored two-draw cadence")
+    ap.add_argument("--rho0", type=float, default=0.05)
+    ap.add_argument("--rho-levels", default="0.0,0.05,0.10,0.15")
+    ap.add_argument("--wavlm-model", default="microsoft/wavlm-base-plus")
+    ap.add_argument("--no-wavlm", action="store_true")
+    ap.add_argument("--freerun-temp", type=float, default=0.80)
+    ap.add_argument("--qat", action="store_true", help="Enable Rust-exact Mixed-Precision INT8 QAT on acoustic")
+    ap.add_argument("--qat-vocos", action="store_true", help="Enable Rust-exact Trunk-INT8 QAT on vocoder")
+    ap.add_argument("--smoothquant-fold", action="store_true")
+    ap.add_argument("--smoothquant-alpha", type=float, default=0.5)
+    ap.add_argument("--smoothquant-calib-batches", type=int, default=16)
+    ap.add_argument("--swa-start", type=int, default=0, help="Step to begin Pure Convex SWA averaging (0=off)")
+    ap.add_argument("--swa-every", type=int, default=500)
+    ap.add_argument("--save-every", type=int, default=2_000)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--seed", type=int, default=20260608)
+    ap.add_argument("--no-preload", action="store_true")
+    args = ap.parse_args()
+
+    if not HAS_HVO6:
+        raise ImportError(
+            f"xsr.hvo6 package is required to run train_v6_acoustic_e2e_48k.py (merge Lanes 1 & 2 first): {_HVO6_IMPORT_ERR}"
+        )
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    device, amp_dtype = _select_device(args.device)
+
+    cache_dir = Path(args.cache_dir)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmvn = json.loads((cache_dir / "cmvn_48k.json").read_text(encoding="utf-8"))
+    wh = cmvn["prosody_whitening"]
+
+    exclude_uids: set[str] = set()
+    if args.exclude_uids and os.path.exists(args.exclude_uids):
+        exclude_uids = {ln.strip() for ln in Path(args.exclude_uids).read_text(encoding="utf-8").splitlines() if ln.strip()}
+
+    def_ac, def_voc = ARCH_PRESETS[args.arch]
+    ac_preset = args.preset or def_ac
+    voc_preset = args.vocos_preset or def_voc
+    ac_cfg = ACOUSTIC_PRESETS[ac_preset]
+    voc_cfg = VOCOS_PRESETS[voc_preset]
+
+    ac = XsrAcousticModel(ac_cfg).to(device)
+    ac_macs = estimate_acoustic_macs_per_sec(ac_cfg)
+    print(
+        f"[S{args.stage}-v6/{args.arch}] Acoustic={ac_preset} ({ac.num_params():,} params, "
+        f"MACs/s={ac_macs['total_macs_m']:.1f}M: dec={ac_macs['decoder_macs_m']:.1f}M, flow={ac_macs['flow_refiner_macs_m']:.1f}M)",
+        flush=True,
+    )
+
+    # Load acoustic weights (DiLoCo anchor > v5->v6 warmstart > init_acoustic)
+    ac_anchor_sd: dict[str, torch.Tensor] | None = None
+    voc_anchor_sd: dict[str, torch.Tensor] | None = None
+    if args.diloco_anchor and os.path.exists(args.diloco_anchor) and not args.resume:
+        ack = torch.load(args.diloco_anchor, map_location="cpu", weights_only=False)
+        ac_sd = _extract_sd(ack, ("swa", "ema", "acoustic", "model"))
+        ac.load_state_dict(ac_sd, strict=False)
+        ac_anchor_sd = {k: v.detach().cpu().clone() for k, v in ac.state_dict().items()}
+        print(f"[S{args.stage}-v6] Loaded DiLoCo acoustic anchor {args.diloco_anchor}", flush=True)
+    elif args.warmstart_v5_acoustic and os.path.exists(args.warmstart_v5_acoustic) and not args.resume:
+        wck = torch.load(args.warmstart_v5_acoustic, map_location="cpu", weights_only=False)
+        wsd = _extract_sd(wck, ("swa", "ema", "acoustic", "model"))
+        if args.arch == "v6":
+            ws_info = warmstart_acoustic_v6_from_v5(ac, wsd)
+            print(f"[S{args.stage}-v6] Surgical v5->v6 acoustic warmstart: {ws_info}", flush=True)
+        else:
+            ac.load_state_dict(wsd, strict=False)
+    elif args.init_acoustic and os.path.exists(args.init_acoustic) and not args.resume:
+        ick = torch.load(args.init_acoustic, map_location="cpu", weights_only=False)
+        ac.load_state_dict(_extract_sd(ick, ("swa", "ema", "acoustic", "model")), strict=False)
+    ac.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
+    ac.set_prosody_whitening(wh)
+    if ac_anchor_sd is None:
+        ac_anchor_sd = {k: v.detach().cpu().clone() for k, v in ac.state_dict().items()}
+
+    # Dataset & DataLoader (multi-sentence crops for Route C)
+    breath_bank = RealBreathRoomBank(args.breath_bank)
+    ds = MultiSentenceJennyDatasetV5(
+        str(cache_dir / "manifest_train.jsonl"), args.align_json, breath_bank, wh=wh,
+        cache_dir=cache_dir, exclude_uids=exclude_uids,
+        multi_sentence_prob=args.multi_sentence_prob, max_frames=args.max_frames,
+        pt_dropout=0.25, load_wav=(args.stage == 3), preload_ram=not args.no_preload,
+    )
+    sampler = BucketBatchSampler(ds, batch_size=args.batch_size, seed=args.seed)
+    dl = DataLoader(
+        ds, batch_sampler=sampler, num_workers=args.workers, collate_fn=collate_v5,
+        pin_memory=(device.type == "cuda"), persistent_workers=(args.workers > 0),
+    )
+
+    # Stage 3 Vocoder & Waveform Critics
+    voc: XsrVocos | None = None
+    voc_ema: XsrVocos | None = None
+    disc_bs: nn.Module | None = None
+    disc_tri: TriDiscriminatorV4 | None = None
+    ms_mel_loss: MultiScaleMelLoss | None = None
+    erb_ap_loss: nn.Module | None = None
+    lvl4_voc: LivingVoiceVocoderLossV4 | None = None
+    hpl_v6: nn.Module | None = None
+    wavlm: FrozenWavLMCritic | None = None
+    jsr_critic: JsrWaveformCriticV4 | None = None
+    lattice_ctc: nn.Module | None = None
+
+    if args.stage == 3:
+        voc = XsrVocos(voc_cfg).to(device)
+        vmacs = estimate_vocos_macs_per_sec(voc_cfg)
+        print(
+            f"[S3-v6/{args.arch}] Vocoder={voc_preset} ({voc.num_params():,} params, "
+            f"MACs/s={vmacs['total_macs_m']:.1f}M)",
+            flush=True,
+        )
+        if args.diloco_anchor and os.path.exists(args.diloco_anchor) and not args.resume:
+            ack = torch.load(args.diloco_anchor, map_location="cpu", weights_only=False)
+            vsd = _extract_sd(ack, ("vocoder_swa", "vocoder_ema", "vocoder", "vocos"))
+            if isinstance(vsd, dict) and vsd is not ack:
+                voc.load_state_dict(vsd, strict=False)
+            voc_anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
+        elif args.warmstart_v5_vocoder and os.path.exists(args.warmstart_v5_vocoder) and not args.resume:
+            vck = torch.load(args.warmstart_v5_vocoder, map_location="cpu", weights_only=False)
+            vsd = _extract_sd(vck, ("swa", "vocoder_ema", "ema", "model", "vocoder"))
+            if voc_cfg.source_true_v6:
+                vws = warmstart_vocos_v6_from_v5(voc, vsd)
+                print(f"[S3-v6] Surgical v5->v6 vocoder warmstart: {vws}", flush=True)
+            else:
+                voc.load_state_dict(vsd, strict=False)
+        elif args.init_vocoder and os.path.exists(args.init_vocoder) and not args.resume:
+            vck = torch.load(args.init_vocoder, map_location="cpu", weights_only=False)
+            voc.load_state_dict(_extract_sd(vck, ("swa", "vocoder_ema", "ema", "model", "vocoder")), strict=False)
+        voc.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
+        if voc_anchor_sd is None:
+            voc_anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
+
+        disc_bs = BandSplitSpectralDiscriminator48k(
+            sample_rate=voc_cfg.sample_rate,
+            band_edges_hz=(0.0, 3000.0, 6000.0, 12000.0, 18000.0, 24000.0),
+        ).to(device)
+        disc_tri = TriDiscriminatorV4(sr=voc_cfg.sample_rate).to(device)
+        ms_mel_loss = MultiScaleMelLoss(V2_48K).to(device)
+        erb_ap_loss = AperiodicityAwareERBSpectralLoss(sample_rate=voc_cfg.sample_rate).to(device)
+        lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples).to(device)
+        hpl_v6 = HplV6ProductionLoss(
+            sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples,
+            n_fft=voc_cfg.fft_size, f_harm_max_hz=10_000.0,
+        ).to(device)
+        if not args.no_wavlm:
+            wavlm = FrozenWavLMCritic(model_name=args.wavlm_model).to(device)
+        if args.jsr_ckpt and args.jsr_spm and os.path.exists(args.jsr_ckpt) and os.path.exists(args.jsr_spm):
+            jsr_critic = JsrWaveformCriticV4(args.jsr_ckpt, args.jsr_spm).to(device)
+            lattice_ctc = CompleteSpanLatticeCTCLoss(jsr_critic, input_sr=voc_cfg.sample_rate, recognizer_sr=16_000).to(device)
+            print("[S3-v6] Wired CompleteSpanLatticeCTCLoss on JsrWaveformCriticV4", flush=True)
+
+    # Optional SmoothQuant + Rust-exact INT8 QAT (using fixed qat.py FP32 allowlist!)
+    if args.smoothquant_fold and not args.resume:
+        calibrate_and_apply_smoothquant(
+            ac, voc, dl, device,
+            n_batches=args.smoothquant_calib_batches, alpha=args.smoothquant_alpha,
+        )
+    if args.qat:
+        q_ac = apply_int8_qat(ac, is_vocos=False, postnet_layers=0, v4_mixed_precision=True)
+        print(f"[S{args.stage}-v6] Enabled Rust-exact INT8 QAT on {len(q_ac)} acoustic layers", flush=True)
+    if args.qat_vocos and voc is not None:
+        q_voc = apply_int8_qat(voc, is_vocos=True, postnet_layers=0, v4_mixed_precision=True)
+        print(f"[S3-v6] Enabled Rust-exact INT8 QAT on {len(q_voc)} vocoder layers", flush=True)
+
+    ac_ema = copy.deepcopy(ac).eval()
+    for p in ac_ema.parameters():
+        p.requires_grad_(False)
+    ac_swa_sd: dict[str, torch.Tensor] | None = None
+    voc_swa_sd: dict[str, torch.Tensor] | None = None
+    swa_count = 0
+    if voc is not None:
+        voc_ema = copy.deepcopy(voc).eval()
+        for p in voc_ema.parameters():
+            p.requires_grad_(False)
+
+    pros_ch_weights = torch.tensor([3.0] * 4 + [1.2] * 4 + [1.5] * 4 + [0.35] * 16, device=device, dtype=torch.float32)
+
+    # Free-run prosody & Mel critics
+    hnd = HumanNormDistance(queue_size=512, min_pool=4).to(device)
+    if args.refbank and os.path.exists(args.refbank) and args.refbank.endswith(".safetensors"):
+        ref_bank = ReferenceBank.load(args.refbank, verify=True)
+        hnd = HumanNormDistance.from_bank(ref_bank, queue_size=512).to(device)
+    freerun_pros_loss = FreeRunProsodyLoss(hnd, temp=args.freerun_temp).to(device)
+    pros_disc = MultiScaleProsodyDiscriminatorV4(in_ch=8).to(device)
+    mel_disc = MultiScaleMelDeltaPatchGAN().to(device)
+    art_loss = ArticulationRhythmLossV4().to(device)
+
+    # FullParameterBudgetController + earned RhoSchedule over the full trainable generator union
+    ac_params = [p for p in ac.parameters() if p.requires_grad]
+    voc_params = [p for p in voc.parameters() if p.requires_grad] if voc is not None else []
+    gen_params = ac_params + voc_params
+
+    rho_levels = tuple(float(x) for x in args.rho_levels.split(",") if x.strip())
+    rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
+    fam_shares = {
+        "fr_prosody": 0.18,
+        "streaming_multi": 0.14,
+        "clock_texture": 0.16,
+        "frication_48k": 0.16,
+        "consonant_timing": 0.14,
+        "two_draw_diversity": 0.12,
+        "breath_diversity": 0.10,
+    }
+    controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
+
+    g_groups: list[dict[str, Any]] = [{"params": ac_params, "lr": args.lr}]
+    if voc_params:
+        g_groups.append({"params": voc_params, "lr": args.voc_lr})
+    opt_g = torch.optim.AdamW(g_groups, betas=(0.8, 0.98), weight_decay=1e-4)
+
+    d_params = list(pros_disc.parameters()) + list(mel_disc.parameters())
+    if disc_bs is not None:
+        d_params += list(disc_bs.parameters())
+    if disc_tri is not None:
+        d_params += list(disc_tri.parameters())
+    opt_d = torch.optim.AdamW(d_params, lr=max(args.lr, args.voc_lr) * 1.1, betas=(0.8, 0.99), weight_decay=1e-4)
+
+    def _lr_mult(st: int) -> float:
+        warm = min(1500, max(1, args.steps // 10))
+        if st < warm:
+            return float(st + 1) / float(warm)
+        prog = min(1.0, (st - warm) / max(1, args.steps - warm))
+        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+    sched_g = torch.optim.lr_scheduler.LambdaLR(opt_g, _lr_mult)
+    sched_d = torch.optim.lr_scheduler.LambdaLR(opt_d, _lr_mult)
+
+    start_step = 0
+    if args.resume and os.path.exists(args.resume):
+        rck = torch.load(args.resume, map_location="cpu", weights_only=False)
+        ac.load_state_dict(rck["acoustic"], strict=False)
+        if "ema" in rck:
+            ac_ema.load_state_dict(rck["ema"], strict=False)
+        if voc is not None and "vocoder" in rck:
+            voc.load_state_dict(rck["vocoder"], strict=False)
+        if voc_ema is not None and "vocoder_ema" in rck:
+            voc_ema.load_state_dict(rck["vocoder_ema"], strict=False)
+        if "controller" in rck:
+            controller.load_state_dict(rck["controller"])
+        for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
+            if k in rck:
+                obj.load_state_dict(rck[k])
+        if "swa" in rck and isinstance(rck["swa"], dict):
+            ac_swa_sd = rck["swa"]
+            voc_swa_sd = rck.get("vocoder_swa")
+            swa_count = int(rck.get("swa_count", 1))
+        start_step = int(rck.get("step", 0))
+        print(f"[S{args.stage}-v6] Resumed from {args.resume} at step {start_step}", flush=True)
+
+    step = start_step
+    t0 = time.time()
+    log_f = open(out_dir / f"train_stage{args.stage}_v6_{args.arch}.jsonl", "a", encoding="utf-8")
+    stream_chunks = [4, 8, 16]
+    dl_iter = iter(dl)
+
+    def _next_batch() -> dict[str, Any]:
+        nonlocal dl_iter
+        try:
+            return next(dl_iter)
+        except StopIteration:
+            dl_iter = iter(dl)
+            return next(dl_iter)
+
+    while step < args.steps:
+        use_disc = step >= args.disc_start
+        do_route_d = (args.stage == 3) and (step % max(1, args.route_d_every) == 0)
+
+        opt_g.zero_grad(set_to_none=True)
+        if use_disc:
+            opt_d.zero_grad(set_to_none=True)
+
+        grad_acc = GradientAccumulator(gen_params)
+        stats: dict[str, float] = defaultdict(float)
+
+        for micro in range(args.grad_accum):
+            batch = _next_batch()
+            phone_ids = batch["phone_ids"].to(device, non_blocking=True)
+            phone_lens = batch["phone_lens"].to(device, non_blocking=True)
+            spk = batch["speaker_ids"].to(device, non_blocking=True)
+            durs_100 = batch["durs_100"].to(device, non_blocking=True)
+            clause_plans = batch["clause_plans"].to(device, non_blocking=True)
+            mel_gt = batch["mel"].to(device, non_blocking=True)
+            f0_hz = batch["f0_hz"].to(device, non_blocking=True)
+            log_f0_z = batch["log_f0_z"].to(device, non_blocking=True)
+            vuv = batch["vuv"].to(device, non_blocking=True)
+            log_e_z = batch["log_e_z"].to(device, non_blocking=True)
+            ap_4band = batch["ap_4band"].to(device, non_blocking=True)
+            mel_lens = batch["mel_lens"].to(device, non_blocking=True)
+            texts = batch["texts"]
+            wav_gt = batch["wav"].to(device, non_blocking=True) if "wav" in batch else None
+
+            B, T_max, _ = mel_gt.shape
+            mel_mask = torch.arange(T_max, device=device)[None] < mel_lens[:, None]
+            mel_gt_norm = ac.cmvn(mel_gt)
+            t25_max = T_max // 4
+            tok_w, pack_w = build_token_and_pack_weights(phone_ids, durs_100, t25_max)
+
+            # Route C streaming chunk selection from [4, 8, 16]
+            dec_chunk = random.choice(stream_chunks)
+            tc_choice = random.choice([8, 16, 32, 0])
+            dur_scale_a = 1.0
+            if random.random() < 0.25:
+                avg_fpp = float(mel_lens.float().sum().item()) / max(float(phone_lens.float().sum().item()), 1.0)
+                dur_scale_a = max(0.72, min(1.38, avg_fpp / 7.4))
+
+            # =====================================================================
+            # ROUTE A: Aligned acoustic + flows + aligned vocoder
+            # =====================================================================
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
+                out_a = ac(
+                    phone_ids, phone_lens, spk,
+                    durs_100=durs_100, log_f0=log_f0_z, vuv=vuv, log_e=log_e_z, ap_4band=ap_4band,
+                    clause_plan=clause_plans, dur_scale=dur_scale_a, chunk=dec_chunk, text_chunk=tc_choice,
+                    return_balancer=True, prosody_temp=0.80,
+                )
+
+            with torch.autocast(device_type=device.type, enabled=False):
+                T_a = min(T_max, out_a["mel_pre_norm"].shape[1])
+                m_a = mel_mask[:, :T_a]
+                m_af = m_a.float()
+                t25_a = T_a // 4
+
+                l_mel_pre = (F.l1_loss(out_a["mel_pre_norm"][:, :T_a].float(), mel_gt_norm[:, :T_a].float(), reduction="none").mean(dim=-1) * m_af).sum() / m_af.sum().clamp(min=1.0)
+                l_seam = pack_seam_continuity_loss(out_a["mel_pre_norm"][:, :T_a].float(), mel_gt_norm[:, :T_a].float(), seam_weight=4.0, mask=m_a)
+                l_plan = ac.clause_plan_flow.cfm_loss(out_a["h_txt_pre_plan"], clause_plans, out_a["txt_pad"]) if ac.clause_plan_flow is not None else mel_gt.new_zeros(())
+                l_dur_cfm = ac.dur_flow.cfm_loss(out_a["h_txt"], torch.log1p(durs_100.float()), out_a["txt_pad"], token_weights=tok_w)
+                pros_tgt_pack = build_whitened_prosody_pack(ac, log_f0_z, vuv, log_e_z, ap_4band, t25_a)
+                l_pros_cfm = ac.prosody_flow.cfm_loss(
+                    out_a["x_25"][:, :t25_a], pros_tgt_pack, out_a["pad_25"][:, :t25_a],
+                    pack_weights=pack_w[:, :t25_a], channel_weights=pros_ch_weights, delta_curv_weight=0.25,
+                )
+                l_flow_mel = ac.flow_refiner.cfm_loss(
+                    out_a["mel_pre_norm"][:, :T_a], mel_gt_norm[:, :T_a], out_a["h_up"][:, :T_a], m_a,
+                    film_cond=out_a.get("film_cond")[:, :T_a] if out_a.get("film_cond") is not None else None,
+                    shortcut_weight=1.0,
+                )
+                l_art, _ = art_loss(out_a["mel_post_norm"][:, :T_a].float(), mel_gt_norm[:, :T_a].float(), mask=m_a)
+
+                # Core acoustic anchor loss (strictly FP32)
+                l_core = (
+                    2.0 * l_mel_pre + 0.5 * l_seam + 0.8 * l_plan + 1.0 * l_dur_cfm
+                    + 1.5 * l_pros_cfm + 2.0 * l_flow_mel + 0.5 * l_art + 0.05 * out_a["balancer"].float()
+                )
+                l_auditory = l_mel_pre + l_flow_mel + l_art
+                l_content = mel_gt.new_zeros(())
+
+                # =====================================================================
+                # ROUTE C: Streaming consistency ([4,8,16] vs full) + Breath timbre diversity
+                # =====================================================================
+                l_stream_multi = mel_gt.new_zeros(())
+                if micro == 0:
+                    with torch.no_grad():
+                        out_full = ac(
+                            phone_ids, phone_lens, spk, durs_100=durs_100,
+                            log_f0=log_f0_z, vuv=vuv, log_e=log_e_z, ap_4band=ap_4band,
+                            clause_plan=clause_plans, chunk=0, text_chunk=0, prosody_temp=0.0,
+                        )
+                    l_stream_multi = (F.l1_loss(out_a["mel_pre_norm"][:, :T_a].float(), out_full["mel_pre_norm"][:, :T_a].float(), reduction="none").mean(dim=-1) * m_af).sum() / m_af.sum().clamp(min=1.0)
+
+                l_breath_div = mel_gt.new_zeros(())
+                if ac.breath_timbre_proj is not None and micro == 0:
+                    out_a_b2 = ac(
+                        phone_ids, phone_lens, spk,
+                        durs_100=durs_100, log_f0=log_f0_z, vuv=vuv, log_e=log_e_z, ap_4band=ap_4band,
+                        clause_plan=clause_plans, dur_scale=dur_scale_a, chunk=dec_chunk, text_chunk=tc_choice,
+                        prosody_temp=0.80,
+                    )
+                    l_breath_div = breath_timbre_diversity_loss(
+                        out_a["mel_post_norm"][:, :T_a], out_a_b2["mel_post_norm"][:, :T_a], phone_ids, durs_100
+                    )
+
+                # =====================================================================
+                # ROUTE B: Free-Run (1.0x AND 1.5x speed + CompleteSpanLatticeCTCLoss!)
+                # =====================================================================
+                l_fr_dhnd, _, fr_out = freerun_pros_loss(ac, phone_ids, phone_lens, spk)
+                l_pause_1x, _ = pause_hierarchy_monotonicity_hinge(fr_out["pred_durs"], phone_ids, out_a["txt_pad"])
+                l_fr_pros = l_fr_dhnd + 0.5 * l_pause_1x
+
+                B_rb = min(B, 4)
+                # Alternate/joint 1.0x and 1.5x (dur_scale=0.667) free-run to train rate_pause_exponents & rate_dur_head!
+                dur_scale_b = (2.0 / 3.0) if (step % 2 == 1) else 1.0
+                out_free = ac.forward_closed_loop(
+                    phone_ids[:B_rb], phone_lens[:B_rb], spk[:B_rb],
+                    chunk=dec_chunk, text_chunk=tc_choice, max_t100=min(T_max, max(400, args.route_b_frames)),
+                    dur_scale=dur_scale_b,
+                )
+                if dur_scale_b < 0.9:
+                    l_p15 = pause_floor_15x_loss(out_free["pred_durs"], phone_ids[:B_rb], out_a["txt_pad"][:B_rb])
+                    l_core = l_core + 0.4 * l_p15
+                    stats["l_p15"] += float(l_p15.item()) / float(args.grad_accum)
+
+                # =====================================================================
+                # STAGE 3 WAVEFORM: Route A aligned + Route B free-run + Route D two-draw!
+                # =====================================================================
+                fam_losses: dict[str, torch.Tensor] = {
+                    "fr_prosody": l_fr_pros,
+                    "streaming_multi": l_stream_multi,
+                    "breath_diversity": l_breath_div,
+                }
+                wav_real_crop = wav_syn_a = wav_free_b = wav_ref_b = None
+
+                if args.stage == 3 and voc is not None and wav_gt is not None and disc_bs is not None and disc_tri is not None:
+                    cf_a = max(32, (min(128, int(mel_lens.min().item()), T_a) // 4) * 4)
+                    n_s = (cf_a - 1) * 480 + 1920
+                    mc_l, vp_l, va_l, f0_l, vuv_l, wr_l = [], [], [], [], [], []
+                    use_gt_mel = (step % 3 == 0)
+                    for b in range(B):
+                        vb = min(int(mel_lens[b].item()), T_a)
+                        s0 = random.randint(0, max(0, vb - cf_a))
+                        e0 = s0 + cf_a
+                        if use_gt_mel:
+                            mc_l.append(mel_gt[b, s0:e0])
+                            vp_l.append(torch.stack([log_f0_z[b, s0:e0], vuv[b, s0:e0], log_e_z[b, s0:e0]], dim=-1))
+                            va_l.append(ap_4band[b, s0:e0])
+                        else:
+                            mc_l.append(out_a["mel_raw"][b, s0:e0])
+                            vp_l.append(out_a["vocoder_prosody"][b, s0:e0])
+                            va_l.append(out_a["vocoder_ap"][b, s0:e0])
+                        f0_l.append(f0_hz[b, s0:e0])
+                        vuv_l.append(vuv[b, s0:e0])
+                        wr = wav_gt[b, s0 * 480 : s0 * 480 + n_s]
+                        if wr.shape[-1] < n_s:
+                            wr = F.pad(wr, (0, n_s - wr.shape[-1]))
+                        wr_l.append(wr)
+
+                    mel_a_b = torch.stack(mc_l)
+                    vp_a = torch.stack(vp_l)
+                    va_a = torch.stack(va_l)
+                    f0_a = torch.stack(f0_l)
+                    vuv_a = torch.stack(vuv_l)
+                    wav_real_crop = torch.stack(wr_l).float()
+
+                    seed1 = (args.seed + step * 31 + micro) & 0x7FFFFFFF
+                    seed2 = (seed1 ^ 0x5A5A5A5A) + 1337
+
+                    # Route A immutable SynthesisTrainingResult
+                    res_a: SynthesisTrainingResult = voc(
+                        mel_a_b, prosody=vp_a, ap_4band=va_a, f0_hz=f0_a, vuv=vuv_a,
+                        seed=seed1, return_result=True, route_id="route_a",
+                    )
+                    Sm = min(wav_real_crop.shape[-1], res_a.waveform.shape[-1])
+                    wav_real_crop = wav_real_crop[:, :Sm]
+                    wav_syn_a = res_a.waveform[:, :Sm].float()
+
+                    # Route D: Target-Anchored Two-Draw (independent immutable result -> ZERO overwrite of res_a!)
+                    wav_d2: torch.Tensor | None = None
+                    if do_route_d and micro == 0:
+                        res_d2: SynthesisTrainingResult = voc(
+                            mel_a_b, prosody=vp_a, ap_4band=va_a, f0_hz=f0_a, vuv=vuv_a,
+                            seed=seed2, return_result=True, route_id="route_d_draw2",
+                        )
+                        wav_d2 = res_d2.waveform[:, :Sm].float()
+
+                    # Core aligned waveform fidelity (strictly FP32)
+                    l_ms_mel = ms_mel_loss(wav_syn_a, wav_real_crop)
+                    l_erb_a = erb_ap_loss(wav_syn_a, wav_real_crop, ap_4band=va_a, vuv=vuv_a)
+                    l_lvl4_a, _ = lvl4_voc(
+                        wav_real_crop, wav_syn_a, f0_a, vuv_a,
+                        v4_aux=res_a.source_aux, anchor=res_a.anchor, update_dual=(step >= 500 and micro == 0),
+                    )
+                    l_core = l_core + 4.0 * l_ms_mel + 2.5 * l_erb_a + 0.5 * l_lvl4_a
+                    l_auditory = l_auditory + l_ms_mel + l_erb_a
+                    stats["l_ms_mel"] += float(l_ms_mel.item()) / float(args.grad_accum)
+                    stats["l_erb"] += float(l_erb_a.item()) / float(args.grad_accum)
+
+                    # HPL-v6 families (Route A + Route D two-draw)
+                    l_hpl_a, hpl_diag = hpl_v6(
+                        wav_syn_a, wav_real_crop, vuv=vuv_a, y_pred_seed2=wav_d2,
+                        source_aux=res_a.source_aux, return_family_losses=True,
+                    )
+                    if isinstance(hpl_diag, dict) and isinstance(hpl_diag.get("family_losses"), dict):
+                        for fk, fv in hpl_diag["family_losses"].items():
+                            if fk in fam_shares:
+                                fam_losses[fk] = fv
+                    else:
+                        fam_losses["clock_texture"] = l_hpl_a
+
+                    # Route B free-run waveform + CompleteSpanLatticeCTCLoss (protected content normal!)
+                    Tf = out_free["mel_raw"].shape[1]
+                    cf_b = min(args.route_b_frames, Tf)
+                    vp_b = out_free["vocoder_prosody"][:, :cf_b]
+                    va_b = out_free["vocoder_ap"][:, :cf_b]
+                    f0_b = torch.exp((vp_b[..., 0].float() * ac.wh_lf0_std + ac.wh_lf0_mean).clamp(4.1, 6.4))
+                    vuv_b = vp_b[..., 1].float().clamp(0.0, 1.0)
+                    res_b: SynthesisTrainingResult = voc(
+                        out_free["mel_raw"][:, :cf_b], prosody=vp_b, ap_4band=va_b, f0_hz=f0_b, vuv=vuv_b,
+                        seed=seed1 + 7, return_result=True, route_id="route_b",
+                    )
+                    wav_free_b = res_b.waveform.float()
+                    Sb = min(wav_free_b.shape[-1], wav_gt.shape[-1])
+                    wav_free_b = wav_free_b[:, :Sb]
+                    wav_ref_b = wav_gt[:B_rb, :Sb].float()
+
+                    if lattice_ctc is not None and jsr_critic is not None:
+                        complete_m = out_free["len_100"] <= cf_b
+                        if complete_m.any():
+                            ctc_idxs = [b for b in range(B_rb) if bool(complete_m[b]) and texts[b].strip()]
+                            if ctc_idxs:
+                                idx_t = torch.tensor(ctc_idxs, device=device, dtype=torch.long)
+                                w_sel = wav_free_b.index_select(0, idx_t)
+                                w_lens = (out_free["len_100"].index_select(0, idx_t) * 480).clamp(max=Sb)
+                                ctc_res = lattice_ctc(
+                                    w_sel, w_lens,
+                                    texts=[texts[b] for b in ctc_idxs],
+                                    complete=torch.ones(len(ctc_idxs), dtype=torch.bool, device=device),
+                                )
+                                l_ctc = ctc_res.loss if hasattr(ctc_res, "loss") else (ctc_res[0] if isinstance(ctc_res, tuple) else ctc_res)
+                                l_content = l_content + l_ctc
+                                l_core = l_core + 1.5 * l_ctc
+                                stats["l_ctc"] += float(l_ctc.item()) / float(args.grad_accum)
+
+                    if wavlm is not None:
+                        with torch.no_grad():
+                            f_r, _ = wavlm.extract_layers(wav_ref_b)
+                        f_s, _ = wavlm.extract_layers(wav_free_b)
+                        l_fr_wlm = sum(differentiable_ssl_frechet_distance(fs.float(), fr.float()) for fs, fr in zip(f_s, f_r)) / max(len(f_s), 1)
+                        l_wlm_a = wavlm.feature_matching_loss(wav_real_crop, wav_syn_a).float()
+                        l_core = l_core + 2.0 * l_wlm_a + 1.0 * l_fr_wlm
+                        l_auditory = l_auditory + l_wlm_a
+
+                    # Discriminator step (outside generator controller!)
+                    if use_disc:
+                        yr_bs, yf_bs, _, _ = _call_disc(disc_bs, wav_real_crop.detach(), wav_syn_a.detach())
+                        yr_tr, yf_tr, _, _ = _call_disc(disc_tri, wav_real_crop.detach(), wav_syn_a.detach())
+                        yr_b, yf_b, _, _ = _call_disc(disc_bs, wav_ref_b.detach(), wav_free_b.detach())
+                        l_d_wav = hinge_disc_loss(yr_bs, yf_bs) + 0.5 * hinge_disc_loss(yr_tr, yf_tr) + 0.5 * hinge_disc_loss(yr_b, yf_b)
+                        (l_d_wav / float(args.grad_accum)).backward()
+                        stats["d_loss"] += float(l_d_wav.item()) / float(args.grad_accum)
+
+                        for p in d_params:
+                            p.requires_grad_(False)
+                        _, yf_g_bs, fmr_bs, fmg_bs = _call_disc(disc_bs, wav_real_crop, wav_syn_a, no_grad_real=True)
+                        _, yf_g_b, _, _ = _call_disc(disc_bs, wav_ref_b, wav_free_b, no_grad_real=True)
+                        l_adv_a, l_fm_a = hinge_gen_fm_loss(yf_g_bs, fmr_bs, fmg_bs)
+                        l_adv_b, _ = hinge_gen_fm_loss(yf_g_b, [], [])
+                        l_core = l_core + 0.5 * (l_adv_a + 0.5 * l_adv_b) + 1.5 * l_fm_a
+                        for p in d_params:
+                            p.requires_grad_(True)
+
+                # Collect exact full-parameter gradients for FullParameterBudgetController
+                g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
+                g_aud = all_generator_grads(l_auditory, gen_params, retain_graph=True)
+                grad_acc.add("core", g_core)
+                grad_acc.add("auditory", g_aud)
+                if l_content.requires_grad:
+                    g_cont = all_generator_grads(l_content, gen_params, retain_graph=True)
+                    grad_acc.add("content", g_cont)
+
+                active_fams = [(k, v) for k, v in fam_losses.items() if k in fam_shares and isinstance(v, torch.Tensor) and v.requires_grad]
+                for idx_f, (fk, fv) in enumerate(active_fams):
+                    gf = all_generator_grads(fv, gen_params, retain_graph=((idx_f + 1) < len(active_fams)))
+                    grad_acc.add(fk, gf)
+                grad_acc.end_microbatch()
+                stats["l_core"] += float(l_core.item()) / float(args.grad_accum)
+
+        # Controller combine (3-normal intersection cone: content, auditory, core) + apply
+        reduced = grad_acc.finalize(mean_over_micro=True)
+        g0 = reduced["core"]
+        protected = {"core": g0, "auditory": reduced["auditory"]}
+        if "content" in reduced:
+            protected["content"] = reduced["content"]
+        fam_grads = {k: v for k, v in reduced.items() if k in fam_shares}
+        ctrl_step = controller.combine(g0, fam_grads, protected=protected)
+
+        if use_disc:
+            torch.nn.utils.clip_grad_norm_(d_params, 2.0)
+            opt_d.step()
+            sched_d.step()
+
+        if controller.apply(ctrl_step):
+            torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
+            opt_g.step()
+            sched_g.step()
+
+        # EMA + Pure Convex SWA updates
+        with torch.no_grad():
+            ema_d = 0.995 if step < 2000 else 0.999
+            for pe, p in zip(ac_ema.parameters(), ac.parameters()):
+                pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
+            if voc is not None and voc_ema is not None:
+                for pe, p in zip(voc_ema.parameters(), voc.parameters()):
+                    pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
+            if args.swa_start > 0 and (step + 1) >= args.swa_start and ((step + 1) % args.swa_every == 0):
+                swa_count += 1
+                ac_swa_sd = _update_convex_swa(ac_swa_sd, ac.state_dict(), swa_count)
+                if voc is not None:
+                    voc_swa_sd = _update_convex_swa(voc_swa_sd, voc.state_dict(), swa_count)
+
+        step += 1
+        if step % 50 == 0 or step == 1:
+            sps = max(1, step - start_step) / max(time.time() - t0, 1e-3)
+            rec = {
+                "step": step,
+                "stage": args.stage,
+                "arch": args.arch,
+                "l_core": round(stats["l_core"], 4),
+                "l_ms_mel": round(stats["l_ms_mel"], 4),
+                "l_erb": round(stats["l_erb"], 4),
+                "l_ctc": round(stats["l_ctc"], 4),
+                "l_p15": round(stats["l_p15"], 4),
+                "rho": round(controller.rho, 4),
+                "min_cos": round(float(ctrl_step.diagnostics.get("min_protected_cos", 0.0)), 4),
+                "ctrl_reason": ctrl_step.reason,
+                "sps": round(sps, 2),
+            }
+            log_f.write(json.dumps(rec) + "\n")
+            log_f.flush()
+            print(
+                f"[S{args.stage}-v6/{args.arch} {step:6d}/{args.steps}] core={rec['l_core']:.3f} "
+                f"mel={rec['l_ms_mel']:.3f} erb={rec['l_erb']:.3f} ctc={rec['l_ctc']:.3f} "
+                f"p15={rec['l_p15']:.3f} rho={rec['rho']:.3f} cos={rec['min_cos']:+.3f} | {sps:.2f} it/s",
+                flush=True,
+            )
+
+        if step % args.save_every == 0 or step == args.steps:
+            ck: dict[str, Any] = {
+                "schema": "xsr.ckpt.e2e/v6",
+                "step": step,
+                "stage": args.stage,
+                "arch": args.arch,
+                "cfg": ac_cfg.to_dict(),
+                "vocoder_cfg": voc_cfg.to_dict(),
+                "prosody_whitening": wh,
+                "acoustic": ac.state_dict(),
+                "ema": ac_ema.state_dict(),
+                "swa": ac_swa_sd,
+                "swa_count": swa_count,
+                "controller": controller.state_dict(),
+                "opt_g": opt_g.state_dict(),
+                "opt_d": opt_d.state_dict(),
+                "sched_g": sched_g.state_dict(),
+                "sched_d": sched_d.state_dict(),
+            }
+            if voc is not None and voc_ema is not None:
+                ck["vocoder"] = voc.state_dict()
+                ck["vocoder_ema"] = voc_ema.state_dict()
+                ck["vocoder_swa"] = voc_swa_sd
+            torch.save(ck, out_dir / f"e2e_stage{args.stage}_v6_latest.pt")
+            if step % (args.save_every * 2) == 0 or step == args.steps:
+                torch.save(ck, out_dir / f"e2e_stage{args.stage}_v6_step{step}.pt")
+            save_diloco_e2e_delta(
+                out_dir / "diloco_worker_delta.pt",
+                ac.state_dict(), ac_anchor_sd,
+                voc.state_dict() if voc is not None else None, voc_anchor_sd,
+                worker_id=args.worker_id, step=step, arch=args.arch,
+            )
+            print(f"  [Saved] {out_dir / f'e2e_stage{args.stage}_v6_latest.pt'} + diloco_worker_delta.pt (step {step})", flush=True)
+
+    log_f.close()
+
+
+if __name__ == "__main__":
+    main()

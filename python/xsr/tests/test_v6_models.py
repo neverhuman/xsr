@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import py_compile
+import tempfile
+from pathlib import Path
+
+import pytest
+import torch
+from safetensors.torch import load_file
+
+from xsr.export import SCHEMA_V5, SCHEMA_V6, export_bundle
+from xsr.g2p import B_COMMA_ID, B_PARAGRAPH_ID, BREATH_ID, BREATH_SOFT_ID, SIL_ID, SP_LONG_ID
+from xsr.models.acoustic import (
+    ACOUSTIC_PRESETS,
+    XsrAcousticModel,
+    estimate_acoustic_macs_per_sec,
+    warmstart_acoustic_v6_from_v5,
+)
+from xsr.models.vocos import (
+    VOCOS_PRESETS,
+    SynthesisTrainingResult,
+    XsrVocos,
+    estimate_vocos_macs_per_sec,
+    warmstart_vocos_v6_from_v5,
+)
+from xsr.qat import apply_int8_qat, int8_qat_targets
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+
+def _make_vocos_inputs(B: int = 2, T: int = 24, n_mels: int = 128):
+    torch.manual_seed(42)
+    mel = torch.randn(B, T, n_mels)
+    pros = torch.randn(B, T, 3)
+    pros[..., 1] = torch.linspace(0.0, 1.0, T).unsqueeze(0).expand(B, T)
+    ap = torch.rand(B, T, 4) * 0.5
+    f0 = torch.full((B, T), 210.0)
+    vuv = (torch.arange(T).unsqueeze(0).expand(B, T) >= 4).float()
+    return mel, pros, ap, f0, vuv
+
+
+def test_synthesis_training_result_immutability_and_two_draw_isolation():
+    torch.manual_seed(7)
+    voc = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V6"]).train()
+    mel, pros, ap, f0, vuv = _make_vocos_inputs(B=2, T=20)
+
+    # First verify legacy call sets _last_v3_aux/_last_anchor
+    wav_legacy, bal_legacy = voc(mel, return_balancer=True, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv, seed=11)
+    assert wav_legacy.shape == (2, (20 - 1) * 480 + 1920)
+    assert torch.isfinite(bal_legacy)
+    sentinel_aux = voc._last_v3_aux
+    sentinel_anchor = voc._last_anchor
+    assert sentinel_aux is not None and sentinel_anchor is not None
+
+    # Now perform two independent seeded draws via return_result=True
+    res1 = voc(
+        mel, return_balancer=True, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv,
+        seed=101, return_result=True, route_id="route_d_draw1",
+    )
+    res2 = voc(
+        mel, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv,
+        seed=202, return_result=True, route_id="route_d_draw2",
+    )
+    assert isinstance(res1, SynthesisTrainingResult)
+    assert isinstance(res2, SynthesisTrainingResult)
+    assert res1.route_id == "route_d_draw1" and res1.seed == 101
+    assert res2.route_id == "route_d_draw2" and res2.seed == 202
+    assert res1.balancer is not None and res2.balancer is None
+
+    # Frozen dataclass immutability
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        res1.route_id = "mutated"  # type: ignore[misc]
+
+    # Strict isolation: draw 2 never overwrites draw 1 OR legacy mutable slots!
+    assert res1.source_aux is not None and res2.source_aux is not None
+    assert res1.source_aux is not res2.source_aux
+    assert voc._last_v3_aux is sentinel_aux
+    assert voc._last_anchor is sentinel_anchor
+    assert not torch.allclose(res1.waveform, res2.waveform)
+    assert not torch.allclose(res1.source_aux["noise_re"], res2.source_aux["noise_re"])
+
+
+def test_vocos_v6_architecture_grads_lookahead_and_smooth_erb128():
+    torch.manual_seed(13)
+    cfg = VOCOS_PRESETS["NSF_VOCOS_48K_V6"]
+    assert cfg.d_model == 320 and cfg.ffn_mult == 3 and cfg.n_blocks == 8
+    assert cfg.n_erb_noise == 128 and cfg.lookahead_blocks == 2 and cfg.exc_stride == 4
+    voc = XsrVocos(cfg).train()
+    assert voc.exc_in is not None and voc.exc_in.in_features == 120
+    assert voc.exc_mid is not None and voc.exc_mid.in_features == 120
+    assert voc.source_ctrl_head.out_features == 10
+    assert voc.head.out_features == 2 * 427 + 128
+
+    # Smooth 128-ERB partition of unity (every FFT bin column sums to 1.0)
+    col_sum = voc.erb_to_bin.sum(dim=0)
+    assert torch.allclose(col_sum, torch.ones_like(col_sum), atol=1e-5)
+
+    # Forward + backward checking live gradients into ALL 10 source_ctrl_head channels (including [6..9]!)
+    mel, pros, ap, f0, vuv = _make_vocos_inputs(B=1, T=16)
+    res = voc(mel, return_balancer=True, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv, seed=777, return_result=True)
+    assert res.waveform.shape == (1, (16 - 1) * 480 + 1920)
+    assert torch.isfinite(res.waveform).all()
+    assert res.source_aux is not None
+    for key in ("sigma_jit", "sigma_shim", "hf_gate_depth", "hf_gate_phase"):
+        assert key in res.source_aux
+
+    loss = res.waveform.square().mean() + 0.01 * res.balancer
+    loss.backward()
+    sc_bias_grad = voc.source_ctrl_head.bias.grad
+    assert sc_bias_grad is not None and torch.isfinite(sc_bias_grad).all()
+    # Channels 6 (sigma_jit), 7 (sigma_shim), 8 (hf_gate_depth), 9 (hf_gate_phase) MUST receive nonzero grads!
+    assert sc_bias_grad[6].abs().item() > 0.0, "sigma_jit channel [6] got zero gradient!"
+    assert sc_bias_grad[7].abs().item() > 0.0, "sigma_shim channel [7] got zero gradient!"
+    assert sc_bias_grad[8].abs().item() > 0.0, "hf_gate_depth channel [8] got zero gradient!"
+    assert sc_bias_grad[9].abs().item() > 0.0, "hf_gate_phase channel [9] got zero gradient!"
+
+    # Verify exact 2-frame lookahead budget (0 ms extra TTFA): perturbing frames >= 18 must NOT affect anchor[:16]
+    voc.eval()
+    mel1, pros1, ap1, f01, vuv1 = _make_vocos_inputs(B=1, T=24)
+    mel2 = mel1.clone()
+    mel2[:, 18:, :] += 4.0
+    with torch.no_grad():
+        r1 = voc(mel1, prosody=pros1, ap_4band=ap1, f0_hz=f01, vuv=vuv1, seed=99, return_result=True)
+        r2 = voc(mel2, prosody=pros1, ap_4band=ap1, f0_hz=f01, vuv=vuv1, seed=99, return_result=True)
+    assert r1.anchor is not None and r2.anchor is not None
+    diff = (r1.anchor[:, :16, :] - r2.anchor[:, :16, :]).abs().max().item()
+    assert diff < 1e-5, f"Lookahead exceeded 2-frame budget! max diff={diff}"
+
+
+def test_acoustic_v6_forward_backward_elastic_15x_and_breath_timbre():
+    torch.manual_seed(21)
+    cfg = ACOUSTIC_PRESETS["XSR_V6_48K_STUDIO"]
+    assert cfg.decoder.ffn_mult == 3
+    assert cfg.flow_dim == 256 and cfg.refiner_lookahead == 1
+    assert cfg.learned_rate_elastic and cfg.breath_timbre_dim == 4
+    ac = XsrAcousticModel(cfg).train()
+    assert ac.rate_pause_exponents is not None and ac.rate_pause_exponents.shape == (6,)
+    assert ac.rate_dur_head is not None and ac.breath_timbre_proj is not None
+    assert ac.flow_refiner is not None and ac.flow_refiner.blocks[0].pad_r == 1
+    assert all(blk.pad_r == 0 for blk in ac.flow_refiner.blocks[1:])
+
+    # Synthetic sequence containing vowels, consonants, comma, sentence pause, paragraph pause, and breath tokens
+    phones = torch.tensor(
+        [[SIL_ID, 20, 8, 30, B_COMMA_ID, 22, 10, SP_LONG_ID, BREATH_ID, 25, 12, B_PARAGRAPH_ID, BREATH_SOFT_ID, 28, 14, SIL_ID]],
+        dtype=torch.long,
+    )
+    lens = torch.tensor([phones.shape[1]], dtype=torch.long)
+    spk = torch.tensor([0], dtype=torch.long)
+
+    # Realistic ~65 ms mean phoneme durations (log1p(6.4) ~= 2.0) so elastic scaling is in active regime
+    with torch.no_grad():
+        ac.dur_flow.out_proj.bias.fill_(2.0)
+
+    # Closed-loop free-run at 1.5x speed (dur_scale=2/3) -> gradients MUST flow to rate_pause_exponents, rate_dur_head, breath_timbre_proj!
+    out_15x = ac.forward_closed_loop(phones, lens, spk, chunk=4, text_chunk=16, max_t100=160, dur_scale=2.0 / 3.0)
+    assert torch.isfinite(out_15x["mel_raw"]).all()
+    assert "breath_timbre_z" in out_15x
+    loss = out_15x["mel_raw"].square().mean() + out_15x["pred_durs"].square().mean()
+    loss.backward()
+    assert ac.rate_pause_exponents.grad is not None and ac.rate_pause_exponents.grad.abs().sum().item() > 0.0
+    assert (ac.rate_pause_exponents.grad.abs() > 0.0).all(), f"Some boundary class got 0 grad: {ac.rate_pause_exponents.grad}"
+    assert ac.rate_dur_head.weight.grad is not None and ac.rate_dur_head.weight.grad.abs().sum().item() > 0.0
+    assert ac.breath_timbre_proj.weight.grad is not None and ac.breath_timbre_proj.weight.grad.abs().sum().item() > 0.0
+
+    # Verify v6 protects sentence/paragraph pauses at 1.5x strictly better than v5's hardcoded 1.35 exponent!
+    ac.eval()
+    ac_v5 = XsrAcousticModel(ACOUSTIC_PRESETS["XSR_V5_48K_STUDIO"]).eval()
+    d_raw = torch.full((1, phones.shape[1]), 20.0)
+    h_dummy = torch.zeros((1, phones.shape[1], cfg.text_enc.d_model))
+    valid_m = torch.ones_like(phones, dtype=torch.bool)
+    with torch.no_grad():
+        d_v5_15x = ac_v5._apply_elastic_dur_scale(d_raw, phones, h_dummy, valid_m, 2.0 / 3.0, -torch.log(torch.tensor(2.0 / 3.0)).item())
+        d_v6_15x = ac._apply_elastic_dur_scale(d_raw, phones, h_dummy, valid_m, 2.0 / 3.0, -torch.log(torch.tensor(2.0 / 3.0)).item())
+    # Sentence pause (idx 7) & paragraph pause (idx 11) must be significantly longer under v6 than v5,
+    # and preserve strict paragraph > sentence > comma hierarchy at 1.5x speed!
+    assert d_v6_15x[0, 7].item() > d_v5_15x[0, 7].item() * 1.15
+    assert d_v6_15x[0, 11].item() > d_v5_15x[0, 11].item() * 1.20
+    assert d_v6_15x[0, 11].item() > d_v6_15x[0, 7].item() > d_v6_15x[0, 4].item()
+
+    # Verify breath_timbre_proj modifies ONLY breath tokens and varies across seeds
+    with torch.no_grad():
+        h0 = torch.zeros((1, phones.shape[1], cfg.text_enc.d_model))
+        txt_pad = torch.zeros_like(phones, dtype=torch.bool)
+        hb1, _ = ac._inject_breath_timbre(h0, phones, txt_pad, temp=0.8, seed=100)
+        hb2, _ = ac._inject_breath_timbre(h0, phones, txt_pad, temp=0.8, seed=200)
+    is_breath = (phones == BREATH_ID) | (phones == BREATH_SOFT_ID)
+    assert (hb1[~is_breath]).abs().max().item() == 0.0
+    assert (hb1[is_breath] - hb2[is_breath]).abs().max().item() > 1e-4
+
+
+def test_v5_to_v6_warmstart_transfer_vocos_and_acoustic():
+    torch.manual_seed(33)
+    # 1. Vocos v5 -> v6 warmstart
+    voc_v5 = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V5"]).eval()
+    voc_v6 = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V6"]).train()
+    stats_v = warmstart_vocos_v6_from_v5(voc_v6, voc_v5.state_dict())
+    assert stats_v["exact"] >= 1 and stats_v["partial"] >= 15
+    assert float(voc_v6.source_ctrl_head.bias[8].item()) == pytest.approx(-3.0, abs=1e-5)
+
+    mel, pros, ap, f0, vuv = _make_vocos_inputs(B=1, T=16)
+    res_v6 = voc_v6(mel, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv, seed=55, return_result=True)
+    assert torch.isfinite(res_v6.waveform).all()
+    # Confirm widened pw2[:, 768:] gets nonzero gradient immediately on step 1!
+    res_v6.waveform.square().mean().backward()
+    assert voc_v6.blocks[0].pw2.weight.grad[:, 768:].abs().sum().item() > 0.0
+
+    # 2. Acoustic v5 -> v6 warmstart
+    ac_v5 = XsrAcousticModel(ACOUSTIC_PRESETS["XSR_V5_48K_STUDIO"]).eval()
+    ac_v6 = XsrAcousticModel(ACOUSTIC_PRESETS["XSR_V6_48K_STUDIO"]).train()
+    stats_a = warmstart_acoustic_v6_from_v5(ac_v6, ac_v5.state_dict())
+    assert stats_a["exact"] > 100
+    assert stats_a["pruned_ffn"] == 20  # 10 decoder blocks * 2 FFNs each!
+    assert stats_a["widened_flow"] > 10
+    assert stats_a["fresh"] >= 3  # rate_pause_exponents, rate_dur_head, breath_timbre_proj
+
+    phones = torch.randint(6, 60, (1, 12))
+    lens = torch.tensor([12])
+    spk = torch.tensor([0])
+    out_a = ac_v6(phones, lens, spk, chunk=4, text_chunk=16)
+    assert torch.isfinite(out_a["mel_raw"]).all()
+
+
+def test_qat_allowlist_matches_rust_1_to_1():
+    # Vocoder v5 & v6: source_ctrl_head MUST NOT be quantized!
+    for preset in ("NSF_VOCOS_48K_V5", "NSF_VOCOS_48K_V6"):
+        voc = XsrVocos(VOCOS_PRESETS[preset])
+        targets = set(int8_qat_targets(voc, is_vocos=True, postnet_layers=0))
+        for fp32_key in ("head", "exc_in", "exc_mid", "source_ctrl_head"):
+            assert fp32_key not in targets, f"{preset}: {fp32_key} leaked into INT8 QAT!"
+        assert "in_conv" in targets
+        assert "blocks.0.pw1" in targets and "blocks.7.pw2" in targets
+        applied = apply_int8_qat(voc, is_vocos=True, postnet_layers=0)
+        assert set(applied) == targets
+
+    # Acoustic v5 & v6: rate_txt_proj, rate_dec_proj, rate_dur_head, breath_timbre_proj MUST NOT be quantized!
+    for preset in ("XSR_V5_48K_STUDIO", "XSR_V6_48K_STUDIO"):
+        ac = XsrAcousticModel(ACOUSTIC_PRESETS[preset])
+        targets = set(int8_qat_targets(ac, is_vocos=False, postnet_layers=0))
+        for fp32_key in (
+            "rate_txt_proj", "rate_dec_proj", "rate_dur_head", "breath_timbre_proj",
+            "prosody_proj", "up_stem.mel_proj", "flow_refiner.out_proj",
+        ):
+            assert fp32_key not in targets, f"{preset}: {fp32_key} leaked into INT8 QAT!"
+        assert not any(t.startswith(("bidir_clause_enc.", "clause_plan_flow.", "dur_flow.", "prosody_flow.")) for t in targets)
+        assert not any(t.endswith((".film", ".spk_film")) for t in targets)
+        assert "decoder.blocks.0.ff1.w1" in targets
+        assert "flow_refiner.blocks.0.pw1" in targets
+
+
+def test_export_v6_bundle_and_v5_intactness():
+    catalog = {"default": "jenny", "voices": [{"id": "jenny", "name": "Jenny Studio", "speaker": 0}]}
+
+    # 1. v6 bundle export
+    ac_v6 = XsrAcousticModel(ACOUSTIC_PRESETS["XSR_V6_48K_STUDIO"]).eval()
+    voc_v6 = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V6"]).eval()
+    with tempfile.TemporaryDirectory() as td:
+        manifest = export_bundle(ac_v6, voc_v6, td, voice_catalog=catalog)
+        assert manifest["schema"] == SCHEMA_V6 == "xsr.bundle/v6"
+        arch = json.loads((Path(td) / "arch.json").read_text(encoding="utf-8"))
+        assert arch["schema"] == "xsr.bundle/v6"
+        assert arch["vocos"]["source_true_v6"] is True
+        assert arch["vocos"]["lookahead_blocks"] == 2
+        assert arch["vocos"]["exc_stride"] == 4
+        assert arch["vocos"]["n_erb_noise"] == 128
+        assert arch["vocos"]["d_model"] == 320
+        assert arch["acoustic"]["decoder"]["ffn_mult"] == 3
+        assert arch["acoustic"]["flow_dim"] == 256
+        assert arch["acoustic"]["refiner_lookahead"] == 1
+        assert arch["acoustic"]["learned_rate_elastic"] is True
+        assert arch["acoustic"]["breath_timbre_dim"] == 4
+        assert "prosody_whitening" in arch
+
+        ac_sd = load_file(os.path.join(td, "acoustic.fp32.safetensors"))
+        voc_sd = load_file(os.path.join(td, "vocos.fp32.safetensors"))
+        assert "rate_pause_exponents" in ac_sd
+        assert "rate_dur_head.weight" in ac_sd
+        assert "breath_timbre_proj.weight" in ac_sd
+        assert voc_sd["source_ctrl_head.weight"].shape == (10, 320)
+        assert voc_sd["exc_in.weight"].shape == (320, 120)
+        assert voc_sd["room_floor_log"].shape == (128,)
+
+    # 2. v5 bundle export stays 100% intact with zero v6 keys
+    ac_v5 = XsrAcousticModel(ACOUSTIC_PRESETS["XSR_V5_48K_STUDIO"]).eval()
+    voc_v5 = XsrVocos(VOCOS_PRESETS["NSF_VOCOS_48K_V5"]).eval()
+    with tempfile.TemporaryDirectory() as td:
+        manifest_v5 = export_bundle(ac_v5, voc_v5, td, voice_catalog=catalog)
+        assert manifest_v5["schema"] == SCHEMA_V5 == "xsr.bundle/v5"
+        arch_v5 = json.loads((Path(td) / "arch.json").read_text(encoding="utf-8"))
+        assert arch_v5["schema"] == "xsr.bundle/v5"
+        for v6_key in ("source_true_v6", "lookahead_blocks", "exc_stride"):
+            assert v6_key not in arch_v5["vocos"]
+        for v6_key in ("refiner_lookahead", "learned_rate_elastic", "breath_timbre_dim"):
+            assert v6_key not in arch_v5["acoustic"]
+
+
+def test_v5_vs_v6_param_mac_rebalancing_and_scripts_compile():
+    ac_v5_cfg = ACOUSTIC_PRESETS["XSR_V5_48K_STUDIO"]
+    ac_v6_cfg = ACOUSTIC_PRESETS["XSR_V6_48K_STUDIO"]
+    voc_v5_cfg = VOCOS_PRESETS["NSF_VOCOS_48K_V5"]
+    voc_v6_cfg = VOCOS_PRESETS["NSF_VOCOS_48K_V6"]
+
+    ac_v5_p = XsrAcousticModel(ac_v5_cfg).num_params()
+    ac_v6_p = XsrAcousticModel(ac_v6_cfg).num_params()
+    voc_v5_p = XsrVocos(voc_v5_cfg).num_params()
+    voc_v6_p = XsrVocos(voc_v6_cfg).num_params()
+
+    ac_v5_m = estimate_acoustic_macs_per_sec(ac_v5_cfg)
+    ac_v6_m = estimate_acoustic_macs_per_sec(ac_v6_cfg)
+    voc_v5_m = estimate_vocos_macs_per_sec(voc_v5_cfg)
+    voc_v6_m = estimate_vocos_macs_per_sec(voc_v6_cfg)
+
+    # Rebalanced decoder saves >100M MACs/s while upgrading FlowMelRefiner d_flow 192->256
+    assert ac_v5_m["decoder_macs_m"] - ac_v6_m["decoder_macs_m"] > 100.0
+    assert ac_v6_m["flow_refiner_macs_m"] > ac_v5_m["flow_refiner_macs_m"]
+    # Strided exc_in/exc_mid (480->120) cuts FP32 exc MACs by >3x!
+    assert voc_v6_m["exc_macs_m"] < voc_v5_m["exc_macs_m"] * 0.35
+    # Total parameter budget stays compact (v6 acoustic is smaller than v5!)
+    assert ac_v6_p < ac_v5_p
+    assert voc_v6_p > voc_v5_p
+
+    # All 3 v6 scripts must syntax-compile cleanly
+    for rel in (
+        "scripts/train_v6_vocoder_48k.py",
+        "scripts/train_v6_acoustic_e2e_48k.py",
+        "scripts/eval_v6_gate.py",
+    ):
+        py_compile.compile(str(REPO_ROOT / rel), doraise=True)
