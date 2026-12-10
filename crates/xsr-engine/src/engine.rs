@@ -13,7 +13,8 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use xsr_audio::portable_math::{exp_portable, sin_cos_portable, tanh_portable};
 use xsr_audio::{
-    energy_onset_ms, BroadcastPostProcessor, CausalHarmonicSource, PortableIstft, PortableIstft512,
+    energy_onset_ms, BroadcastPostProcessor, CausalHarmonicSource, HilbertLogmTables,
+    PortableIstft, PortableIstft512,
 };
 use xsr_core::XsrError;
 use xsr_kernels::{
@@ -826,6 +827,13 @@ pub struct XsrStream {
     v6_hf_win_start: usize,
     v6_hf_band_mask: Vec<f64>,
     v6_cep_lifter: Vec<f32>,
+    v6_hilbert_tables: Option<HilbertLogmTables>,
+    v6_hilbert_has_prev: bool,
+    v6_hilbert_prev_lm: Vec<f32>,
+    v6_hilbert_prev_ph: Vec<f32>,
+    v6_hilbert_prev_g: Vec<f32>,
+    v6_hilbert_cur_lm: Vec<f32>,
+    v6_hilbert_cur_ph: Vec<f32>,
     v6_sub_env_ring: VecDeque<f32>,
     v6_sub_env_prev: f32,
     v4_pending_g_erb: Vec<f32>,       // flat [N_pending * n_erb]
@@ -1138,7 +1146,18 @@ impl XsrStream {
                 &self.v3_pending_specs_flat[s_off * spec_stride..(s_off + 1) * spec_stride];
             let noise_win = &self.v3_exc_noise_hist[h_off..h_off + win_len];
             let pcm_start = self.ws.pcm_f32.len();
-            if cep_orders > 0 {
+            if vc.is_hilbert_logm_v1() {
+                self.istft.push_source_true_v6_hilbert_logm_f32(
+                    spec_row,
+                    &self.v3_exc_harm_hist[h_off..h_off + win_len],
+                    noise_win,
+                    hb,
+                    &self.erb_table,
+                    &self.v5_erb_inv_w_sum,
+                    room_floor,
+                    &mut self.ws.pcm_f32,
+                );
+            } else if cep_orders > 0 {
                 self.istft.push_source_true_v6_cepstral_f32(
                     spec_row,
                     &self.v3_exc_harm_hist[h_off..h_off + win_len],
@@ -1231,7 +1250,7 @@ impl XsrStream {
         let is_v6 = vc.is_source_true_v6();
         let is_v5 = vc.is_source_true_v5();
         let is_v4 = vc.is_four_comp_v4();
-        let spec_stride = vc.effective_stft_sub_hops() * vc.spec_sub_stride();
+        let spec_stride = vc.head_out_dim();
 
         let any_blk_primed = self.voc_blk_la_primed.iter().any(|&p| p);
         if emit_in == 0 && !(done_now && any_blk_primed) {
@@ -1597,7 +1616,7 @@ impl XsrStream {
         let is_v3 = vc.is_three_comp_v3();
         let is_spec_res = vc.is_hns_spectral_residual();
         let cep_orders = vc.effective_cepstral_orders();
-        let spec_stride = vc.effective_stft_sub_hops() * vc.spec_sub_stride();
+        let spec_stride = vc.head_out_dim();
         let f_hmax_v5 = if is_v5 {
             ((hb.saturating_sub(1)) as f32) * (sr as f32 / vc.effective_fft_size() as f32)
         } else {
@@ -1751,8 +1770,48 @@ impl XsrStream {
                     self.v6_exc_noise_hf_hist
                         .extend_from_slice(&self.ws.v6_noise_hf_tmp[..hop]);
                 }
-                self.v3_pending_specs_flat
-                    .extend_from_slice(&self.ws.spec[t * spec_stride..(t + 1) * spec_stride]);
+                if let Some(ref tables) = self.v6_hilbert_tables {
+                    let row = &self.ws.spec[t * spec_stride..(t + 1) * spec_stride];
+                    for (dst, &v) in self.v6_hilbert_cur_lm.iter_mut().zip(&row[..hb]) {
+                        *dst = v.clamp(-9.0, 5.0);
+                    }
+                    tables.compute_phase(&self.v6_hilbert_cur_lm, &mut self.v6_hilbert_cur_ph);
+                    let cur_g = &row[hb..hb + n_erb];
+                    if !self.v6_hilbert_has_prev {
+                        self.v6_hilbert_prev_lm
+                            .copy_from_slice(&self.v6_hilbert_cur_lm);
+                        self.v6_hilbert_prev_ph
+                            .copy_from_slice(&self.v6_hilbert_cur_ph);
+                        self.v6_hilbert_prev_g.copy_from_slice(cur_g);
+                        self.v6_hilbert_has_prev = true;
+                    }
+                    if vc.effective_stft_sub_hops() == 2 {
+                        for (&p, &c) in self.v6_hilbert_prev_lm.iter().zip(&self.v6_hilbert_cur_lm)
+                        {
+                            self.v3_pending_specs_flat.push(0.5 * (p + c));
+                        }
+                        for (&p, &c) in self.v6_hilbert_prev_ph.iter().zip(&self.v6_hilbert_cur_ph)
+                        {
+                            self.v3_pending_specs_flat.push(0.5 * (p + c));
+                        }
+                        for (&p, &c) in self.v6_hilbert_prev_g.iter().zip(cur_g) {
+                            self.v3_pending_specs_flat.push(0.5 * (p + c));
+                        }
+                    }
+                    self.v3_pending_specs_flat
+                        .extend_from_slice(&self.v6_hilbert_cur_lm);
+                    self.v3_pending_specs_flat
+                        .extend_from_slice(&self.v6_hilbert_cur_ph);
+                    self.v3_pending_specs_flat.extend_from_slice(cur_g);
+                    self.v6_hilbert_prev_lm
+                        .copy_from_slice(&self.v6_hilbert_cur_lm);
+                    self.v6_hilbert_prev_ph
+                        .copy_from_slice(&self.v6_hilbert_cur_ph);
+                    self.v6_hilbert_prev_g.copy_from_slice(cur_g);
+                } else {
+                    self.v3_pending_specs_flat
+                        .extend_from_slice(&self.ws.spec[t * spec_stride..(t + 1) * spec_stride]);
+                }
             } else if is_v5 {
                 self.v3_exc_harm_hist
                     .extend_from_slice(&self.ws.exc_batch[t * hop..(t + 1) * hop]);
@@ -3569,10 +3628,29 @@ impl XsrEngine {
         } else {
             Vec::new()
         };
-        let v6_cep_lifter = if cep_orders > 0 {
+        let v6_cep_lifter = if vc.is_cepstral_flat_v1() {
             PortableIstft::build_cepstral_lifter(cep_orders)
         } else {
             Vec::new()
+        };
+        let v6_hilbert_tables = if vc.is_hilbert_logm_v1() {
+            Some(PortableIstft::build_hilbert_logm_tables(
+                vc.effective_harm_bins(),
+                cep_orders,
+                vc.effective_fft_size(),
+            ))
+        } else {
+            None
+        };
+        let hilb_hb = if v6_hilbert_tables.is_some() {
+            vc.effective_harm_bins()
+        } else {
+            0
+        };
+        let hilb_erb = if v6_hilbert_tables.is_some() {
+            vc.effective_n_erb_noise()
+        } else {
+            0
         };
         let istft_hop = vc.effective_istft_hop();
         let pad_l_v3 = if is_v5 || is_v4 || is_v3 {
@@ -3727,6 +3805,13 @@ impl XsrEngine {
             v6_hf_win_start: 0,
             v6_hf_band_mask,
             v6_cep_lifter,
+            v6_hilbert_tables,
+            v6_hilbert_has_prev: false,
+            v6_hilbert_prev_lm: vec![0.0f32; hilb_hb],
+            v6_hilbert_prev_ph: vec![0.0f32; hilb_hb],
+            v6_hilbert_prev_g: vec![0.0f32; hilb_erb],
+            v6_hilbert_cur_lm: vec![0.0f32; hilb_hb],
+            v6_hilbert_cur_ph: vec![0.0f32; hilb_hb],
             v6_sub_env_ring,
             v6_sub_env_prev: 1.0,
             v4_pending_g_erb: Vec::with_capacity(16 * 96),

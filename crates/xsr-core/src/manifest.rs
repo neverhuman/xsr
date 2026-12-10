@@ -258,6 +258,10 @@ pub struct VocosArch {
     /// Number of STFT synthesis sub-hops per 100 Hz vocoder backbone frame (`0`/`1` = 100 Hz; `2` = 200 Hz K=4 COLA on win=960).
     #[serde(default)]
     pub stft_sub_hops: usize,
+    /// Explicit harmonic filter mode ID (`""`/`"legacy"` for `cepstral_orders == 0`;
+    /// `"hilbert_logm_v1"` or `"cepstral_flat_v1"` required when `cepstral_orders > 0`, fail-closed).
+    #[serde(default)]
+    pub harm_filter_mode: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -334,6 +338,20 @@ impl VocosArch {
     }
 
     #[inline]
+    pub fn is_hilbert_logm_v1(&self) -> bool {
+        self.is_source_true_v6()
+            && self.cepstral_orders > 0
+            && self.harm_filter_mode == "hilbert_logm_v1"
+    }
+
+    #[inline]
+    pub fn is_cepstral_flat_v1(&self) -> bool {
+        self.is_source_true_v6()
+            && self.cepstral_orders > 0
+            && self.harm_filter_mode == "cepstral_flat_v1"
+    }
+
+    #[inline]
     pub fn effective_stft_sub_hops(&self) -> usize {
         if self.effective_cepstral_orders() > 0 && self.stft_sub_hops > 1 {
             self.stft_sub_hops
@@ -347,11 +365,23 @@ impl VocosArch {
         self.effective_hop_samples() / self.effective_stft_sub_hops()
     }
 
+    /// Output dimension of the 100 Hz linear projection `head` (`[head_out_dim, d_model]`).
+    #[inline]
+    pub fn head_out_dim(&self) -> usize {
+        if self.is_hilbert_logm_v1() {
+            self.effective_harm_bins() + self.effective_n_erb_noise()
+        } else {
+            self.effective_stft_sub_hops() * self.spec_sub_stride()
+        }
+    }
+
+    /// Per-iSTFT-sub-hop spectral row stride stored in `v3_pending_specs_flat`.
     #[inline]
     pub fn spec_sub_stride(&self) -> usize {
-        let c = self.effective_cepstral_orders();
-        if c > 0 {
-            c + self.effective_n_erb_noise()
+        if self.is_hilbert_logm_v1() {
+            2 * self.effective_harm_bins() + self.effective_n_erb_noise()
+        } else if self.effective_cepstral_orders() > 0 {
+            self.effective_cepstral_orders() + self.effective_n_erb_noise()
         } else if self.is_source_true_v5() {
             2 * self.effective_harm_bins() + self.effective_n_erb_noise()
         } else if self.is_three_comp_v3() || self.is_four_comp_v4() {
@@ -525,6 +555,30 @@ impl ArchConfig {
             return Err(XsrError::Format(
                 "incompatible acoustic/vocoder geometry".into(),
             ));
+        }
+        let cep_orders = v.effective_cepstral_orders();
+        if cep_orders > 0 {
+            match v.harm_filter_mode.as_str() {
+                "hilbert_logm_v1" => {
+                    if cep_orders < 2 || v.effective_harm_bins() < 2 || !matches!(sub_hops, 1 | 2) {
+                        return Err(XsrError::Format(
+                            "invalid hilbert_logm_v1 vocoder configuration".into(),
+                        ));
+                    }
+                }
+                "cepstral_flat_v1" => {}
+                other => {
+                    return Err(XsrError::Format(format!(
+                        "source_true_v6 with cepstral_orders > 0 requires explicit harm_filter_mode ('hilbert_logm_v1' or 'cepstral_flat_v1'), got {:?}",
+                        other
+                    )));
+                }
+            }
+        } else if !v.harm_filter_mode.is_empty() && v.harm_filter_mode != "legacy" {
+            return Err(XsrError::Format(format!(
+                "unexpected harm_filter_mode {:?} when cepstral_orders == 0",
+                v.harm_filter_mode
+            )));
         }
         if matches!(
             self.schema.as_str(),
@@ -780,5 +834,75 @@ mod tests {
         assert_eq!(v6.effective_lookahead_blocks(), 2);
         assert_eq!(v6.effective_in_conv_lookahead(), 0);
         assert_eq!(v6.effective_exc_stride(), 4);
+    }
+
+    #[test]
+    fn v6_1_harm_filter_mode_validates_fail_closed() {
+        let make_arch = |mode_field: &str, cep: usize, sub: usize| -> ArchConfig {
+            let json = format!(
+                r#"{{
+                    "schema": "xsr.bundle/v6",
+                    "folded_layerscale": true,
+                    "voice_catalog": {{
+                        "default": "jenny",
+                        "voices": [{{ "id": "jenny", "name": "Jenny", "speaker": 0 }}]
+                    }},
+                    "acoustic": {{
+                        "vocab_size": 128, "num_speakers": 1, "d_spk": 64, "n_mels": 128,
+                        "d_up": 256, "d_post": 256, "postnet_layers": 0,
+                        "text_enc": {{
+                            "d_model": 256, "n_heads": 4, "kv_heads": 4, "ffn_mult": 4,
+                            "ffn_act": "silu", "conv_kernel": 7, "chunk": 8, "left_context": 32,
+                            "dropout": 0.0, "norm_affine": true, "qk_rmsnorm": true,
+                            "layer_scale_init": 0.1, "family": "conformer", "n_blocks": 4,
+                            "lower_blocks": 0, "middle_blocks": 0, "final_blocks": 0, "d_spk": 64
+                        }},
+                        "decoder": {{
+                            "d_model": 256, "n_heads": 4, "kv_heads": 4, "ffn_mult": 4,
+                            "ffn_act": "silu", "conv_kernel": 7, "chunk": 8, "left_context": 32,
+                            "dropout": 0.0, "norm_affine": true, "qk_rmsnorm": true,
+                            "layer_scale_init": 0.1, "family": "conformer", "n_blocks": 4,
+                            "lower_blocks": 0, "middle_blocks": 0, "final_blocks": 0, "d_spk": 64
+                        }}
+                    }},
+                    "vocos": {{
+                        "n_mels": 128, "d_model": 256, "ffn_mult": 3, "n_blocks": 8,
+                        "conv_kernel": 7, "layer_scale_init": 0.1, "n_bins": 513,
+                        "lookahead": 2, "lookahead_blocks": 2, "exc_stride": 4,
+                        "sample_rate": 48000, "hop_samples": 480,
+                        "win_samples": 960, "fft_size": 1024, "periodic_hann": true,
+                        "soft_cubic_head": true, "prosody_conditioning": true,
+                        "ap_conditioning": true, "use_hns": true, "hns_harmonics": 48,
+                        "source_true_v5": true, "source_true_v6": true, "no_quiet_smooth": true,
+                        "harm_bins": 214, "n_erb_noise": 128, "zero_dc_bin": true,
+                        "sub_frame_gate": true, "smooth_gv_ramp": true,
+                        "cepstral_orders": {cep}, "stft_sub_hops": {sub}{mode_field}
+                    }}
+                }}"#
+            );
+            serde_json::from_str(&json).expect("parse arch json")
+        };
+
+        // Fail-closed: missing harm_filter_mode with cepstral_orders > 0 MUST be rejected
+        assert!(make_arch("", 64, 2).validate().is_err());
+        // Fail-closed: unknown harm_filter_mode MUST be rejected
+        assert!(
+            make_arch(r#", "harm_filter_mode": "cepstral_legacy_v0""#, 64, 2)
+                .validate()
+                .is_err()
+        );
+        // Valid hilbert_logm_v1: 100 Hz head = 214 + 128 = 342, sub-hop stride = 2*214 + 128 = 556
+        let h = make_arch(r#", "harm_filter_mode": "hilbert_logm_v1""#, 64, 2);
+        h.validate().expect("hilbert_logm_v1 valid");
+        assert!(h.vocos.is_hilbert_logm_v1());
+        assert_eq!(h.vocos.head_out_dim(), 342);
+        assert_eq!(h.vocos.spec_sub_stride(), 556);
+        assert_eq!(h.vocos.effective_istft_hop(), 240);
+        // Valid cepstral_flat_v1: 200 Hz head = 2 * (64 + 128) = 384
+        let c = make_arch(r#", "harm_filter_mode": "cepstral_flat_v1""#, 64, 2);
+        c.validate().expect("cepstral_flat_v1 valid");
+        assert!(c.vocos.is_cepstral_flat_v1());
+        assert_eq!(c.vocos.head_out_dim(), 384);
+        assert_eq!(c.vocos.spec_sub_stride(), 192);
     }
 }

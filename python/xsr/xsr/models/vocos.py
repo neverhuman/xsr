@@ -72,8 +72,9 @@ class VocosConfig:
     use_burst_head: bool = False  # v6.1: sparse post-iSTFT 16-tap plosive burst synthesizer on source_true_v6
     sqrt_hann: bool = False  # v6.1: periodic sqrt(Hann)=sin(pi*n/W) window for 0.000 dB 100Hz ripple at 50% overlap (win=960, hop=480)
     smooth_gv_ramp: bool = False  # v6.1: sample-level linear voicing/shimmer ramp across hop (kills 10ms lpc_kurt~flux step!)
-    cepstral_orders: int = 0  # v6.1: causal real-cepstrum min-phase harmonic vocal tract orders C (e.g. 64; 0 = legacy 2*hb)
+    cepstral_orders: int = 0  # v6.1: causal min-phase cepstral/Hilbert order Q (e.g. 64; 0 = legacy 2*hb)
     stft_sub_hops: int = 1  # v6.1: iSTFT sub-hops per 100 Hz frame (2 -> 200 Hz hop=240 K=4 exact COLA with win=960!)
+    harm_filter_mode: str = ""  # v6.1: explicit fail-closed filter mode ("hilbert_logm_v1" or "cepstral_flat_v1"; "" for legacy)
 
     @property
     def effective_stft_sub_hops(self) -> int:
@@ -167,6 +168,8 @@ class VocosConfig:
             del out["cepstral_orders"]
         if self.stft_sub_hops <= 1:
             del out["stft_sub_hops"]
+        if not self.harm_filter_mode:
+            del out["harm_filter_mode"]
         return out
 
 
@@ -274,8 +277,36 @@ _STUDIO_48K_V6_1_VOCOS = dict(
     lookahead_blocks=2, exc_stride=4,
     zero_dc_bin=True, fp32_weights=False,
     sub_frame_gate=True, use_burst_head=False,
-    cepstral_orders=64, stft_sub_hops=2,
+    cepstral_orders=64, stft_sub_hops=2, harm_filter_mode="hilbert_logm_v1",
 )
+
+
+def build_hilbert_logm_tables(
+    harm_bins: int, cep_orders: int, fft_size: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build exact FP32 factored discrete Hilbert tables (`[harm_bins, Q-1]`, `[Q-1, harm_bins]`).
+
+    Exact mirror of `crates/xsr-audio/src/istft.rs::PortableIstft::build_hilbert_logm_tables`:
+      `ph = (log_m @ h_in) @ h_out` equals `Im(RFFT_N(IRFFT_N(replicate_pad(log_m)) * lifter_{1..Q-1}))[:harm_bins]`
+      to `< 1e-6`, runs at 100 Hz (`0.001 ms/frame`), and commutes linearly with 100->200 Hz interpolation!
+    """
+    import math as _m
+    nb = fft_size // 2 + 1
+    hb = min(harm_bins, nb)
+    qc = max(0, min(cep_orders - 1, fft_size // 2 - 1))
+    qs = torch.arange(1, qc + 1, dtype=torch.float64)
+    ks = torch.arange(0, nb, dtype=torch.float64)
+    wk = torch.full((nb,), 2.0 / float(fft_size), dtype=torch.float64)
+    wk[0] = 1.0 / float(fft_size)
+    wk[-1] = 1.0 / float(fft_size)
+    tau_over_n = (2.0 * _m.pi) / float(fft_size)
+    cos_full = torch.cos(tau_over_n * ks[:, None] * qs[None, :]) * wk[:, None]  # [nb, qc]
+    h_in = cos_full[:hb].clone()
+    if hb > 0:
+        h_in[hb - 1] = cos_full[hb - 1 :].sum(dim=0)
+    ks_h = torch.arange(0, hb, dtype=torch.float64)
+    h_out = -2.0 * torch.sin(tau_over_n * qs[:, None] * ks_h[None, :])  # [qc, hb]
+    return h_in.float().contiguous(), h_out.float().contiguous()
 
 
 def build_cepstral_mp_tables(harm_bins: int, cep_orders: int, fft_size: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -487,6 +518,17 @@ class XsrVocos(nn.Module):
         self.sub_frame_gate = bool(self.source_true_v6 and cfg.sub_frame_gate)
         self.use_burst_head = bool(self.source_true_v6 and cfg.use_burst_head)
         self.cepstral_orders = int(cfg.cepstral_orders) if self.source_true_v6 else 0
+        self.harm_filter_mode = str(cfg.harm_filter_mode or "")
+        if self.cepstral_orders > 0:
+            if self.harm_filter_mode == "":
+                self.harm_filter_mode = "cepstral_flat_v1"
+            if self.harm_filter_mode not in ("hilbert_logm_v1", "cepstral_flat_v1"):
+                raise ValueError(
+                    f"unsupported harm_filter_mode {self.harm_filter_mode!r} for cepstral_orders={self.cepstral_orders}"
+                )
+        self.is_hilbert_logm = bool(
+            self.source_true_v6 and self.cepstral_orders > 0 and self.harm_filter_mode == "hilbert_logm_v1"
+        )
         self.stft_sub_hops = cfg.effective_stft_sub_hops
         self.istft_hop = cfg.effective_istft_hop
         if self.cepstral_orders > cfg.fft_size // 2:
@@ -540,7 +582,11 @@ class XsrVocos(nn.Module):
             self.register_buffer("erb_expected_pow", torch.tensor(w_pow, dtype=torch.float32), persistent=False)
             if self.source_true_v6:
                 self.register_buffer("hf_band_mask", build_hf_band_mask(cfg.n_bins, cfg.sample_rate), persistent=False)
-                if self.cepstral_orders > 0:
+                if self.is_hilbert_logm:
+                    h_in, h_out = build_hilbert_logm_tables(self.harm_bins, self.cepstral_orders, cfg.fft_size)
+                    self.register_buffer("hilbert_in", h_in, persistent=False)
+                    self.register_buffer("hilbert_out", h_out, persistent=False)
+                elif self.cepstral_orders > 0:
                     cep_c, cep_s = build_cepstral_mp_tables(self.harm_bins, self.cepstral_orders, cfg.fft_size)
                     self.register_buffer("cep_cos", cep_c, persistent=False)
                     self.register_buffer("cep_sin", cep_s, persistent=False)
@@ -620,7 +666,10 @@ class XsrVocos(nn.Module):
             for i in range(cfg.n_blocks)
         )
         self.final_norm = nn.LayerNorm(cfg.d_model)
-        if self.source_true_v6 and self.cepstral_orders > 0:
+        if self.is_hilbert_logm:
+            # Source-True v6.1 Hilbert Log-Mag: 100 Hz [log_m(hb), G_erb(n_erb_noise)] -> 214 + 128 = 342!
+            head_out = self.harm_bins + self.n_erb_noise
+        elif self.source_true_v6 and self.cepstral_orders > 0:
             # Source-True v6.1 Cepstral: stft_sub_hops * [c_raw(C), G_erb(n_erb_noise)] -> 2 * (64 + 128) = 384!
             sub_stride = self.cepstral_orders + self.n_erb_noise
             head_out = self.stft_sub_hops * sub_stride
@@ -635,7 +684,16 @@ class XsrVocos(nn.Module):
         else:
             head_out = 2 * cfg.n_bins
         self.head = nn.Linear(cfg.d_model, head_out)
-        if self.source_true_v6 and self.cepstral_orders > 0:
+        if self.is_hilbert_logm:
+            # LF-calibrated log|H| initial bias (-1.35 @ 0 Hz -> -2.55 @ 2 kHz -> -3.0 @ 4..10 kHz)
+            # + quiet ERB noise logits (-3.0) so voiced 0-10 kHz harmonics lead cleanly from Step 0!
+            freqs = torch.linspace(0.0, float(self.harm_bins - 1) * (cfg.sample_rate / cfg.fft_size), self.harm_bins)
+            lm_bias = (-1.35 - 0.55 * torch.log1p(freqs / 400.0)).clamp(min=-3.05, max=-1.30)
+            with torch.no_grad():
+                nn.init.normal_(self.head.weight, mean=0.0, std=0.005)
+                self.head.bias[: self.harm_bins].copy_(lm_bias)
+                self.head.bias[self.harm_bins :].fill_(-3.0)
+        elif self.source_true_v6 and self.cepstral_orders > 0:
             sub_stride = self.cepstral_orders + self.n_erb_noise
             # Symmetric sub-hop initialization (prevents 100 Hz sub0/sub1 symmetry breaking!)
             # and quiet initial ERB noise bias (-3.5 -> g_erb ~ 0.0023, matching v6.0.0 floor).
@@ -820,7 +878,48 @@ class XsrVocos(nn.Module):
                     f_harm_max_hz=f_hmax_used,
                 )
 
-                if self.cepstral_orders > 0:
+                if self.is_hilbert_logm:
+                    # 100 Hz log|H[hb]| -> factored Hilbert_Q minimum phase -> exact causal 100->200 Hz linear interp!
+                    exc_noise_bb = self.hns.apply_v5_noise_shaping(
+                        exc_noise_raw, phase_v6, gv_v6, m_g, theta_g, b_depth, b_off, b_rise, b_dec
+                    )
+                    lm_100 = out[..., :hb].clamp(-9.0, 5.0)
+                    lm_for_ph = lm_100.detach() if self.training else lm_100
+                    ph_100 = torch.matmul(torch.matmul(lm_for_ph, self.hilbert_in), self.hilbert_out)
+                    g_100 = out[..., hb : hb + self.n_erb_noise]
+                    if self.stft_sub_hops == 2:
+                        lm_prev = torch.cat([lm_100[:, :1], lm_100[:, :-1]], dim=1)
+                        ph_prev = torch.cat([ph_100[:, :1], ph_100[:, :-1]], dim=1)
+                        g_prev = torch.cat([g_100[:, :1], g_100[:, :-1]], dim=1)
+                        B_out = out.shape[0]
+                        lm_sub = torch.stack([0.5 * (lm_prev + lm_100), lm_100], dim=2).reshape(B_out, -1, hb)
+                        ph_sub = torch.stack([0.5 * (ph_prev + ph_100), ph_100], dim=2).reshape(B_out, -1, hb)
+                        g_erb_raw = torch.stack([0.5 * (g_prev + g_100), g_100], dim=2).reshape(
+                            B_out, -1, self.n_erb_noise
+                        )
+                    else:
+                        lm_sub, ph_sub, g_erb_raw = lm_100, ph_100, g_100
+
+                    mag = torch.exp(lm_sub)
+                    m_re = mag * torch.cos(ph_sub)
+                    m_im = mag * torch.sin(ph_sub)
+
+                    eh_re, eh_im = self.hns.exc_centered_stft_subhop(exc_harm_v6, self.istft_hop)
+                    eh_re_h = eh_re[..., :hb]
+                    eh_im_h = eh_im[..., :hb]
+                    harm_re = m_re * eh_re_h - m_im * eh_im_h
+                    harm_im = m_re * eh_im_h + m_im * eh_re_h
+
+                    room_floor = torch.exp(self.room_floor_log.clamp(-12.0, -3.5)).view(1, 1, self.n_erb_noise)
+                    g_erb = F.softplus(g_erb_raw - 1.5) * 0.35 + room_floor
+                    en_re, en_im = self.hns.exc_centered_stft_subhop(exc_noise_bb, self.istft_hop)
+                    en_pow = en_re * en_re + en_im * en_im
+                    band_pow = torch.matmul(en_pow, self.erb_energy_norm)
+                    band_scale = torch.rsqrt((band_pow / self.erb_expected_pow).clamp(min=0.0625, max=16.0))
+                    g_eff_bins = torch.matmul(g_erb * band_scale, self.erb_to_bin)
+                    noise_re = g_eff_bins * en_re
+                    noise_im = g_eff_bins * en_im
+                elif self.cepstral_orders > 0:
                     # Causal Cepstral Minimum-Phase Vocal Tract + 200 Hz K=4 Sub-hop Synthesis (ZERO 4th hf_gate FFT!)
                     exc_noise_bb = self.hns.apply_v5_noise_shaping(
                         exc_noise_raw, phase_v6, gv_v6, m_g, theta_g, b_depth, b_off, b_rise, b_dec
@@ -927,7 +1026,10 @@ class XsrVocos(nn.Module):
                     "istft_hop": self.istft_hop,
                     "sqrt_hann": self.cfg.sqrt_hann,
                 }
-                if self.cepstral_orders > 0:
+                if self.is_hilbert_logm:
+                    local_aux["log_m_100"] = lm_100
+                    local_aux["g_erb_raw"] = g_erb_raw
+                elif self.cepstral_orders > 0:
                     local_aux["c_raw"] = c_raw
                     local_aux["g_erb_raw"] = g_erb_raw
                 if self.sub_frame_gate:
@@ -1332,6 +1434,41 @@ def warmstart_vocos_v6_from_v5(
         # Preserve v6.1 cepstral's wide AP init [0.10, 0.90] (raw=0.0) & un-saddled jitter/shimmer bias
         if voc_v6.cepstral_orders > 0 and k == "ap_alpha_raw":
             fresh += 1
+            continue
+        if voc_v6.is_hilbert_logm and k == "head.weight" and src.ndim == 2 and dst.ndim == 2 and src.shape != dst.shape:
+            # Transfer trained v5/v6 ERB noise rows into [hb : hb + n_erb] while preserving LF-calibrated log_m init [0:hb]
+            d_cp = min(src.shape[1], dst.shape[1])
+            src_n_erb = int(v5_state_dict["room_floor_log"].shape[0]) if "room_floor_log" in v5_state_dict else voc_v6.n_erb_noise
+            src_hb = max(0, (src.shape[0] - src_n_erb) // 2)
+            src_erb_slice = src[2 * src_hb : 2 * src_hb + src_n_erb, :d_cp]
+            if erb_xfer is not None and src_erb_slice.shape[0] == erb_xfer.shape[1]:
+                erb_w = erb_xfer.to(device=dst.device, dtype=dst.dtype) @ src_erb_slice
+            elif src_erb_slice.shape[0] == voc_v6.n_erb_noise:
+                erb_w = src_erb_slice
+            else:
+                erb_w = None
+            if erb_w is not None and dst.shape[0] == hb + voc_v6.n_erb_noise:
+                dst[hb : hb + voc_v6.n_erb_noise].zero_()
+                dst[hb : hb + voc_v6.n_erb_noise, :d_cp].copy_(erb_w)
+                partial += 1
+            else:
+                fresh += 1
+            continue
+        if voc_v6.is_hilbert_logm and k == "head.bias" and src.ndim == 1 and dst.ndim == 1 and src.shape != dst.shape:
+            src_n_erb = int(v5_state_dict["room_floor_log"].shape[0]) if "room_floor_log" in v5_state_dict else voc_v6.n_erb_noise
+            src_hb = max(0, (src.shape[0] - src_n_erb) // 2)
+            src_erb_slice = src[2 * src_hb : 2 * src_hb + src_n_erb]
+            if erb_xfer is not None and src_erb_slice.shape[0] == erb_xfer.shape[1]:
+                erb_b = erb_xfer.to(device=dst.device, dtype=dst.dtype) @ src_erb_slice
+            elif src_erb_slice.shape[0] == voc_v6.n_erb_noise:
+                erb_b = src_erb_slice
+            else:
+                erb_b = None
+            if erb_b is not None and dst.shape[0] == hb + voc_v6.n_erb_noise:
+                dst[hb : hb + voc_v6.n_erb_noise].copy_(erb_b)
+                partial += 1
+            else:
+                fresh += 1
             continue
         if voc_v6.cepstral_orders > 0 and k == "head.weight" and src.ndim == 2 and dst.ndim == 2 and src.shape != dst.shape:
             # Copy trained v5/v6 ERB noise rows symmetrically into EVERY sub-hop [s*sub_stride + C : (s+1)*sub_stride]

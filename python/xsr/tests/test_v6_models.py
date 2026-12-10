@@ -854,25 +854,38 @@ def test_w1_rt33_zero_grad_with_twin_view_onset_slope_breath_div_and_psht():
 
 
 def test_v6_1_zero_ripple_vocoder_and_physics_priors():
-    """v6.1 200 Hz K=4 causal cepstral min-phase vocoder (win=960, hop_istft=240, fft=1024, C=64) + physics priors."""
+    """v6.1 200 Hz K=4 hilbert_logm_v1 min-phase vocoder (win=960, hop_istft=240, fft=1024, Q=64) + physics priors."""
+    from dataclasses import replace
     from xsr.hvo6 import env_clock_100_200_loss, fast_envelope_2ms_loss, min_phase_vocal_tract_prior
+    from xsr.models.vocos import build_hilbert_logm_tables
 
     torch.manual_seed(0)
     cfg = VOCOS_PRESETS["NSF_VOCOS_48K_V6_1"]
     assert cfg.d_model == 256
     assert cfg.win_samples == 960 and cfg.fft_size == 1024 and cfg.harm_bins == 214
     assert cfg.cepstral_orders == 64 and cfg.stft_sub_hops == 2 and cfg.effective_istft_hop == 240
+    assert cfg.harm_filter_mode == "hilbert_logm_v1"
     assert cfg.pad_l_samples == 360 and cfg.frame0_center_samples == 600 and cfg.gt_wav_offset == 360
     assert cfg.periodic_hann is True and cfg.sqrt_hann is False
     assert cfg.sub_frame_gate is True and cfg.use_burst_head is False and cfg.smooth_gv_ramp is True
     assert cfg.exc_stride == 4 and cfg.n_erb_noise == 128
 
     voc = XsrVocos(cfg).train()
-    assert voc.head.out_features == 2 * (64 + 128) == 384
-    # Symmetric step-0 sub-hop initialization (prevents 100 Hz symmetry breaking)
-    assert torch.allclose(voc.head.weight[:192], voc.head.weight[192:])
-    assert torch.allclose(voc.head.bias[:192], voc.head.bias[192:])
-    assert float(voc.head.bias[64:192].mean().item()) == -3.5
+    assert voc.is_hilbert_logm is True
+    assert voc.head.out_features == 214 + 128 == 342
+    assert float(voc.head.bias[214:].mean().item()) == -3.0
+
+    # Verify factored Hilbert (214 -> 63 -> 214) matches 1024-pt IRFFT -> lifter -> RFFT to < 1e-5
+    h_in, h_out = build_hilbert_logm_tables(214, 64, 1024)
+    lm_test = torch.randn(2, 5, 214)
+    ph_mat = torch.matmul(torch.matmul(lm_test, h_in), h_out)
+    lif64 = torch.zeros(1024); lif64[0] = 1.0; lif64[1:64] = 2.0
+    ph_fft = torch.fft.rfft(
+        torch.fft.irfft(torch.nn.functional.pad(lm_test, (0, 513 - 214), mode="replicate"), n=1024) * lif64,
+        n=1024,
+    ).imag[..., :214]
+    assert float((ph_mat - ph_fft).abs().max().item()) < 1e-5
+
     B, T = 2, 12
     mel = torch.randn(B, T, 128)
     pros = torch.zeros(B, T, 3)
@@ -885,10 +898,18 @@ def test_v6_1_zero_ripple_vocoder_and_physics_priors():
     assert res.waveform.shape == (B, 480 * T + 720)
     assert res.source_aux is not None
     assert "m_re" in res.source_aux and "m_im" in res.source_aux
-    assert "c_raw" in res.source_aux and "g_erb_raw" in res.source_aux
+    assert "log_m_100" in res.source_aux and "g_erb_raw" in res.source_aux
     assert res.source_aux["m_re"].shape == (B, 2 * T, 214)
+    assert res.source_aux["log_m_100"].shape == (B, T, 214)
 
-    # Causal cepstral synthesis is structurally minimum-phase (zero min_phase_prior on full-band causal cepstrum)
+    # Also verify legacy cepstral_flat_v1 mode remains intact and distinct
+    cfg_cep = replace(cfg, harm_filter_mode="cepstral_flat_v1")
+    voc_cep = XsrVocos(cfg_cep).eval()
+    assert not voc_cep.is_hilbert_logm and voc_cep.head.out_features == 2 * (64 + 128) == 384
+    assert torch.allclose(voc_cep.head.weight[:192], voc_cep.head.weight[192:])
+    assert torch.allclose(voc_cep.head.bias[:192], voc_cep.head.bias[192:])
+
+    # Minimum-phase + 2ms envelope + 100/200 Hz clock losses finite and differentiable
     l_mp = min_phase_vocal_tract_prior(res.source_aux["m_re"], res.source_aux["m_im"], fft_size=cfg.fft_size)
     assert torch.isfinite(l_mp) and float(l_mp.item()) >= 0.0
     l_env = fast_envelope_2ms_loss(res.waveform, torch.randn_like(res.waveform), sr=cfg.sample_rate)
