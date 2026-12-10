@@ -9,6 +9,14 @@
 
 *Lower Super-Loss is closer to human speech; farther right is faster. Speed is one core of one CPU (AMD Ryzen Threadripper PRO 3995WX, RT-51): Kestrel runs at **27.2× real time** there, 2.2× the next-fastest system timed on that CPU (Matcha-TTS, 12.5×), and at **68.0× real time** (9.97 ms compute TTFA, 0.0673 J per audio second) on one Apple M3 Ultra core. Systems timed on GPUs or other CPUs, or not timed, are in the [leaderboard](#the-v6-super-loss-leaderboard). Only XSR v6 is drawn (RT-7). The title and the rank are computed from the leaderboard; the figure is built by [`web/`](web/) (`cd web && node src/cli.ts build --readme`).*
 
+**Listen** (10 s, with sound; each word lights up as it is spoken):
+
+[![XSR v6 Kestrel reading the sentence below, each word lit as it is spoken. Click to play the 10-second video with sound.](docs/samples/kestrel.png)](docs/samples/kestrel.mp4)
+
+> *"It's 6:45 on a rainy Tuesday morning, and the 7:10 train to Boston is running about twelve minutes late. Would you like me to read the next three stops?"*
+
+Spoken by XSR v6 Kestrel from that text, on one CPU core, with no recording or editing. `xsr speak --model models/xsr-v6.0.0-jenny-48k --prec int8 --seed 1234 --text "$(cat docs/samples/kestrel.txt)" -o kestrel.wav --timestamps-json kestrel.json` reproduces the audio bit-exactly; `cd web && node src/sample.ts render --wav ../kestrel.wav --timings ../kestrel.json --out-dir ../docs/samples --name kestrel` draws the video from the word timings ([`docs/samples/`](docs/samples/)).
+
 **White paper:** [`docs/xsr-whitepaper.pdf`](docs/xsr-whitepaper.pdf) (built from [`docs/paper/`](docs/paper/) with `XSR_PAPER_FINAL=1 ./docs/paper/build.sh`).
 
 ---
@@ -227,10 +235,10 @@ cargo build --release -p xsr-cli
 | File (`models/xsr-v6.0.0-jenny-48k/`) | Size | SHA-256 |
 | :--- | ---: | :--- |
 | `acoustic.int8.safetensors` | 48.9 MB | `00edf6d666da472af8f7699a843b24b5fed142eed96d94389dcbbd76deccbf2c` |
-| `vocos.int8.safetensors` | 5.56 MB | `df686261ad1e0b1e14bc29b859766d18994f40952cba83d97c1010f26742e9eb` |
+| `vocos.int8.safetensors` | 5.56 MB | `df686261ad1e0b1e14bc29b859766d17994f40952cba83d97c1010f26742e9eb` |
 | `lexicon.tsv` | 5.37 MB | `4adc19cd93cc784af96805d7d893e0fbae75e2accb81ea7e91a45aa952335c65` |
 | `oov_g2p.safetensors` | 218 KB | `dd8cab3f781858ffbeb57f7e526b37aebe0dd90958c91cea88b2920ee9c5db0c` |
-| `arch.json` | 3.1 KB | `673d81919975d5fe4e608fdec43a44246588a3a647dad3ed85d64b83b79481e6` |
+| `arch.json` | 3.1 KB | `673d81919975d5fe4e608fdec43a44246588a35421ec1ff7be58bf19fcb3b63d` |
 | `provenance.json` | 1.2 KB | `20b80441c0d16ed6f169c850ad3a3f85f913024801fd2081dd62c2119d686db3` |
 | `MANIFEST.json` | 910 B | `8a04c7d03779b7725aa347df6515e482c0465177c6807fe547c95edfbcabc532` |
 
