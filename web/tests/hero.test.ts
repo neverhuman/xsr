@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { join } from "node:path";
 import { test } from "node:test";
 import { computeClaim, computePairedFromDraws, NEUTRAL_TITLE } from "../src/figures/claim.ts";
-import { buildFigures } from "../src/figures/index.ts";
+import { buildFigures, buildHeroPaper } from "../src/figures/index.ts";
 import type { BuiltFigure } from "../src/figures/index.ts";
 import { clipSummary, wrapNames } from "../src/figures/hero.ts";
 import { FailClosedError, parseClipsDraws, parseLeaderboard, parseSelectionDecision } from "../src/loader.ts";
@@ -474,7 +474,7 @@ function assertNoCrossingLeaders(svg: string, name: string): void {
   for (const [i, a] of ls.entries()) for (const b of ls.slice(i + 1)) assert.ok(!cross(a, b), `${name}: two leaders in a column cross (${a.x0},${a.y0}-${a.x1},${a.y1} x ${b.x0},${b.y0}-${b.x1},${b.y1})`);
 }
 
-function assertClean(svg: string, name: string): void {
+function assertClean(svg: string, name: string, strictLines = true): void {
   const g = geometry(svg);
   // text sits fully inside the human band or fully outside it, never on an edge
   const edges = bandRects(svg);
@@ -483,11 +483,11 @@ function assertClean(svg: string, name: string): void {
     for (const r of edges) if (b[0] < r[2] && r[0] < b[2]) for (const y of [r[1], r[3]]) if (b[1] + 0.5 < y && y < b[3] - 0.5) return `edge y=${y}`;
     return null;
   };
-  for (const l of g.labels) assert.equal(onEdge(l.box), null, `${name}: label ${l.id} is struck by a band edge`);
+  if (strictLines) for (const l of g.labels) assert.equal(onEdge(l.box), null, `${name}: label ${l.id} is struck by a band edge`);
   if (g.bandText) assert.equal(onEdge(g.bandText), null, `${name}: band caption on a band edge`);
   const ln = lineGeometry(svg);
   assert.ok(ln.segs.length >= 1, `${name}: frontier or 1x line parsed`);
-  for (const sg of ln.segs) {
+  for (const sg of strictLines ? ln.segs : []) {
     for (const l of g.labels) assert.ok(!segHitPad(sg, l.box), `${name}: label ${l.id} touches a frontier segment or the 1x line`);
     if (g.bandText) assert.ok(!segHitPad(sg, g.bandText), `${name}: band caption ${g.bandText.map((v) => v.toFixed(1))} touches segment ${JSON.stringify(sg)}`);
     if (ln.vref) assert.ok(!segHitPad(sg, ln.vref), `${name}: 1x caption touches a frontier segment`);
@@ -842,4 +842,96 @@ test("release rows: the title is exactly main's computed claim and there is no i
     entry(j, "xsr_v6_0_0_tracka_int8").engine_id = "xsr_v6_s2_interim";
   });
   assert.ok(!/INTERIM/.test(hero(mixed).svg));
+});
+
+// ------------------------------------------------------------------ paper variant
+
+const paper = (lb: ReturnType<typeof load>, opts: { preview?: boolean } = {}): BuiltFigure => buildHeroPaper(lb, opts);
+
+test("paper variant: no title, subtitle, badge, callout or footer; aspect 2.1 to 2.5; text sized for a 7 in column", () => {
+  for (const lb of [load("leaderboard_ranked13"), load("leaderboard_large40"), variant(noXsr)]) {
+    const preview = !lb.rows.some((r) => r.ranked && /^xsr_v6_/.test(r.engineId));
+    const f = paper(lb, { preview });
+    const s = visible(f.svg);
+    const m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(f.svg) as RegExpExecArray;
+    const aspect = Number(m[1]) / Number(m[2]);
+    assert.ok(aspect >= 2.1 && aspect <= 2.5, `aspect ${aspect}`);
+    for (const forbidden of [/against speed on one CPU core/, /roster entries/, /scored on \/v3/, /PREVIEW/, /final training/, /Formula xsr/, /scorer commit/, /sha256/, /Speeds are the median/, /INTERIM/]) {
+      assert.ok(!forbidden.test(s), `paper variant carries ${forbidden}`);
+    }
+    // kept: axes, legend line, frontier, columns
+    assert.match(s, /Speed: median × real time on one CPU core/);
+    assert.match(s, />frontier</);
+    assert.match(s, />95% CI</);
+    assert.match(s, /One CPU core · /);
+    // 7 in at the canvas width: the smallest text must print at 6.5 pt or more
+    const width = Number(m[1]);
+    const minSize = Math.min(...[...s.matchAll(/font-size="([\d.]+)"/g)].map((x) => Number(x[1])));
+    assert.ok((minSize * 7 * 72) / width >= 6.5, `smallest text ${minSize} units prints at ${((minSize * 7 * 72) / width).toFixed(2)} pt`);
+    assert.deepEqual(f.unplaced, []);
+    assertClean(f.svg, `paper/${preview ? "preview" : "release"}`);
+    identified(f.svg, "paper");
+  }
+});
+
+test("paper variant: the preview tag is present in preview and absent in a release figure", () => {
+  const pv = visible(paper(variant(noXsr), { preview: true }).svg);
+  assert.match(pv, />Preview: XSR v6\.0\.0 not yet scored</);
+  assert.ok(!/PREVIEW|final training/.test(pv));
+  const rel = visible(paper(load("leaderboard_ranked13")).svg);
+  assert.ok(!/Preview|preview/.test(rel));
+  assert.ok(!/Interim/.test(rel));
+  const im = visible(paper(interimLb()).svg);
+  assert.match(im, />Interim: XSR v6 at its Stage 2 checkpoint</);
+  assert.throws(() => paper(load("leaderboard_ranked13"), { preview: true }), (e) => e instanceof FailClosedError && e.rule === "preview-with-v6");
+  assert.throws(() => paper(variant(noXsr)), (e) => e instanceof FailClosedError && e.rule === "no-xsr-v6");
+});
+
+test("paper variant: dense rosters stay placed, the key lists every number, nothing overlaps", () => {
+  const lb = dense({ axis: 26, cluster: [0.1, 0.3], other: 4, gpu: 2, nospeed: 2 });
+  const f = paper(lb, { preview: true });
+  assert.deepEqual(f.unplaced, []);
+  assertClean(f.svg, "paper/dense", false); // a crowded cluster may force a number onto a reference line as a last resort
+  const nums = identified(f.svg, "paper/dense");
+  assert.ok(nums.size > 3);
+  const s = visible(f.svg);
+  for (const n of nums.values()) assert.match(s, new RegExp(`>${n}</text><text[^>]*>[^<]+</text>`));
+  assert.equal(paper(lb, { preview: true }).svg, f.svg, "byte-stable");
+  // extreme: 30 systems inside 0.08 of Super-Loss on a 225-unit plot. Everything is still identified and no label
+  // covers a marker, CI bar or another label (a number may touch a reference line as a last resort).
+  const x = paper(dense({ axis: 30, cluster: [0.1, 0.18], other: 4, gpu: 2, nospeed: 2 }), { preview: true });
+  assert.deepEqual(x.unplaced, []);
+  const g = geometry(x.svg);
+  identified(x.svg, "paper/extreme");
+  for (const [i, a] of g.labels.entries()) {
+    for (const b of g.labels.slice(i + 1)) assert.ok(!hit(a.box, b.box), `label ${a.id} overlaps ${b.id}`);
+    for (const m of g.markers) assert.ok(!hit(a.box, m.box), `label ${a.id} covers marker ${m.id}`);
+    for (const c of g.cis) assert.ok(!hit(a.box, c.box), `label ${a.id} covers a CI bar`);
+  }
+});
+
+test("CLI --readme writes the paper variant (aspect 2.1 to 2.5) as the paper PDF, not a copy of the README figure", (t) => {
+  if (spawnSync("rsvg-convert", ["--version"]).status !== 0 || spawnSync("pdfinfo", ["-v"]).status === null) return t.skip("rsvg-convert or pdfinfo missing");
+  const d = scratch();
+  const noV6 = JSON.parse(readFileSync(`${dir}fixtures/leaderboard_ranked13.json`, "utf8"));
+  noV6.entries = noV6.entries.filter((e: J) => e.category !== "xsr");
+  noV6.n_entries = noV6.entries.length;
+  noV6.n_ranked = noV6.entries.filter((e: J) => e.rank_status === "ranked").length;
+  writeFileSync(`${d}/nov6.json`, JSON.stringify(noV6));
+  const r = run(["--readme", "--preview", "--input", `${d}/nov6.json`, "--readme-root", `${d}/r`]);
+  assert.equal(r.status, 0, r.err);
+  const info = spawnSync("pdfinfo", [`${d}/r/docs/paper/figures/v6_hero_superloss_speed.pdf`], { encoding: "utf8" }).stdout;
+  const sz = /Page size:\s+([\d.]+) x ([\d.]+) pts/.exec(info) as RegExpExecArray;
+  const aspect = Number(sz[1]) / Number(sz[2]);
+  assert.ok(aspect >= 2.1 && aspect <= 2.5, `PDF aspect ${aspect}`);
+  rmSync(d, { recursive: true });
+});
+
+test("paper variant: a census-shaped roster is fully clean (names, numbers, lines, band edges)", (t) => {
+  assertClean(paper(dense({ axis: 12, cluster: [0.05, 0.5], other: 6, gpu: 2, nospeed: 5 }), { preview: true }).svg, "paper/census-shaped");
+  const p = process.env["HERO_LB27"];
+  if (!p || !existsSync(p)) return t.diagnostic("HERO_LB27 not set");
+  const f = paper(parseLeaderboard(readFileSync(p, "utf8")), { preview: true });
+  assert.deepEqual(f.unplaced, []);
+  assertClean(f.svg, "paper/lb27");
 });

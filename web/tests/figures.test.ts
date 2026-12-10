@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { buildFigures } from "../src/figures/index.ts";
+import { buildFigures, buildHeroPaper } from "../src/figures/index.ts";
 import type { BuiltFigure } from "../src/figures/index.ts";
 import { FONT_STACK } from "../src/theme.ts";
 import { termStyles } from "../src/figures/breakdown.ts";
@@ -36,7 +36,7 @@ test("byte-stable: two builds are identical", () => {
 test("golden: SVG hashes match tests/golden/hashes.json (UPDATE_GOLDEN=1 rewrites it)", () => {
   const path = `${dir}golden/hashes.json`;
   const now: Record<string, string> = {};
-  for (const f of FIXTURES) for (const fig of build(f)) now[`${f}/${fig.stem}`] = sha(fig.svg);
+  for (const f of FIXTURES) for (const fig of [...build(f), buildHeroPaper(load(f))]) now[`${f}/${fig.stem}`] = sha(fig.svg);
   if (process.env["UPDATE_GOLDEN"] === "1" || !existsSync(path)) {
     writeFileSync(path, JSON.stringify(now, null, 1) + "\n");
     return;

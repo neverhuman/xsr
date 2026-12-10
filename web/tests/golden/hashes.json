@@ -9,6 +9,7 @@
  "leaderboard_ranked13/v6_heldout_companion_dark": "826e40ba4ccd286170c07d930ab7b065df391e2b4e3686c95e3f44baba2b3ea5",
  "leaderboard_ranked13/v6_first_audio_light": "ed22bd3f26529458c7a8703a7520531ce43bd2e6c0505acf16b547442a8c34e2",
  "leaderboard_ranked13/v6_first_audio_dark": "5376bb2f3d0c81c6faa862af8c2c14075e209469101fede0381a89673a5ab647",
+ "leaderboard_ranked13/v6_hero_paper_light": "e16c1dc0be32e88a7add7fef64a4945eb8683c11616c61fe4622845f3a9b2b7d",
  "leaderboard_large40/v6_hero_superloss_speed_light": "a7b6f6f591e9297f40ccaaaa6759573bcb10511c1f1c3ebafd3e7deb109c3076",
  "leaderboard_large40/v6_hero_superloss_speed_dark": "0cf65c691857dea92de11a825c30373f1d57ab0e38af507501be717fdf0641a6",
  "leaderboard_large40/v6_energy_frontier_light": "d652a79722de0b85bec8172e54201ebbd2fa0ccc4bfeb7a98d3b5cbf159ff360",
@@ -18,5 +19,6 @@
  "leaderboard_large40/v6_heldout_companion_light": "a95df926e000e237a142edb31afd190edce80b258173d8cbc9aa6db75090bdbf",
  "leaderboard_large40/v6_heldout_companion_dark": "5178d1f6e17862c95bf476c2639185a15fad69f8811f4670129e49b6e6b51740",
  "leaderboard_large40/v6_first_audio_light": "f97261c8653b9931351bcf270de6b08ef0c011b2ac9a71ddaa74c5c33ceb67a3",
- "leaderboard_large40/v6_first_audio_dark": "040daac701e2df2316e25923f76f8554773bc3802de89aa04901cc5507ef5dcf"
+ "leaderboard_large40/v6_first_audio_dark": "040daac701e2df2316e25923f76f8554773bc3802de89aa04901cc5507ef5dcf",
+ "leaderboard_large40/v6_hero_paper_light": "b62349974612f789125995d322c7acd54cda3c8220f3e40b1becc64c8f6a0acb"
 }

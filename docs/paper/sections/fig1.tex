@@ -1,10 +1,11 @@
-% Page-1 hero figure: v6 Super-Loss (/v3) vs 1-core CPU speed.  v6-only by rule: the plotting code refuses
-% xsr_v3/xsr_v4/xsr_v5 rows, so no earlier XSR release appears as a point, bar, or arrow.
+% Page-1 hero figure (XSR v6 Kestrel): v6 Super-Loss (/v3) against speed on one core of one machine.
+% v6-only by rule: the plotting code refuses xsr_v3/xsr_v4/xsr_v5 rows, so no earlier XSR release appears.
+% Built by web/ (node src/cli.ts build --readme); the README shows the same figure.
 % build.sh requires this caption on page 1, so the figure height is capped and the caption is kept short.
 \begin{figure}[H]
 \centering
-\renewcommand{\VSixFigMaxH}{\ifVSixFinal 0.30\textheight\else 0.25\textheight\fi}%
-\VSixFig[0.72\textwidth]{\VSixPathFigHero}{\texttt{v6 Super-Loss} (\texttt{/v3}) vs.\ one-core CPU speed, with the held-out sub-score companion panel.}
-\caption{\ct{Speech authenticity against speed on the \VSixBenchCount-system census.} \texttt{v6 Super-Loss} (\texttt{xsr.hpl\_v6\_superloss/v3}, lower is closer to human) against median one-core CPU throughput measured on one machine, with clip-level 95\% bootstrap intervals. GPU engines are drawn off the one-core axis; the companion panel is the held-out sub-score. \xsr{}~v6.0.0, the only \xsr{} release shown: composite \textbf{\XsrSix{SuperLoss}}, held-out \textbf{\XsrSix{HeldoutLoss}}, \textbf{\XsrSix{Rtfx}\x{}} real time.}
+\renewcommand{\VSixFigMaxH}{0.27\textheight}%
+\VSixFig[\textwidth]{\VSixPathFigHero}{\texttt{v6 Super-Loss} (\texttt{/v3}) against speed on one CPU core; \xsr{}~v6 Kestrel starred.}
+\caption{\ct{How close to human speech, and how fast?} \texttt{v6 Super-Loss} (\texttt{xsr.hpl\_v6\_superloss/v3}; lower is closer to human, plotted upward) against median speed on one core of one machine (AMD Ryzen Threadripper PRO 3995WX). Grey dots are the open systems timed on that machine; the band spans the three human recording corpora. Systems timed on GPUs or other CPUs are in Table~\ref{tab:v6_census}. \xsr{}~v6 Kestrel, the only \xsr{} release shown: composite \textbf{\XsrSix{SuperLoss}}, held-out \textbf{\XsrSix{HeldoutLoss}}, \textbf{\XsrSix{Rtfx}\x{}} real time.}
 \label{fig:v6_hero}
 \end{figure}

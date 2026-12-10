@@ -649,7 +649,22 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
       softBoxes: [...whiskerBoxes, ...softBlockers],
       markers: markerBoxes,
     });
-    const nBy = new Map(res2.placed.map((l) => [l.id, l]));
+    // last resort in an extremely dense cluster: a number may touch a reference line (never a marker, CI bar or label)
+    const placed2 = [...res2.placed];
+    let still = res2.unplaced;
+    if (still.length > 0 && audit) {
+      const again = placeLabels(numReqs.filter((q) => still.includes(q.id)), {
+        bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
+        obstacles: [...blockers, ...res.placed.map((l) => l.box), ...res2.placed.map((l) => l.box)],
+        lines: lineSegs,
+        hardLines: false,
+        softBoxes: [...whiskerBoxes, ...softBlockers],
+        markers: markerBoxes,
+      });
+      placed2.push(...again.placed);
+      still = again.unplaced;
+    }
+    const nBy = new Map(placed2.map((l) => [l.id, l]));
     failed.forEach((pt, i) => {
       const l = nBy.get(pt.id);
       if (!l) return;
@@ -659,7 +674,7 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
       const tx = text(l.tx, l.ty, String(start + i), { size: fsN, bold: true, fill: t.ink, anchor: l.anchor, ...(audit ? { halo: t.surface } : {}) });
       out.push(audit ? el("g", { "data-kind": "label", "data-id": pt.id, "data-box": boxAttr(l.box), "data-number": String(start + i) }, [tx]) : tx);
     });
-    unplacedLeft = res2.unplaced;
+    unplacedLeft = still;
     droppedLeft = [];
   }
 

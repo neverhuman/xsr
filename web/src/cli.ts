@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FailClosedError, loadClipsDir, parseLeaderboard, parseSelectionDecision } from "./loader.ts";
-import { ALL_FIGURES, buildFigures } from "./figures/index.ts";
+import { ALL_FIGURES, buildFigures, buildHeroPaper } from "./figures/index.ts";
 import type { BuildOptions, FigureKey } from "./figures/index.ts";
 import type { ThemeName } from "./theme.ts";
 import { renderLeaderboardPage } from "./page.ts";
@@ -26,8 +26,8 @@ function arg(name: string, argv: readonly string[]): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
-function rsvg(args: readonly string[]): void {
-  const r = spawnSync("rsvg-convert", args, { env: { ...process.env, SOURCE_DATE_EPOCH: "0" }, encoding: "utf8" });
+function rsvg(args: readonly string[], input?: string): void {
+  const r = spawnSync("rsvg-convert", args, { env: { ...process.env, SOURCE_DATE_EPOCH: "0" }, encoding: "utf8", ...(input !== undefined ? { input } : {}) });
   if (r.error || r.status !== 0) {
     throw new FailClosedError("rsvg", `rsvg-convert ${args.join(" ")} failed: ${r.error?.message ?? r.stderr}`);
   }
@@ -61,7 +61,8 @@ function readmeBuild(argv: readonly string[]): void {
   if (lb.synthetic && !relative(`${repo}/docs`, `${root}/docs`).startsWith("..") && root === repo) {
     throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write into docs/. Pass --readme-root elsewhere.");
   }
-  const built = buildFigures(lb, ["hero"], ["dark", "light"], claimBuildOpts(argv, input));
+  const bOpts = claimBuildOpts(argv, input);
+  const built = buildFigures(lb, ["hero"], ["dark", "light"], bOpts);
   for (const f of built.figures) {
     if (f.unplaced.length > 0) throw new FailClosedError("labels", `${f.stem}: could not place labels for ${f.unplaced.join(", ")}`);
   }
@@ -74,11 +75,12 @@ function readmeBuild(argv: readonly string[]): void {
     writeFileSync(`${stem}.svg`, f.svg);
     rsvg(["-f", "png", "-w", arg("png-width", argv) ?? "2400", "-o", `${stem}.png`, `${stem}.svg`]);
     console.log(`wrote ${stem}.svg and .png`);
-    if (f.theme === "light") {
-      rsvg(["-f", "pdf", "-o", `${figDir}/v6_hero_superloss_speed.pdf`, `${stem}.svg`]);
-      console.log(`wrote ${figDir}/v6_hero_superloss_speed.pdf`);
-    }
   }
+  // The paper's Figure 1 is its own layout (no title or footer, aspect 2.2, text sized for a 7 in column).
+  const paper = buildHeroPaper(lb, bOpts);
+  if (paper.unplaced.length > 0) throw new FailClosedError("labels", `${paper.stem}: could not place labels for ${paper.unplaced.join(", ")}`);
+  rsvg(["-f", "pdf", "-o", `${figDir}/v6_hero_superloss_speed.pdf`], paper.svg);
+  console.log(`wrote ${figDir}/v6_hero_superloss_speed.pdf (paper variant)`);
 }
 
 function readmeTable(argv: readonly string[]): void {
