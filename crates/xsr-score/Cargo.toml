@@ -1,0 +1,17 @@
+[package]
+name = "xsr-score"
+description = "v6 Super-Loss benchmark: versioned formula, receipt validator and leaderboard compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "xsr-score"
+path = "src/main.rs"
+
+[dependencies]
+sha2.workspace = true
+
+[lints]
+workspace = true

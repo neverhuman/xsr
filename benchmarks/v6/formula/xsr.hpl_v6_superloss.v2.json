@@ -1,0 +1,296 @@
+{
+  "schema_version": "xsr.superloss_formula/v1",
+  "formula_version": "xsr.hpl_v6_superloss/v2",
+  "formula_version_sha256": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
+  "term_graph_sha256": "c2af3177d0f8728042109917ee25843b50ef990258dc2478063229c4b04b0af4",
+  "hash_rule": "sha256 of json.dumps(obj, sort_keys=True, separators=(',', ':')) in UTF-8; formula_version_sha256 covers `spec`, term_graph_sha256 covers `graph`",
+  "spec": {
+    "formula_version": "xsr.hpl_v6_superloss/v2",
+    "missing_input_policy": "fail_closed_return_none",
+    "pinned_wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "pinned_whisper_hf_revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+    "pinned_utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "pinned_utmos_repo": "tarepan/SpeechMOS:v1.2.0",
+    "pinned_runtime": {
+      "soxr": "1.1.0",
+      "numpy_major_minor": "1.26",
+      "scipy": "1.16.3",
+      "faster_whisper": "1.2.1"
+    },
+    "tier_a_clock_tile_env_band_hz": [
+      4000.0,
+      7000.0
+    ],
+    "resampler": {
+      "lib": "soxr",
+      "version": "1.1.0",
+      "quality": "HQ"
+    },
+    "bootstrap": {
+      "n_boot": 200,
+      "seed": 20260601,
+      "ci_level": 0.95
+    },
+    "human_calibration_protocol": "per_speaker_q05_q95_no_jenny_loco",
+    "hinge_floor_calibration": {
+      "rule": "p90_over_heldout_multispeaker_human_anchors_4_7khz_no_jenny",
+      "band_hz": [
+        4000.0,
+        7000.0
+      ],
+      "n_speakers": 40,
+      "max_clips_per_speaker": 64,
+      "min_clips_per_speaker": 10,
+      "speakers_above_zero": {
+        "tile_8pc": 4,
+        "env_prom_db": 4,
+        "clock_s": 4
+      }
+    },
+    "weights": {
+      "term_tile": 0.18,
+      "term_env_clock": 0.18,
+      "term_cyc_clock": 0.09,
+      "term_pct_coupling": 0.12,
+      "term_midband_clarity": 0.07,
+      "term_glottal_lpr": 0.05,
+      "term_fric_erb": 0.05,
+      "term_tract": 0.03,
+      "term_utmos": 0.09,
+      "term_wer": 0.14
+    },
+    "heldout_terms": [
+      "term_tile",
+      "term_utmos",
+      "term_wer"
+    ],
+    "heldout_renorm_divisor": 0.41,
+    "anchors": {
+      "tile_8pc_floor_pct": 36.98,
+      "tile_8pc_scale_pct": 20.0,
+      "env_prom_floor_db": 2.123,
+      "env_prom_scale_db": 3.0,
+      "clock_s_floor": 0.03207,
+      "clock_s_scale": 0.028,
+      "psht_band_lo": 0.21,
+      "psht_band_hi": 0.39,
+      "psht_scale": 0.2,
+      "psht_subweight": 0.55,
+      "midband_sharpness_floor_db": 3.4,
+      "midband_sharpness_scale_db": 1.4,
+      "midband_sharpness_subweight": 0.45,
+      "utmos_ceiling": 4.35,
+      "utmos_scale": 0.8,
+      "wer_floor_pct": 3.5,
+      "wer_scale_pct": 5.0
+    },
+    "required_inputs": [
+      "max_tile_8pc_hop_sweep_pct",
+      "max_env_prom_db_60_250hz",
+      "max_clock_s_hop_sweep",
+      "pct_joint_coupling_dist",
+      "psht_periodicity_2_4k",
+      "midband_cepstral_sharpness",
+      "glottal_lpr_kurtosis_dist",
+      "fric_erb_dist",
+      "tract_slope_dist",
+      "utmos22_mean",
+      "wer_pct"
+    ],
+    "excluded_fields": [
+      "tier_b_studio_fullband",
+      "anti_goodhart_sentinel",
+      "frozen_sentinel_p_human",
+      "jpc_frozen_p_human_mean",
+      "jpc_frozen_p_human_median",
+      "air_12khz_ridge_db"
+    ]
+  },
+  "graph": {
+    "arithmetic": "ieee754_binary64_operations_in_written_order",
+    "ops": {
+      "hinge_above": "max(0.0, (x - floor) / scale)",
+      "hinge_below": "max(0.0, (ceiling - x) / scale)",
+      "band": "(max(0.0, lo - x) + max(0.0, x - hi)) / scale",
+      "relu": "max(0.0, x)",
+      "mix": "w1 * e1 + w2 * e2 + ..., left to right"
+    },
+    "terms": [
+      {
+        "term": "term_tile",
+        "expr": {
+          "op": "hinge_above",
+          "x": {
+            "input": "tier_a_common_band.max_tile_8pc_hop_sweep_pct"
+          },
+          "floor": {
+            "anchor": "tile_8pc_floor_pct"
+          },
+          "scale": {
+            "anchor": "tile_8pc_scale_pct"
+          }
+        }
+      },
+      {
+        "term": "term_env_clock",
+        "expr": {
+          "op": "hinge_above",
+          "x": {
+            "input": "tier_a_common_band.max_env_prom_db_60_250hz"
+          },
+          "floor": {
+            "anchor": "env_prom_floor_db"
+          },
+          "scale": {
+            "anchor": "env_prom_scale_db"
+          }
+        }
+      },
+      {
+        "term": "term_cyc_clock",
+        "expr": {
+          "op": "hinge_above",
+          "x": {
+            "input": "tier_a_common_band.max_clock_s_hop_sweep"
+          },
+          "floor": {
+            "anchor": "clock_s_floor"
+          },
+          "scale": {
+            "anchor": "clock_s_scale"
+          }
+        }
+      },
+      {
+        "term": "term_pct_coupling",
+        "expr": {
+          "op": "relu",
+          "x": {
+            "input": "tier_a_common_band.pct_joint_coupling_dist"
+          }
+        }
+      },
+      {
+        "term": "term_midband_clarity",
+        "expr": {
+          "op": "mix",
+          "parts": [
+            {
+              "weight": {
+                "anchor": "psht_subweight"
+              },
+              "expr": {
+                "op": "band",
+                "x": {
+                  "input": "tier_a_common_band.psht_periodicity_2_4k"
+                },
+                "lo": {
+                  "anchor": "psht_band_lo"
+                },
+                "hi": {
+                  "anchor": "psht_band_hi"
+                },
+                "scale": {
+                  "anchor": "psht_scale"
+                }
+              }
+            },
+            {
+              "weight": {
+                "anchor": "midband_sharpness_subweight"
+              },
+              "expr": {
+                "op": "hinge_below",
+                "x": {
+                  "input": "tier_a_common_band.midband_cepstral_sharpness"
+                },
+                "ceiling": {
+                  "anchor": "midband_sharpness_floor_db"
+                },
+                "scale": {
+                  "anchor": "midband_sharpness_scale_db"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "term": "term_glottal_lpr",
+        "expr": {
+          "op": "relu",
+          "x": {
+            "input": "tier_a_common_band.glottal_lpr_kurtosis_dist"
+          }
+        }
+      },
+      {
+        "term": "term_fric_erb",
+        "expr": {
+          "op": "relu",
+          "x": {
+            "input": "tier_a_common_band.fric_erb_dist"
+          }
+        }
+      },
+      {
+        "term": "term_tract",
+        "expr": {
+          "op": "relu",
+          "x": {
+            "input": "tier_a_common_band.tract_slope_dist"
+          }
+        }
+      },
+      {
+        "term": "term_utmos",
+        "expr": {
+          "op": "hinge_below",
+          "x": {
+            "input": "perceptual.utmos22_mean"
+          },
+          "ceiling": {
+            "anchor": "utmos_ceiling"
+          },
+          "scale": {
+            "anchor": "utmos_scale"
+          }
+        }
+      },
+      {
+        "term": "term_wer",
+        "expr": {
+          "op": "hinge_above",
+          "x": {
+            "input": "perceptual.wer_pct"
+          },
+          "floor": {
+            "anchor": "wer_floor_pct"
+          },
+          "scale": {
+            "anchor": "wer_scale_pct"
+          }
+        }
+      }
+    ],
+    "composite": {
+      "raw_term": "weights[term] * expr",
+      "sum": "neumaier_compensated_cpython312_builtin_sum_in_term_order",
+      "clamp_min": 0.0,
+      "round_ndigits": 4,
+      "rounding": "correctly_rounded_half_even_cpython_round",
+      "term_breakdown_round_ndigits": 4
+    },
+    "heldout": {
+      "terms": [
+        "term_tile",
+        "term_utmos",
+        "term_wer"
+      ],
+      "sum": "left_fold_in_listed_order",
+      "divisor": "neumaier_sum_of_listed_term_weights",
+      "clamp_min": 0.0,
+      "round_ndigits": 4
+    }
+  }
+}
