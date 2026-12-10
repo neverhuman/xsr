@@ -1,0 +1,18 @@
+[package]
+name = "xsr-metrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust port of the v6 Super-Loss signal measurements (11 signal inputs)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+rustfft = "6"
+claxon = "0.4"
+
+[lints]
+workspace = true

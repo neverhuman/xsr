@@ -1,0 +1,20 @@
+//! Pure-Rust port of the signal-measurement half of the v6 Super-Loss scorer.
+pub mod anchors;
+pub mod audio;
+pub mod bootstrap;
+pub mod clip;
+pub mod engine;
+pub mod error;
+pub mod fft;
+pub mod linalg;
+pub mod npcompat;
+pub mod pyjson;
+pub mod resample;
+pub mod resample_params;
+pub mod rng;
+pub mod rowops;
+pub mod sos;
+mod sos_tables;
+pub mod synth;
+pub mod tier16;
+pub mod tier48;
