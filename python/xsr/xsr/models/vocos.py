@@ -279,10 +279,10 @@ _STUDIO_48K_V6_1_VOCOS = dict(
 
 
 def build_cepstral_mp_tables(harm_bins: int, cep_orders: int, fft_size: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Build exact FP32 causal cepstral minimum-phase basis `[harm_bins, cep_orders]` (exact Rust mirror).
+    """Build exact FP32 causal Hilbert cepstral minimum-phase basis `[harm_bins, cep_orders]` (exact Rust mirror).
 
     Matches `crates/xsr-audio/src/istft.rs::PortableIstft::build_cepstral_lifter` + `rfft_real_f32_n2`:
-      `q == 0 -> (1.0, 0.0)`, `q >= 1 -> scale = 2.0 / (1.0 + 0.15 * q)`,
+      `q == 0 -> (1.0, 0.0)`, `q >= 1 -> scale = 2.0`,
       `cos_tbl[k, q] = scale * cos(2*pi*k*q/N)`, `sin_tbl[k, q] = -scale * sin(2*pi*k*q/N)`.
     """
     import math as _m
@@ -292,7 +292,7 @@ def build_cepstral_mp_tables(harm_bins: int, cep_orders: int, fft_size: int) -> 
     k = torch.arange(harm_bins, dtype=torch.float64).unsqueeze(1)
     q = torch.arange(cep_orders, dtype=torch.float64).unsqueeze(0)
     angles = tau_over_n * k * q
-    scale = torch.where(q == 0, torch.ones_like(q), 2.0 / (1.0 + 0.15 * q))
+    scale = torch.where(q == 0, torch.ones_like(q), torch.full_like(q, 2.0))
     cos_tbl.copy_((scale * torch.cos(angles)).float())
     sin_tbl.copy_((-scale * torch.sin(angles)).float())
     if cep_orders > 0:
@@ -554,10 +554,10 @@ class XsrVocos(nn.Module):
             nn.init.zeros_(self.source_ctrl_head.bias)
             self.source_ctrl_head.bias.data[0] = -0.5
             self.source_ctrl_head.bias.data[2] = -3.0
-            # Un-saddle jitter/shimmer on v6.1 cepstral: bias[6]=-3.0 -> sigma_jit=0.0019 (cycle jitter ~0.16%),
-            # bias[7]=-3.4 -> sigma_shim=0.0049 (shimmer ~0.065 dB), dead-center in human bands from step 0!
-            self.source_ctrl_head.bias.data[6] = -3.0 if self.cepstral_orders > 0 else -4.0
-            self.source_ctrl_head.bias.data[7] = -3.4 if self.cepstral_orders > 0 else -4.0
+            # Calibrate jitter/shimmer for 20 ms win=960 (preserves ~2x more cycle-level modulation than 40 ms win=1920):
+            # bias[6]=-4.2 -> sigma_jit=0.00059 (~0.16% jitter), bias[7]=-5.2 -> sigma_shim=0.00082 (~0.07 dB shimmer).
+            self.source_ctrl_head.bias.data[6] = -4.2 if self.cepstral_orders > 0 else -4.0
+            self.source_ctrl_head.bias.data[7] = -5.2 if self.cepstral_orders > 0 else -4.0
             if self.source_true_v6:
                 self.source_ctrl_head.bias.data[8] = -2.70 if self.sub_frame_gate else -3.0  # live grad above 0.06 deadzone on v6.1
                 self.source_ctrl_head.bias.data[9] = 0.0   # hf_gate_phase starts at 0 rad
@@ -640,7 +640,7 @@ class XsrVocos(nn.Module):
             # Symmetric sub-hop initialization (prevents 100 Hz sub0/sub1 symmetry breaking!)
             # and quiet initial ERB noise bias (-3.5 -> g_erb ~ 0.0023, matching v6.0.0 floor).
             w0 = torch.empty((sub_stride, cfg.d_model), dtype=self.head.weight.dtype)
-            nn.init.normal_(w0, mean=0.0, std=0.01)
+            nn.init.normal_(w0, mean=0.0, std=0.005)
             b0 = torch.zeros(sub_stride, dtype=self.head.bias.dtype)
             b0[0] = -2.0  # conservative initial harmonic log-gain c[0]
             b0[self.cepstral_orders :] = -3.5  # quiet initial ERB noise logits
@@ -1378,8 +1378,8 @@ def warmstart_vocos_v6_from_v5(
         if src.shape == dst.shape:
             dst.copy_(src)
             if voc_v6.cepstral_orders > 0 and k == "source_ctrl_head.bias" and dst.shape[0] >= 8:
-                dst[6] = -3.0
-                dst[7] = -3.4
+                dst[6] = -4.2
+                dst[7] = -5.2
             exact += 1
             continue
 
@@ -1466,8 +1466,8 @@ def warmstart_vocos_v6_from_v5(
             r_cp = min(src.shape[0], dst.shape[0])
             dst[:r_cp].copy_(src[:r_cp])
             if voc_v6.cepstral_orders > 0 and dst.shape[0] >= 8:
-                dst[6] = -3.0
-                dst[7] = -3.4
+                dst[6] = -4.2
+                dst[7] = -5.2
             partial += 1
             continue
 

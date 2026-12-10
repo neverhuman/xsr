@@ -1255,8 +1255,9 @@ def main() -> None:
                     l_se_slot = (kn4.mean(dim=1) - 1.0).pow(2).mean()
                     l_core = l_core + 0.05 * (kn4 - 1.0).pow(2).mean() + 10.0 * l_se_slot
                 if res1.source_aux is not None and "c_raw" in res1.source_aux and "g_erb_raw" in res1.source_aux and cfg.effective_stft_sub_hops > 1:
-                    # Enforce BOTH global and voiced-only sub-hop symmetry (prevents voiced +38% 100 Hz square wave
-                    # compensated by opposite-sign unvoiced bias) + mild 2nd-diff smoothness + 100/200 Hz clock guard!
+                    # Enforce BOTH global and voiced-only sub-hop symmetry (prevents voiced 100 Hz square wave)
+                    # + voiced-only 2nd-diff smoothness on c_raw (keeps vowels clean without blurring plosives!) + clock guard!
+                    assert cfg.effective_stft_sub_hops == 2, f"expected stft_sub_hops==2, got {cfg.effective_stft_sub_hops}"
                     cr = res1.source_aux["c_raw"]
                     gr = res1.source_aux["g_erb_raw"]
                     vm = (vuv > 0.5).float().unsqueeze(-1)
@@ -1269,9 +1270,16 @@ def main() -> None:
                     )
                     l_sub_d2 = cr.new_zeros(())
                     if cr.shape[1] >= 3:
+                        vm2 = (vuv.repeat_interleave(2, dim=1) > 0.5).float().unsqueeze(-1)
+                        vm_mid = vm2[:, :-2] * vm2[:, 1:-1] * vm2[:, 2:]
                         d2_c = cr[:, :-2] - 2.0 * cr[:, 1:-1] + cr[:, 2:]
                         d2_g = gr[:, :-2] - 2.0 * gr[:, 1:-1] + gr[:, 2:]
-                        l_sub_d2 = F.smooth_l1_loss(d2_c, torch.zeros_like(d2_c), beta=0.25) + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
+                        # Voiced-only temporal smoothness on c_raw eliminates 200 Hz filter-jitter on vowels
+                        # while leaving voiceless plosive attacks completely unblurred!
+                        l_sub_d2_c = (F.smooth_l1_loss(d2_c, torch.zeros_like(d2_c), beta=0.15, reduction="none") * vm_mid).sum() / (
+                            vm_mid.sum().clamp(min=1.0) * float(cr.shape[-1])
+                        )
+                        l_sub_d2 = 3.0 * l_sub_d2_c + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
                     l_core = l_core + 10.0 * l_sub_sym + 0.05 * l_sub_d2 + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
                     bg_m = res1.source_aux["burst_gate"].mean()
