@@ -49,6 +49,11 @@ export function svgDocument(d: DocSpec): string {
   return `${head}\n`;
 }
 
+/** Strip the namespace attribute so the SVG can sit inside an HTML page with no URL-looking string. */
+export function toInlineSvg(svg: string): string {
+  return svg.replace(' xmlns="http://www.w3.org/2000/svg"', "").trim();
+}
+
 export interface TextOpts {
   size?: number;
   bold?: boolean;
@@ -287,7 +292,7 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
   const x1 = p.left + p.width;
   const y0 = p.top;
   const y1 = p.top + p.height;
-  const clipId = `clip-${Math.round(p.left)}-${Math.round(p.top)}`;
+  const clipId = `clip-${t.name}-${Math.round(p.left)}-${Math.round(p.top)}`;
 
   // grid
   for (const tk of p.yTicks) {

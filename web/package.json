@@ -7,7 +7,7 @@
   "engines": { "node": ">=26" },
   "scripts": {
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
-    "test": "node --test tests/",
+    "test": "node --test tests/*.test.ts",
     "build": "node src/cli.ts build"
   },
   "devDependencies": {

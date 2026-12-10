@@ -9,6 +9,7 @@ import { ALL_FIGURES, buildFigures } from "./figures/index.ts";
 import type { FigureKey } from "./figures/index.ts";
 import type { ThemeName } from "./theme.ts";
 import { renderLeaderboardPage } from "./page.ts";
+import { toInlineSvg } from "./chart.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -41,7 +42,15 @@ function main(argv: readonly string[]): void {
   // Build everything in memory first: all-or-nothing.
   const themes = (arg("themes", argv)?.split(",") ?? ["light", "dark"]) as ThemeName[];
   const built = pageOnly ? null : buildFigures(lb, only, themes);
-  const page = renderLeaderboardPage(lb);
+
+  // Inline copies of the hero in the page (no namespace attribute: it would be a network-looking string).
+  let hero: { light: string; dark: string } | null = null;
+  if (built) {
+    const inline = buildFigures(lb, ["hero"], ["light", "dark"]).figures;
+    const pick = (th: string): string => (inline.find((f) => f.theme === th) as { svg: string }).svg;
+    hero = { light: toInlineSvg(pick("light")), dark: toInlineSvg(pick("dark")) };
+  }
+  const page = renderLeaderboardPage(lb, { hero });
 
   if (built) {
     for (const f of built.figures) {
