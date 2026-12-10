@@ -129,8 +129,46 @@ def _physio_worker_main(job_path: str) -> int:
     return 0 if result["ok"] else 1
 
 
+def _cdev_perceptual_worker_main(job_path: str) -> int:
+    """Short-lived isolated subprocess for in-run controller_dev UTMOS22 + Whisper WER scoring.
+
+    Runs on CPU with CUDA masked out so CTranslate2 / SpeechMOS never compete with Stage 3 VRAM
+    on a 24 GB GPU, and frees 100% of judge memory on process exit.
+    """
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    out_path = Path(job["out"])
+    result: dict[str, Any] = {"ok": False, "utmos": None, "wer_pct": None, "n_clips": 0}
+    try:
+        repo_root = Path(__file__).resolve().parent.parent
+        sys.path.insert(0, str(repo_root / "python" / "xsr"))
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import numpy as _np
+        from eval_v5_gate import score_utmos22, score_whisper_wer
+
+        items = [(str(u), str(txt), Path(wp)) for u, txt, wp in job.get("items", [])]
+        result["n_clips"] = len(items)
+        if items:
+            dev = str(job.get("device", "cpu"))
+            utmos_scores = score_utmos22([p for _, _, p in items], device=dev)
+            wer_pct, _ = score_whisper_wer(items, device=dev)
+            result["utmos"] = float(_np.mean(utmos_scores))
+            result["wer_pct"] = float(wer_pct)
+            result["ok"] = True
+        else:
+            result["error"] = "no_items"
+    except BaseException as exc:  # noqa: BLE001
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        result["traceback"] = traceback.format_exc()[-2000:]
+    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, out_path)
+    return 0 if result["ok"] else 1
+
+
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--physio-worker":
     raise SystemExit(_physio_worker_main(sys.argv[2]))
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--cdev-perceptual-worker":
+    raise SystemExit(_cdev_perceptual_worker_main(sys.argv[2]))
 
 import numpy as np
 import soundfile as sf
@@ -720,15 +758,18 @@ def clip_grad_list_norm(
     max_norm: float,
     eps: float = 1e-6,
 ) -> tuple[list[torch.Tensor | None], float]:
-    """Clip a list of parameter gradients by global L2 norm (pure functional mirror of clip_grad_norm_)."""
-    norms_sq: list[torch.Tensor] = []
+    """Clip a list of parameter gradients by global L2 norm (pure functional mirror of clip_grad_norm_).
+
+    Uses float64 vector norms so huge finite float32 gradients (|g| > 1.8e19) cannot overflow to +inf
+    before clipping.
+    """
+    per_norms: list[torch.Tensor] = []
     for g in grads:
         if g is not None:
-            gf = g.detach().float()
-            norms_sq.append(torch.sum(gf * gf))
-    if not norms_sq:
+            per_norms.append(torch.linalg.vector_norm(g.detach().to(torch.float64)))
+    if not per_norms:
         return list(grads), 0.0
-    total_norm = float(torch.sqrt(torch.stack(norms_sq).sum()).item())
+    total_norm = float(torch.linalg.vector_norm(torch.stack(per_norms)).item())
     if max_norm <= 0.0 or not math.isfinite(total_norm) or total_norm <= max_norm:
         return list(grads), total_norm
     scale = float(max_norm) / (total_norm + eps)
@@ -1874,9 +1915,20 @@ def main() -> None:
                 rck["sched_d"] = None
         if "controller" in rck:
             controller.load_state_dict(rck["controller"])
+        if isinstance(rck.get("lr_schedule"), dict):
+            if int(args.schedule_steps) <= 0 and rck["lr_schedule"].get("schedule_steps"):
+                lr_sched_cfg["schedule_steps"] = max(1, int(rck["lr_schedule"]["schedule_steps"]))
+            if int(args.warmup_steps) <= 0 and rck["lr_schedule"].get("warmup_steps"):
+                lr_sched_cfg["warmup_steps"] = max(1, int(rck["lr_schedule"]["warmup_steps"]))
+            print(f"[{tag}] resume: restored original LR schedule {lr_sched_cfg}", flush=True)
         for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
             if k in rck and obj is not None and rck[k] is not None:
                 obj.load_state_dict(rck[k])
+        for pg in opt_g.param_groups:
+            pg["betas"] = adam_betas
+        _res_mult = _lr_mult(int(rck.get("step", 0)))
+        for pg, base_lr in zip(opt_g.param_groups, sched_g.base_lrs):
+            pg["lr"] = float(base_lr) * _res_mult
         if core_only_opt is not None:
             if rck.get("core_only_adamw") is not None:
                 core_only_opt.load_state_dict(rck["core_only_adamw"])
@@ -1907,12 +1959,6 @@ def main() -> None:
             hpl_v6.load_audit_state(rck["audit_state"])
         for lname, lmod in stateful_losses.items():
             _load_loss_state(lmod, (rck.get("loss_state") or {}).get(lname))
-        if isinstance(rck.get("lr_schedule"), dict):
-            if int(args.schedule_steps) <= 0 and rck["lr_schedule"].get("schedule_steps"):
-                lr_sched_cfg["schedule_steps"] = max(1, int(rck["lr_schedule"]["schedule_steps"]))
-            if int(args.warmup_steps) <= 0 and rck["lr_schedule"].get("warmup_steps"):
-                lr_sched_cfg["warmup_steps"] = max(1, int(rck["lr_schedule"]["warmup_steps"]))
-            print(f"[{tag}] resume: restored original LR schedule {lr_sched_cfg}", flush=True)
         if isinstance(rck.get("spike_guard"), dict):
             spike_guard.load_state_dict(rck["spike_guard"])
         smoothquant_folded = bool(rck.get("smoothquant_folded", smoothquant_folded))
@@ -2049,6 +2095,7 @@ def main() -> None:
         _atomic_torch_save(_build_checkpoint_dict(cur_step), last_good_path)
 
     def _restore_last_good(cur_step: int) -> int:
+        nonlocal ac_swa_sd, voc_swa_sd, swa_count
         if not last_good_path.is_file():
             raise RuntimeError(f"fail-closed: spike rollback requested at step {cur_step} but {last_good_path} does not exist")
         rck = torch.load(last_good_path, map_location="cpu", weights_only=False)
@@ -2065,9 +2112,28 @@ def main() -> None:
         for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
             if k in rck and obj is not None and rck[k] is not None:
                 obj.load_state_dict(rck[k])
+        for pg in opt_g.param_groups:
+            pg["betas"] = adam_betas
         if core_only_opt is not None and rck.get("core_only_adamw") is not None:
             core_only_opt.load_state_dict(rck["core_only_adamw"])
+        ac_swa_sd = rck.get("swa") if isinstance(rck.get("swa"), dict) else None
+        voc_swa_sd = rck.get("vocoder_swa") if isinstance(rck.get("vocoder_swa"), dict) else None
+        swa_count = int(rck.get("swa_count", 0))
+        if isinstance(rck.get("family_need"), dict):
+            family_need.update({k: float(v) for k, v in rck["family_need"].items() if k in family_need})
+        if sentinel_auditor is not None and isinstance(rck.get("sentinel_auditor"), dict) and hasattr(sentinel_auditor, "load_state_dict"):
+            sentinel_auditor.load_state_dict(rck["sentinel_auditor"])
+        if hpl_v6 is not None and isinstance(rck.get("audit_state"), dict) and hasattr(hpl_v6, "load_audit_state"):
+            hpl_v6.load_audit_state(rck["audit_state"])
+        for lname, lmod in stateful_losses.items():
+            _load_loss_state(lmod, (rck.get("loss_state") or {}).get(lname))
         restored_step = int(rck.get("step", cur_step))
+        prev_total_spikes = spike_guard.total_spikes
+        prev_total_rollbacks = spike_guard.total_rollbacks
+        if isinstance(rck.get("spike_guard"), dict):
+            spike_guard.load_state_dict(rck["spike_guard"])
+        spike_guard.total_spikes = prev_total_spikes
+        spike_guard.total_rollbacks = prev_total_rollbacks
         spike_guard.note_rollback()
         del rck
         return restored_step
@@ -2159,14 +2225,16 @@ def main() -> None:
             else:
                 print(f"  [physio monitor warning, step {res.get('step')}] {res.get('error')} (log-only; training unaffected)", flush=True)
 
-    # ------------------------------------------------------------------ controller_dev refresh
+    # ------------------------------------------------------------------ controller_dev refresh & perceptual guard
     refresh_enabled = bool(
         args.stage == 3 and sentinel_auditor is not None and hpl_v6 is not None and voc_ema is not None
         and splits_payload is not None and args.sentinel_every > 0
     )
+    need_cdev_rows = refresh_enabled or (args.stage == 3 and voc_ema is not None and int(args.cdev_perceptual_every) > 0 and splits_payload is not None)
     refresh_failures = 0
+    cdev_all_rows: list[dict[str, Any]] = []
     cdev_rows: list[dict[str, Any]] = []
-    if refresh_enabled:
+    if need_cdev_rows:
         assert splits_payload is not None
         cdev_uids = set(splits_payload["splits"]["controller_dev"])
         seen_cdev: set[str] = set()
@@ -2181,12 +2249,12 @@ def main() -> None:
                 row = json.loads(ln)
                 if row.get("uid") in cdev_uids and row["uid"] not in seen_cdev:
                     seen_cdev.add(row["uid"])
-                    cdev_rows.append(row)
-        cdev_rows = cdev_rows[: max(1, int(args.audit_clips))]
-        if not cdev_rows:
+                    cdev_all_rows.append(row)
+        cdev_rows = cdev_all_rows[: max(1, int(args.audit_clips))]
+        if not cdev_all_rows:
             raise ValueError(
                 f"fail-closed: none of the {len(cdev_uids)} controller_dev utterances of {args.splits_json} is in a "
-                f"manifest under {cache_dir}; the rho gate would have no evidence (pass --sentinel-every 0 to run without it)"
+                f"manifest under {cache_dir}; the rho/perceptual gates would have no evidence"
             )
 
     def _controller_dev_refresh(cur_step: int, *, baseline: bool) -> dict[str, Any]:
@@ -2544,22 +2612,25 @@ def main() -> None:
         args.stage == 3
         and voc_ema is not None
         and int(args.cdev_perceptual_every) > 0
-        and len(cdev_rows) > 0
+        and len(cdev_all_rows) > 0
     )
 
     def _run_cdev_perceptual_check(cur_step: int, *, baseline: bool) -> dict[str, Any]:
-        from eval_v5_gate import score_utmos22, score_whisper_wer
-        eval_dev = "cuda" if device.type == "cuda" else "cpu"
+        align_map = getattr(ds, "aligns", None) or getattr(ds, "align", None) or {}
         was_tr_a, was_tr_v = ac_ema.training, voc_ema.training  # type: ignore[union-attr]
         ac_ema.eval()
         voc_ema.eval()  # type: ignore[union-attr]
         n_want = max(1, int(args.cdev_perceptual_clips))
+        utmos_val: float | None = None
+        wer_val: float | None = None
+        worker_err: str | None = None
+        n_items = 0
         try:
             with tempfile.TemporaryDirectory(prefix=f"cdev_perc_s{cur_step}_") as td_s:
                 td = Path(td_s)
-                items: list[tuple[str, str, Path]] = []
+                items: list[tuple[str, str, str]] = []
                 with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
-                    for r in cdev_rows:
+                    for r in cdev_all_rows:
                         if len(items) >= n_want:
                             break
                         ent = align_map.get(r["uid"])
@@ -2571,7 +2642,7 @@ def main() -> None:
                         pl = torch.tensor([len(p_seq)], dtype=torch.long, device=device)
                         sp_t = torch.zeros(1, dtype=torch.long, device=device)
                         of = ac_ema(pt, pl, sp_t, durs_100=None, use_pred_prosody=True, prosody_temp=0.78, seed=1000)
-                        cf = of["mel_raw"].shape[1]
+                        cf = min(int(of["mel_raw"].shape[1]), 1200)
                         vp = of["vocoder_prosody"][:, :cf]
                         va = of["vocoder_ap"][:, :cf]
                         f0 = torch.exp((vp[..., 0].float() * ac_ema.wh_lf0_std + ac_ema.wh_lf0_mean).clamp(4.1, 6.4))
@@ -2582,13 +2653,28 @@ def main() -> None:
                         ).waveform.float()
                         wp = td / f"{r['uid']}.wav"
                         sf.write(str(wp), w[0].detach().cpu().numpy(), int(voc_cfg.sample_rate))
-                        items.append((r["uid"], txt, wp))
-                if not items:
-                    utmos_val, wer_val = None, None
-                else:
-                    utmos_val = float(np.mean(score_utmos22([p for _, _, p in items], device=eval_dev)))
-                    wer_val, _ = score_whisper_wer(items, device=eval_dev)
-                    wer_val = float(wer_val)
+                        items.append((r["uid"], txt, str(wp)))
+                n_items = len(items)
+                if items:
+                    job_path = td / "job.json"
+                    res_path = td / "result.json"
+                    job_path.write_text(json.dumps({"out": str(res_path), "device": "cpu", "items": items}), encoding="utf-8")
+                    env = dict(os.environ)
+                    env["CUDA_VISIBLE_DEVICES"] = ""
+                    env.setdefault("OMP_NUM_THREADS", "8")
+                    proc = subprocess.run(
+                        [sys.executable, str(Path(__file__).resolve()), "--cdev-perceptual-worker", str(job_path)],
+                        env=env, capture_output=True, text=True,
+                    )
+                    if res_path.is_file():
+                        wres = json.loads(res_path.read_text(encoding="utf-8"))
+                        if wres.get("ok"):
+                            utmos_val = float(wres["utmos"])
+                            wer_val = float(wres["wer_pct"])
+                        else:
+                            worker_err = str(wres.get("error") or f"worker_rc={proc.returncode}")
+                    else:
+                        worker_err = f"worker_no_result_rc={proc.returncode}: {proc.stderr[-300:]}"
         finally:
             if was_tr_a:
                 ac_ema.train()
@@ -2604,14 +2690,18 @@ def main() -> None:
             max_utmos_drop=args.cdev_utmos_drop_tol,
             max_wer_rise_pp=args.cdev_wer_rise_tol_pp,
         )
-        ev = {"step": cur_step, "event": "cdev_perceptual_check", "baseline": bool(baseline), "n_clips": len(items), **verdict}
+        ev = {
+            "step": cur_step, "event": "cdev_perceptual_check", "baseline": bool(baseline),
+            "n_clips": n_items, **({"worker_error": worker_err} if worker_err else {}), **verdict,
+        }
         log_f.write(json.dumps(ev) + "\n")
         log_f.flush()
         print(
             f"  >>> [CDEV PERCEPTUAL step {cur_step}{' BASELINE' if baseline else ''}] "
-            f"n={len(items)} UTMOS={verdict['utmos']} (base {verdict['base_utmos']}, d={verdict['utmos_delta']}) "
+            f"n={n_items} UTMOS={verdict['utmos']} (base {verdict['base_utmos']}, d={verdict['utmos_delta']}) "
             f"WER={verdict['wer_pct']}% (base {verdict['base_wer_pct']}%, d={verdict['wer_delta_pp']}pp) "
-            f"ok={verdict['ok']} [{verdict['reason']}]",
+            f"ok={verdict['ok']} [{verdict['reason']}]"
+            + (f" err={worker_err}" if worker_err else ""),
             flush=True,
         )
         return ev
@@ -2622,8 +2712,13 @@ def main() -> None:
     if refresh_enabled and step < args.steps and gate_base["anchor_l1"] is None:
         _controller_dev_refresh(step, baseline=True)
     if cdev_perceptual_enabled and step < args.steps and gate_base["cdev_utmos"] is None:
-        _run_cdev_perceptual_check(step, baseline=True)
-    if step < args.steps and not last_good_path.is_file():
+        base_perc = _run_cdev_perceptual_check(step, baseline=True)
+        if not base_perc["ok"]:
+            raise RuntimeError(
+                f"fail-closed: step-0 controller_dev perceptual baseline failed ({base_perc.get('reason')}; "
+                f"worker_error={base_perc.get('worker_error')})"
+            )
+    if step < args.steps and ((not resume_path) or (not last_good_path.is_file())):
         _save_last_good(step)
 
     t0 = time.time()
@@ -3027,20 +3122,24 @@ def main() -> None:
                 flush=True,
             )
             if spike_dec["rollback"]:
-                rb_step = _restore_last_good(step)
+                failing_step = step
+                rb_step = _restore_last_good(failing_step)
                 log_f.write(json.dumps({
-                    "step": step, "event": "spike_rollback", "restored_step": rb_step,
+                    "step": failing_step, "event": "spike_rollback", "restored_step": rb_step,
                     "total_rollbacks": spike_guard.total_rollbacks,
                 }) + "\n")
                 log_f.flush()
                 print(
-                    f"  [SPIKE ROLLBACK] {spike_guard.max_consecutive} consecutive spikes at step {step}; "
+                    f"  [SPIKE ROLLBACK] {spike_guard.max_consecutive} consecutive spikes at step {failing_step}; "
                     f"rolled back to {last_good_path} (step {rb_step}, total_rollbacks={spike_guard.total_rollbacks})",
                     flush=True,
                 )
                 step = rb_step
                 if spike_guard.total_rollbacks >= 5:
-                    raise RuntimeError(f"fail-closed: exceeded 5 spike rollbacks (last at step {step}); aborting unstable run")
+                    raise RuntimeError(
+                        f"fail-closed: exceeded 5 spike rollbacks (last at failing step {failing_step}, "
+                        f"restored to {rb_step}); aborting unstable run"
+                    )
             continue
 
         # Update detached step factors (support v_f, need s_f) + Controller combine/apply (or CoreOnlyAdamW)
@@ -3146,6 +3245,7 @@ def main() -> None:
                 "fam_c": {f: round(d["c"], 5) for f, d in sorted(fam_ctrl.items())},
                 "fam_share": {f: round(d["share"], 6) for f, d in sorted(fam_ctrl.items()) if "share" in d},
                 "lr_mult": round(_lr_mult(step - 1), 5),
+                "g0_norm_pre_clip": round(g0_norm_pre_clip, 4) if (g0_norm_pre_clip is not None and math.isfinite(g0_norm_pre_clip)) else None,
                 "swa_count": swa_count,
                 **({"ctrl_gram": {"calls": controller.gram_stats["calls"], "fallbacks": controller.gram_stats["fallbacks"],
                                   "reasons": dict(controller.gram_stats["reasons"])}} if args.controller_gram else {}),
@@ -3195,7 +3295,7 @@ def main() -> None:
                 break
 
         if (step in explicit_save_steps) or (step % args.save_every == 0) or (step == args.steps):
-            _save_checkpoint(step)
+            _save_checkpoint(step, mark_good=(not cdev_perceptual_enabled))
 
     _poll_physio(block=True)
     if start_step >= args.steps:

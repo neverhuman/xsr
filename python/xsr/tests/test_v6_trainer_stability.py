@@ -60,6 +60,13 @@ def test_clip_grad_list_norm_clips_and_preserves_direction():
     assert pre_s == pytest.approx(0.5, rel=1e-5)
     assert torch.allclose(clipped_s[0], small[0])
 
+    # Huge finite float32 gradient (|g| > 1.84e19 would overflow fp32 squaring) must still clip cleanly
+    huge = [torch.tensor([3.0e25, 4.0e25], dtype=torch.float32)]
+    clipped_h, pre_h = mod.clip_grad_list_norm(huge, max_norm=1.0)
+    assert math.isfinite(pre_h) and pre_h == pytest.approx(5.0e25, rel=1e-4)
+    assert torch.isfinite(clipped_h[0]).all()
+    assert float(torch.linalg.vector_norm(clipped_h[0]).item()) == pytest.approx(1.0, abs=1e-4)
+
 
 def test_core_loss_spike_guard_skip_and_rollback():
     mod = _load_trainer()
@@ -166,3 +173,8 @@ def test_trainer_defaults_and_smoothquant_guard_present_in_source():
     assert "CoreLossSpikeGuard" in src
     assert "_restore_last_good" in src
     assert "check_cdev_perceptual_non_regression" in src
+    assert "--cdev-perceptual-worker" in src
+    assert 'env["CUDA_VISIBLE_DEVICES"] = ""' in src
+    assert "mark_good=(not cdev_perceptual_enabled)" in src
+    assert 'pg["betas"] = adam_betas' in src
+    assert "cdev_all_rows" in src
