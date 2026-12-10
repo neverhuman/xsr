@@ -219,3 +219,25 @@ def test_diagnostics_can_never_reach_the_gating_code_path(tr):
         while not isinstance(p, ast.Call):
             p = parents[p]
         assert getattr(p.func, "id", None) == "_write_refresh_log"
+
+
+def test_set_pct_weight_is_equivalent_to_the_constructor_argument(monkeypatch):
+    from xsr.hvo6 import Hvo6WaveformFamilySuite, SENTINEL_PARTITION_V6
+    from xsr.hvo6 import production_loss as pl
+
+    ref = Hvo6WaveformFamilySuite(sr=48_000, w_pct=0.5)
+    s = Hvo6WaveformFamilySuite(sr=48_000)
+    h0 = s.partition_sha256
+    s.set_pct_weight(0.5)
+    assert s.f5_coupling.w_pct == 0.5 and s.partition == ref.partition and s.partition_sha256 == ref.partition_sha256 != h0
+    s.set_pct_weight(0.0)
+    assert s.f5_coupling.w_pct == 0.0 and s.partition_sha256 == h0
+    with pytest.raises(ValueError):
+        s.set_pct_weight(-1.0)
+    part = {f: {k: tuple(v) for k, v in d.items()} for f, d in SENTINEL_PARTITION_V6.items()}
+    part["F5"]["sentinel"] = ("F5/pct",)
+    monkeypatch.setattr(pl, "SENTINEL_PARTITION_V6", part)
+    before = (s.partition, s.partition_sha256)
+    with pytest.raises(ValueError, match="without any sentinel"):
+        s.set_pct_weight(0.5)
+    assert s.f5_coupling.w_pct == 0.0 and s.w_pct == 0.0 and (s.partition, s.partition_sha256) == before

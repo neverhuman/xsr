@@ -985,9 +985,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
         self.f3_closure_floor_weight = (self.f3_onset_slope_weight if closure_floor_weight is None
                                         else float(closure_floor_weight))
         self.f3_closure_floor_margin_db = float(closure_floor_margin_db)
-        self.partition = (effective_loss_partition(self.w_pct, closure_floor=self.f3_closure_floor_weight > 0.0)
-                          if self.enforce_sentinel_split else SENTINEL_PARTITION_V6)
-        self.partition_sha256 = sentinel_partition_sha256(self.partition)
+        self._refresh_partition()
         self.max_consec_nonfinite = int(max_consec_nonfinite)
         self.nonfinite_drops: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
         self._consec_nonfinite: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
@@ -1064,6 +1062,25 @@ class Hvo6WaveformFamilySuite(nn.Module):
         self.register_buffer("_mmd_ref_bank", torch.zeros(0, 24))
         self.register_buffer("_mmd_ref_utts", torch.zeros(0, dtype=torch.long))
         self._mmd_utt_counter = 0
+
+    def _refresh_partition(self) -> None:
+        self.partition = self._compute_partition(self.w_pct)
+        self.partition_sha256 = sentinel_partition_sha256(self.partition)
+
+    def _compute_partition(self, w_pct: float):
+        return (effective_loss_partition(w_pct, closure_floor=self.f3_closure_floor_weight > 0.0)
+                if self.enforce_sentinel_split else SENTINEL_PARTITION_V6)
+
+    def set_pct_weight(self, w_pct: float) -> None:
+        """The one supported way to change the F5/pct weight after construction: same checks (refuses if F5 would
+        be left without a sentinel; state unchanged then) and same effective-partition / hash update as ``w_pct=``."""
+        w = float(w_pct)
+        if w < 0.0:
+            raise ValueError("w_pct must be >= 0")
+        part = self._compute_partition(w)            # may raise: nothing has been modified yet
+        self.w_pct = w
+        self.f5_coupling.w_pct = w
+        self.partition, self.partition_sha256 = part, sentinel_partition_sha256(part)
 
     @torch.no_grad()
     def set_reference_bank(self, ref_bank: Any) -> None:
