@@ -188,8 +188,10 @@ def _track_flags(ac_cfg: AcousticConfig, voc_cfg: VocosConfig) -> dict[str, bool
                             or getattr(ac_cfg, "breath_timbre_dim", 0) > 0),
         "acoustic_v5": bool(getattr(ac_cfg, "rate_aware_elastic", False)),
         "vocoder_v6": bool(getattr(voc_cfg, "source_true_v6", False)),
-        "vocoder_v6_1": bool(getattr(voc_cfg, "source_true_v6", False) and getattr(voc_cfg, "win_samples", 0) == 960
-                             and getattr(voc_cfg, "fft_size", 0) == 1024),
+        "vocoder_v6_1": bool(
+            getattr(voc_cfg, "source_true_v6", False)
+            and (getattr(voc_cfg, "sub_frame_gate", False) or getattr(voc_cfg, "use_burst_head", False))
+        ),
         "vocoder_v5": bool(getattr(voc_cfg, "source_true_v5", False)),
     }
 
@@ -203,12 +205,12 @@ def check_track(arch: str, ac_cfg: AcousticConfig, voc_cfg: VocosConfig, *, allo
     elif arch == "v6_1":
         ok = (fl["acoustic_v5"] or fl["acoustic_v6"]) and fl["vocoder_v6_1"]
     else:
-        ok = fl["acoustic_v6"] and fl["vocoder_v6"]
+        ok = fl["acoustic_v6"] and fl["vocoder_v6"] and not fl["vocoder_v6_1"]
     if not ok:
         raise ExportError(
             f"--arch {arch} (Track {spec['track']}) does not match the checkpoint graph {fl}: "
             + ("Track A needs the v5 acoustic + source-true v5 vocoder." if arch == "v5"
-               else "Track C needs the v5/v6 acoustic + short-window source-true v6.1 vocoder." if arch == "v6_1"
+               else "Track C needs the v5/v6 acoustic + sub-frame-gated source-true v6.1 vocoder." if arch == "v6_1"
                else "Track B needs the v6 acoustic + source-true v6 vocoder.")
         )
     diffs: dict[str, Any] = {}

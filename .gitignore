@@ -7,6 +7,7 @@
 !models/**/*.safetensors
 *.onnx
 *.bin
+!crates/xsr-metrics/src/resample_kernels.bin
 *.npz
 *.wav
 *.flac

@@ -160,8 +160,10 @@ try:
         compute_sentinel_active_correlations,
         compute_signed_overshoot,
         extract_utterance_features_v6,
+        fast_envelope_2ms_loss,
         load_and_verify_splits,
         load_refbank_v6,
+        min_phase_vocal_tract_prior,
         project_cone,
         sentinel_partition_sha256,
         voiced_compressed_complex_stft_loss,
@@ -668,7 +670,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cache-dir", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A v5, Track B v6, or Track C v6.1 short-window")
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A v5, Track B v6, or Track C v6.1 sub-frame-gated")
     ap.add_argument("--preset", default="", help="Optional explicit Vocos preset override")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     ap.add_argument("--steps", type=int, default=20_000)
@@ -727,6 +729,10 @@ def main() -> None:
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
     ap.add_argument("--refbank-v6", default="", help="Frozen ReferenceBankV6 (.npz or prefix) for signed z-offsets, r_f, & frozen coupling scale")
     ap.add_argument("--core-only-adamw", action="store_true", help="Use CoreOnlyAdamWController (Adam moments see core gradients only)")
+    ap.add_argument("--min-phase-prior", type=float, default=0.0,
+                    help="v6.1: Fant cepstral minimum-phase vocal-tract prior weight on (m_re, m_im) (0=off; training-only)")
+    ap.add_argument("--env2ms-weight", type=float, default=0.0,
+                    help="v6.1: paired 2 ms pre-emphasized log-RMS envelope L1 + attack-slope weight in l_core (0=off)")
     ap.add_argument("--controller-gram", action="store_true",
                     help="Opt-in Gram-matrix FullParameterBudgetController.combine (no parameter-sized FP64 / host transfers; "
                          "falls back to the reference path, counted, on any doubt). Default OFF = reference path.")
@@ -1032,6 +1038,8 @@ def main() -> None:
         "rho_schedule": {"levels": list(rho_levels), "rho0": args.rho0, "transfer_min": args.transfer_min,
                          "floor": args.rho_floor},
         "controller_refresh_every": int(args.controller_refresh_every),
+        "min_phase_prior": float(args.min_phase_prior),
+        "env2ms_weight": float(args.env2ms_weight),
         "physio_diag": {"enabled": not args.no_physio_diag and args.physio_diag_max_clips > 0,
                         "max_clips": args.physio_diag_max_clips, "timeout_s": args.physio_diag_timeout_s,
                         "diagnostic_only": True},
@@ -1229,7 +1237,18 @@ def main() -> None:
                     # Gentle prior keeping sub_env near 1.0 on steady vowels while letting closures duck to ~0
                     l_core = l_core + 0.005 * (res1.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
-                    l_core = l_core + F.relu(res1.source_aux["burst_gate"].mean() - 0.05) * 0.5
+                    bg_m = res1.source_aux["burst_gate"].mean()
+                    l_core = l_core + 0.15 * bg_m + F.relu(bg_m - 0.05) * 0.5
+                if cfg.sub_frame_gate and res1.source_aux is not None and "hf_gate_depth" in res1.source_aux:
+                    l_core = l_core + 0.05 * res1.source_aux["hf_gate_depth"].mean()
+                if args.min_phase_prior > 0.0 and res1.source_aux is not None and "m_re" in res1.source_aux:
+                    l_core = l_core + float(args.min_phase_prior) * min_phase_vocal_tract_prior(
+                        res1.source_aux["m_re"], res1.source_aux["m_im"], fft_size=cfg.fft_size
+                    )
+                if args.env2ms_weight > 0.0:
+                    l_core = l_core + float(args.env2ms_weight) * fast_envelope_2ms_loss(
+                        wav_syn_s, wav_gt_s, sr=cfg.sample_rate
+                    )
 
                 if use_disc:
                     for p in disc_params:

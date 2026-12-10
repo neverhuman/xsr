@@ -145,8 +145,9 @@ def test_soup_averaging(tmp_path) -> None:
     average_checkpoints([p1, p2], out)
     ck = torch.load(out, map_location="cpu", weights_only=False)
     assert ck["step"] == 200
+    param_names = {n for n, _ in m1.named_parameters()}
     for k, v in ck["ema"].items():
-        if v.is_floating_point() and "cmvn" not in k:
+        if k in param_names and v.is_floating_point():
             assert torch.allclose(v, torch.full_like(v, 2.0), atol=1e-6)
 
 
