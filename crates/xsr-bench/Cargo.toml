@@ -1,0 +1,27 @@
+[package]
+name = "xsr-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Measured speed and energy harness: one pinned-core protocol for every TTS engine."
+
+[lib]
+name = "xsr_bench"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xsr-bench"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+xsr-audio = { path = "../xsr-audio" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true
