@@ -60,7 +60,7 @@ export function heldoutFigure(inp: FigureInput): Figure {
   ];
   const key = drawKey(items, left, H - bottom + 54, pw, t);
   const notes = [
-    ...(res.dropped.length > 0 ? [`${res.dropped.length} markers carry no label where the plot is too dense; hover a marker (SVG) or see the leaderboard page.`] : []),
+    ...(res.dropped.length > 0 ? [`${res.dropped.length} marker${res.dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover a marker (SVG) or see the leaderboard page.`] : []),
     "Held-out sub-score = tile + UTMOS + WER renormalised to 1.00: the only terms hvo6 never trains on. Its ranking should track the full composite.",
   ];
   const rhoText = Number.isNaN(rho) ? "rank correlation unavailable (too few systems)" : `Spearman rank correlation of the two scores across ${have.length} systems: rho = ${rho.toFixed(2)}`;

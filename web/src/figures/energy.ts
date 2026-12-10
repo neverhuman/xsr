@@ -70,7 +70,7 @@ export function energyFigure(inp: FigureInput): Figure {
     anyModelled
       ? "Modelled energy = assumed platform power (modelled_assumed_platform_tdp_w) divided by measured speed; it is not a power measurement, and within one platform it only rescales the speed axis."
       : "All energy values are measured.",
-    ...(res.dropped.length > 0 ? [`${res.dropped.length} markers carry no label where the plot is too dense; hover a marker (SVG) or see the leaderboard page.`] : []),
+    ...(res.dropped.length > 0 ? [`${res.dropped.length} marker${res.dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover a marker (SVG) or see the leaderboard page.`] : []),
     ...(omitted.length > 0 ? [`Not plotted (no energy value): ${omitted.map((s) => s.split(":")[0]).join(", ")}.`] : []),
   ];
   const noteY = H - bottom + 54 + key.h + 8;

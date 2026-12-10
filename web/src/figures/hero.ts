@@ -138,7 +138,7 @@ export function heroFigure(inp: FigureInput): Figure {
   const key = drawKey(keyItems, left, H - bottom + 52, W - left - right, t);
   const notes = [
     "Every value here is measured (speed and score). Modelled energy and cost appear only on the energy figure; filled markers = measured.",
-    ...(dropped.length > 0 ? [`${dropped.length} markers carry no label where the plot is too dense; hover any marker for its name (SVG) or see the leaderboard page.`] : []),
+    ...(dropped.length > 0 ? [`${dropped.length} marker${dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover any marker for its name (SVG) or see the leaderboard page.`] : []),
     ...(nospeed.length > 0 ? [`No speed measurement: ${nospeed.map(label).join(", ")}.`] : []),
   ];
   const noteY = H - bottom + 52 + key.h + 8;
