@@ -976,3 +976,32 @@ def test_rt57_fail_closed_missing_v5_baseline_and_paired_clip_bootstrap():
         [{"uid": "a_first", "score": 2.0}, {"uid": "m_mid", "score": 3.0}, {"uid": "z_last", "score": 1.0}],
     )
     assert uids_order == ["z_last", "a_first", "m_mid"]
+
+
+def test_rt58a_raw_heldout_non_regression_catches_hinge_saturated_utmos_drop():
+    """RT-58(a): even when both cand and v5 have heldout_score==0.0 (hinge saturated), raw UTMOS/WER/tile regression fails."""
+    c_mod = _load_script("scripts/certify_v6_release.py", "certify_v6_test_rt58a")
+    v5_raw = [{"uid": f"u{i:02d}", "heldout_score": 0.0, "utmos": 4.48, "wer_pct": 1.2, "tile_pct": 25.0} for i in range(30)]
+    cand_bad_utmos = [{"uid": f"u{i:02d}", "heldout_score": 0.0, "utmos": 4.38, "wer_pct": 1.2, "tile_pct": 25.0} for i in range(30)]
+    cand_good = [{"uid": f"u{i:02d}", "heldout_score": 0.0, "utmos": 4.49, "wer_pct": 1.1, "tile_pct": 24.5} for i in range(30)]
+
+    bad = c_mod.check_heldout_non_regression(0.0, [0.0, 0.0], 0.0, [0.0, 0.0], cand_heldout_clips=cand_bad_utmos, v5_heldout_clips=v5_raw)
+    assert bad["pass"] is False
+    assert bad["reason"].startswith("rt58a_raw_heldout_regression:utmos")
+
+    good = c_mod.check_heldout_non_regression(0.0, [0.0, 0.0], 0.0, [0.0, 0.0], cand_heldout_clips=cand_good, v5_heldout_clips=v5_raw)
+    assert good["pass"] is True
+    assert good["raw_heldout_non_regression"]["checked"] is True
+
+
+def test_rt59_audit_noise_integrity_refuses_scalar_fallback_with_rho_step_up():
+    """RT-59 follow-up: certifier refuses scalar_fallback if any refresh stepped rho up."""
+    c_mod = _load_script("scripts/certify_v6_release.py", "certify_v6_test_rt59")
+    rc_bad = {"audit_noise": {"mode": "scalar_fallback", "rho_policy": "hold_undefined"}}
+    rc_ok = {"audit_noise": {"mode": "noise"}}
+    hist_up = [{"step": 500, "rho_before": 0.05, "rho_after": 0.10, "rho_action": "step_up"}]
+    hist_hold = [{"step": 500, "rho_before": 0.05, "rho_after": 0.05, "rho_action": "hold_no_transfer_evidence"}]
+
+    assert c_mod.check_audit_noise_integrity(rc_bad, hist_up)["pass"] is False
+    assert c_mod.check_audit_noise_integrity(rc_bad, hist_hold)["pass"] is True
+    assert c_mod.check_audit_noise_integrity(rc_ok, hist_up)["pass"] is True

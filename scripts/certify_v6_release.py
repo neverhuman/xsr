@@ -609,6 +609,133 @@ def _load_paired_clips_json(path_str: str) -> dict[str, Any] | list[dict[str, An
     raise ValueError(f"Fail-closed (RT-57): invalid paired clips JSON schema in {p}")
 
 
+def _extract_raw_metric_key(clips: dict[str, Any] | list[dict[str, Any]], aliases: tuple[str, ...]) -> str | None:
+    """Return the first raw metric key present in clip records, or None."""
+    rows = list(clips.values()) if isinstance(clips, dict) else list(clips)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for k in aliases:
+            if k in row and _finite_float_or_none(row.get(k)) is not None:
+                return k
+    return None
+
+
+def check_raw_heldout_non_regression(
+    cand_clips: dict[str, Any] | list[dict[str, Any]] | None,
+    v5_clips: dict[str, Any] | list[dict[str, Any]] | None,
+    *,
+    n_boot: int = 1000,
+    seed: int = 20260601,
+) -> dict[str, Any]:
+    """RT-58(a): paired clip-level non-regression on raw held-out inputs (UTMOS, WER, tile).
+
+    Because the `/v3` held-out composite uses zero-clamped hinges (UTMOS >= 4.35, WER <= 3.5%,
+    tile <= 36.98%), two systems with held-out == 0 can still differ meaningfully on raw UTMOS,
+    WER, or tile. When raw fields are present in both clip sets, verify:
+      - UTMOS (higher is better): fail iff 95% paired bootstrap CI of Δ = cand - v5 lies < 0.
+      - WER (lower is better): fail iff 95% paired bootstrap CI of Δ = cand - v5 lies > 0.
+      - Tile (lower is better): fail iff 95% paired bootstrap CI of Δ = cand - v5 lies > 0.
+    """
+    if cand_clips is None or v5_clips is None:
+        return {"checked": False, "pass": True, "metrics": {}, "failed_metrics": []}
+
+    specs = (
+        ("utmos", ("utmos", "utmos_score", "utmos_mean"), "higher"),
+        ("wer", ("wer", "wer_pct", "asr_wer", "asr_wer_pct"), "lower"),
+        ("tile", ("tile", "tile_pct", "tile_win_pct", "tile_rate"), "lower"),
+    )
+    metrics: dict[str, Any] = {}
+    failed: list[str] = []
+    for canonical, aliases, direction in specs:
+        ck = _extract_raw_metric_key(cand_clips, aliases)
+        vk = _extract_raw_metric_key(v5_clips, aliases)
+        if ck is None or vk is None:
+            continue
+        # Normalize key name if cand and v5 used different aliases
+        if ck == vk:
+            c_in, v_in, key = cand_clips, v5_clips, ck
+        else:
+            def _remap(src: dict[str, Any] | list[dict[str, Any]], old_k: str) -> Any:
+                if isinstance(src, dict):
+                    return {u: ({**r, canonical: r[old_k]} if isinstance(r, dict) and old_k in r else r) for u, r in src.items()}
+                return [({**r, canonical: r[old_k]} if isinstance(r, dict) and old_k in r else r) for r in src]
+            c_in, v_in, key = _remap(cand_clips, ck), _remap(v5_clips, vk), canonical
+        try:
+            pd = compute_paired_bootstrap_delta_ci(c_in, v_in, score_key=key, n_boot=n_boot, seed=seed)
+        except ValueError as exc:
+            metrics[canonical] = {"checked": True, "pass": False, "error": str(exc)}
+            failed.append(f"{canonical}:error")
+            continue
+        ci = _valid_ci95_or_none(pd.get("ci95"))
+        pt = _finite_float_or_none(pd.get("point_delta"))
+        if ci is None:
+            metrics[canonical] = {"checked": True, "pass": False, "error": "missing_ci95"}
+            failed.append(f"{canonical}:missing_ci95")
+            continue
+        regressed = bool(ci[1] < 0.0) if direction == "higher" else bool(ci[0] > 0.0)
+        metrics[canonical] = {
+            "checked": True,
+            "direction": f"{direction}_is_better",
+            "pass": not regressed,
+            "point_delta": pt,
+            "ci95": ci,
+            "n_paired": pd.get("n_paired"),
+        }
+        if regressed:
+            failed.append(f"{canonical}:delta={pt} ci95={ci}")
+    return {
+        "checked": bool(metrics),
+        "pass": len(failed) == 0,
+        "metrics": metrics,
+        "failed_metrics": failed,
+    }
+
+
+def check_audit_noise_integrity(
+    run_config: dict[str, Any] | Path | str | None,
+    sentinel_history: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """RT-59 follow-up: refuse a training run whose audit_noise fell back to scalar_fallback at any rho step-up."""
+    rc: dict[str, Any] | None = None
+    if isinstance(run_config, (str, Path)):
+        p = Path(run_config)
+        if p.is_file():
+            rc = json.loads(p.read_text(encoding="utf-8"))
+    elif isinstance(run_config, dict):
+        rc = run_config
+    if rc is None:
+        return {"checked": False, "pass": True, "reason": "no_run_config_provided"}
+    an = rc.get("audit_noise")
+    mode = an.get("mode") if isinstance(an, dict) else None
+    stepped_up = False
+    for rec in sentinel_history or []:
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("rho_action") == "step_up":
+            stepped_up = True
+        else:
+            rb = _finite_float_or_none(rec.get("rho_before"))
+            ra = _finite_float_or_none(rec.get("rho_after"))
+            if rb is not None and ra is not None and ra > rb + 1e-9:
+                stepped_up = True
+    if mode == "scalar_fallback" and stepped_up:
+        return {
+            "checked": True,
+            "pass": False,
+            "audit_noise_mode": mode,
+            "rho_stepped_up": True,
+            "reason": "rt59_fail_closed:audit_noise_scalar_fallback_with_rho_step_up",
+        }
+    return {
+        "checked": True,
+        "pass": True,
+        "audit_noise_mode": mode,
+        "rho_stepped_up": stepped_up,
+        "reason": "ok",
+    }
+
+
 def check_heldout_non_regression(
     cand_score: float | None,
     cand_ci95: list[float] | tuple[float, float] | None,
@@ -679,15 +806,21 @@ def check_heldout_non_regression(
             }
         # Lower held-out penalty is better -> regression iff 95% CI of Δ = cand - v5 lies entirely > 0
         regressed = bool(d_ci[0] > 0.0)
+        # RT-58(a): also check raw UTMOS / WER / tile non-regression when raw clip metrics are present
+        raw_check = check_raw_heldout_non_regression(cand_heldout_clips, v5_heldout_clips, n_boot=n_boot, seed=seed)
+        raw_regressed = bool(raw_check["checked"] and not raw_check["pass"])
+        passed = (not regressed) and (not raw_regressed)
+        if regressed:
+            reason = f"paired_heldout_regression_ci_above_zero: delta={d_pt} ci95={d_ci}"
+        elif raw_regressed:
+            reason = f"rt58a_raw_heldout_regression:{','.join(raw_check['failed_metrics'])}"
+        else:
+            reason = "paired_delta_ci95_includes_zero_or_improves"
         return {
             "checked": True,
-            "pass": not regressed,
+            "pass": passed,
             "method": "paired_clip_bootstrap_delta",
-            "reason": (
-                f"paired_heldout_regression_ci_above_zero: delta={d_pt} ci95={d_ci}"
-                if regressed
-                else "paired_delta_ci95_includes_zero_or_improves"
-            ),
+            "reason": reason,
             "candidate_heldout_score": round(cs, 6) if cs is not None else None,
             "candidate_heldout_ci95": cci,
             "v5_heldout_score": round(vs, 6) if vs is not None else None,
@@ -695,6 +828,7 @@ def check_heldout_non_regression(
             "delta_vs_v5": round(d_pt, 6) if d_pt is not None else None,
             "paired_delta_ci95": d_ci,
             "paired_bootstrap": pdelta,
+            "raw_heldout_non_regression": raw_check,
         }
 
     if vs is None and vci is None:

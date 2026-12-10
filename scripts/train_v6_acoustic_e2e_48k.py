@@ -2064,8 +2064,18 @@ def main() -> None:
                     rc = json.loads(rc_path.read_text(encoding="utf-8"))
                     rc["audit_noise"] = {**audit_noise, "baseline_step": cur_step, "mode": "noise"}
                     rc_path.write_text(json.dumps(rc, indent=2, default=str) + "\n", encoding="utf-8")
-            except Exception as exc:  # never take training down; fall back to scalar eps
-                audit_noise = {"error": f"{type(exc).__name__}: {exc}", "mode": "scalar_fallback"}
+            except Exception as exc:  # never take training down; RT-59: HOLD rho (T=undefined) instead of unvalidated 0.05
+                sentinel_auditor.eps_by_family = {fam: math.inf for fam in sentinel_auditor.partition}
+                audit_noise = {
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "mode": "scalar_fallback",
+                    "rho_policy": "hold_undefined",
+                }
+                print(
+                    f"  >>> [AUDIT step {cur_step}] WARNING: RT-59 calibrate_noise failed ({type(exc).__name__}: {exc}); "
+                    f"setting eps_f=+inf (all T undefined -> HOLD rho) until noise calibrates",
+                    flush=True,
+                )
 
         audit_excluded_terms = (
             hpl_v6.audit_excluded_terms()
