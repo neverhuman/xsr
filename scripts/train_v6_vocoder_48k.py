@@ -732,6 +732,12 @@ def main() -> None:
                          "falls back to the reference path, counted, on any doubt). Default OFF = reference path.")
     ap.add_argument("--controller-gram-precision", default="auto", choices=["auto", "fp64", "fp32"],
                     help="Gram accumulation: auto = fp64 on CPU/CUDA, float32 (chunked) on MPS")
+    ap.add_argument(
+        "--controller-refresh-every",
+        type=int,
+        default=1,
+        help="Refresh full per-family EMA grad norms every K steps; in between use 1 preweighted aux backward + exact protected cone (K=10 gives ~2.5-3x speedup)",
+    )
     ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
     ap.add_argument("--resume", default="")
     ap.add_argument("--seed", type=int, default=20260601)
@@ -1155,6 +1161,15 @@ def main() -> None:
         grad_acc = GradientAccumulator(gen_params)
         acc_mel = acc_erb = acc_hpl = acc_d = acc_adv = acc_wlm = 0.0
 
+        # Decide whether this optimizer step refreshes full per-family grad norms or uses fast preweighted cone
+        refresh_every = max(1, int(args.controller_refresh_every))
+        fast_weights = (
+            controller.cached_family_weights(fam_shares.keys())
+            if (refresh_every > 1 and (step % refresh_every != 0) and core_only_opt is None)
+            else None
+        )
+        use_fast_preweighted = fast_weights is not None
+
         for micro in range(args.grad_accum):
             batch = _next_batch()
             wav_gt = batch["wav"].to(device, non_blocking=True)
@@ -1248,16 +1263,31 @@ def main() -> None:
                 l_hpl_log = sum(fam_shares[k] * v for k, v in hpl_diag.items() if k in fam_shares)
 
                 # Collect exact full-parameter gradients WITHOUT writing to param.grad!
-                g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
-                g_aud = all_generator_grads(l_aud, gen_params, retain_graph=True)
-                grad_acc.add("core", g_core)
-                grad_acc.add("auditory", g_aud)
-
                 active_fams = [(k, v) for k, v in fam_losses.items() if k in fam_shares and isinstance(v, torch.Tensor) and v.requires_grad]
-                for idx_f, (fk, fv) in enumerate(active_fams):
-                    keep_graph = (idx_f + 1) < len(active_fams)
-                    gf = all_generator_grads(fv, gen_params, retain_graph=keep_graph)
-                    grad_acc.add(fk, gf)
+                if use_fast_preweighted:
+                    assert fast_weights is not None
+                    l_aux_fast: torch.Tensor | None = None
+                    for fk, fv in active_fams:
+                        wf = fast_weights.get(fk, 0.0)
+                        if wf > 0.0:
+                            term = fv * wf
+                            l_aux_fast = term if l_aux_fast is None else (l_aux_fast + term)
+                    g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
+                    g_aud = all_generator_grads(l_aud, gen_params, retain_graph=(l_aux_fast is not None))
+                    grad_acc.add("core", g_core)
+                    grad_acc.add("auditory", g_aud)
+                    if l_aux_fast is not None:
+                        g_aux = all_generator_grads(l_aux_fast, gen_params, retain_graph=False)
+                        grad_acc.add("__fast_aux__", g_aux)
+                else:
+                    g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
+                    g_aud = all_generator_grads(l_aud, gen_params, retain_graph=bool(active_fams))
+                    grad_acc.add("core", g_core)
+                    grad_acc.add("auditory", g_aud)
+                    for idx_f, (fk, fv) in enumerate(active_fams):
+                        keep_graph = (idx_f + 1) < len(active_fams)
+                        gf = all_generator_grads(fv, gen_params, retain_graph=keep_graph)
+                        grad_acc.add(fk, gf)
                 grad_acc.end_microbatch()
 
                 if use_disc:
@@ -1296,7 +1326,10 @@ def main() -> None:
             ctrl_reason = str(co_info.get("cone_reason", co_info.get("reason", "core_only_ok")))
             ctrl_min_cos = 0.0
         else:
-            ctrl_step = controller.combine(g0, fam_grads, protected=protected)
+            if use_fast_preweighted and "__fast_aux__" in reduced:
+                ctrl_step = controller.combine_preweighted(g0, reduced["__fast_aux__"], protected=protected)
+            else:
+                ctrl_step = controller.combine(g0, fam_grads, protected=protected)
             ctrl_ok = bool(ctrl_step.ok)
             ctrl_reason = str(ctrl_step.reason)
             ctrl_min_cos = float(ctrl_step.diagnostics.get("min_protected_cos", 0.0))

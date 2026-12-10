@@ -1140,6 +1140,106 @@ class FullParameterBudgetController:
         self._log(diag, skip=False)
         return ControllerStep(total, h_final, True, False, "ok", diag)
 
+    def cached_family_weights(self, families: Iterable[str]) -> dict[str, float] | None:
+        """Return `{f: c_f / max(ema_norm[f], d_min[f])}` if every active family has a finite EMA norm."""
+        coeff = self.coefficients()
+        out: dict[str, float] = {}
+        for f in families:
+            c_f = coeff.get(f, 0.0)
+            if c_f <= 0.0:
+                out[f] = 0.0
+                continue
+            ema_prev = self.ema_norm.get(f)
+            if ema_prev is None or not math.isfinite(ema_prev):
+                return None
+            d_f = max(ema_prev, self.d_min[f])
+            out[f] = float(c_f / d_f)
+        return out
+
+    def combine_preweighted(
+        self,
+        g0: Sequence[torch.Tensor | None],
+        h_dir_grad: Sequence[torch.Tensor | None],
+        protected: Mapping[str, Sequence[torch.Tensor | None]] | None = None,
+    ) -> ControllerStep:
+        """Fast-step projection on pre-weighted combined aux gradient `h_dir = sum_f (c_f / d_f) * g_f`.
+
+        Enforces the EXACT same protected cone (`<n_j, h*> >= 0`) and radial ceiling (`||h*|| <= rho * B * ||g0||`)
+        as :meth:`combine` while requiring only 1 auxiliary backward pass instead of `|F|` separate passes!
+        """
+        self.step_count += 1
+        g0l = self._zero_fill(g0)
+        diag: dict[str, Any] = {"rho": self.rho, "controller_version": CONTROLLER_VERSION, "fast_preweighted": True}
+        zero_h = zeros_like_list(self.params)
+        if not list_all_finite(g0l):
+            self._log(diag, skip=True)
+            return ControllerStep([torch.zeros_like(p) for p in self.params], zero_h, False, True, "nonfinite_core_gradient", diag)
+        g0n = list_norm(g0l)
+        coeff = self.coefficients()
+        B = sum(coeff.values())
+        allowance = self.rho * B * g0n
+        diag.update({"g0_norm": g0n, "B": B, "allowance": allowance, "coefficients": coeff})
+        if g0n < self.anchor_floor or self.rho == 0.0 or B == 0.0:
+            reason = "small_anchor" if g0n < self.anchor_floor else ("rho_zero" if self.rho == 0.0 else "zero_budget")
+            diag["h_norm"] = 0.0
+            self._log(diag, skip=False)
+            return ControllerStep([g.clone() for g in g0l], zero_h, True, False, reason, diag)
+        hdl = self._zero_fill(h_dir_grad)
+        if not list_all_finite(hdl):
+            diag["h_norm"] = 0.0
+            self._log(diag, skip=False)
+            return ControllerStep([g.clone() for g in g0l], zero_h, False, False, "nonfinite_preweighted_aux", diag)
+        scale = self.rho * g0n
+        h_raw = [_fp64(g) * scale for g in hdl]
+        diag["h_raw_norm"] = list_norm(h_raw)
+
+        normals: list[GradList] = []
+        names: list[str] = []
+        for name, gl in (protected or {}).items():
+            gl = self._zero_fill(gl)
+            if not list_all_finite(gl):
+                self._log(diag, skip=False)
+                return ControllerStep([g.clone() for g in g0l], zero_h, False, False, f"nonfinite_protected:{name}", diag)
+            normals.append([_fp64(g) for g in gl])
+            names.append(name)
+        if "core" not in names:
+            normals.append([_fp64(g) for g in g0l])
+            names.append("core")
+        if len(normals) > 3:
+            raise ValueError("at most three protected normals (content, auditory, core)")
+        res = project_cone_lists(h_raw, normals, tol=self.cone_tol, out_dtype=torch.float64)
+        diag["cone"] = {"ok": res.ok, "reason": res.reason, "kkt_error": res.kkt_error, "active": res.active_set,
+                        "protected": names}
+        if not res.ok:
+            diag["h_norm"] = 0.0
+            self._log(diag, skip=False)
+            return ControllerStep([g.clone() for g in g0l], zero_h, False, False, f"cone_failed:{res.reason}", diag)
+        h_star, clip = radial_ceiling(res.vector, allowance)
+        diag["radial_factor"] = clip
+
+        h_final = [h.to(device=p.device, dtype=p.dtype) for h, p in zip(h_star, self.params)]
+        hn = list_norm(h_final)
+        ok = math.isfinite(hn) and hn <= allowance * (1 + 1e-12)
+        min_cos = math.inf
+        for name, n in zip(names, normals):
+            nn_ = list_norm(n)
+            if nn_ == 0 or hn == 0:
+                continue
+            c = list_dot(n, h_final) / (nn_ * hn)
+            min_cos = min(min_cos, c)
+            dtype_eps = max(float(torch.finfo(p.dtype).eps) for p in self.params)
+            if c < -max(self.cone_tol, 64 * dtype_eps):
+                ok = False
+        diag["min_protected_cos"] = min_cos
+        diag["h_norm"] = hn
+        if not ok:
+            diag["h_norm"] = 0.0
+            self._log(diag, skip=False)
+            return ControllerStep([g.clone() for g in g0l], zero_h, False, False, "final_check_failed", diag)
+        total = [g + h for g, h in zip(g0l, h_final)]
+        self._log(diag, skip=False)
+        return ControllerStep(total, h_final, True, False, "ok", diag)
+
     # -- opt-in Gram path -------------------------------------------------------------------
     def _gram_fallback(self, reason: str) -> None:
         self.gram_stats["fallbacks"] += 1
