@@ -107,7 +107,7 @@ test("hero keeps GPU rows off the one-core axis and labels XSR", () => {
   assert.match(hero.svg, /speed not comparable/);
   assert.match(hero.svg, /XSR v6\.0\.0 Track A/);
   assert.match(hero.svg, />No speed</);
-  assert.match(hero.svg, />measured</);
+  assert.match(hero.svg, />measured yet</);
   assert.match(hero.svg, /Pareto frontier/);
   assert.match(hero.svg, /SYNTHETIC FIXTURE DATA/);
   // humans are a band, never a labelled competitor marker

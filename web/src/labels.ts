@@ -24,6 +24,8 @@ export interface LabelRequest {
   priority: number;
   /** Must get a label (XSR, frontier). Optional labels are dropped rather than pushed far away. */
   required: boolean;
+  /** Exempt from `maxRadius` (the emphasised system is always named). */
+  unbounded?: boolean;
 }
 
 export interface PlacedLabel {
@@ -127,6 +129,8 @@ export interface PlaceOptions {
   lineCost?: number;
   /** Lines are hard obstacles: a label box may never touch one (leader lines still may cross). */
   hardLines?: boolean;
+  /** Furthest ring (px from the marker edge) any label may use; a label needing more is reported unplaced. */
+  maxRadius?: number;
   gap?: number;
   /** Boxes a label may cover at a price (error whiskers). */
   softBoxes?: readonly Box[];
@@ -150,6 +154,7 @@ export function placeLabels(reqs: readonly LabelRequest[], opt: PlaceOptions): P
     for (let k = 0; k < 22 && best === null; k++) {
       const rad = q.r + 4 + k * 8 + (k > 3 ? (k - 3) * 5 : 0);
       if (!q.required && rad > q.r + 30) break;
+      if (opt.maxRadius !== undefined && !q.unbounded && rad > q.r + opt.maxRadius) break;
       for (const c of candidates(q, rad)) {
         if (!inside(c.box, opt.bounds)) continue;
         if (placedBoxes.some((b) => overlaps(c.box, b, gap))) continue;

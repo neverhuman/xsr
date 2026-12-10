@@ -17,7 +17,7 @@ import { segmentHitsBox } from "../labels.ts";
 import { el, textWidth, wrapText } from "../util.ts";
 import { bandOf, figId, isEmph, prepare, scoreTicks } from "./common.ts";
 import type { Figure, FigureInput } from "./common.ts";
-import { computeClaim, NEUTRAL_TITLE } from "./claim.ts";
+import { computeClaim, isInterimXsrRow, NEUTRAL_TITLE } from "./claim.ts";
 
 /** Hero canvas width. Drawn at 1160 so that text of 14 to 17 px stays about 11 to 13 px at 900 px on GitHub. */
 export const HERO_W = 1160;
@@ -71,11 +71,11 @@ export function clipSummary(rows: readonly Row[]): string {
  * Names for a narrow column: wrapped at word boundaries onto at most two lines. Only a name that needs three or
  * more lines is shortened, by dropping whole trailing words (never mid-word) and marking the cut with an ellipsis.
  */
-export function wrapNames(rows: readonly Row[], maxPx: number): Map<string, string[]> {
+export function wrapNames(rows: readonly Row[], maxPx: number, unique = true): Map<string, string[]> {
   const size = 12 * K;
   const fits = (v: string): boolean => textWidth(v, size) + 2 <= maxPx;
   const out = new Map<string, string[]>();
-  for (const [id, full] of uniqueLabels(rows, 80)) {
+  for (const [id, full] of unique ? uniqueLabels(rows, 80) : new Map(rows.map((r) => [r.engineId, shortName(r, 80)] as const))) {
     let lines = wrapText(full, maxPx - 2, size);
     if (lines.length > 2) {
       const first = lines[0] as string;
@@ -144,11 +144,12 @@ export function heroFigure(inp: FigureInput): Figure {
   const left = 86;
   const right = 28;
   const gap = 26;
-  const naW = nospeed.length > 0 ? 128 : 0;
-  const mainX0 = left + naW + (naW ? gap : 0);
 
   // --- header
-  const titleY = preview ? 74 : 40;
+  // An interim checkpoint row (engine id with "interim") is shown as such, never as the release.
+  const v6rows = systems.filter(isXsrV6);
+  const interim = !preview && v6rows.length > 0 && v6rows.every((r) => isInterimXsrRow(r, inp.interimIds ?? null));
+  const titleY = preview || interim ? 74 : 40;
   const callW = 372;
   const callX = HERO_W - right - callW;
   let titleSize = 27;
@@ -189,13 +190,15 @@ export function heroFigure(inp: FigureInput): Figure {
   const yTicks = scoreTicks(br.cap, br.max);
   const yTitle = "Super-Loss /v3 (lower is better; axis inverted, up = better)";
 
-  // off-axis columns: marker offsets first (a dense column is widened so labels keep their room)
-  const otherCol = columnOffsets(other, ys);
-  const gpuCol = columnOffsets(gpu, ys);
-  const otherW = other.length > 0 ? colW + Math.max(0, otherCol.maxOff - 40) : 0;
-  const gpuW = gpu.length > 0 ? colW + Math.max(0, gpuCol.maxOff - 40) : 0;
-  const nCols = (naW ? 1 : 0) + (otherW ? 1 : 0) + (gpuW ? 1 : 0);
-  const mainW = HERO_W - left - right - naW - otherW - gpuW - nCols * gap;
+  // Everything that is not on the CPU axis shares one score-only column (shape tells CPU from GPU).
+  const off = [...other, ...gpu];
+  const offCol = columnOffsets(off, ys);
+  const naCol = columnOffsets(nospeed, ys);
+  const offW = off.length > 0 ? colW + Math.max(0, offCol.maxOff - 40) : 0;
+  const naW = nospeed.length > 0 ? 176 + Math.max(0, naCol.maxOff - 40) : 0;
+  const nCols = (naW ? 1 : 0) + (offW ? 1 : 0);
+  const mainX0 = left + naW + (naW ? gap : 0);
+  const mainW = HERO_W - left - right - naW - offW - nCols * gap;
 
   // --- main CPU panel
   const cpuDom = cpu.length > 0 ? logDomain(cpu.map((r) => r.rtfx as number), 1.6, 2.6, 1.6) : ([0.1, 100] as [number, number]);
@@ -204,6 +207,10 @@ export function heroFigure(inp: FigureInput): Figure {
   const cpuPts = cpu.map((r) =>
     pt(r, r.rtfx as number, label(r), "circle", isEmph(r) ? `${fmtSpeed(r.rtfx as number)}× · loss ${(r.composite as number).toFixed(3)}` : undefined),
   );
+  // a long emphasised name is wrapped (at word boundaries) so its label can sit beside the marker
+  for (const p of cpuPts) {
+    if (p.emph && textWidth(p.label, 12.5 * K, true) > 150) p.nameLines = wrapText(p.label, 150, 12.5 * K, true).slice(0, 3);
+  }
   const front = paretoFront(cpuPts, true);
   const frontIds = new Set(front.map((p) => p.id));
   for (const p of cpuPts) p.onFrontier = frontIds.has(p.id);
@@ -212,7 +219,6 @@ export function heroFigure(inp: FigureInput): Figure {
   // The band text and the 1x label go where no marker or CI bar sits under them.
   const bandTop = band ? Math.min(ys(band.lo), ys(band.hi)) : 0;
   const bandBot = band ? Math.max(ys(band.lo), ys(band.hi)) : 0;
-  const tw = textWidth(bandTxt, 11.5 * K) + 14;
   const th = 17 * K;
   const obst = cpuPts.map((p) => {
     const cx = xs(p.x);
@@ -230,14 +236,23 @@ export function heroFigure(inp: FigureInput): Figure {
   let bandPos: "inside" | "above" | "below" = "inside";
   let bandBox = { x0: 0, x1: 0, y0: 0, y1: 0 };
   let bestHits = Infinity;
+  let bandShown = bandTxt;
+  // caption wording, longest first: a shorter caption is used only when the full one has no clean spot
+  const nCorp = `${humans.length} ${humans.length === 1 ? "corpus" : "corpora"}`;
+  const rangeTxt = band ? `${band.lo.toFixed(3)}–${band.hi.toFixed(3)}` : "";
+  const captions = band ? [bandTxt, `Humans ${rangeTxt} · ${nCorp}`, `Humans ${rangeTxt} (${humans.length})`] : [];
   if (band) {
-    search: for (const pos of ["inside", "above", "below"] as const) {
+    search: for (const cap of captions) for (const pos of ["inside", "above", "below"] as const) {
+      const ctw = textWidth(cap, 11.5 * K) + 14;
       const cy = pos === "inside" ? (bandTop + bandBot) / 2 : pos === "above" ? bandTop - 9 * K : bandBot + 10 * K;
-      for (let bx = mainX0 + 4; bx <= mainX0 + mainW - tw - 4; bx += 8) {
-        const box = { x0: bx - 2, x1: bx + tw, y0: cy - th / 2, y1: cy + th / 2 };
+      if (pos === "inside" && bandBot - bandTop < 17 * K + 4) continue; // a band too thin for text takes the caption outside
+      if (cy - th / 2 < top + 1 || cy + th / 2 > top + ph - 1) continue; // the caption must lie inside the plot
+      for (let bx = mainX0 + 4; bx <= mainX0 + mainW - ctw - 4; bx += 8) {
+        const box = { x0: bx - 2, x1: bx + ctw, y0: cy - th / 2 - 4, y1: cy + th / 2 + 4 };
         const h = free(box);
         if (h < bestHits) {
           bestHits = h;
+          bandShown = cap;
           bandX = bx;
           bandPos = pos;
           bandBox = box;
@@ -246,7 +261,7 @@ export function heroFigure(inp: FigureInput): Figure {
       }
     }
   }
-  const bandSpec = band ? { ...band, text: bandTxt, x: bandX, pos: bandPos } : undefined;
+  const bandSpec = band ? { ...band, text: bandShown, x: bandX, pos: bandPos } : undefined;
   const bandNoText = band ? { ...band, text: "" } : undefined;
   let vrefY = top + 12 * K;
   if (rt) {
@@ -265,9 +280,11 @@ export function heroFigure(inp: FigureInput): Figure {
   const panels: string[] = [];
   const unplaced: string[] = [];
   const dropped: string[] = [];
+  const numbered: { n: number; id: string; label: string }[] = [];
   const common = { top, height: ph, ys, yTicks, fontScale: K, markerScale: 1.15, audit: true, breakNote: "none" } as const;
   const run = (spec: Parameters<typeof renderPanel>[1]): void => {
-    const r = renderPanel(t, spec);
+    const r = renderPanel(t, { ...spec, numberFallback: true, numberStart: numbered.length + 1 });
+    numbered.push(...r.numbered);
     panels.push(r.svg);
     unplaced.push(...r.unplaced);
     dropped.push(...r.dropped);
@@ -281,35 +298,33 @@ export function heroFigure(inp: FigureInput): Figure {
     frontier: { pts: front, startEdge: "left" },
     bandY: bandSpec,
     vref: rt ? { v: 1, text: "1× real time", y: vrefY } : undefined,
-    breakNote: "below", header: mainHeader, allRequired: cpuPts.length <= 18,
+    breakNote: "below", header: mainHeader, allRequired: cpuPts.length <= 8, labelMaxRadius: 95,
   });
 
-  if (naW > 0) {
-    const nxs = linearScale(0, 1, left, left + naW);
-    run({
-      ...common, left, width: naW, xs: nxs, pts: nospeed.map((r) => pt(r, 0.18, label(r), "circle")), xMajor: [], xMinor: [], xTitle: "",
-      showYLabels: true, yTitle, bandY: bandNoText, header: ["No speed", "measured"], dashedFrame: true, allRequired: true,
-    });
-  }
-
-  // off-axis columns: score only, so every label carries speed and machine
-  let colX = mainX0 + mainW + gap;
-  const offColumn = (rows: readonly Row[], shape: ScatterPt["shape"], header: string[], col: { off: Map<string, number>; maxOff: number }, w: number): void => {
+  // score-only columns: markers may be nudged sideways (staircase in score order); names wrap, never truncate
+  let colX = left;
+  const scoreColumn = (rows: readonly Row[], header: string[], col: { off: Map<string, number>; maxOff: number }, w: number, opts: { first: boolean; sub2: boolean }): void => {
     const dx = (r: Row): number => 16 + (col.off.get(r.engineId) as number);
     const labelX = colX + 16 + col.maxOff + 20;
-    const names = wrapNames(rows, colX + w - labelX - 8);
+    const names = wrapNames(rows, colX + w - labelX - 8, !opts.sub2);
     const cxs = linearScale(0, 1, colX, colX + w);
     const pts = rows.map((r) => {
       const nm = names.get(r.engineId) as string[];
-      const p = pt(r, dx(r) / w, nm.join(" "), shape, `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}`);
+      const shape: ScatterPt["shape"] = opts.sub2 ? (r.hardware === "cpu_1core" ? "diamond" : "square") : "circle";
+      const p = pt(r, dx(r) / w, nm.join(" "), shape, opts.sub2 ? `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}` : undefined);
       p.nameLines = nm;
       return p;
     });
-    run({ ...common, left: colX, width: w, xs: cxs, pts, xMajor: [], xMinor: [], xTitle: "", showYLabels: false, bandY: bandNoText, header, dashedFrame: true, allRequired: true, stackLabels: true, stackLabelX: labelX });
+    run({
+      ...common, left: colX, width: w, xs: cxs, pts, xMajor: [], xMinor: [], xTitle: "", showYLabels: opts.first, yTitle: opts.first ? yTitle : undefined,
+      bandY: bandNoText, header, dashedFrame: true, allRequired: true, stackLabels: true, stackLabelX: labelX, stackMaxLeader: 70,
+    });
     colX += w + gap;
   };
-  if (otherW > 0) offColumn(other, "diamond", ["One core, other machine", "(not comparable)"], otherCol, otherW);
-  if (gpuW > 0) offColumn(gpu, "square", ["GPU / Metal", "(speed not comparable)"], gpuCol, gpuW);
+  // the main panel is drawn first (it owns the lowest numbers), so the left column is rendered after it
+  if (naW > 0) scoreColumn(nospeed, ["No speed", "measured yet"], naCol, naW, { first: true, sub2: false });
+  colX = mainX0 + mainW + gap;
+  if (offW > 0) scoreColumn(off, ["Other hardware", "(speed not comparable)"], offCol, offW, { first: false, sub2: true });
 
   // --- header art
   const head: string[] = [];
@@ -321,6 +336,12 @@ export function heroFigure(inp: FigureInput): Figure {
     head.push(el("rect", { x: callX, y: 14, width: callW, height: 66, rx: 6, fill: "none", stroke: t.xsr, "stroke-width": 1.8, "stroke-dasharray": "7 5" }));
     head.push(text(callX + 16, 36, "XSR v6.0.0 is in final training", { size: 16.5, bold: true, fill: t.ink }));
     head.push(text(callX + 16, 60, "Its point appears here once it is scored.", { size: 14, fill: t.ink2 }));
+  }
+  if (interim) {
+    const bt = "INTERIM \u2014 XSR v6 shown at its Stage 2 checkpoint; the release model is still training";
+    const bw = textWidth(bt, 14.5, true) + 28;
+    head.push(el("rect", { x: left, y: 16, width: bw, height: 28, rx: 14, fill: t.xsr }));
+    head.push(text(left + 14, 30.5, bt, { size: 14.5, bold: true, fill: t.surface }));
   }
   head.push(text(left, titleY, title, { size: titleSize, bold: true, fill: t.ink }));
   head.push(text(left, subY, subtitle, { size: 15.5, fill: t.ink2 }));
@@ -348,11 +369,30 @@ export function heroFigure(inp: FigureInput): Figure {
           }).`,
         ]
       : []),
-    ...(dropped.length > 0 ? [`${dropped.length} marker${dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover a marker for its name.`] : []),
-    ...(nospeed.length > 0 ? [`No speed measurement: ${nospeed.map(label).join(", ")}.`] : []),
+    ...(nospeed.length > 0 ? ["Systems in the \"No speed measured yet\" column are scored but have no recorded speed run; they are placed by score only."] : []),
   ];
-  const foot: string[] = [];
-  let fy = plotBottom + 86;
+  // numbered-marker key (only when some names could not be placed cleanly), in numbering order = best score first
+  const keyOut: string[] = [];
+  let keyH = 0;
+  if (numbered.length > 0) {
+    const items = [...numbered].sort((a, b) => a.n - b.n).map((x) => ({ n: String(x.n), name: x.label }));
+    const fsK = 13;
+    const w = (it: { n: string; name: string }): number => 22 + textWidth(it.name, fsK) + 26;
+    const avail = HERO_W - left - right;
+    const cols = Math.max(1, Math.min(4, Math.floor(avail / Math.max(...items.map(w)))));
+    const cw = avail / cols;
+    const rows = Math.ceil(items.length / cols);
+    keyOut.push(text(left, plotBottom + 92, "Numbered markers, best Super-Loss first", { size: 12.5, bold: true, fill: t.ink2 }));
+    items.forEach((it, i) => {
+      const cx = left + (i % cols) * cw;
+      const cy = plotBottom + 114 + Math.floor(i / cols) * 19;
+      keyOut.push(text(cx, cy, it.n, { size: fsK, bold: true, fill: t.ink }));
+      keyOut.push(text(cx + 22, cy, it.name, { size: fsK, fill: t.ink2 }));
+    });
+    keyH = 40 + rows * 19;
+  }
+  const foot: string[] = [...keyOut];
+  let fy = plotBottom + 86 + keyH;
   for (const n of notes) {
     for (const part of wrapText(n, HERO_W - left - right, 12.5)) {
       foot.push(text(left, fy, part, { size: 12.5, fill: t.ink2 }));

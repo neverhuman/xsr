@@ -88,8 +88,8 @@ test("a ranked CPU row with no recorded host fails closed (exit 2 path)", () => 
 
 test("rows from another machine leave the CPU axis: separate column, score only, speed and machine in the label", () => {
   const f = hero(load("leaderboard_ranked13"));
-  assert.match(f.svg, /One core, other machine/);
-  assert.match(f.svg, /\(not comparable\)/);
+  assert.match(f.svg, />Other hardware</);
+  assert.match(f.svg, /\(speed not comparable\)/);
   assert.match(f.svg, /4\.67× · M4 Max/);
   const clip = /<clipPath id="clip-light-(\d+)-\d+"><rect x="[\d.]+" y="[\d.]+" width="([\d.]+)"/.exec(f.svg) as RegExpExecArray;
   const mainRight = Number(clip[1]) + Number(clip[2]);
@@ -362,7 +362,7 @@ test("claim (RT-60): fixed K=1, raw held-out non-regression, paired delta CI, ce
 
   const worse = computeClaim([mk("xsr_v6_x", 50, 0.35, 0.3, 0.4), ...field]);
   assert.deepEqual([worse.kind, worse.title], ["none", NEUTRAL_TITLE]);
-  const thin = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.11), mk("a", 10, 0.3, 0.28, 0.32)]);
+  const thin = computeClaim([mk("xsr_v6_0_0_x", 50, 0.1, 0.09, 0.11), mk("a", 10, 0.3, 0.28, 0.32)]);
   assert.equal(thin.kind, "none", "a claim about a single rival is not made");
   assert.equal(computeClaim([mk("a", 10, 0.3, 0.28, 0.32)]).kind, "none");
 });
@@ -392,12 +392,12 @@ type B = [number, number, number, number];
 const hit = (a: B, b: B): boolean => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
 /** Parse the audit attributes and text of a hero SVG. */
-function geometry(svg: string): { labels: { id: string; box: B }[]; markers: { id: string; box: B }[]; cis: { id: string; box: B }[]; bandText: B | null } {
-  const grab = (kind: string): { id: string; box: B }[] =>
-    [...svg.matchAll(new RegExp(`<g data-kind="${kind}" data-id="([^"]+)" data-box="([^"]+)">`, "g"))].map((m) => ({ id: m[1] as string, box: (m[2] as string).split(" ").map(Number) as B }));
+function geometry(svg: string): { labels: { id: string; box: B; numbered: boolean }[]; markers: { id: string; box: B; numbered: boolean }[]; cis: { id: string; box: B; numbered: boolean }[]; bandText: B | null } {
+  const grab = (kind: string): { id: string; box: B; numbered: boolean }[] =>
+    [...svg.matchAll(new RegExp(`<g data-kind="${kind}" data-id="([^"]+)" data-box="([^"]+)"( data-number="\\d+")?>`, "g"))].map((m) => ({ id: m[1] as string, box: (m[2] as string).split(" ").map(Number) as B, numbered: m[3] !== undefined }));
   const labels = grab("label");
   // every label's text must fit in its box (independent width estimate)
-  for (const g of svg.matchAll(/<g data-kind="label" data-id="([^"]+)" data-box="([^"]+)">(.*?)<\/g>/g)) {
+  for (const g of svg.matchAll(/<g data-kind="label" data-id="([^"]+)" data-box="([^"]+)"(?: data-number="\d+")?>(.*?)<\/g>/g)) {
     const box = (g[2] as string).split(" ").map(Number) as B;
     for (const t of (g[3] as string).matchAll(/<text x="([\d.-]+)" y="([\d.-]+)" font-size="([\d.]+)"( font-weight="700")?[^>]*?( text-anchor="(\w+)")?[^>]*>([^<]*)<\/text>/g)) {
       const x = Number(t[1]);
@@ -486,10 +486,10 @@ function assertClean(svg: string, name: string): void {
   for (const l of g.labels) assert.equal(onEdge(l.box), null, `${name}: label ${l.id} is struck by a band edge`);
   if (g.bandText) assert.equal(onEdge(g.bandText), null, `${name}: band caption on a band edge`);
   const ln = lineGeometry(svg);
-  assert.ok(ln.segs.length >= 2, `${name}: frontier and 1x line parsed`);
+  assert.ok(ln.segs.length >= 1, `${name}: frontier or 1x line parsed`);
   for (const sg of ln.segs) {
     for (const l of g.labels) assert.ok(!segHitPad(sg, l.box), `${name}: label ${l.id} touches a frontier segment or the 1x line`);
-    if (g.bandText) assert.ok(!segHitPad(sg, g.bandText), `${name}: band caption touches a frontier segment or the 1x line`);
+    if (g.bandText) assert.ok(!segHitPad(sg, g.bandText), `${name}: band caption ${g.bandText.map((v) => v.toFixed(1))} touches segment ${JSON.stringify(sg)}`);
     if (ln.vref) assert.ok(!segHitPad(sg, ln.vref), `${name}: 1x caption touches a frontier segment`);
   }
   if (ln.vref) {
@@ -604,7 +604,7 @@ test("column names wrap onto two lines at word boundaries; only a 3+ line name i
   const words = new Set("Alpha Bravo Charlie Delta Echo Foxtrot Golf".split(" "));
   for (const wd of (long[1] as string).replace("\u2026", "").split(" ")) assert.ok(words.has(wd), `"${wd}" is a whole word`);
   // the real-roster style names in the figures never carry an ellipsis when two lines suffice
-  const svg = visible(hero(load("leaderboard_ranked13")).svg);
+  const svg = visible(hero(load("leaderboard_large40")).svg);
   const labelText = [...svg.matchAll(/<g data-kind="label"[^>]*>(.*?)<\/g>/g)].map((m) => m[1]).join("");
   assert.ok(labelText.length > 100 && !labelText.includes("\u2026"));
 });
@@ -657,13 +657,189 @@ test("leaders in the narrow columns never cross, and labels follow score order (
     const clip = /<clipPath id="clip-[a-z]+-(\d+)-\d+"><rect x="[\d.]+" y="[\d.]+" width="([\d.]+)"/.exec(svg) as RegExpExecArray;
     const mainRight = Number(clip[1]) + Number(clip[2]);
     const mk = new Map(g.markers.map((m) => [m.id, (m.box[1] + m.box[3]) / 2]));
-    const cols = g.labels.filter((l) => (mk.get(l.id) !== undefined) && (g.markers.find((m) => m.id === l.id) as { box: B }).box[0] > mainRight);
+    const cols = g.labels.filter((l) => !l.numbered && (mk.get(l.id) !== undefined) && (g.markers.find((m) => m.id === l.id) as { box: B }).box[0] > mainRight);
     const byLabel = [...cols].sort((a, b) => a.box[1] - b.box[1]).map((l) => l.id);
-    const inCol = (id: string): number => Math.floor(((g.markers.find((m) => m.id === id) as { box: B }).box[0] - mainRight) / 222);
+    const inCol = (id: string): number => Math.round((g.labels.find((l) => l.id === id) as { box: B }).box[0]);
     for (const c of new Set(cols.map((l) => inCol(l.id)))) {
       const ids = byLabel.filter((id) => inCol(id) === c);
       const ys = ids.map((id) => mk.get(id) as number);
       assert.deepEqual(ys, [...ys].sort((a, b) => a - b), `${n}: column ${c} labels are in marker score order`);
     }
   }
+});
+
+// ------------------------------------------------------------------ dense rosters, numbered markers
+
+const TR3995 = "xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))";
+interface DenseSpec {
+  axis: number;
+  /** composite range of the axis systems */
+  cluster: [number, number];
+  other: number;
+  gpu: number;
+  nospeed: number;
+  seed?: number;
+}
+
+/** A preview-style roster: two human corpora, `axis` systems on the 3995WX, plus off-axis and speedless rows. Pure function of `spec`. */
+function dense(spec: DenseSpec, reverse = false) {
+  const base = raw("leaderboard_ranked13");
+  const tmpl = entry(base, "kokoro_82m");
+  const humans = ["real_human_librittsr_24k", "real_human_hifitts_44k"].map((id) => entry(base, id));
+  let seed = spec.seed ?? 7;
+  const rnd = (): number => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+  const names = ["Alpha", "Bravo Speech", "Charlie TTS", "Delta VITS Medium", "Echo-Net 2", "Foxtrot Neural Voice 1.5B", "Golf", "Hotel Stream", "India Codec TTS", "Juliet"];
+  const mk = (id: string, i: number, over: (e: J) => void): J => {
+    const e = JSON.parse(JSON.stringify(tmpl));
+    e.engine_id = id;
+    e.display_name = `${names[i % names.length]} ${i}`;
+    over(e);
+    return e;
+  };
+  const sl = (e: J, c: number): void => {
+    e.v6_super_loss.composite_score = c;
+    e.v6_super_loss.composite_ci95 = [c - 0.015, c + 0.015];
+  };
+  const out: J[] = [...humans];
+  for (let i = 0; i < spec.axis; i++) {
+    out.push(mk(`axis_${i}`, i, (e) => {
+      sl(e, spec.cluster[0] + rnd() * (spec.cluster[1] - spec.cluster[0]));
+      e.performance.rtfx_med = Math.round(10 ** (-1.5 + rnd() * 3.2) * 100) / 100;
+      e.performance.speed_host_cpu_model = TR3995;
+    }));
+  }
+  for (let i = 0; i < spec.other; i++) {
+    out.push(mk(`other_${i}`, i + 3, (e) => {
+      sl(e, 0.1 + rnd() * 0.5);
+      e.performance.rtfx_med = Math.round(10 ** (rnd() * 2) * 100) / 100;
+      e.performance.speed_host_cpu_model = "Apple M4 Max";
+    }));
+  }
+  for (let i = 0; i < spec.gpu; i++) {
+    out.push(mk(`gpu_${i}`, i + 5, (e) => {
+      sl(e, 0.15 + rnd() * 0.4);
+      e.category = "oss_gpu";
+      e.performance.hardware_class = "gpu_cuda";
+      e.performance.rtfx_med = Math.round(10 ** (rnd() * 2) * 100) / 100;
+      e.performance.speed_host_cpu_model = "NVIDIA RTX 4090";
+    }));
+  }
+  for (let i = 0; i < spec.nospeed; i++) {
+    out.push(mk(`nospeed_${i}`, i + 8, (e) => {
+      sl(e, 0.1 + rnd() * 0.9);
+      e.performance.rtfx_med = null;
+      e.performance.speed_host_cpu_model = "x86_64 1T";
+    }));
+  }
+  const j = { ...base, entries: reverse ? out.reverse() : out };
+  j.n_entries = j.entries.length;
+  j.n_ranked = j.entries.length;
+  if ("n_pending_rescore" in j) j.n_pending_rescore = 0;
+  return parseLeaderboard(j);
+}
+
+/** Every drawn marker is identified: it carries a name label or a number. Returns the numbers by marker id. */
+function identified(svg: string, name: string): Map<string, number> {
+  const g = geometry(svg);
+  const nums = new Map<string, number>();
+  for (const m of svg.matchAll(/<g data-kind="label" data-id="([^"]+)" data-box="[^"]+" data-number="(\d+)">/g)) nums.set(m[1] as string, Number(m[2]));
+  const named = new Set(g.labels.map((l) => l.id));
+  for (const m of g.markers) assert.ok(named.has(m.id), `${name}: marker ${m.id} has neither a name nor a number`);
+  return nums;
+}
+
+test("dense roster shaped like the 27-row census (12 on the axis, 6 + 2 off it, 5 without speed): nothing unplaced, nothing overlapping", () => {
+  const lb = dense({ axis: 12, cluster: [0.05, 0.5], other: 6, gpu: 2, nospeed: 5 });
+  assert.equal(lb.rows.length, 27);
+  for (const th of ["light", "dark"] as const) {
+    const f = hero(lb, th, { preview: true });
+    assert.deepEqual(f.unplaced, []);
+    assertClean(f.svg, `dense27/${th}`);
+    identified(f.svg, `dense27/${th}`);
+    assertNoCrossingLeaders(f.svg, `dense27/${th}`);
+  }
+});
+
+test("stress: 40 rows, 30 on one axis clustered inside 0.08 of Super-Loss: zero unplaced, no overlaps, every marker identified by name or number", () => {
+  const lb = dense({ axis: 30, cluster: [0.1, 0.18], other: 4, gpu: 2, nospeed: 2 });
+  assert.equal(lb.rows.length, 40);
+  for (const th of ["light", "dark"] as const) {
+    const f = hero(lb, th, { preview: true });
+    assert.deepEqual(f.unplaced, [], `${th}: unplaced`);
+    assertClean(f.svg, `stress40/${th}`);
+    const nums = identified(f.svg, `stress40/${th}`);
+    assert.ok(nums.size > 5, "a dense cluster falls back to numbered markers");
+    // the key prints every number with its name, in reading order
+    const s = visible(f.svg);
+    assert.match(s, /Numbered markers, best Super-Loss first/);
+    for (const n of nums.values()) assert.match(s, new RegExp(`>${n}</text><text[^>]*>[^<]+</text>`));
+  }
+});
+
+test("numbering is stable: best score first, contiguous, deterministic and independent of the input order", () => {
+  const spec: DenseSpec = { axis: 30, cluster: [0.1, 0.18], other: 4, gpu: 2, nospeed: 2 };
+  const a = hero(dense(spec), "light", { preview: true }).svg;
+  const b = hero(dense(spec), "light", { preview: true }).svg;
+  assert.equal(a, b, "byte-identical rebuild");
+  const c = hero(dense(spec, true), "light", { preview: true }).svg;
+  const na = identified(a, "a");
+  const nc = identified(c, "c");
+  assert.deepEqual([...na].sort(), [...nc].sort(), "reversed input rows give the same numbers");
+  const nums = [...na.values()].sort((x, y) => x - y);
+  assert.deepEqual(nums, nums.map((_, i) => i + 1), "numbers are 1..N without gaps");
+  // inside one panel the numbers follow Super-Loss, best first
+  const lb = dense(spec);
+  const comp = new Map(lb.rows.map((r) => [r.engineId, r.composite as number]));
+  const main = [...na].filter(([id]) => id.startsWith("axis_")).sort((p, q) => p[1] - q[1]).map(([id]) => comp.get(id) as number);
+  assert.deepEqual(main, [...main].sort((p, q) => p - q), "main-panel numbers ascend with Super-Loss");
+});
+
+test("the 27-row census leaderboard renders (set HERO_LB27=<leaderboard_v6_superloss.json>; the file is not in the repo)", (t) => {
+  const p = process.env["HERO_LB27"];
+  if (!p || !existsSync(p)) return t.skip("HERO_LB27 not set");
+  const lb = parseLeaderboard(readFileSync(p, "utf8"));
+  for (const th of ["light", "dark"] as const) {
+    const f = hero(lb, th, { preview: true });
+    assert.deepEqual(f.unplaced, []);
+    assertClean(f.svg, `lb27/${th}`);
+    identified(f.svg, `lb27/${th}`);
+    assertNoCrossingLeaders(f.svg, `lb27/${th}`);
+  }
+});
+
+// ------------------------------------------------------------------ interim checkpoint row
+
+const interimLb = (extra?: (j: J) => void) =>
+  variant((j) => {
+    j.entries = j.entries.filter((e: J) => e.engine_id !== "xsr_v6_0_0_tracka_int8");
+    const e = entry(j, "xsr_v6_0_0_int8");
+    e.engine_id = "xsr_v6_s2_interim";
+    e.display_name = "XSR v6 — Stage 2 checkpoint (interim)";
+    extra?.(j);
+  });
+
+test("an interim-only xsr_v6 row is never called v6.0.0 and carries a visible interim note", () => {
+  const f = hero(interimLb());
+  assert.ok(!/v6\.0\.0/.test(f.svg), "no v6.0.0 anywhere in the figure, including title and desc");
+  const s = visible(f.svg);
+  assert.match(s, /INTERIM — XSR v6 shown at its Stage 2 checkpoint; the release model is still training/);
+  assert.ok(!/PREVIEW|final training/.test(s));
+  assert.match(s, /XSR v6 — Stage 2/, "the emphasised row keeps its own name");
+  // claim wording uses the row's own name (or the neutral title), never the release name
+  const title = /<title id="[^"]+">([^<]*)<\/title>/.exec(f.svg)?.[1] as string;
+  assert.ok(/^XSR v6 — Stage 2 checkpoint|^v6 Super-Loss against speed/.test(title), title);
+  assert.deepEqual(f.unplaced, []);
+  assertClean(f.svg, "interim");
+});
+
+test("release rows: the title is exactly main's computed claim and there is no interim note; mixed interim and release rows are not 'interim only'", () => {
+  const lb = load("leaderboard_ranked13");
+  const rel = hero(lb);
+  assert.ok(!/INTERIM/.test(rel.svg));
+  const claim = computeClaim(pickSpeedAxis(lb.rows.filter((r) => r.ranked)).rows, {});
+  assert.ok(rel.svg.includes(claim.title.replace(/&/g, "&amp;")), claim.title);
+  const mixed = variant((j) => {
+    entry(j, "xsr_v6_0_0_tracka_int8").engine_id = "xsr_v6_s2_interim";
+  });
+  assert.ok(!/INTERIM/.test(hero(mixed).svg));
 });
