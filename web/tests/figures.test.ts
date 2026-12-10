@@ -103,10 +103,11 @@ test("ids are unique inside one SVG and distinct between the light and dark copi
 
 test("hero keeps GPU rows off the one-core axis and labels XSR", () => {
   const hero = build("leaderboard_large40").find((x) => x.stem === "v6_hero_superloss_speed_light") as BuiltFigure;
-  assert.match(hero.svg, /GPU \/ Metal \(own x scale\)/);
-  assert.match(hero.svg, /not comparable/);
+  assert.match(hero.svg, /GPU \/ Metal/);
+  assert.match(hero.svg, /speed not comparable/);
   assert.match(hero.svg, /XSR v6\.0\.0 Track A/);
-  assert.match(hero.svg, /No speed measured/);
+  assert.match(hero.svg, />No speed</);
+  assert.match(hero.svg, />measured</);
   assert.match(hero.svg, /Pareto frontier/);
   assert.match(hero.svg, /SYNTHETIC FIXTURE DATA/);
   // humans are a band, never a labelled competitor marker
@@ -148,9 +149,9 @@ test("red-team wording: no 'untrained' claims, no sentinel / P(human) marks anyw
   assert.match(ho.svg, /indirectly pressured/);
 });
 
-test("hero subtitle says plainly that the axis is inverted", () => {
+test("hero y-axis title says plainly that the axis is inverted", () => {
   const h = build("leaderboard_large40").find((x) => x.stem === "v6_hero_superloss_speed_light") as BuiltFigure;
-  assert.match(h.svg, /lower is better; the axis is inverted so higher on the chart is better/);
+  assert.match(h.svg, /lower is better; axis inverted, up = better/);
   assert.ok(!/lower is better, up is better/.test(h.svg));
 });
 

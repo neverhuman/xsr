@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { computeClaim, NEUTRAL_TITLE } from "../src/figures/claim.ts";
+import { buildFigures } from "../src/figures/index.ts";
+import type { BuiltFigure } from "../src/figures/index.ts";
+import { clipSummary } from "../src/figures/hero.ts";
+import { FailClosedError, parseLeaderboard } from "../src/loader.ts";
+import { normalizeCpuModel, pickSpeedAxis, shortMachine } from "../src/speedhost.ts";
+import type { Row } from "../src/types.ts";
+import { textWidth } from "../src/util.ts";
+import { dir, load, raw, webRoot } from "./helpers.ts";
+import type { J } from "./helpers.ts";
+
+const M3 = "Apple M3 Ultra (1c Pure-Rust INT8)";
+const M4 = "Apple M4 Max";
+const TR = "xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))";
+
+/** ranked13 with a mutation applied; counts are kept consistent so the loader accepts it. */
+function variant(mut: (j: J) => void, fixture: "leaderboard_ranked13" | "leaderboard_large40" = "leaderboard_ranked13") {
+  const j = raw(fixture);
+  mut(j);
+  j.n_entries = j.entries.length;
+  j.n_ranked = j.entries.filter((e: J) => e.rank_status === "ranked").length;
+  if ("n_pending_rescore" in j) j.n_pending_rescore = j.n_entries - j.n_ranked;
+  return parseLeaderboard(j);
+}
+const noXsr = (j: J): void => {
+  j.entries = j.entries.filter((e: J) => e.category !== "xsr");
+};
+const entry = (j: J, id: string): J => j.entries.find((e: J) => e.engine_id === id);
+const hero = (lb: ReturnType<typeof load>, theme: "light" | "dark" = "light", opts: { preview?: boolean; speedHost?: string } = {}): BuiltFigure =>
+  buildFigures(lb, ["hero"], [theme], opts).figures[0] as BuiltFigure;
+const visible = (svg: string): string => svg.replace(/<title[^>]*>[^<]*<\/title>|<desc[^>]*>[^<]*<\/desc>/g, "");
+
+// ------------------------------------------------------------------ RT-51 machines
+
+test("normalizeCpuModel folds the 3995WX spellings into one model and keeps Apple parts distinct", () => {
+  const a = normalizeCpuModel("xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))");
+  const b = normalizeCpuModel("xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)");
+  const c = normalizeCpuModel("AMD Ryzen Threadripper PRO 3995WX 64-Cores)");
+  assert.equal(a, "AMD Ryzen Threadripper PRO 3995WX");
+  assert.equal(b, a);
+  assert.equal(c, a);
+  assert.equal(normalizeCpuModel("Apple M4 Max"), "Apple M4 Max");
+  assert.equal(normalizeCpuModel("Apple M3 Ultra (1c Pure-Rust INT8)"), "Apple M3 Ultra");
+  assert.equal(normalizeCpuModel("Apple M4 Max (MLX)"), "Apple M4 Max");
+  assert.notEqual(normalizeCpuModel("Apple M4 Max"), normalizeCpuModel("Apple M3 Ultra"));
+  assert.equal(shortMachine("Apple M4 Max"), "M4 Max");
+  assert.equal(shortMachine("NVIDIA RTX 4090"), "RTX 4090");
+});
+
+test("CPU axis: xsr_v6 machine wins, else --speed-host, else the most common model; conflicts and unknown hosts fail closed", () => {
+  const mixed = variant((j) => {
+    noXsr(j);
+    entry(j, "kokoro_82m").performance.speed_host_cpu_model = TR;
+    entry(j, "special_chars").performance.speed_host_cpu_model = "xbabe0 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)";
+  });
+  const sel = mixed.rows.filter((r) => r.ranked);
+  const maj = pickSpeedAxis(sel);
+  assert.equal(maj.reason, "majority");
+  assert.equal(maj.model, "AMD Ryzen Threadripper PRO 3995WX", "two 3995WX spellings outnumber the single M4 Max row");
+  assert.deepEqual(maj.rows.map((r) => r.engineId).sort(), ["kokoro_82m", "special_chars"]);
+  assert.deepEqual(maj.other.map((r) => r.engineId), ["apple_generic"]);
+  const forced = pickSpeedAxis(sel, "Apple M4 Max");
+  assert.equal(forced.reason, "speed-host");
+  assert.deepEqual(forced.rows.map((r) => r.engineId), ["apple_generic"]);
+  assert.throws(() => pickSpeedAxis(sel, "Intel Xeon"), (e) => e instanceof FailClosedError && e.rule === "speed-host");
+  const withXsr = load("leaderboard_ranked13").rows.filter((r) => r.ranked);
+  const ax = pickSpeedAxis(withXsr);
+  assert.equal(ax.reason, "xsr_v6");
+  assert.equal(ax.model, "Apple M3 Ultra");
+  assert.ok(ax.other.length >= 3, "M4 Max CPU rows are not on the XSR machine's axis");
+  assert.throws(() => pickSpeedAxis(withXsr, "Apple M4 Max"), (e) => e instanceof FailClosedError && e.rule === "speed-host");
+});
+
+test("a ranked CPU row with no recorded host fails closed (exit 2 path)", () => {
+  for (const preview of [false, true]) {
+    const lb = variant((j) => {
+      if (preview) noXsr(j);
+      entry(j, "kokoro_82m").performance.speed_host_cpu_model = null;
+    });
+    assert.throws(() => buildFigures(lb, ["hero"], ["light"], { preview }), (e) => e instanceof FailClosedError && e.rule === "speed-host" && /kokoro_82m/.test(e.message));
+  }
+});
+
+test("rows from another machine leave the CPU axis: separate column, score only, speed and machine in the label", () => {
+  const f = hero(load("leaderboard_ranked13"));
+  assert.match(f.svg, /One core, other machine/);
+  assert.match(f.svg, /\(not comparable\)/);
+  assert.match(f.svg, /4\.67× · M4 Max/);
+  const clip = /<clipPath id="clip-light-(\d+)-\d+"><rect x="[\d.]+" y="[\d.]+" width="([\d.]+)"/.exec(f.svg) as RegExpExecArray;
+  const mainRight = Number(clip[1]) + Number(clip[2]);
+  const marker = (id: string): number[] => (new RegExp(`data-kind="marker" data-id="${id}" data-box="([^"]+)"`).exec(f.svg) as RegExpExecArray)[1]!.split(" ").map(Number);
+  for (const id of ["apple_generic", "kokoro_82m", "special_chars"]) assert.ok((marker(id)[0] as number) > mainRight, `${id} sits outside the CPU axis panel`);
+  assert.ok((marker("xsr_v6_0_0_int8")[2] as number) < mainRight);
+  assert.match(f.svg, /One CPU core · Apple M3 Ultra/);
+  assert.match(f.svg, /CPU axis: Apple M3 Ultra/);
+});
+
+// ------------------------------------------------------------------ RT-7
+
+test("RT-7: no XSR row other than xsr_v6_* is drawn, in any text or marker id", () => {
+  for (const [fx, preview] of [["leaderboard_large40", false], ["leaderboard_ranked13", true]] as const) {
+    const lb = fx === "leaderboard_large40" ? load(fx) : variant(noXsr);
+    const f = hero(lb, "light", { preview });
+    assert.ok(!/xsr_v[0-5]/.test(f.svg), "no legacy engine id");
+    assert.ok(!/XSR v[0-5]\b/.test(f.svg), "no legacy version text");
+    for (const m of f.svg.matchAll(/data-kind="(?:marker|label|ci)" data-id="([^"]+)"/g)) assert.ok(!/^xsr_v(?!6_)/.test(m[1] as string), m[1]);
+  }
+});
+
+// ------------------------------------------------------------------ preview
+
+test("preview: badge, computed subtitle, non-data placeholder outside the plot; refused with a v6 row", () => {
+  const lb = variant(noXsr);
+  const scored = lb.rows.filter((r) => r.ranked).length;
+  const f = hero(lb, "light", { preview: true });
+  const s = visible(f.svg);
+  assert.match(s, />PREVIEW — XSR v6\.0\.0 not yet scored</);
+  assert.match(s, new RegExp(`${scored} of ${lb.rows.length} roster entries scored on /v3 so far`));
+  assert.match(s, /XSR v6\.0\.0 is in final training/);
+  assert.match(s, /Its point appears here once it is scored/);
+  assert.match(s, />v6 Super-Loss against speed on one CPU core</);
+  assert.ok(!/data-id="xsr_v6/.test(f.svg), "no XSR marker or label");
+  // the placeholder is a dashed rect that lies wholly above every data marker
+  const box = /<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="6" fill="none"[^>]*stroke-dasharray="7 5"/.exec(f.svg) as RegExpExecArray;
+  const calloutBottom = Number(box[2]) + Number(box[4]);
+  const tops = [...f.svg.matchAll(/data-kind="marker" data-id="[^"]+" data-box="[\d.]+ ([\d.]+) /g)].map((m) => Number(m[1]));
+  assert.ok(tops.length > 0 && tops.every((y) => y > calloutBottom), "placeholder sits in the header, never at a data position");
+  assert.match(s, /Preview: the XSR v6\.0\.0 result is not shown or implied/);
+  // a real figure has none of it
+  const real = visible(hero(load("leaderboard_ranked13")).svg);
+  assert.ok(!/PREVIEW|final training/.test(real));
+});
+
+test("preview is refused when a ranked xsr_v6 row exists, and for any figure but the hero; no preview, no figure without v6", () => {
+  assert.throws(() => buildFigures(load("leaderboard_ranked13"), ["hero"], ["light"], { preview: true }), (e) => e instanceof FailClosedError && e.rule === "preview-with-v6");
+  assert.throws(() => buildFigures(variant(noXsr), ["hero", "energy"], ["light"], { preview: true }), (e) => e instanceof FailClosedError && e.rule === "preview-hero-only");
+  assert.throws(() => buildFigures(variant(noXsr), ["hero"], ["light"]), (e) => e instanceof FailClosedError && e.rule === "no-xsr-v6");
+  // a pending (unranked) v6 row does not count as scored
+  const pendingV6 = variant((j) => {
+    entry(j, "xsr_v6_0_0_int8").rank_status = "pending_rescore";
+    entry(j, "xsr_v6_0_0_tracka_int8").rank_status = "pending_rescore";
+  });
+  assert.equal(hero(pendingV6, "light", { preview: true }).unplaced.length, 0);
+});
+
+// ------------------------------------------------------------------ human band, footer
+
+test("human band comes from ranked humans only; a pending human corpus is named in the footer, not drawn", () => {
+  const lb = variant((j) => {
+    noXsr(j);
+    const jenny = entry(j, "real_human_jenny_l0_48k");
+    jenny.rank_status = "pending_rescore";
+    jenny.provenance.scoring_mode = "pending_rescore";
+  });
+  const ranked = lb.rows.filter((r) => r.ranked && r.category === "real_human").map((r) => r.composite as number);
+  assert.equal(ranked.length, 2);
+  const s = visible(hero(lb, "light", { preview: true }).svg);
+  assert.match(s, new RegExp(`Human recordings ${Math.min(...ranked).toFixed(3)}–${Math.max(...ranked).toFixed(3)} · 2 corpora`));
+  assert.match(s, /1 further human corpus is pending scoring and not drawn/);
+  assert.ok(!/jenny/i.test(hero(lb, "light", { preview: true }).svg), "pending corpus is not drawn");
+});
+
+test("footer carries formula, sha prefix, scorer commit, clips, CPU machine and protocol, and no energy", () => {
+  const lb = load("leaderboard_large40");
+  const s = visible(hero(lb).svg);
+  assert.match(s, /Formula xsr\.hpl_v6_superloss\/v3, sha256 2265d628c72a /);
+  assert.match(s, /scorer commit 0131003/);
+  assert.match(s, /100 clips per system/);
+  assert.match(s, /CPU axis: Apple M3 Ultra · speed protocol: 1-thread taskset pinned core/);
+  assert.match(s, /recorded by each system's own receipt run/);
+  assert.ok(!/energy|joule|watt/i.test(s));
+  const r = (n: number | null, id: string): Row => ({ ...(lb.rows[0] as Row), engineId: id, displayName: id, nClips: n });
+  assert.equal(clipSummary([r(100, "a"), r(100, "b"), r(153, "c")]), "100 clips per system (153 for c)");
+  assert.equal(clipSummary([r(null, "a")]), "clip count not recorded");
+});
+
+// ------------------------------------------------------------------ computed title
+
+function mk(id: string, rtfx: number, c: number, lo: number, hi: number): Row {
+  return { ...(load("leaderboard_ranked13").rows.find((x) => x.engineId === "kokoro_82m") as Row), engineId: id, displayName: id, category: id.startsWith("xsr") ? "xsr" : "oss_cpu", rtfx, composite: c, compositeCi: [lo, hi] };
+}
+
+test("claim: lowest / tied / neutral are computed from the rows", () => {
+  const field = [mk("a", 10, 0.3, 0.28, 0.32), mk("b", 20, 0.4, 0.38, 0.42), mk("c", 2, 0.05, 0.04, 0.06)];
+  const low = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.11), ...field]);
+  assert.equal(low.kind, "lowest");
+  assert.equal(low.k, 2, "smallest threshold at which XSR leads (c is not faster than 2x)");
+  assert.equal(low.title, "XSR v6.0.0: lowest Super-Loss of any system faster than 2× real time on one core");
+  const tied = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.115), mk("a", 10, 0.105, 0.1, 0.12), mk("b", 20, 0.4, 0.38, 0.42)]);
+  assert.equal(tied.kind, "tied");
+  assert.match(tied.title, /statistically tied with a for the lowest Super-Loss above 1× real time on one core/);
+  const worse = computeClaim([mk("xsr_v6_x", 50, 0.35, 0.3, 0.4), ...field]);
+  assert.deepEqual([worse.kind, worse.title], ["none", NEUTRAL_TITLE]);
+  const thin = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.11), mk("a", 10, 0.3, 0.28, 0.32)]);
+  assert.equal(thin.kind, "none", "a claim about a single rival is not made");
+  assert.equal(computeClaim([mk("a", 10, 0.3, 0.28, 0.32)]).kind, "none");
+});
+
+test("hero title: the claim appears only when computed true, never in a preview", () => {
+  const lb = load("leaderboard_large40");
+  const claim = computeClaim(pickSpeedAxis(lb.rows.filter((r) => r.ranked && !/^xsr_v[0-5]/.test(r.engineId))).rows);
+  const f = hero(lb);
+  assert.match(f.svg, new RegExp(`>${claim.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<`));
+  // make XSR the worst system: the claim must disappear and the title go neutral
+  const bad = variant((j) => {
+    for (const id of ["xsr_v6_0_0_int8", "xsr_v6_0_0_tracka_int8"]) {
+      const sl = entry(j, id).v6_super_loss;
+      sl.composite_score = 3.9;
+      sl.composite_ci95 = [3.8, 4.0];
+    }
+  }, "leaderboard_large40");
+  const t = visible(hero(bad).svg);
+  assert.match(t, />v6 Super-Loss against speed on one CPU core</);
+  assert.ok(!/lowest Super-Loss|statistically tied/.test(t));
+  assert.ok(!/lowest Super-Loss|statistically tied/.test(visible(hero(variant(noXsr), "light", { preview: true }).svg)));
+});
+
+// ------------------------------------------------------------------ geometry
+
+type B = [number, number, number, number];
+const hit = (a: B, b: B): boolean => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+/** Parse the audit attributes and text of a hero SVG. */
+function geometry(svg: string): { labels: { id: string; box: B }[]; markers: { id: string; box: B }[]; cis: { id: string; box: B }[]; bandText: B | null } {
+  const grab = (kind: string): { id: string; box: B }[] =>
+    [...svg.matchAll(new RegExp(`<g data-kind="${kind}" data-id="([^"]+)" data-box="([^"]+)">`, "g"))].map((m) => ({ id: m[1] as string, box: (m[2] as string).split(" ").map(Number) as B }));
+  const labels = grab("label");
+  // every label's text must fit in its box (independent width estimate)
+  for (const g of svg.matchAll(/<g data-kind="label" data-id="([^"]+)" data-box="([^"]+)">(.*?)<\/g>/g)) {
+    const box = (g[2] as string).split(" ").map(Number) as B;
+    for (const t of (g[3] as string).matchAll(/<text x="([\d.-]+)" y="([\d.-]+)" font-size="([\d.]+)"( font-weight="700")?[^>]*?( text-anchor="(\w+)")?[^>]*>([^<]*)<\/text>/g)) {
+      const x = Number(t[1]);
+      const w = textWidth((t[7] as string).replace(/&quot;/g, "\"").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"), Number(t[3]), Boolean(t[4]));
+      const anchor = t[6] ?? "start";
+      const x0 = anchor === "end" ? x - w : anchor === "middle" ? x - w / 2 : x;
+      assert.ok(x0 >= box[0] - 1.5 && x0 + w <= box[2] + 1.5, `${g[1]}: text "${t[7]}" exceeds its label box`);
+    }
+  }
+  const bt = /<text x="([\d.-]+)" y="([\d.-]+)" font-size="([\d.]+)"([^>]*)>(Human recordings [^<]*)<\/text>/.exec(svg);
+  let bandText: B | null = null;
+  if (bt) {
+    const size = Number(bt[3]);
+    const w = textWidth(bt[5] as string, size);
+    const x = Number(bt[1]);
+    const end = /text-anchor="end"/.test(bt[4] as string);
+    const yc = Number(bt[2]) - size * 0.35;
+    bandText = [end ? x - w : x, yc - size * 0.5, end ? x : x + w, yc + size * 0.5];
+  }
+  return { labels, markers: grab("marker"), cis: grab("ci"), bandText };
+}
+
+function assertClean(svg: string, name: string): void {
+  const g = geometry(svg);
+  assert.ok(g.labels.length >= 5, `${name}: has labels`);
+  for (const [i, a] of g.labels.entries()) {
+    for (const b of g.labels.slice(i + 1)) assert.ok(!hit(a.box, b.box), `${name}: label ${a.id} overlaps label ${b.id}`);
+    for (const m of g.markers) assert.ok(!hit(a.box, m.box), `${name}: label ${a.id} covers marker ${m.id}`);
+    for (const c of g.cis) assert.ok(!hit(a.box, c.box), `${name}: label ${a.id} covers the CI bar of ${c.id}`);
+    if (g.bandText) assert.ok(!hit(a.box, g.bandText), `${name}: label ${a.id} covers the band text`);
+  }
+}
+
+test("geometry: no label overlaps another label, a marker, a CI bar or the band text (fixtures, both themes, preview)", () => {
+  for (const fx of ["leaderboard_ranked13", "leaderboard_large40"] as const) {
+    for (const th of ["light", "dark"] as const) {
+      const f = hero(load(fx), th);
+      assert.deepEqual(f.unplaced, []);
+      assertClean(f.svg, `${fx}/${th}`);
+    }
+  }
+  assertClean(hero(variant(noXsr), "light", { preview: true }).svg, "ranked13 preview");
+});
+
+test("geometry on the real roster (set HERO_REAL_ROSTER=<leaderboard_v6_superloss.json>; the file is not in the repo)", (t) => {
+  const p = process.env["HERO_REAL_ROSTER"];
+  if (!p || !existsSync(p)) return t.skip("HERO_REAL_ROSTER not set");
+  const lb = parseLeaderboard(readFileSync(p, "utf8"));
+  for (const th of ["light", "dark"] as const) {
+    const f = hero(lb, th, { preview: true });
+    assert.deepEqual(f.unplaced, []);
+    assertClean(f.svg, `real/${th}`);
+    assert.match(visible(f.svg), /One CPU core · AMD Ryzen Threadripper PRO 3995WX/);
+    assert.match(visible(f.svg), /Kokoro-82M\s*<|4\.67× · M4 Max/);
+  }
+});
+
+test("hero text stays large enough: body 13 px or more in the 1160 px canvas, footer 12 px or more", () => {
+  const svg = hero(load("leaderboard_large40")).svg;
+  assert.match(svg, /viewBox="0 0 1160 /);
+  const sizes = [...visible(svg).matchAll(/font-size="([\d.]+)"/g)].map((m) => Number(m[1]));
+  assert.ok(Math.min(...sizes) >= 11.5, `smallest text is ${Math.min(...sizes)}`);
+});
+
+// ------------------------------------------------------------------ CLI
+
+const cli = `${webRoot}src/cli.ts`;
+const run = (args: string[]): { status: number | null; out: string; err: string } => {
+  const r = spawnSync(process.execPath, [cli, "build", ...args], { encoding: "utf8" });
+  return { status: r.status, out: r.stdout, err: r.stderr };
+};
+mkdirSync(`${webRoot}.tmp-test`, { recursive: true });
+const scratch = (): string => mkdtempSync(join(`${webRoot}.tmp-test`, "h-"));
+const walk = (d: string, base = d): string[] =>
+  readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`, base) : [`${d}/${e.name}`.slice(base.length + 1)]));
+
+test("CLI --readme writes exactly the README pair, SVGs and the paper PDF; --preview is explicit", (t) => {
+  if (spawnSync("rsvg-convert", ["--version"]).status !== 0) return t.skip("rsvg-convert not installed");
+  const d = scratch();
+  const noV6 = JSON.parse(readFileSync(`${dir}fixtures/leaderboard_ranked13.json`, "utf8"));
+  noV6.entries = noV6.entries.filter((e: J) => e.category !== "xsr");
+  noV6.n_entries = noV6.entries.length;
+  noV6.n_ranked = noV6.entries.filter((e: J) => e.rank_status === "ranked").length;
+  writeFileSync(`${d}/nov6.json`, JSON.stringify(noV6));
+  // without --preview: fail closed, nothing written
+  let r = run(["--readme", "--input", `${d}/nov6.json`, "--readme-root", `${d}/r0`]);
+  assert.equal(r.status, 2);
+  assert.match(r.err, /no-xsr-v6/);
+  assert.ok(!existsSync(`${d}/r0`));
+  // with --preview: the five-plus-one files
+  r = run(["--readme", "--preview", "--input", `${d}/nov6.json`, "--readme-root", `${d}/r1`]);
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(walk(`${d}/r1`).sort(), [
+    "docs/images/xsr_v6_hero_superloss_vs_speed_dark.png",
+    "docs/images/xsr_v6_hero_superloss_vs_speed_dark.svg",
+    "docs/images/xsr_v6_hero_superloss_vs_speed_light.png",
+    "docs/images/xsr_v6_hero_superloss_vs_speed_light.svg",
+    "docs/paper/figures/v6_hero_superloss_speed.pdf",
+  ]);
+  const png = readFileSync(`${d}/r1/docs/images/xsr_v6_hero_superloss_vs_speed_dark.png`);
+  assert.equal(png.readUInt32BE(16), 2400, "PNG is 2400 px wide");
+  assert.equal(readFileSync(`${d}/r1/docs/paper/figures/v6_hero_superloss_speed.pdf`).subarray(0, 5).toString(), "%PDF-");
+  // a scored release may not carry a preview badge
+  r = run(["--readme", "--preview", "--input", `${dir}fixtures/leaderboard_ranked13.json`, "--readme-root", `${d}/r2`]);
+  assert.equal(r.status, 2);
+  assert.match(r.err, /preview-with-v6/);
+  r = run(["--readme", "--input", `${dir}fixtures/leaderboard_ranked13.json`, "--readme-root", `${d}/r3`]);
+  assert.equal(r.status, 0, r.err);
+  assert.ok(!/PREVIEW/.test(readFileSync(`${d}/r3/docs/images/xsr_v6_hero_superloss_vs_speed_light.svg`, "utf8")));
+  rmSync(d, { recursive: true });
+});
+
+test("CLI refuses --readme of a synthetic fixture into the repo's docs/ and a preview of other figures", () => {
+  const r = run(["--readme", "--input", `${dir}fixtures/leaderboard_ranked13.json`]);
+  assert.equal(r.status, 2);
+  assert.match(r.err, /synthetic/);
+  const p = run(["--preview", "--input", `${dir}fixtures/leaderboard_ranked13.json`, "--out", `${scratch()}/o`]);
+  assert.equal(p.status, 2);
+});

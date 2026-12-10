@@ -62,6 +62,8 @@ export interface TextOpts {
   opacity?: number;
   rotate?: number;
   italic?: boolean;
+  /** Surface-coloured outline under the glyphs, so text stays legible where a reference line passes behind it. */
+  halo?: string;
 }
 
 /** `y` is the vertical centre of the text line (baseline derived: no dominant-baseline reliance). */
@@ -78,6 +80,10 @@ export function text(x: number, y: number, s: string, o: TextOpts): string {
       "font-style": o.italic ? "italic" : undefined,
       "text-anchor": o.anchor && o.anchor !== "start" ? o.anchor : undefined,
       fill: o.fill,
+      stroke: o.halo,
+      "stroke-width": o.halo ? 4 : undefined,
+      "stroke-linejoin": o.halo ? "round" : undefined,
+      "paint-order": o.halo ? "stroke" : undefined,
       opacity: o.opacity,
       transform: o.rotate !== undefined ? `rotate(${fmt(o.rotate)} ${fmt(x)} ${fmt(base)})` : undefined,
     },
@@ -114,14 +120,14 @@ export type KeyItem =
   | { kind: "swatch"; color: string; text: string; hatch?: string };
 
 /** Flow layout; returns the svg and the height used. */
-export function drawKey(items: readonly KeyItem[], x: number, y: number, maxW: number, t: Theme): { svg: string; h: number } {
+export function drawKey(items: readonly KeyItem[], x: number, y: number, maxW: number, t: Theme, k = 1): { svg: string; h: number } {
   const out: string[] = [];
   let cx = x;
   let cy = y + 8;
-  const rowH = 20;
+  const rowH = 20 * k;
   for (const it of items) {
     const iconW = 22;
-    const w = iconW + 6 + textWidth(it.text, SZ.small) + 18;
+    const w = iconW + 6 + textWidth(it.text, SZ.small * k) + 18;
     if (cx + w - 18 > x + maxW && cx > x) {
       cx = x;
       cy += rowH;
@@ -146,7 +152,7 @@ export function drawKey(items: readonly KeyItem[], x: number, y: number, maxW: n
         if (it.hatch) out.push(el("rect", { x: cx + 2, y: cy - 6, width: iconW - 4, height: 12, rx: 2, fill: `url(#${it.hatch})` }));
         break;
     }
-    out.push(text(cx + iconW + 6, cy, it.text, { size: SZ.small, fill: t.ink2 }));
+    out.push(text(cx + iconW + 6, cy, it.text, { size: SZ.small * k, fill: t.ink2 }));
     cx += w;
   }
   return { svg: out.join(""), h: cy - y + 12 };
@@ -226,6 +232,8 @@ export interface ScatterPt {
   label: string;
   /** Second, smaller label line (XSR only). */
   sub?: string;
+  /** Second line of a stacked label (smaller, grey): the speed and machine of an off-axis row. */
+  sub2?: string;
   x: number;
   y: number;
   ylo: number | null;
@@ -260,18 +268,29 @@ export interface PanelSpec {
   /** Staircase through these (best-y-first) with the edge the staircase starts from. */
   frontier?: { pts: readonly ScatterPt[]; startEdge: "left" | "right" } | undefined;
   /** Horizontal human band (y data range) and optional vertical one (x data range). */
-  bandY?: { lo: number; hi: number; text: string; side?: "left" | "right" } | undefined;
+  bandY?: { lo: number; hi: number; text: string; side?: "left" | "right"; pos?: "inside" | "above" | "below" } | undefined;
   bandX?: { lo: number; hi: number } | undefined;
   /** Vertical reference line with a label, e.g. real time at 1x. */
-  vref?: { v: number; text: string } | undefined;
+  vref?: { v: number; text: string; pos?: "top" | "bottom" } | undefined;
+  /** Where the axis-break note goes ("below" for inverted axes) or "none". */
+  breakNote?: "above" | "below" | "none" | undefined;
   /** Diagonal y = x reference (held-out companion). */
   diagonal?: boolean | undefined;
-  header?: string | undefined;
+  header?: string | readonly string[] | undefined;
   /** Region labelled "no data" etc. drawn as a dashed frame. */
   dashedFrame?: boolean | undefined;
   /** Extra hard obstacles (px boxes) for labels. */
   reserved?: readonly Box[] | undefined;
   xColorHollowNote?: undefined;
+  /** Multiplies every text size in the panel (the hero is drawn larger so it stays legible at 900 px). */
+  fontScale?: number | undefined;
+  markerScale?: number | undefined;
+  /** Emit data-kind/data-box on labels, markers and CI bars, and treat CI bars as hard label obstacles. */
+  audit?: boolean | undefined;
+  /** Label every marker (leader lines when displaced) instead of dropping crowded ones. */
+  allRequired?: boolean | undefined;
+  /** Markers share one x (a score-only column): stack the labels in one vertical list to the right, with leaders. */
+  stackLabels?: boolean | undefined;
 }
 
 export interface PanelResult {
@@ -282,12 +301,54 @@ export interface PanelResult {
   labelBoxes: Box[];
 }
 
+export function boxAttr(b: Box): string {
+  return `${fmt(b.x0)} ${fmt(b.y0)} ${fmt(b.x1)} ${fmt(b.y1)}`;
+}
+
 function pxBox(cx: number, cy: number, r: number): Box {
   return { x0: cx - r, y0: cy - r, x1: cx + r, y1: cy + r };
 }
 
+/** Score-only columns: every label right of its marker, spread vertically so none overlap; leader lines when moved. */
+export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4): PlaceResult {
+  const items = [...reqs].sort((a, b) => a.py - b.py || a.id.localeCompare(b.id));
+  const tops: number[] = [];
+  let floor = bounds.y0;
+  for (const q of items) {
+    const top = Math.max(q.py - q.h / 2, floor);
+    tops.push(top);
+    floor = top + q.h + gap;
+  }
+  let ceil = bounds.y1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const q = items[i] as LabelRequest;
+    const top = Math.min(tops[i] as number, ceil - q.h);
+    tops[i] = top;
+    ceil = top - gap;
+  }
+  const placed: PlacedLabel[] = [];
+  const unplaced: string[] = [];
+  items.forEach((q, i) => {
+    const y0 = tops[i] as number;
+    const x0 = q.px + q.r + 7;
+    const box = { x0, y0, x1: x0 + q.w, y1: y0 + q.h };
+    if (y0 < bounds.y0 - 0.01 || box.x1 > bounds.x1) {
+      unplaced.push(q.id);
+      return;
+    }
+    const ty = y0 + q.h / 2;
+    const moved = Math.abs(ty - q.py) > q.h / 2 + 2;
+    placed.push({ id: q.id, box, anchor: "start", tx: x0, ty, leader: moved ? { x0: q.px, y0: q.py, x1: x0 - 2, y1: ty } : null });
+  });
+  return { placed, unplaced, dropped: [] };
+}
+
 export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[] = []): PanelResult {
   const out: string[] = [];
+  const k = p.fontScale ?? 1;
+  const sz = { tick: SZ.tick * k, label: SZ.label * k, small: SZ.small * k, point: SZ.point * k };
+  const audit = p.audit === true;
+  const mScale = p.markerScale ?? 1;
   const x0 = p.left;
   const x1 = p.left + p.width;
   const y0 = p.top;
@@ -298,12 +359,12 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
   for (const tk of p.yTicks) {
     const y = p.ys(tk.v);
     out.push(line(x0, y, x1, y, t.grid, 1));
-    if (p.showYLabels) out.push(text(x0 - 8, y, tk.label, { size: SZ.tick, fill: t.ink2, anchor: "end" }));
+    if (p.showYLabels) out.push(text(x0 - 8, y, tk.label, { size: sz.tick, fill: t.ink2, anchor: "end" }));
   }
   for (const tk of p.xMajor) {
     const x = p.xs(tk.v);
     out.push(line(x, y0, x, y1, t.grid, 1));
-    out.push(text(x, y1 + 16, tk.label, { size: SZ.tick, fill: t.ink2, anchor: "middle" }));
+    out.push(text(x, y1 + 9 + 7 * k, tk.label, { size: sz.tick, fill: t.ink2, anchor: "middle" }));
   }
   for (const v of p.xMinor) {
     const x = p.xs(v);
@@ -314,6 +375,12 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
   const blockers: Box[] = [...extraBlockers, ...(p.reserved ?? [])];
   const softBlockers: Box[] = [];
 
+  const bandTextY = (top: number, bot: number): number => {
+    const pos = p.bandY?.pos;
+    if (pos === "above") return top - 9 * k;
+    if (pos === "below") return bot + 10 * k;
+    return bot - top >= 17 * k ? (top + bot) / 2 : top - 9 * k > y0 + 6 ? top - 9 * k : bot + 10 * k;
+  };
   // human band(s)
   if (p.bandY) {
     const ya = p.ys(p.bandY.hi);
@@ -324,10 +391,9 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     out.push(line(x0, top, x1, top, t.human, 1), line(x0, top + h, x1, top + h, t.human, 1));
     softBlockers.push({ x0, y0: top - 1, x1, y1: top + h + 1 });
     if (p.bandY.text !== "") {
-      const lw = textWidth(p.bandY.text, SZ.small) + 12;
-      const inside0 = h >= 17;
-      const ty0 = inside0 ? top + h / 2 : top - 9 > y0 + 6 ? top - 9 : top + h + 10;
-      blockers.push(p.bandY.side === "right" ? { x0: x1 - lw, y0: ty0 - 8, x1, y1: ty0 + 8 } : { x0, y0: ty0 - 8, x1: x0 + lw, y1: ty0 + 8 });
+      const lw = textWidth(p.bandY.text, sz.small) + 12;
+      const ty0 = bandTextY(top, top + h);
+      blockers.push(p.bandY.side === "right" ? { x0: x1 - lw, y0: ty0 - 8 * k, x1, y1: ty0 + 8 * k } : { x0, y0: ty0 - 8 * k, x1: x0 + lw, y1: ty0 + 8 * k });
     }
   }
   if (p.bandX) {
@@ -339,9 +405,11 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     out.push(line(l, y0, l, y1, t.human, 1), line(l + w, y0, l + w, y1, t.human, 1));
     softBlockers.push({ x0: l - 1, y0, x1: l + w + 1, y1 });
   }
+  const vrefY = p.vref?.pos === "top" ? y0 + 12 * k : y1 - 10;
   if (p.vref) {
     const x = p.xs(p.vref.v);
     out.push(line(x, y0, x, y1, t.ink2, 1.2, { "stroke-dasharray": "5 4" }));
+    if (audit) blockers.push({ x0: x + 3, y0: vrefY - 8 * k, x1: x + 8 + textWidth(p.vref.text, sz.small), y1: vrefY + 8 * k });
   }
   if (p.diagonal) {
     const a = Math.max(p.xs.domain[0], p.ys.domain[0]);
@@ -354,8 +422,14 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     const yb = p.ys.breakPx;
     out.push(el("rect", { x: x0 - 1, y: yb - 3, width: p.width + 2, height: 6, fill: t.surface }));
     out.push(line(x0 - 6, yb + 5, x0 + 6, yb - 5, t.ink2, 1.4), line(x0 - 6, yb + 1, x0 + 6, yb - 9, t.ink2, 1.4));
-    out.push(text(x1 - 4, yb - 12, "compressed scale above", { size: 10.5, fill: t.ink2, anchor: "end", italic: true }));
-    blockers.push({ x0: x1 - 4 - textWidth("compressed scale above", 10.5) - 2, y0: yb - 20, x1, y1: yb - 5 });
+    if (p.breakNote !== "none") {
+      // the compressed segment is the one holding the larger values: below on an inverted (lower-is-better) axis
+      const word = p.breakNote === "below" ? "below" : "above";
+      const ny = p.breakNote === "below" ? yb + 14 * k : yb - 12;
+      const nw = textWidth(`compressed scale ${word}`, 10.5 * k);
+      out.push(text(x1 - 4, ny, `compressed scale ${word}`, { size: 10.5 * k, fill: t.ink2, anchor: "end", italic: true }));
+      blockers.push({ x0: x1 - 4 - nw - 2, y0: ny - 8 * k, x1, y1: ny + 8 * k });
+    }
   }
   if (p.xs.breakPx !== undefined) {
     const xb = p.xs.breakPx;
@@ -369,6 +443,10 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
 
   // frontier
   const lineSegs: { x0: number; y0: number; x1: number; y1: number }[] = [];
+  if (audit && p.vref) {
+    const vx = p.xs(p.vref.v);
+    lineSegs.push({ x0: vx, y0, x1: vx, y1 });
+  }
   if (p.frontier && p.frontier.pts.length > 0) {
     const f = p.frontier.pts;
     const first = f[0] as ScatterPt;
@@ -402,28 +480,35 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     const color = pt.emph ? t.xsr : t.oss;
     const cx = p.xs(pt.x);
     const cy = p.ys(pt.y);
+    const whMine: string[] = [];
+    let ciBox: Box | null = null;
     if (pt.ylo !== null && pt.yhi !== null) {
       const a = p.ys(pt.ylo);
       const b = p.ys(pt.yhi);
-      wh.push(line(cx, a, cx, b, color, 1.6, { opacity: 0.8 }), line(cx - 3.5, a, cx + 3.5, a, color, 1.6, { opacity: 0.8 }), line(cx - 3.5, b, cx + 3.5, b, color, 1.6, { opacity: 0.8 }));
-      whiskerBoxes.push({ x0: cx - 2, y0: Math.min(a, b), x1: cx + 2, y1: Math.max(a, b) });
+      whMine.push(line(cx, a, cx, b, color, 1.6, { opacity: 0.8 }), line(cx - 3.5, a, cx + 3.5, a, color, 1.6, { opacity: 0.8 }), line(cx - 3.5, b, cx + 3.5, b, color, 1.6, { opacity: 0.8 }));
+      ciBox = { x0: cx - 3.5, y0: Math.min(a, b) - 0.8, x1: cx + 3.5, y1: Math.max(a, b) + 0.8 };
+      whiskerBoxes.push(audit ? ciBox : { x0: cx - 2, y0: Math.min(a, b), x1: cx + 2, y1: Math.max(a, b) });
     }
     if (pt.xlo != null && pt.xhi != null) {
       const a = p.xs(pt.xlo);
       const b = p.xs(pt.xhi);
-      wh.push(line(a, cy, b, cy, color, 1.6, { opacity: 0.8 }), line(a, cy - 3.5, a, cy + 3.5, color, 1.6, { opacity: 0.8 }), line(b, cy - 3.5, b, cy + 3.5, color, 1.6, { opacity: 0.8 }));
+      whMine.push(line(a, cy, b, cy, color, 1.6, { opacity: 0.8 }), line(a, cy - 3.5, a, cy + 3.5, color, 1.6, { opacity: 0.8 }), line(b, cy - 3.5, b, cy + 3.5, color, 1.6, { opacity: 0.8 }));
       whiskerBoxes.push({ x0: Math.min(a, b), y0: cy - 2, x1: Math.max(a, b), y1: cy + 2 });
     }
-    const r = pt.emph ? 8 : 5.5;
-    mk.push(el("g", {}, [el("title", {}, esc(tooltip(pt.row))), marker(pt.shape, cx, cy, r, color, pt.hollow, t)]));
+    wh.push(...(audit && ciBox ? [el("g", { "data-kind": "ci", "data-id": pt.id, "data-box": boxAttr(ciBox) }, whMine)] : whMine));
+    const r = (pt.emph ? 8 : 5.5) * mScale;
+    const ext = (pt.shape === "diamond" ? r * 1.3 : r) + 1;
+    mk.push(el("g", audit ? { "data-kind": "marker", "data-id": pt.id, "data-box": boxAttr(pxBox(cx, cy, ext)) } : {}, [el("title", {}, esc(tooltip(pt.row))), marker(pt.shape, cx, cy, r, color, pt.hollow, t)]));
     blockers.push(pxBox(cx, cy, r + 1.5));
     markerBoxes.push({ id: pt.id, box: pxBox(cx, cy, r + 1) });
     const full = pt.sub ? `${pt.label} (${pt.sub})` : pt.label;
-    const w = textWidth(full, pt.emph ? SZ.label : SZ.point, pt.emph) + 2;
-    const h = 15;
-    labelReqs.push({ id: pt.id, px: cx, py: cy, r, w, h, priority: pt.emph ? 0 : pt.onFrontier ? 1 : 2, required: pt.emph || pt.onFrontier });
+    const fs1 = pt.emph ? sz.label : sz.point;
+    const w = Math.max(textWidth(full, fs1, pt.emph), pt.sub2 ? textWidth(pt.sub2, fs1 * 0.84) : 0) + 2;
+    const h = pt.sub2 ? fs1 * 1.25 + fs1 * 0.84 * 1.2 : 15 * k;
+    labelReqs.push({ id: pt.id, px: cx, py: cy, r, w, h, priority: pt.emph ? 0 : pt.onFrontier ? 1 : 2, required: pt.emph || pt.onFrontier || p.allRequired === true });
     meta.set(pt.id, pt);
   }
+  if (audit) blockers.push(...whiskerBoxes);
   out.push(clipOpen + wh.join("") + "</g>");
   out.push(...mk);
 
@@ -433,13 +518,15 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     const near = labelReqs.filter((o) => o !== q && Math.hypot(o.px - q.px, o.py - q.py) < 70).length;
     q.priority += 0.9 - Math.min(near, 9) * 0.1;
   }
-  const res = placeLabels(labelReqs, {
-    bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
-    obstacles: blockers,
-    lines: lineSegs,
-    softBoxes: [...whiskerBoxes, ...softBlockers],
-    markers: markerBoxes,
-  });
+  const res = p.stackLabels
+    ? stackLabels(labelReqs, { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 })
+    : placeLabels(labelReqs, {
+        bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
+        obstacles: blockers,
+        lines: lineSegs,
+        softBoxes: [...whiskerBoxes, ...softBlockers],
+        markers: markerBoxes,
+      });
   const labelBoxes: Box[] = [];
   const byId = new Map<string, PlacedLabel>(res.placed.map((l) => [l.id, l]));
   for (const pt of p.pts) {
@@ -448,7 +535,13 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     labelBoxes.push(l.box);
     if (l.leader) out.push(line(l.leader.x0, l.leader.y0, l.leader.x1, l.leader.y1, t.ink2, 1, { opacity: 0.7 }));
     const anchor = l.anchor;
-    out.push(text(l.tx, l.ty, pt.sub ? `${pt.label} (${pt.sub})` : pt.label, { size: pt.emph ? SZ.label : SZ.point, bold: pt.emph, fill: t.ink, anchor }));
+    const fs1 = pt.emph ? sz.label : sz.point;
+    const lines: string[] = [];
+    if (pt.sub2) {
+      lines.push(text(l.tx, l.box.y0 + fs1 * 0.62, pt.label, { size: fs1, bold: pt.emph, fill: t.ink, anchor, ...(audit ? { halo: t.surface } : {}) }));
+      lines.push(text(l.tx, l.box.y0 + fs1 * 1.25 + fs1 * 0.84 * 0.6, pt.sub2, { size: fs1 * 0.84, fill: t.ink2, anchor, ...(audit ? { halo: t.surface } : {}) }));
+    } else lines.push(text(l.tx, l.ty, pt.sub ? `${pt.label} (${pt.sub})` : pt.label, { size: fs1, bold: pt.emph, fill: t.ink, anchor, ...(audit ? { halo: t.surface } : {}) }));
+    out.push(audit ? el("g", { "data-kind": "label", "data-id": pt.id, "data-box": boxAttr(l.box) }, lines) : lines.join(""));
   }
 
   // band label sits in the band's free end, after point labels (it is an obstacle-free strip by construction)
@@ -457,19 +550,21 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     const yb = p.ys(p.bandY.lo);
     const top = Math.min(ya, yb);
     const bot = Math.max(ya, yb);
-    const inside = bot - top >= 17;
     if (p.bandY.text !== "") {
       const right = p.bandY.side === "right";
-      const ty = inside ? (top + bot) / 2 : top - 9 > y0 + 6 ? top - 9 : bot + 10;
-      out.push(text(right ? x1 - 6 : x0 + 6, ty, p.bandY.text, { size: SZ.small, fill: t.ink, anchor: right ? "end" : "start" }));
+      const ty = bandTextY(top, bot);
+      out.push(text(right ? x1 - 6 : x0 + 6, ty, p.bandY.text, { size: sz.small, fill: t.ink, anchor: right ? "end" : "start", ...(audit ? { halo: t.surface } : {}) }));
     }
   }
   if (p.vref) {
-    out.push(text(p.xs(p.vref.v) + 5, y1 - 10, p.vref.text, { size: SZ.small, fill: t.ink2 }));
+    out.push(text(p.xs(p.vref.v) + 5, vrefY, p.vref.text, { size: sz.small, fill: t.ink2, ...(audit ? { halo: t.surface } : {}) }));
   }
-  if (p.header) out.push(text(x0, y0 - 10, p.header, { size: SZ.small, fill: t.ink2, bold: true }));
-  out.push(text((x0 + x1) / 2, y1 + 36, p.xTitle, { size: SZ.label, fill: t.ink2, anchor: "middle" }));
-  if (p.yTitle) out.push(text(x0 - 46, (y0 + y1) / 2, p.yTitle, { size: SZ.label, fill: t.ink2, anchor: "middle", rotate: -90 }));
+  if (p.header) {
+    const hl = typeof p.header === "string" ? [p.header] : p.header;
+    hl.forEach((s, i) => out.push(text(x0, y0 - 10 - (hl.length - 1 - i) * 16 * k, s, { size: sz.small, fill: t.ink2, bold: true })));
+  }
+  out.push(text((x0 + x1) / 2, y1 + 20 + 16 * k, p.xTitle, { size: sz.label, fill: t.ink2, anchor: "middle" }));
+  if (p.yTitle) out.push(text(x0 - (38 + 8 * k), (y0 + y1) / 2, p.yTitle, { size: sz.label, fill: t.ink2, anchor: "middle", rotate: -90 }));
 
   const clip = el("clipPath", { id: clipId }, el("rect", { x: x0, y: y0, width: p.width, height: p.height }));
   return { svg: clip + out.join(""), unplaced: res.unplaced, dropped: res.dropped, labelBoxes };

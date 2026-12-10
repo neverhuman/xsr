@@ -1,19 +1,30 @@
-// Hero: Super-Loss (y, lower better, drawn upward) against x real time on one CPU core (x, log).
-// GPU/Metal systems live in a detached strip with their own x scale; rows without a speed
-// measurement sit in a "no speed" column so their quality is still visible.
+// Hero: Super-Loss (y, lower better, drawn upward) against x real time on ONE CPU core (x, log).
+//
+// RT-51: the CPU axis holds rows measured on exactly one CPU model. Other one-core machines, GPU/Metal
+// systems and rows without a speed sit in their own detached columns (positioned by score only), so no
+// x position ever compares speeds taken on different hardware. RT-7: only xsr_v6_* rows of XSR appear.
+// The title is computed from the rows (claim.ts); a preview (no ranked xsr_v6 row yet) says so loudly
+// and holds its place with a non-data callout that sits outside the plot.
 
-import { requireHero } from "../loader.ts";
+import { FailClosedError, isXsrV6, requireHero } from "../loader.ts";
 import { brokenLinearScale, chooseBreak, formatTick, linearScale, logDomain, logScale, logTicks } from "../scale.ts";
 import type { Scale } from "../scale.ts";
+import { pickSpeedAxis, shortMachine, normalizeCpuModel } from "../speedhost.ts";
 import type { Row } from "../types.ts";
-import { drawKey, noteBlock, paretoFront, renderPanel, shortName, svgDocument, titleBlock, uniqueLabels } from "../chart.ts";
+import { drawKey, line, paretoFront, renderPanel, shortName, svgDocument, text, uniqueLabels } from "../chart.ts";
 import type { KeyItem, ScatterPt, Tick } from "../chart.ts";
-import { W, bandOf, figId, isEmph, prepare, scoreTicks } from "./common.ts";
+import { el, textWidth, wrapText } from "../util.ts";
+import { bandOf, figId, isEmph, prepare, scoreTicks } from "./common.ts";
 import type { Figure, FigureInput } from "./common.ts";
+import { computeClaim, NEUTRAL_TITLE } from "./claim.ts";
 
-function pt(r: Row, x: number, label: string, emph: boolean): ScatterPt {
-  const hw = r.hardware === "cpu_1core" ? "circle" : "square";
-  return {
+/** Hero canvas width. Drawn at 1160 so that text of 14 to 17 px stays about 11 to 13 px at 900 px on GitHub. */
+export const HERO_W = 1160;
+const colW = 196; // off-axis column width
+const K = 1.2; // font scale relative to the shared panel sizes
+
+function pt(r: Row, x: number, label: string, shape: ScatterPt["shape"], sub2?: string): ScatterPt {
+  const p: ScatterPt = {
     id: r.engineId,
     row: r,
     label,
@@ -21,142 +32,270 @@ function pt(r: Row, x: number, label: string, emph: boolean): ScatterPt {
     y: r.composite as number,
     ylo: (r.compositeCi as readonly [number, number])[0],
     yhi: (r.compositeCi as readonly [number, number])[1],
-    shape: hw,
+    shape,
     hollow: false,
-    emph,
+    emph: isEmph(r),
     onFrontier: false,
   };
+  if (sub2 !== undefined) p.sub2 = sub2;
+  return p;
 }
 
-function xTicks(d: readonly [number, number], suffix: string): { major: Tick[]; minor: number[] } {
+function xTicks(d: readonly [number, number]): { major: Tick[]; minor: number[] } {
   const t = logTicks(d[0], d[1]);
-  return { major: t.major.map((v) => ({ v, label: formatTick(v, suffix) })), minor: t.minor };
+  return { major: t.major.map((v) => ({ v, label: formatTick(v, "×") })), minor: t.minor };
+}
+
+const fmtSpeed = (v: number): string => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3)).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+
+function deviceOf(r: Row): string {
+  const m = r.speedHostCpuModel;
+  return m === null ? "device not recorded" : shortMachine(normalizeCpuModel(m));
+}
+
+/** "100 clips per system (15 for Kokoro-82M; 153 for X)" from the drawn rows. */
+export function clipSummary(rows: readonly Row[]): string {
+  const by = new Map<number, Row[]>();
+  for (const r of rows) if (r.nClips !== null) by.set(r.nClips, [...(by.get(r.nClips) ?? []), r]);
+  if (by.size === 0) return "clip count not recorded";
+  const sorted = [...by.entries()].sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
+  const [main, ...rest] = sorted;
+  const names = (rs: Row[]): string => (rs.length <= 3 ? rs.map((r) => shortName(r, 18)).join(", ") : `${rs.length} systems`);
+  const tail = rest.map(([n, rs]) => `${n} for ${names(rs)}`);
+  const missing = rows.filter((r) => r.nClips === null).length;
+  return `${(main as [number, Row[]])[0]} clips per system${tail.length > 0 ? ` (${tail.join("; ")})` : ""}${missing > 0 ? `; ${missing} not recorded` : ""}`;
+}
+
+/** Labels that fit `maxPx` at the hero label size (names are cut with an ellipsis, never overflowing a column). */
+function fitLabels(rows: readonly Row[], maxPx: number): Map<string, string> {
+  const fits = (v: string): boolean => textWidth(v, 12 * K) + 2 <= maxPx;
+  const out = new Map<string, string>();
+  for (const [id, full] of uniqueLabels(rows, 30)) {
+    let base = full;
+    let tag = "";
+    const m = /^(.*?)( \[[^\]]*\])$/.exec(full);
+    if (m) {
+      base = m[1] as string;
+      tag = m[2] as string;
+    }
+    let cut = [...base];
+    while (cut.length > 3 && !fits(`${cut.join("")}${cut.length < [...base].length ? "\u2026" : ""}${tag}`)) cut = cut.slice(0, -1);
+    let res = `${cut.join("").trimEnd()}${cut.length < [...base].length ? "\u2026" : ""}${tag}`;
+    while (!fits(res) && res.length > 6) res = `${res.slice(0, -2)}\u2026`;
+    out.set(id, res);
+  }
+  return out;
 }
 
 export function heroFigure(inp: FigureInput): Figure {
+  const preview = inp.preview === true;
   const { humans, systems } = prepare(inp, "hero");
-  requireHero(inp.rows);
+  const hasV6 = inp.rows.some((r) => r.ranked && isXsrV6(r));
+  if (preview && hasV6) throw new FailClosedError("preview-with-v6", "hero: --preview refused because a ranked xsr_v6_* row exists");
+  if (!preview) requireHero(inp.rows);
   const t = inp.theme;
-  const cpu = systems.filter((r) => r.hardware === "cpu_1core" && r.rtfx !== null);
+  const meta = inp.meta;
+
+  // --- speed machines (RT-51)
+  const axis = pickSpeedAxis(systems, inp.speedHost);
+  const cpu = axis.rows;
+  const other = axis.other;
   const gpu = systems.filter((r) => r.hardware !== "cpu_1core" && r.rtfx !== null);
   const nospeed = systems.filter((r) => r.rtfx === null);
-  // labels only need to be unique within their own panel
-  const labels = new Map([...uniqueLabels(cpu), ...uniqueLabels(gpu), ...uniqueLabels(nospeed)]);
+  const labels = new Map([...uniqueLabels(cpu, 30), ...fitLabels(other, colW - 34), ...fitLabels(gpu, colW - 34), ...uniqueLabels(nospeed, 20)]);
   const label = (r: Row): string => labels.get(r.engineId) as string;
+  const claim = preview ? { kind: "none" as const, title: NEUTRAL_TITLE } : computeClaim(cpu);
+  const title = claim.title;
 
   // --- geometry
-  const left = 74;
-  const right = 24;
-  const top = 108;
-  const bottom = 168;
-  const H = 660 + Math.min(200, 8 * Math.max(0, cpu.length - 14));
-  const ph = H - top - bottom;
+  const left = 86;
+  const right = 28;
   const gap = 26;
-  const naW = nospeed.length > 0 ? 118 : 0;
-  const gpuW = gpu.length > 0 ? 230 : 0;
-  const mainW = W - left - right - naW - gpuW - (naW ? gap : 0) - (gpuW ? gap : 0);
+  const naW = nospeed.length > 0 ? 128 : 0;
+  const otherW = other.length > 0 ? colW : 0;
+  const gpuW = gpu.length > 0 ? colW : 0;
+  const nCols = (naW ? 1 : 0) + (otherW ? 1 : 0) + (gpuW ? 1 : 0);
+  const mainW = HERO_W - left - right - naW - otherW - gpuW - nCols * gap;
+  const mainX0 = left + naW + (naW ? gap : 0);
 
-  // --- shared y scale (inverted: 0 at the top, so better is up)
+  // --- header
+  const titleY = preview ? 74 : 40;
+  const callW = 372;
+  const callX = HERO_W - right - callW;
+  let titleSize = 27;
+  const titleMax = preview ? callX - left - 24 : HERO_W - left - right;
+  while (titleSize > 19 && textWidth(title, titleSize, true) > titleMax) titleSize -= 0.5;
+  const nSys = systems.length;
+  const scored = nSys + humans.length;
+  const subtitle = preview
+    ? `${scored} of ${meta?.rosterTotal ?? scored} roster entries scored on /v3 so far (${nSys} systems + ${humans.length} human corpora)`
+    : `${nSys} systems + ${humans.length} human corpora scored on /v3${meta ? ` (${meta.rosterTotal} roster entries)` : ""}`;
+  const subY = titleY + 30;
+  const synthY = subY + 22;
+  const legendY = subY + (inp.synthetic ? 50 : 30);
+
+  // --- y scale (shared, inverted: 0 at the top)
   const all = [...systems, ...humans];
   const vals = all.map((r) => r.composite as number);
   const his = all.map((r) => (r.compositeCi as readonly [number, number])[1]);
   const br = chooseBreak(vals, his);
-  const ys: Scale =
-    br.cap === null ? linearScale(0, br.max, top, top + ph) : brokenLinearScale(0, br.cap, br.max, top, top + ph, 0.14);
-  const yTicks = scoreTicks(br.cap, br.max);
   const band = bandOf(humans, (r) => r.composite);
-  const bandNoText = band ? { ...band, text: "" } : undefined;
-  const bandSpec = band ? { ...band, text: "Human recordings" } : undefined;
+  const bandTxt = band ? `Human recordings ${band.lo.toFixed(3)}–${band.hi.toFixed(3)} · ${humans.length} ${humans.length === 1 ? "corpus" : "corpora"}` : "";
+
+  // legend first: its height fixes the plot top
+  const keyItems: KeyItem[] = [
+    ...(hasV6 ? [{ kind: "marker", shape: "circle", color: t.xsr, hollow: false, r: 8, text: "XSR v6" } as KeyItem] : []),
+    { kind: "marker", shape: "circle", color: t.oss, hollow: false, r: 6, text: "system (axis machine)" },
+    ...(other.length > 0 ? [{ kind: "marker", shape: "diamond", color: t.oss, hollow: false, r: 5, text: "other machine" } as KeyItem] : []),
+    ...(gpu.length > 0 ? [{ kind: "marker", shape: "square", color: t.oss, hollow: false, r: 5.5, text: "GPU / Metal" } as KeyItem] : []),
+    { kind: "whisker", color: t.oss, text: "95% CI" },
+    { kind: "line", color: t.ink2, text: "Pareto frontier" },
+    { kind: "line", color: t.ink2, dash: "5 4", w: 1.2, text: "1× real time" },
+    { kind: "band", color: t.human, text: "human range" },
+  ];
+  const key = drawKey(keyItems, left, legendY, HERO_W - left - right, t, K);
+  const top = Math.round(legendY + key.h + 46);
+  const ph = 500 + Math.min(200, 9 * Math.max(0, cpu.length - 14));
+  const ys: Scale = br.cap === null ? linearScale(0, br.max, top, top + ph) : brokenLinearScale(0, br.cap, br.max, top, top + ph, 0.14);
+  const yTicks = scoreTicks(br.cap, br.max);
+  const yTitle = "Super-Loss /v3 (lower is better; axis inverted, up = better)";
 
   // --- main CPU panel
-  const cpuDom = cpu.length > 0 ? logDomain(cpu.map((r) => r.rtfx as number)) : ([0.1, 100] as [number, number]);
+  const cpuDom = cpu.length > 0 ? logDomain(cpu.map((r) => r.rtfx as number), 1.6, 2.6, 1.6) : ([0.1, 100] as [number, number]);
   const rt = cpuDom[0] < 1 && cpuDom[1] > 1;
-  const xs = logScale(cpuDom[0], cpuDom[1], left + naW + (naW ? gap : 0), left + naW + (naW ? gap : 0) + mainW);
-  const cpuPts = cpu.map((r) => pt(r, r.rtfx as number, label(r), isEmph(r)));
+  const xs = logScale(cpuDom[0], cpuDom[1], mainX0, mainX0 + mainW);
+  const cpuPts = cpu.map((r) =>
+    pt(r, r.rtfx as number, label(r), "circle", isEmph(r) ? `${fmtSpeed(r.rtfx as number)}× · loss ${(r.composite as number).toFixed(3)}` : undefined),
+  );
   const front = paretoFront(cpuPts, true);
   const frontIds = new Set(front.map((p) => p.id));
   for (const p of cpuPts) p.onFrontier = frontIds.has(p.id);
-  const tk = xTicks(cpuDom, "x");
+  const tk = xTicks(cpuDom);
+
+  // The band text and the 1x label go where no marker or CI bar sits under them.
+  const bandTop = band ? Math.min(ys(band.lo), ys(band.hi)) : 0;
+  const bandBot = band ? Math.max(ys(band.lo), ys(band.hi)) : 0;
+  const tw = textWidth(bandTxt, 12.5 * K) + 16;
+  const th = 17 * K;
+  const obst = cpuPts.map((p) => {
+    const cx = xs(p.x);
+    const lo = ys(p.ylo as number);
+    const hi = ys(p.yhi as number);
+    return { x0: cx - 10, x1: cx + 10, y0: Math.min(lo, hi, ys(p.y)) - 10, y1: Math.max(lo, hi, ys(p.y)) + 10 };
+  });
+  const hits = (b: { x0: number; x1: number; y0: number; y1: number }): number => obst.filter((o) => o.x0 < b.x1 && b.x0 < o.x1 && o.y0 < b.y1 && b.y0 < o.y1).length;
+  let bandSide: "left" | "right" = "left";
+  let bandPos: "inside" | "above" | "below" = "inside";
+  let bestHits = Infinity;
+  for (const pos of ["inside", "above", "below"] as const) {
+    for (const side of ["left", "right"] as const) {
+      const cy = pos === "inside" ? (bandTop + bandBot) / 2 : pos === "above" ? bandTop - 9 * K : bandBot + 10 * K;
+      const bx0 = side === "left" ? mainX0 + 4 : mainX0 + mainW - tw - 4;
+      const h = hits({ x0: bx0, x1: bx0 + tw, y0: cy - th / 2, y1: cy + th / 2 });
+      if (h < bestHits) {
+        bestHits = h;
+        bandSide = side;
+        bandPos = pos;
+      }
+    }
+  }
+  const bandSpec = band ? { ...band, text: bandTxt, side: bandSide, pos: bandPos } : undefined;
+  const bandNoText = band ? { ...band, text: "" } : undefined;
+  const vx = xs(1);
+  const vrefTopHits = hits({ x0: vx + 3, x1: vx + 12 + textWidth("1× real time", 12.5 * K), y0: top + 4, y1: top + 4 + th });
+  const bcy = bandPos === "inside" ? (bandTop + bandBot) / 2 : bandPos === "above" ? bandTop - 9 * K : bandBot + 10 * K;
+  const bx0 = bandSide === "left" ? mainX0 + 4 : mainX0 + mainW - tw - 4;
+  const vrefTextBox = { x0: vx + 3, x1: vx + 12 + textWidth("1× real time", 12.5 * K), y0: top + 4, y1: top + 4 + th };
+  const vrefBand = band !== undefined && vrefTextBox.x0 < bx0 + tw && bx0 < vrefTextBox.x1 && vrefTextBox.y0 < bcy + th / 2 && bcy - th / 2 < vrefTextBox.y1;
+  const vrefPos: "top" | "bottom" = vrefTopHits === 0 && !vrefBand ? "top" : "bottom";
 
   const panels: string[] = [];
   const unplaced: string[] = [];
   const dropped: string[] = [];
-  const mainX0 = left + naW + (naW ? gap : 0);
+  const common = { top, height: ph, ys, yTicks, fontScale: K, markerScale: 1.15, audit: true, breakNote: "none" } as const;
+  const run = (spec: Parameters<typeof renderPanel>[1]): void => {
+    const r = renderPanel(t, spec);
+    panels.push(r.svg);
+    unplaced.push(...r.unplaced);
+    dropped.push(...r.dropped);
+  };
 
-  const main = renderPanel(t, {
-    left: mainX0, top, width: mainW, height: ph, xs, ys, pts: cpuPts,
-    xMajor: tk.major, xMinor: tk.minor,
-    xTitle: "Speed: median x real time, one CPU core (log scale, faster is right)",
-    yTicks, showYLabels: naW === 0, yTitle: naW === 0 ? "Super-Loss (lower is better)" : undefined,
+  const mainHeader = cpu.length > 0 ? [`One CPU core · ${axis.model}`] : ["One CPU core"];
+  run({
+    ...common, left: mainX0, width: mainW, xs, pts: cpuPts, xMajor: tk.major, xMinor: tk.minor,
+    xTitle: "Speed: median × real time on one CPU core (log scale, faster is right)",
+    showYLabels: naW === 0, yTitle: naW === 0 ? yTitle : undefined,
     frontier: { pts: front, startEdge: "left" },
-    bandY: naW > 0 ? bandNoText : bandSpec,
-    vref: rt ? { v: 1, text: "1x real time" } : undefined,
-    header: "One CPU core",
+    bandY: bandSpec,
+    vref: rt ? { v: 1, text: "1× real time", pos: vrefPos } : undefined,
+    breakNote: "below", header: mainHeader, allRequired: cpuPts.length <= 18,
   });
-  panels.push(main.svg);
-  unplaced.push(...main.unplaced);
-  dropped.push(...main.dropped);
 
-  // --- no-speed column
   if (naW > 0) {
     const nxs = linearScale(0, 1, left, left + naW);
-    const pts = nospeed.map((r) => pt(r, 0.2, label(r), isEmph(r)));
-    const res = renderPanel(t, {
-      left, top, width: naW, height: ph, xs: nxs, ys, pts, xMajor: [], xMinor: [], xTitle: "",
-      yTicks, showYLabels: true, yTitle: "Super-Loss (lower is better)", bandY: bandSpec, header: "No speed measured", dashedFrame: true,
+    run({
+      ...common, left, width: naW, xs: nxs, pts: nospeed.map((r) => pt(r, 0.18, label(r), "circle")), xMajor: [], xMinor: [], xTitle: "",
+      showYLabels: true, yTitle, bandY: bandNoText, header: ["No speed", "measured"], dashedFrame: true, allRequired: true,
     });
-    panels.push(res.svg);
-    unplaced.push(...res.unplaced);
-    dropped.push(...res.dropped);
   }
 
-  // --- GPU strip
-  if (gpuW > 0) {
-    const gx0 = mainX0 + mainW + gap;
-    const gd = logDomain(gpu.map((r) => r.rtfx as number), 1.8, 2.6, 1.6);
-    const gxs = logScale(gd[0], gd[1], gx0, gx0 + gpuW);
-    const gt = xTicks(gd, "x");
-    const pts = gpu.map((r) => pt(r, r.rtfx as number, label(r), false));
-    const res = renderPanel(t, {
-      left: gx0, top, width: gpuW, height: ph, xs: gxs, ys, pts, xMajor: gt.major, xMinor: gt.minor,
-      xTitle: "x real time on GPU, not comparable", yTicks, showYLabels: false, bandY: bandNoText,
-      header: "GPU / Metal (own x scale)", dashedFrame: true,
-    });
-    panels.push(res.svg);
-    unplaced.push(...res.unplaced);
-    dropped.push(...res.dropped);
-  }
+  // off-axis columns: score only, so every label carries speed and machine
+  let colX = mainX0 + mainW + gap;
+  const offColumn = (rows: readonly Row[], shape: ScatterPt["shape"], header: string[]): void => {
+    const cxs = linearScale(0, 1, colX, colX + colW);
+    const pts = rows.map((r) => pt(r, 0.09, label(r), shape, `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}`));
+    run({ ...common, left: colX, width: colW, xs: cxs, pts, xMajor: [], xMinor: [], xTitle: "", showYLabels: false, bandY: bandNoText, header, dashedFrame: true, allRequired: true, stackLabels: true });
+    colX += colW + gap;
+  };
+  if (otherW > 0) offColumn(other, "diamond", ["One core, other machine", "(not comparable)"]);
+  if (gpuW > 0) offColumn(gpu, "square", ["GPU / Metal", "(speed not comparable)"]);
 
-  const keyItems: KeyItem[] = [
-    { kind: "marker", shape: "circle", color: t.xsr, hollow: false, r: 7, text: "XSR v6" },
-    { kind: "marker", shape: "circle", color: t.oss, hollow: false, r: 5, text: "other system, one core" },
-    ...(gpu.length > 0 ? [{ kind: "marker", shape: "square", color: t.oss, hollow: false, r: 5, text: "GPU / Metal" } as KeyItem] : []),
-    { kind: "whisker", color: t.oss, text: "95% bootstrap CI" },
-    { kind: "line", color: t.ink2, text: "Pareto frontier (point estimates)" },
-    { kind: "band", color: t.human, text: `human recordings, ${band ? `${band.lo.toFixed(3)} to ${band.hi.toFixed(3)}` : "n/a"} (a range, not competitors)` },
-  ];
-  const key = drawKey(keyItems, left, H - bottom + 52, W - left - right, t);
-  const notes = [
-    "Every value here is measured (speed and score). Modelled energy and cost appear only on the energy figure; filled markers = measured.",
-    ...(dropped.length > 0 ? [`${dropped.length} marker${dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover any marker for its name (SVG) or see the leaderboard page.`] : []),
+  // --- header art
+  const head: string[] = [];
+  if (preview) {
+    const bt = "PREVIEW — XSR v6.0.0 not yet scored";
+    const bw = textWidth(bt, 14.5, true) + 28;
+    head.push(el("rect", { x: left, y: 16, width: bw, height: 28, rx: 14, fill: t.xsr }));
+    head.push(text(left + 14, 30.5, bt, { size: 14.5, bold: true, fill: t.surface }));
+    head.push(el("rect", { x: callX, y: 14, width: callW, height: 66, rx: 6, fill: "none", stroke: t.xsr, "stroke-width": 1.8, "stroke-dasharray": "7 5" }));
+    head.push(text(callX + 16, 36, "XSR v6.0.0 is in final training", { size: 16.5, bold: true, fill: t.ink }));
+    head.push(text(callX + 16, 60, "Its point appears here once it is scored.", { size: 14, fill: t.ink2 }));
+  }
+  head.push(text(left, titleY, title, { size: titleSize, bold: true, fill: t.ink }));
+  head.push(text(left, subY, subtitle, { size: 15.5, fill: t.ink2 }));
+  if (inp.synthetic) head.push(text(left, synthY, "SYNTHETIC FIXTURE DATA - NOT BENCHMARK RESULTS", { size: 14, bold: true, fill: t.xsr }));
+
+  // --- footer (small provenance)
+  const plotBottom = top + ph;
+  const drawn = [...humans, ...systems];
+  const shas = [...new Set(drawn.map((r) => r.gitSha).filter((s): s is string => s !== null))].sort();
+  const protos = [...new Set([...cpu, ...other].map((r) => r.speedProtocol).filter((s): s is string => s !== null))].sort();
+  const notes: string[] = [
+    `Formula ${inp.meta?.formulaVersion ?? "xsr.hpl_v6_superloss/v3"}, sha256 ${(inp.meta?.formulaSha256 ?? "").slice(0, 12)} · scorer commit ${shas.length > 0 ? shas.join(", ") : "not recorded"} · ${clipSummary(drawn)}.`,
+    `CPU axis: ${axis.model || "no CPU rows"} · speed protocol: ${protos.length > 0 ? protos.join("; ") : "not recorded"}.${other.length > 0 ? " Rows from other machines are placed by score only." : ""}`,
+    "Speeds are the median × real time recorded by each system's own receipt run; nothing on this figure is modelled or re-measured.",
+    ...(meta && meta.pendingHumans > 0 ? [`${meta.pendingHumans} further human ${meta.pendingHumans === 1 ? "corpus is" : "corpora are"} pending scoring and not drawn.`] : []),
+    ...(preview ? ["Preview: the XSR v6.0.0 result is not shown or implied anywhere on this figure."] : []),
+    ...(dropped.length > 0 ? [`${dropped.length} marker${dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover a marker for its name.`] : []),
     ...(nospeed.length > 0 ? [`No speed measurement: ${nospeed.map(label).join(", ")}.`] : []),
   ];
-  const noteY = H - bottom + 52 + key.h + 8;
-  const nb = noteBlock(t, left, noteY, notes, W - left - right);
+  const foot: string[] = [];
+  let fy = plotBottom + 86;
+  for (const n of notes) {
+    for (const part of wrapText(n, HERO_W - left - right, 12.5)) {
+      foot.push(text(left, fy, part, { size: 12.5, fill: t.ink2 }));
+      fy += 18;
+    }
+  }
+  foot.unshift(line(left, plotBottom + 66, HERO_W - right, plotBottom + 66, t.grid, 1));
+  const H = Math.round(fy + 6);
 
-  const nCpu = cpu.length;
   const xsrLine = systems.filter(isEmph).map((r) => `${shortName(r)}: ${(r.composite as number).toFixed(3)} at ${r.rtfx === null ? "n/a" : `${r.rtfx}x`}`).join("; ");
   const svg = svgDocument({
-    width: W, height: Math.max(H, noteY + nb.h + 6), theme: t, id: figId("hero", t),
-    title: "XSR v6 Super-Loss against speed on one CPU core",
-    desc: `Scatter of v6 Super-Loss (lower is better) against median times real time on one CPU core, log scale. ${nCpu} one-core systems, ${gpu.length} GPU or Metal systems in a detached panel, ${humans.length} human reference recordings as a band. Whiskers are 95 percent bootstrap confidence intervals.`,
-    body: [
-      titleBlock(t, left, "Super-Loss against speed on one CPU core", [
-        `v6 Super-Loss (/v3): lower is better; the axis is inverted so higher on the chart is better. ${systems.length} systems; ${humans.length} human reference corpora shown as a band.`,
-        xsrLine,
-      ], inp.synthetic, W),
-      ...panels, key.svg, nb.svg,
-    ],
+    width: HERO_W, height: H, theme: t, id: figId("hero", t),
+    title: `${title}${preview ? " (preview: XSR v6.0.0 not yet scored)" : ""}`,
+    desc: `Scatter of v6 Super-Loss (lower is better) against median times real time on one CPU core (${axis.model || "no machine"}), log scale. ${cpu.length} systems on the axis, ${other.length} one-core systems measured on another machine and ${gpu.length} GPU or Metal systems in detached columns, ${humans.length} human reference recordings as a band. Whiskers are 95 percent bootstrap confidence intervals.${preview ? " Preview: XSR v6.0.0 is not scored yet and is not drawn." : ` ${xsrLine}`}`,
+    body: [...head, key.svg, ...panels, ...foot],
   });
   return { name: "hero_superloss_speed", svg, unplaced, unlabelled: dropped, omitted: [] };
 }
