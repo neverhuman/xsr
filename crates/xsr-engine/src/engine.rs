@@ -10,8 +10,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
 use xsr_audio::portable_math::{exp_portable, sin_cos_portable, tanh_portable};
-use xsr_audio::{BroadcastPostProcessor, CausalHarmonicSource, PortableIstft, PortableIstft512};
+use xsr_audio::{
+    energy_onset_ms, BroadcastPostProcessor, CausalHarmonicSource, PortableIstft, PortableIstft512,
+};
 use xsr_core::XsrError;
 use xsr_kernels::{
     add_scaled, apply_film_tanh, depthwise_conv_dilated_frame, depthwise_conv_rows, dot,
@@ -152,6 +155,124 @@ impl ChunkSchedule {
     #[inline]
     pub fn is_offline(&self) -> bool {
         self.steps.len() == 1 && self.steps[0] == 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WordTimestamp {
+    pub word: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeechTimestamps {
+    pub text: String,
+    pub sample_rate: u32,
+    pub duration_ms: f64,
+    pub lead_silence_ms: f64,
+    pub words: Vec<WordTimestamp>,
+}
+
+#[inline]
+fn round_tenth_ms(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// Convert surface-word phoneme spans and per-phoneme 100 Hz durations into millisecond timestamps.
+pub fn align_word_timestamps(
+    text: &str,
+    spans: &[xsr_text::WordPhoneSpan],
+    duration_trace: &[(usize, usize)],
+    sample_rate: u32,
+    hop_samples: usize,
+    win_samples: usize,
+    pcm: &[i16],
+) -> SpeechTimestamps {
+    let sr = f64::from(sample_rate.max(1));
+    let frame_ms = (hop_samples as f64) * 1000.0 / sr;
+    let pad_l_ms = ((win_samples.saturating_sub(hop_samples)) / 2) as f64 * 1000.0 / sr;
+    let raw_duration_ms = (pcm.len() as f64) * 1000.0 / sr;
+    let duration_ms = round_tenth_ms(raw_duration_ms);
+
+    let mut cum_frames = Vec::with_capacity(duration_trace.len() + 1);
+    cum_frames.push(0usize);
+    let mut acc = 0usize;
+    for &(_, d) in duration_trace {
+        acc += d;
+        cum_frames.push(acc);
+    }
+    let max_idx = duration_trace.len();
+
+    let mut words = Vec::with_capacity(spans.len());
+    let mut idx = 0usize;
+    let mut prev_end_ms = 0.0f64;
+    while idx < spans.len() {
+        let p0 = spans[idx].phone_start.min(max_idx);
+        let p1 = spans[idx].phone_end.min(max_idx).max(p0);
+        let mut grp_end = idx + 1;
+        while grp_end < spans.len()
+            && spans[grp_end].phone_start == spans[idx].phone_start
+            && spans[grp_end].phone_end == spans[idx].phone_end
+        {
+            grp_end += 1;
+        }
+        let grp_start_ms =
+            (pad_l_ms + (cum_frames[p0] as f64) * frame_ms).clamp(prev_end_ms, raw_duration_ms);
+        let grp_end_ms =
+            (pad_l_ms + (cum_frames[p1] as f64) * frame_ms).clamp(grp_start_ms, raw_duration_ms);
+
+        let grp_len = grp_end - idx;
+        if grp_len == 1 {
+            let start_ms = round_tenth_ms(grp_start_ms).min(duration_ms);
+            let end_ms = round_tenth_ms(grp_end_ms).clamp(start_ms, duration_ms);
+            words.push(WordTimestamp {
+                word: spans[idx].word.clone(),
+                start_ms,
+                end_ms,
+            });
+            prev_end_ms = grp_end_ms;
+        } else {
+            let weights: Vec<f64> = spans[idx..grp_end]
+                .iter()
+                .map(|s| s.word.chars().count().max(1) as f64)
+                .collect();
+            let total_w: f64 = weights.iter().sum();
+            let span_ms = (grp_end_ms - grp_start_ms).max(0.0);
+            let mut cur_w = 0.0f64;
+            for (offset, sp) in spans[idx..grp_end].iter().enumerate() {
+                let next_w = cur_w + weights[offset];
+                let s_raw = grp_start_ms + span_ms * (cur_w / total_w);
+                let e_raw = if offset + 1 == grp_len {
+                    grp_end_ms
+                } else {
+                    grp_start_ms + span_ms * (next_w / total_w)
+                };
+                let start_ms =
+                    round_tenth_ms(s_raw).clamp(round_tenth_ms(prev_end_ms), duration_ms);
+                let end_ms = round_tenth_ms(e_raw).clamp(start_ms, duration_ms);
+                words.push(WordTimestamp {
+                    word: sp.word.clone(),
+                    start_ms,
+                    end_ms,
+                });
+                cur_w = next_w;
+            }
+            prev_end_ms = grp_end_ms;
+        }
+        idx = grp_end;
+    }
+
+    let lead_silence_ms = energy_onset_ms(pcm, sample_rate)
+        .map(round_tenth_ms)
+        .unwrap_or_else(|| words.first().map_or(0.0, |w| w.start_ms));
+
+    SpeechTimestamps {
+        text: text.to_string(),
+        sample_rate,
+        duration_ms,
+        lead_silence_ms,
+        words,
     }
 }
 
@@ -660,6 +781,28 @@ impl XsrStream {
 
     pub fn duration_trace(&self) -> Option<&[(usize, usize)]> {
         self.duration_trace.as_deref()
+    }
+
+    /// Compute word-level timestamps in milliseconds from the recorded `duration_trace` and PCM.
+    /// Requires [`Self::enable_duration_trace`] to have been called before pushing text.
+    pub fn word_timestamps(&self, text: &str, pcm: &[i16]) -> Result<SpeechTimestamps, XsrError> {
+        let trace = self.duration_trace.as_deref().ok_or_else(|| {
+            XsrError::Format(
+                "duration trace not enabled; call enable_duration_trace() first".into(),
+            )
+        })?;
+        let br = self.text_buf.effective_breath_rate(&self.engine.g2p);
+        let (_, spans) = self.engine.g2p.encode_with_word_spans(text, true, br);
+        let vc = &self.engine.model.arch.vocos;
+        Ok(align_word_timestamps(
+            text,
+            &spans,
+            trace,
+            vc.effective_sample_rate(),
+            vc.effective_hop_samples(),
+            vc.effective_win_samples(),
+            pcm,
+        ))
     }
 
     pub fn set_seed(&mut self, seed: u32) {
@@ -3801,5 +3944,130 @@ mod tests {
             (1.30..=1.65).contains(&ratio_150),
             "1.50x speedup ratio out of expected range: {ratio_150:.3}"
         );
+    }
+
+    #[test]
+    fn align_word_timestamps_is_monotonic_and_bounded_on_synthetic_trace() {
+        let g2p = LexiconG2P::default().with_v4_textplan(true);
+        let text = "In 2026, XSR v6.0.0 shipped at 57.2 MiB — paid EUR 240.50 in 50 ms.";
+        let (phones, spans) = g2p.encode_with_word_spans(text, true, 1.0);
+        let trace: Vec<(usize, usize)> = phones
+            .iter()
+            .map(|&pid| {
+                let d = if (PT_DECL_ID..=PT_UNK_ID).contains(&pid) {
+                    0
+                } else if pid == SIL_ID {
+                    4
+                } else {
+                    6
+                };
+                (pid, d)
+            })
+            .collect();
+        let total_frames: usize = trace.iter().map(|&(_, d)| d).sum();
+        let sr = 48_000u32;
+        let hop = 480usize;
+        let win = 1920usize;
+        let pcm_len = total_frames * hop + (win - hop);
+        let mut pcm = vec![0i16; pcm_len];
+        // Put audible energy right after the 4 leading silence frames (+ 15 ms pad_l = 55 ms)
+        let onset_idx = 55 * 48;
+        for s in pcm.iter_mut().skip(onset_idx).take(4800) {
+            *s = 4000;
+        }
+        let ts = align_word_timestamps(text, &spans, &trace, sr, hop, win, &pcm);
+        assert_eq!(ts.sample_rate, sr);
+        assert!(!ts.words.is_empty());
+        assert_eq!(ts.words.first().map(|w| w.word.as_str()), Some("In"));
+        assert_eq!(ts.words.last().map(|w| w.word.as_str()), Some("ms."));
+        let mut prev_start = 0.0f64;
+        for w in &ts.words {
+            assert!(w.start_ms <= w.end_ms, "inverted word {w:?}");
+            assert!(w.start_ms >= prev_start, "non-monotonic word {w:?}");
+            assert!(
+                w.end_ms <= ts.duration_ms + 25.0,
+                "end_ms {} exceeds duration_ms {}",
+                w.end_ms,
+                ts.duration_ms
+            );
+            prev_start = w.start_ms;
+        }
+    }
+
+    #[test]
+    fn word_timestamps_real_model_monotonic_and_bit_exact_pcm_parity() {
+        let workspace_model = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/xsr-v6.0.0-jenny-48k");
+        let model_dir = std::env::var_os("XSR_TEST_MODEL")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.join("MANIFEST.json").is_file())
+            .or_else(|| {
+                workspace_model
+                    .join("MANIFEST.json")
+                    .is_file()
+                    .then_some(workspace_model)
+            });
+        let Some(dir) = model_dir else {
+            return;
+        };
+        let eng = XsrEngine::load(&dir, Isa::detect(), Precision::Int8, true)
+            .expect("load verified v6 model");
+        let text = "Streaming forty-eight kilohertz studio speech on a single CPU core — 57.2 MiB in pure Rust.";
+        let sched = ChunkSchedule::adaptive_default();
+
+        // Run WITHOUT duration trace
+        let mut st_base = eng
+            .create_stream(0, sched.clone(), 1.0)
+            .expect("base stream");
+        st_base.push_text(text).expect("push base");
+        st_base.finish_text().expect("finish base");
+        let mut pcm_base = Vec::new();
+        while let Some(ch) = st_base.poll_chunk() {
+            pcm_base.extend_from_slice(&ch.pcm);
+        }
+
+        // Run WITH duration trace
+        let mut st_ts = eng.create_stream(0, sched, 1.0).expect("ts stream");
+        st_ts.enable_duration_trace();
+        st_ts.push_text(text).expect("push ts");
+        st_ts.finish_text().expect("finish ts");
+        let mut pcm_ts = Vec::new();
+        while let Some(ch) = st_ts.poll_chunk() {
+            pcm_ts.extend_from_slice(&ch.pcm);
+        }
+
+        // 0-ULP bit-exact PCM parity
+        assert_eq!(
+            pcm_base, pcm_ts,
+            "enable_duration_trace() must produce 0-ULP bit-exact PCM"
+        );
+
+        let ts = st_ts
+            .word_timestamps(text, &pcm_ts)
+            .expect("compute word timestamps");
+        assert_eq!(ts.text, text);
+        assert_eq!(ts.sample_rate, 48_000);
+        assert!(!ts.words.is_empty());
+        assert_eq!(ts.words[0].word, "Streaming");
+        assert_eq!(ts.words.last().map(|w| w.word.as_str()), Some("Rust."));
+        let expected_words: Vec<&str> = text
+            .split_whitespace()
+            .filter(|w| *w != "\u{2014}")
+            .collect();
+        let got_words: Vec<&str> = ts.words.iter().map(|w| w.word.as_str()).collect();
+        assert_eq!(got_words, expected_words);
+
+        let mut prev_start = 0.0f64;
+        for w in &ts.words {
+            assert!(w.start_ms <= w.end_ms, "inverted word {w:?}");
+            assert!(w.start_ms >= prev_start, "non-monotonic word {w:?}");
+            assert!(
+                w.end_ms <= ts.duration_ms + 25.0,
+                "end_ms {} exceeds duration_ms {}",
+                w.end_ms,
+                ts.duration_ms
+            );
+            prev_start = w.start_ms;
+        }
     }
 }
