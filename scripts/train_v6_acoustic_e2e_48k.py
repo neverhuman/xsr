@@ -2384,6 +2384,28 @@ def main() -> None:
                                 n_sc = int(getattr(getattr(cr_c, "lexical_counters", None), "scored", 1))
                                 if n_sc > 0 and isinstance(lv_c, torch.Tensor) and bool(torch.isfinite(lv_c).all()):
                                     cdev_ctc_losses.append(float(lv_c.item()))
+                # RT-67: if the first 8 controller_dev clips carry zero sentence-boundary long-pause tokens,
+                # scan controller_dev for utterances with internal long-pause tokens so the 1.5x pause gate
+                # evaluates real mid-utterance sentence pauses instead of failing closed with no_pauses.
+                if not cdev_p15_ms:
+                    _long_ids = (SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID, B_PARAGRAPH_ID)
+                    for r_p in cdev_all_rows:
+                        ent_p = align_map.get(r_p["uid"])
+                        p_seq_p = ent_p.get("phone_ids") if isinstance(ent_p, dict) else None
+                        if not p_seq_p or len(p_seq_p) < 4:
+                            continue
+                        if not any(pid in _long_ids for pid in p_seq_p[:-2]):
+                            continue
+                        pt_p = torch.tensor([p_seq_p], dtype=torch.long, device=device)
+                        pl_p = torch.tensor([len(p_seq_p)], dtype=torch.long, device=device)
+                        sp_p = torch.zeros(1, dtype=torch.long, device=device)
+                        of_p = ac_ema.forward_closed_loop(
+                            pt_p, pl_p, sp_p, chunk=8, text_chunk=16, max_t100=600, dur_scale=2.0 / 3.0,
+                        )
+                        pd_p = of_p["pred_durs"][0].detach().float().cpu().tolist()
+                        for idx_p, (pi_v, di_v) in enumerate(zip(p_seq_p, pd_p)):
+                            if pi_v in _long_ids and idx_p < len(p_seq_p) - 2:
+                                cdev_p15_ms.append(float(di_v) * 10.0)
         finally:
             if was_tr_v:
                 voc_ema.train()
