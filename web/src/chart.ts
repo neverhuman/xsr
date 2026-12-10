@@ -2,7 +2,7 @@
 // frontier, direct labels). Everything is deterministic: coordinates go through fmt().
 
 import type { Row } from "./types.ts";
-import type { Box, LabelRequest, PlacedLabel } from "./labels.ts";
+import type { Box, LabelRequest, PlaceResult, PlacedLabel } from "./labels.ts";
 import { placeLabels } from "./labels.ts";
 import type { Scale } from "./scale.ts";
 import { FONT_STACK } from "./theme.ts";
@@ -234,6 +234,8 @@ export interface ScatterPt {
   sub?: string;
   /** Second line of a stacked label (smaller, grey): the speed and machine of an off-axis row. */
   sub2?: string;
+  /** Name wrapped onto several lines (narrow columns): replaces `label` when drawing a stacked label. */
+  nameLines?: string[];
   x: number;
   y: number;
   ylo: number | null;
@@ -268,10 +270,10 @@ export interface PanelSpec {
   /** Staircase through these (best-y-first) with the edge the staircase starts from. */
   frontier?: { pts: readonly ScatterPt[]; startEdge: "left" | "right" } | undefined;
   /** Horizontal human band (y data range) and optional vertical one (x data range). */
-  bandY?: { lo: number; hi: number; text: string; side?: "left" | "right"; pos?: "inside" | "above" | "below" } | undefined;
+  bandY?: { lo: number; hi: number; text: string; side?: "left" | "right"; x?: number; pos?: "inside" | "above" | "below" } | undefined;
   bandX?: { lo: number; hi: number } | undefined;
   /** Vertical reference line with a label, e.g. real time at 1x. */
-  vref?: { v: number; text: string; pos?: "top" | "bottom" } | undefined;
+  vref?: { v: number; text: string; pos?: "top" | "bottom"; y?: number } | undefined;
   /** Where the axis-break note goes ("below" for inverted axes) or "none". */
   breakNote?: "above" | "below" | "none" | undefined;
   /** Diagonal y = x reference (held-out companion). */
@@ -291,6 +293,8 @@ export interface PanelSpec {
   allRequired?: boolean | undefined;
   /** Markers share one x (a score-only column): stack the labels in one vertical list to the right, with leaders. */
   stackLabels?: boolean | undefined;
+  /** Common left edge (px) of stacked labels, when markers are jittered sideways. */
+  stackLabelX?: number | undefined;
 }
 
 export interface PanelResult {
@@ -310,7 +314,7 @@ function pxBox(cx: number, cy: number, r: number): Box {
 }
 
 /** Score-only columns: every label right of its marker, spread vertically so none overlap; leader lines when moved. */
-export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4): PlaceResult {
+export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4, labelX?: number): PlaceResult {
   const items = [...reqs].sort((a, b) => a.py - b.py || a.id.localeCompare(b.id));
   const tops: number[] = [];
   let floor = bounds.y0;
@@ -330,17 +334,35 @@ export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4)
   const unplaced: string[] = [];
   items.forEach((q, i) => {
     const y0 = tops[i] as number;
-    const x0 = q.px + q.r + 7;
+    const x0 = labelX ?? q.px + q.r + 7;
     const box = { x0, y0, x1: x0 + q.w, y1: y0 + q.h };
     if (y0 < bounds.y0 - 0.01 || box.x1 > bounds.x1) {
       unplaced.push(q.id);
       return;
     }
     const ty = y0 + q.h / 2;
-    const moved = Math.abs(ty - q.py) > q.h / 2 + 2;
+    const moved = Math.abs(ty - q.py) > q.h / 2 + 2 || x0 - (q.px + q.r) > 16;
     placed.push({ id: q.id, box, anchor: "start", tx: x0, ty, leader: moved ? { x0: q.px, y0: q.py, x1: x0 - 2, y1: ty } : null });
   });
   return { placed, unplaced, dropped: [] };
+}
+
+/** Segments of the frontier staircase exactly as renderPanel draws it (label placement treats them as obstacles). */
+export function frontierSegments(f: readonly { x: number; y: number }[], xs: Scale, ys: Scale, startX: number): { x0: number; y0: number; x1: number; y1: number }[] {
+  const segs: { x0: number; y0: number; x1: number; y1: number }[] = [];
+  const first = f[0];
+  if (!first) return segs;
+  let cx = xs(first.x);
+  let cy = ys(first.y);
+  segs.push({ x0: startX, y0: cy, x1: cx, y1: cy });
+  for (const q of f.slice(1)) {
+    const nx = xs(q.x);
+    const ny = ys(q.y);
+    segs.push({ x0: cx, y0: cy, x1: cx, y1: ny }, { x0: cx, y0: ny, x1: nx, y1: ny });
+    cx = nx;
+    cy = ny;
+  }
+  return segs;
 }
 
 export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[] = []): PanelResult {
@@ -393,7 +415,8 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     if (p.bandY.text !== "") {
       const lw = textWidth(p.bandY.text, sz.small) + 12;
       const ty0 = bandTextY(top, top + h);
-      blockers.push(p.bandY.side === "right" ? { x0: x1 - lw, y0: ty0 - 8 * k, x1, y1: ty0 + 8 * k } : { x0, y0: ty0 - 8 * k, x1: x0 + lw, y1: ty0 + 8 * k });
+      const bx = p.bandY.x;
+      blockers.push(bx !== undefined ? { x0: bx - 2, y0: ty0 - 8 * k, x1: bx + lw, y1: ty0 + 8 * k } : p.bandY.side === "right" ? { x0: x1 - lw, y0: ty0 - 8 * k, x1, y1: ty0 + 8 * k } : { x0, y0: ty0 - 8 * k, x1: x0 + lw, y1: ty0 + 8 * k });
     }
   }
   if (p.bandX) {
@@ -405,7 +428,7 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     out.push(line(l, y0, l, y1, t.human, 1), line(l + w, y0, l + w, y1, t.human, 1));
     softBlockers.push({ x0: l - 1, y0, x1: l + w + 1, y1 });
   }
-  const vrefY = p.vref?.pos === "top" ? y0 + 12 * k : y1 - 10;
+  const vrefY = p.vref?.y ?? (p.vref?.pos === "top" ? y0 + 12 * k : y1 - 10);
   if (p.vref) {
     const x = p.xs(p.vref.v);
     out.push(line(x, y0, x, y1, t.ink2, 1.2, { "stroke-dasharray": "5 4" }));
@@ -503,8 +526,9 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     markerBoxes.push({ id: pt.id, box: pxBox(cx, cy, r + 1) });
     const full = pt.sub ? `${pt.label} (${pt.sub})` : pt.label;
     const fs1 = pt.emph ? sz.label : sz.point;
-    const w = Math.max(textWidth(full, fs1, pt.emph), pt.sub2 ? textWidth(pt.sub2, fs1 * 0.84) : 0) + 2;
-    const h = pt.sub2 ? fs1 * 1.25 + fs1 * 0.84 * 1.2 : 15 * k;
+    const nl = pt.nameLines ?? [pt.label];
+    const w = Math.max(...nl.map((x) => textWidth(pt.nameLines ? x : full, fs1, pt.emph)), pt.sub2 ? textWidth(pt.sub2, fs1 * 0.84) : 0) + 2;
+    const h = pt.sub2 ? nl.length * fs1 * 1.25 + fs1 * 0.84 * 1.2 : 15 * k;
     labelReqs.push({ id: pt.id, px: cx, py: cy, r, w, h, priority: pt.emph ? 0 : pt.onFrontier ? 1 : 2, required: pt.emph || pt.onFrontier || p.allRequired === true });
     meta.set(pt.id, pt);
   }
@@ -519,11 +543,12 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     q.priority += 0.9 - Math.min(near, 9) * 0.1;
   }
   const res = p.stackLabels
-    ? stackLabels(labelReqs, { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 })
+    ? stackLabels(labelReqs, { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 }, 4, p.stackLabelX)
     : placeLabels(labelReqs, {
         bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
         obstacles: blockers,
         lines: lineSegs,
+        hardLines: audit,
         softBoxes: [...whiskerBoxes, ...softBlockers],
         markers: markerBoxes,
       });
@@ -538,8 +563,9 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     const fs1 = pt.emph ? sz.label : sz.point;
     const lines: string[] = [];
     if (pt.sub2) {
-      lines.push(text(l.tx, l.box.y0 + fs1 * 0.62, pt.label, { size: fs1, bold: pt.emph, fill: t.ink, anchor, ...(audit ? { halo: t.surface } : {}) }));
-      lines.push(text(l.tx, l.box.y0 + fs1 * 1.25 + fs1 * 0.84 * 0.6, pt.sub2, { size: fs1 * 0.84, fill: t.ink2, anchor, ...(audit ? { halo: t.surface } : {}) }));
+      const nl = pt.nameLines ?? [pt.label];
+      nl.forEach((x, i) => lines.push(text(l.tx, l.box.y0 + fs1 * 0.62 + i * fs1 * 1.25, x, { size: fs1, bold: pt.emph, fill: t.ink, anchor, ...(audit ? { halo: t.surface } : {}) })));
+      lines.push(text(l.tx, l.box.y0 + nl.length * fs1 * 1.25 + fs1 * 0.84 * 0.6, pt.sub2, { size: fs1 * 0.84, fill: t.ink2, anchor, ...(audit ? { halo: t.surface } : {}) }));
     } else lines.push(text(l.tx, l.ty, pt.sub ? `${pt.label} (${pt.sub})` : pt.label, { size: fs1, bold: pt.emph, fill: t.ink, anchor, ...(audit ? { halo: t.surface } : {}) }));
     out.push(audit ? el("g", { "data-kind": "label", "data-id": pt.id, "data-box": boxAttr(l.box) }, lines) : lines.join(""));
   }
@@ -553,7 +579,8 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     if (p.bandY.text !== "") {
       const right = p.bandY.side === "right";
       const ty = bandTextY(top, bot);
-      out.push(text(right ? x1 - 6 : x0 + 6, ty, p.bandY.text, { size: sz.small, fill: t.ink, anchor: right ? "end" : "start", ...(audit ? { halo: t.surface } : {}) }));
+      const bx = p.bandY.x;
+      out.push(text(bx !== undefined ? bx : right ? x1 - 6 : x0 + 6, ty, p.bandY.text, { size: sz.small, fill: t.ink, anchor: bx !== undefined ? "start" : right ? "end" : "start", ...(audit ? { halo: t.surface } : {}) }));
     }
   }
   if (p.vref) {

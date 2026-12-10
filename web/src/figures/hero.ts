@@ -11,8 +11,9 @@ import { brokenLinearScale, chooseBreak, formatTick, linearScale, logDomain, log
 import type { Scale } from "../scale.ts";
 import { pickSpeedAxis, shortMachine, normalizeCpuModel } from "../speedhost.ts";
 import type { Row } from "../types.ts";
-import { drawKey, line, paretoFront, renderPanel, shortName, svgDocument, text, uniqueLabels } from "../chart.ts";
+import { drawKey, frontierSegments, line, paretoFront, renderPanel, shortName, svgDocument, text, uniqueLabels } from "../chart.ts";
 import type { KeyItem, ScatterPt, Tick } from "../chart.ts";
+import { segmentHitsBox } from "../labels.ts";
 import { el, textWidth, wrapText } from "../util.ts";
 import { bandOf, figId, isEmph, prepare, scoreTicks } from "./common.ts";
 import type { Figure, FigureInput } from "./common.ts";
@@ -66,23 +67,23 @@ export function clipSummary(rows: readonly Row[]): string {
   return `${(main as [number, Row[]])[0]} clips per system${tail.length > 0 ? ` (${tail.join("; ")})` : ""}${missing > 0 ? `; ${missing} not recorded` : ""}`;
 }
 
-/** Labels that fit `maxPx` at the hero label size (names are cut with an ellipsis, never overflowing a column). */
-function fitLabels(rows: readonly Row[], maxPx: number): Map<string, string> {
-  const fits = (v: string): boolean => textWidth(v, 12 * K) + 2 <= maxPx;
-  const out = new Map<string, string>();
-  for (const [id, full] of uniqueLabels(rows, 30)) {
-    let base = full;
-    let tag = "";
-    const m = /^(.*?)( \[[^\]]*\])$/.exec(full);
-    if (m) {
-      base = m[1] as string;
-      tag = m[2] as string;
+/**
+ * Names for a narrow column: wrapped at word boundaries onto at most two lines. Only a name that needs three or
+ * more lines is shortened, by dropping whole trailing words (never mid-word) and marking the cut with an ellipsis.
+ */
+export function wrapNames(rows: readonly Row[], maxPx: number): Map<string, string[]> {
+  const size = 12 * K;
+  const fits = (v: string): boolean => textWidth(v, size) + 2 <= maxPx;
+  const out = new Map<string, string[]>();
+  for (const [id, full] of uniqueLabels(rows, 80)) {
+    let lines = wrapText(full, maxPx - 2, size);
+    if (lines.length > 2) {
+      const first = lines[0] as string;
+      const rest = lines.slice(1).join(" ").split(" ");
+      while (rest.length > 1 && !fits(`${rest.join(" ")}\u2026`)) rest.pop();
+      lines = [first, `${rest.join(" ")}\u2026`];
     }
-    let cut = [...base];
-    while (cut.length > 3 && !fits(`${cut.join("")}${cut.length < [...base].length ? "\u2026" : ""}${tag}`)) cut = cut.slice(0, -1);
-    let res = `${cut.join("").trimEnd()}${cut.length < [...base].length ? "\u2026" : ""}${tag}`;
-    while (!fits(res) && res.length > 6) res = `${res.slice(0, -2)}\u2026`;
-    out.set(id, res);
+    out.set(id, lines);
   }
   return out;
 }
@@ -102,7 +103,7 @@ export function heroFigure(inp: FigureInput): Figure {
   const other = axis.other;
   const gpu = systems.filter((r) => r.hardware !== "cpu_1core" && r.rtfx !== null);
   const nospeed = systems.filter((r) => r.rtfx === null);
-  const labels = new Map([...uniqueLabels(cpu, 30), ...fitLabels(other, colW - 34), ...fitLabels(gpu, colW - 34), ...uniqueLabels(nospeed, 20)]);
+  const labels = new Map([...uniqueLabels(cpu, 30), ...uniqueLabels(nospeed, 20)]);
   const label = (r: Row): string => labels.get(r.engineId) as string;
   const claim = preview ? { kind: "none" as const, title: NEUTRAL_TITLE } : computeClaim(cpu);
   const title = claim.title;
@@ -175,7 +176,7 @@ export function heroFigure(inp: FigureInput): Figure {
   // The band text and the 1x label go where no marker or CI bar sits under them.
   const bandTop = band ? Math.min(ys(band.lo), ys(band.hi)) : 0;
   const bandBot = band ? Math.max(ys(band.lo), ys(band.hi)) : 0;
-  const tw = textWidth(bandTxt, 12.5 * K) + 16;
+  const tw = textWidth(bandTxt, 11.5 * K) + 14;
   const th = 17 * K;
   const obst = cpuPts.map((p) => {
     const cx = xs(p.x);
@@ -184,30 +185,46 @@ export function heroFigure(inp: FigureInput): Figure {
     return { x0: cx - 10, x1: cx + 10, y0: Math.min(lo, hi, ys(p.y)) - 10, y1: Math.max(lo, hi, ys(p.y)) + 10 };
   });
   const hits = (b: { x0: number; x1: number; y0: number; y1: number }): number => obst.filter((o) => o.x0 < b.x1 && b.x0 < o.x1 && o.y0 < b.y1 && b.y0 < o.y1).length;
-  let bandSide: "left" | "right" = "left";
+  // Reference lines are obstacles for captions: the frontier staircase and the 1x line.
+  const vx = xs(1);
+  const lineObst = [...frontierSegments(front, xs, ys, mainX0), ...(rt ? [{ x0: vx, y0: top, x1: vx, y1: top + ph }] : [])];
+  const free = (b: { x0: number; x1: number; y0: number; y1: number }, extra: readonly { x0: number; x1: number; y0: number; y1: number }[] = []): number =>
+    hits(b) + lineObst.filter((sg) => segmentHitsBox(sg, b)).length + extra.filter((o) => o.x0 < b.x1 && b.x0 < o.x1 && o.y0 < b.y1 && b.y0 < o.y1).length;
+  let bandX = mainX0 + 4;
   let bandPos: "inside" | "above" | "below" = "inside";
+  let bandBox = { x0: 0, x1: 0, y0: 0, y1: 0 };
   let bestHits = Infinity;
-  for (const pos of ["inside", "above", "below"] as const) {
-    for (const side of ["left", "right"] as const) {
+  if (band) {
+    search: for (const pos of ["inside", "above", "below"] as const) {
       const cy = pos === "inside" ? (bandTop + bandBot) / 2 : pos === "above" ? bandTop - 9 * K : bandBot + 10 * K;
-      const bx0 = side === "left" ? mainX0 + 4 : mainX0 + mainW - tw - 4;
-      const h = hits({ x0: bx0, x1: bx0 + tw, y0: cy - th / 2, y1: cy + th / 2 });
-      if (h < bestHits) {
-        bestHits = h;
-        bandSide = side;
-        bandPos = pos;
+      for (let bx = mainX0 + 4; bx <= mainX0 + mainW - tw - 4; bx += 8) {
+        const box = { x0: bx - 2, x1: bx + tw, y0: cy - th / 2, y1: cy + th / 2 };
+        const h = free(box);
+        if (h < bestHits) {
+          bestHits = h;
+          bandX = bx;
+          bandPos = pos;
+          bandBox = box;
+          if (h === 0) break search;
+        }
       }
     }
   }
-  const bandSpec = band ? { ...band, text: bandTxt, side: bandSide, pos: bandPos } : undefined;
+  const bandSpec = band ? { ...band, text: bandTxt, x: bandX, pos: bandPos } : undefined;
   const bandNoText = band ? { ...band, text: "" } : undefined;
-  const vx = xs(1);
-  const vrefTopHits = hits({ x0: vx + 3, x1: vx + 12 + textWidth("1× real time", 12.5 * K), y0: top + 4, y1: top + 4 + th });
-  const bcy = bandPos === "inside" ? (bandTop + bandBot) / 2 : bandPos === "above" ? bandTop - 9 * K : bandBot + 10 * K;
-  const bx0 = bandSide === "left" ? mainX0 + 4 : mainX0 + mainW - tw - 4;
-  const vrefTextBox = { x0: vx + 3, x1: vx + 12 + textWidth("1× real time", 12.5 * K), y0: top + 4, y1: top + 4 + th };
-  const vrefBand = band !== undefined && vrefTextBox.x0 < bx0 + tw && bx0 < vrefTextBox.x1 && vrefTextBox.y0 < bcy + th / 2 && bcy - th / 2 < vrefTextBox.y1;
-  const vrefPos: "top" | "bottom" = vrefTopHits === 0 && !vrefBand ? "top" : "bottom";
+  let vrefY = top + 12 * K;
+  if (rt) {
+    let best = Infinity;
+    for (let y = top + 4; y <= top + ph - th - 4; y += 6) {
+      const box = { x0: vx + 3, x1: vx + 12 + textWidth("1× real time", 11.5 * K), y0: y, y1: y + th };
+      const h = free(box, band ? [bandBox] : []);
+      if (h < best) {
+        best = h;
+        vrefY = y + th / 2;
+        if (h === 0) break;
+      }
+    }
+  }
 
   const panels: string[] = [];
   const unplaced: string[] = [];
@@ -227,7 +244,7 @@ export function heroFigure(inp: FigureInput): Figure {
     showYLabels: naW === 0, yTitle: naW === 0 ? yTitle : undefined,
     frontier: { pts: front, startEdge: "left" },
     bandY: bandSpec,
-    vref: rt ? { v: 1, text: "1× real time", pos: vrefPos } : undefined,
+    vref: rt ? { v: 1, text: "1× real time", y: vrefY } : undefined,
     breakNote: "below", header: mainHeader, allRequired: cpuPts.length <= 18,
   });
 
@@ -242,9 +259,34 @@ export function heroFigure(inp: FigureInput): Figure {
   // off-axis columns: score only, so every label carries speed and machine
   let colX = mainX0 + mainW + gap;
   const offColumn = (rows: readonly Row[], shape: ScatterPt["shape"], header: string[]): void => {
+    // Markers (and their CI bars) that would touch share a column position; deterministic sideways slots by rank.
+    const ranked = [...rows].sort((a, b) => (a.composite as number) - (b.composite as number) || a.engineId.localeCompare(b.engineId));
+    const ext = (r: Row): [number, number] => {
+      const ci = r.compositeCi as readonly [number, number];
+      const ys3 = [ys(ci[0]), ys(ci[1]), ys(r.composite as number)];
+      return [Math.min(...ys3) - 10, Math.max(...ys3) + 10];
+    };
+    const slotOf = new Map<string, number>();
+    const taken: { slot: number; e: [number, number] }[] = [];
+    for (const r of ranked) {
+      const e = ext(r);
+      let slot = 0;
+      while (taken.some((q) => q.slot === slot && q.e[0] < e[1] && e[0] < q.e[1])) slot++;
+      taken.push({ slot, e });
+      slotOf.set(r.engineId, slot);
+    }
+    const maxSlot = Math.max(0, ...slotOf.values());
+    const dx = (r: Row): number => 16 + (slotOf.get(r.engineId) as number) * 20;
+    const labelX = colX + 16 + maxSlot * 20 + 20;
+    const names = wrapNames(rows, colX + colW - labelX - 8);
     const cxs = linearScale(0, 1, colX, colX + colW);
-    const pts = rows.map((r) => pt(r, 0.09, label(r), shape, `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}`));
-    run({ ...common, left: colX, width: colW, xs: cxs, pts, xMajor: [], xMinor: [], xTitle: "", showYLabels: false, bandY: bandNoText, header, dashedFrame: true, allRequired: true, stackLabels: true });
+    const pts = rows.map((r) => {
+      const nm = names.get(r.engineId) as string[];
+      const p = pt(r, dx(r) / colW, nm.join(" "), shape, `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}`);
+      p.nameLines = nm;
+      return p;
+    });
+    run({ ...common, left: colX, width: colW, xs: cxs, pts, xMajor: [], xMinor: [], xTitle: "", showYLabels: false, bandY: bandNoText, header, dashedFrame: true, allRequired: true, stackLabels: true, stackLabelX: labelX });
     colX += colW + gap;
   };
   if (otherW > 0) offColumn(other, "diamond", ["One core, other machine", "(not comparable)"]);

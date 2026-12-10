@@ -125,6 +125,8 @@ export interface PlaceOptions {
   /** Soft obstacles (frontier line segments): a crossing costs `lineCost`, never forbids. */
   lines?: readonly { x0: number; y0: number; x1: number; y1: number }[];
   lineCost?: number;
+  /** Lines are hard obstacles: a label box may never touch one (leader lines still may cross). */
+  hardLines?: boolean;
   gap?: number;
   /** Boxes a label may cover at a price (error whiskers). */
   softBoxes?: readonly Box[];
@@ -152,6 +154,7 @@ export function placeLabels(reqs: readonly LabelRequest[], opt: PlaceOptions): P
         if (!inside(c.box, opt.bounds)) continue;
         if (placedBoxes.some((b) => overlaps(c.box, b, gap))) continue;
         if (opt.obstacles.some((b) => overlaps(c.box, b, 1))) continue;
+        if (opt.hardLines && lines.some((ln) => segmentHitsBox(ln, { x0: c.box.x0 - 1, y0: c.box.y0 - 1, x1: c.box.x1 + 1, y1: c.box.y1 + 1 }))) continue;
         const ax = c.anchor === "start" ? c.box.x0 : c.anchor === "end" ? c.box.x1 : (c.box.x0 + c.box.x1) / 2;
         const lead = { x0: q.px, y0: q.py, x1: ax, y1: c.ty };
         // A leader may not run through another placed label.

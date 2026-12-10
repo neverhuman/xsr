@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { computeClaim, NEUTRAL_TITLE } from "../src/figures/claim.ts";
 import { buildFigures } from "../src/figures/index.ts";
 import type { BuiltFigure } from "../src/figures/index.ts";
-import { clipSummary } from "../src/figures/hero.ts";
+import { clipSummary, wrapNames } from "../src/figures/hero.ts";
 import { FailClosedError, parseLeaderboard } from "../src/loader.ts";
 import { normalizeCpuModel, pickSpeedAxis, shortMachine } from "../src/speedhost.ts";
 import type { Row } from "../src/types.ts";
@@ -14,8 +14,8 @@ import { textWidth } from "../src/util.ts";
 import { dir, load, raw, webRoot } from "./helpers.ts";
 import type { J } from "./helpers.ts";
 
-const M3 = "Apple M3 Ultra (1c Pure-Rust INT8)";
-const M4 = "Apple M4 Max";
+
+
 const TR = "xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))";
 
 /** ranked13 with a mutation applied; counts are kept consistent so the loader accepts it. */
@@ -254,8 +254,52 @@ function geometry(svg: string): { labels: { id: string; box: B }[]; markers: { i
   return { labels, markers: grab("marker"), cis: grab("ci"), bandText };
 }
 
+type Seg = { x0: number; y0: number; x1: number; y1: number };
+/** Axis-aligned segment against a box (the frontier staircase and the 1x line are only ever horizontal or vertical). */
+const segHit = (s: Seg, b: B): boolean => Math.min(s.x0, s.x1) < b[2] && b[0] < Math.max(s.x0, s.x1) && Math.min(s.y0, s.y1) < b[3] && b[1] < Math.max(s.y0, s.y1);
+const segHitPad = (s: Seg, b: B): boolean => segHit(s, [b[0] - 0.5, b[1] - 0.5, b[2] + 0.5, b[3] + 0.5]);
+
+/** Frontier staircase segments, the 1x line and the 1x caption, parsed from the drawn SVG. */
+function lineGeometry(svg: string): { segs: Seg[]; vref: B | null } {
+  const segs: Seg[] = [];
+  const path = /<path d="(M[^"]+)" fill="none" stroke="[^"]+" stroke-width="1\.8"/.exec(svg);
+  if (path) {
+    let x = 0;
+    let y = 0;
+    for (const m of (path[1] as string).matchAll(/([MHV])(-?[\d.]+)(?: (-?[\d.]+))?/g)) {
+      const [nx, ny] = m[1] === "M" ? [Number(m[2]), Number(m[3])] : m[1] === "H" ? [Number(m[2]), y] : [x, Number(m[2])];
+      if (m[1] !== "M") segs.push({ x0: x, y0: y, x1: nx, y1: ny });
+      x = nx;
+      y = ny;
+    }
+  }
+  for (const m of svg.matchAll(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" stroke="[^"]+" stroke-width="1\.2" stroke-dasharray="5 4"\/>/g)) {
+    if (m[1] === m[3] && Number(m[4]) - Number(m[2]) > 100) segs.push({ x0: Number(m[1]), y0: Number(m[2]), x1: Number(m[3]), y1: Number(m[4]) });
+  }
+  const cap = /<text x="([\d.]+)" y="([\d.]+)" font-size="([\d.]+)"[^>]*stroke="[^"]+"[^>]*>1× real time<\/text>/.exec(svg);
+  let vref: B | null = null;
+  if (cap) {
+    const size = Number(cap[3]);
+    const yc = Number(cap[2]) - size * 0.35;
+    vref = [Number(cap[1]), yc - size * 0.5, Number(cap[1]) + textWidth("1× real time", size), yc + size * 0.5];
+  }
+  return { segs, vref };
+}
+
 function assertClean(svg: string, name: string): void {
   const g = geometry(svg);
+  const ln = lineGeometry(svg);
+  assert.ok(ln.segs.length >= 2, `${name}: frontier and 1x line parsed`);
+  for (const sg of ln.segs) {
+    for (const l of g.labels) assert.ok(!segHitPad(sg, l.box), `${name}: label ${l.id} touches a frontier segment or the 1x line`);
+    if (g.bandText) assert.ok(!segHitPad(sg, g.bandText), `${name}: band caption touches a frontier segment or the 1x line`);
+    if (ln.vref) assert.ok(!segHitPad(sg, ln.vref), `${name}: 1x caption touches a frontier segment`);
+  }
+  if (ln.vref) {
+    for (const l of g.labels) assert.ok(!hit(l.box, ln.vref), `${name}: label ${l.id} covers the 1x caption`);
+    for (const m of g.markers) assert.ok(!hit(m.box, ln.vref), `${name}: marker ${m.id} under the 1x caption`);
+    if (g.bandText) assert.ok(!hit(g.bandText, ln.vref), `${name}: band caption overlaps the 1x caption`);
+  }
   assert.ok(g.labels.length >= 5, `${name}: has labels`);
   for (const [i, a] of g.labels.entries()) {
     for (const b of g.labels.slice(i + 1)) assert.ok(!hit(a.box, b.box), `${name}: label ${a.id} overlaps label ${b.id}`);
@@ -350,4 +394,43 @@ test("CLI refuses --readme of a synthetic fixture into the repo's docs/ and a pr
   assert.match(r.err, /synthetic/);
   const p = run(["--preview", "--input", `${dir}fixtures/leaderboard_ranked13.json`, "--out", `${scratch()}/o`]);
   assert.equal(p.status, 2);
+});
+
+test("column names wrap onto two lines at word boundaries; only a 3+ line name is cut, by whole words", () => {
+  const rows = load("leaderboard_large40").rows;
+  const mkr = (name: string): Row => ({ ...(rows[5] as Row), engineId: "z", displayName: name });
+  const w = 150;
+  const two = wrapNames([mkr("Piper VITS lessac-medium")], w).get("z") as string[];
+  assert.deepEqual(two, ["Piper VITS", "lessac-medium"]);
+  const long = wrapNames([mkr("Alpha Bravo Charlie Delta Echo Foxtrot Golf")], w).get("z") as string[];
+  assert.equal(long.length, 2);
+  const words = new Set("Alpha Bravo Charlie Delta Echo Foxtrot Golf".split(" "));
+  for (const wd of (long[1] as string).replace("\u2026", "").split(" ")) assert.ok(words.has(wd), `"${wd}" is a whole word`);
+  // the real-roster style names in the figures never carry an ellipsis when two lines suffice
+  const svg = visible(hero(load("leaderboard_ranked13")).svg);
+  const labelText = [...svg.matchAll(/<g data-kind="label"[^>]*>(.*?)<\/g>/g)].map((m) => m[1]).join("");
+  assert.ok(labelText.length > 100 && !labelText.includes("\u2026"));
+});
+
+test("other-machine markers that would collide are jittered sideways: every marker and CI bar stays visible", () => {
+  const lb = variant((j) => {
+    const a = entry(j, "apple_generic").v6_super_loss;
+    for (const id of ["kokoro_82m", "special_chars"]) {
+      const b = entry(j, id).v6_super_loss;
+      b.composite_score = a.composite_score;
+      b.composite_ci95 = a.composite_ci95;
+    }
+  });
+  const f = hero(lb);
+  assert.deepEqual(f.unplaced, []);
+  const g = geometry(f.svg);
+  const col = g.markers.filter((m) => ["apple_generic", "kokoro_82m", "special_chars"].includes(m.id));
+  assert.equal(col.length, 3);
+  assert.equal(new Set(col.map((m) => m.box[0])).size, 3, "three distinct x positions");
+  for (const a of col) {
+    for (const b of g.markers) if (a !== b) assert.ok(!hit(a.box, b.box), `${a.id} overlaps marker ${b.id}`);
+    for (const c of g.cis) if (c.id !== a.id) assert.ok(!hit(a.box, c.box), `${a.id} covers the CI bar of ${c.id}`);
+  }
+  for (const a of g.cis.filter((c) => col.some((m) => m.id === c.id))) for (const b of g.cis) if (a !== b) assert.ok(!hit(a.box, b.box), `CI bars of ${a.id} and ${b.id} merge`);
+  assertClean(f.svg, "jittered");
 });
