@@ -1613,6 +1613,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "xsr-bench"
+version = "5.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "xsr-audio",
+]
+
+[[package]]
 name = "xsr-cli"
 version = "5.0.0"
 dependencies = [

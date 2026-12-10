@@ -1,0 +1,386 @@
+{
+  "schema": "xsr.speed_prompts/v1",
+  "buckets": [
+    {
+      "name": "S",
+      "min_chars": 14,
+      "max_chars": 40,
+      "prompts": [
+        {
+          "id": "S01",
+          "source": "latency_sweep_20:short_01",
+          "chars": 19,
+          "text": "Got it, one second."
+        },
+        {
+          "id": "S02",
+          "source": "latency_sweep_20:short_02",
+          "chars": 14,
+          "text": "Yes, go ahead."
+        },
+        {
+          "id": "S03",
+          "source": "latency_sweep_20:short_03",
+          "chars": 17,
+          "text": "Sure, I can help."
+        },
+        {
+          "id": "S04",
+          "source": "latency_sweep_20:short_04",
+          "chars": 17,
+          "text": "Hold on a moment."
+        },
+        {
+          "id": "S05",
+          "source": "latency_sweep_20:short_05",
+          "chars": 20,
+          "text": "Thanks for checking."
+        },
+        {
+          "id": "S06",
+          "source": "latency_sweep_20:short_06",
+          "chars": 18,
+          "text": "Sounds good to me."
+        },
+        {
+          "id": "S07",
+          "source": "latency_sweep_20:short_07",
+          "chars": 20,
+          "text": "Let me look that up."
+        },
+        {
+          "id": "S08",
+          "source": "latency_sweep_20:short_08",
+          "chars": 18,
+          "text": "No problem at all."
+        },
+        {
+          "id": "S09",
+          "source": "latency_sweep_20:short_09",
+          "chars": 22,
+          "text": "Could you repeat that?"
+        },
+        {
+          "id": "S10",
+          "source": "latency_sweep_20:short_10",
+          "chars": 19,
+          "text": "Ready when you are."
+        },
+        {
+          "id": "S11",
+          "source": "dev_clean100:2078-142845-0009",
+          "chars": 28,
+          "text": "Illustration italian millet."
+        },
+        {
+          "id": "S12",
+          "source": "dev_clean100:2078-142845-0002",
+          "chars": 29,
+          "text": "To make good home made bread."
+        },
+        {
+          "id": "S13",
+          "source": "dev_clean100:6295-244435-0000",
+          "chars": 29,
+          "text": "Chapter seven the homecoming."
+        },
+        {
+          "id": "S14",
+          "source": "dev_clean100:5895-34629-0000",
+          "chars": 32,
+          "text": "It was established at southwark."
+        },
+        {
+          "id": "S15",
+          "source": "dev_clean100:8297-275156-0000",
+          "chars": 33,
+          "text": "What are you doing here he asked."
+        },
+        {
+          "id": "S16",
+          "source": "dev_clean100:3000-15664-0000",
+          "chars": 34,
+          "text": "Shasta rambles and modoc memories."
+        },
+        {
+          "id": "S17",
+          "source": "dev_clean100:777-126732-0000",
+          "chars": 35,
+          "text": "All idealisation makes life poorer."
+        },
+        {
+          "id": "S18",
+          "source": "dev_clean100:3576-138058-0003",
+          "chars": 37,
+          "text": "Who is touching me and untrussing me."
+        },
+        {
+          "id": "S19",
+          "source": "dev_clean100:5536-43358-0000",
+          "chars": 37,
+          "text": "The savage philosopher the dual mind."
+        },
+        {
+          "id": "S20",
+          "source": "dev_clean100:1993-147965-0001",
+          "chars": 39,
+          "text": "Morning prayers were longer than usual."
+        }
+      ]
+    },
+    {
+      "name": "M",
+      "min_chars": 80,
+      "max_chars": 130,
+      "prompts": [
+        {
+          "id": "M01",
+          "source": "dev_clean100:84-121123-0001",
+          "chars": 84,
+          "text": "But in less than five minutes the staircase groaned beneath an extraordinary weight."
+        },
+        {
+          "id": "M02",
+          "source": "dev_clean100:251-136532-0000",
+          "chars": 126,
+          "text": "They also found a martian calendar the year had been divided into ten more or less equal months and one of them had been doma."
+        },
+        {
+          "id": "M03",
+          "source": "dev_clean100:1272-128104-0000",
+          "chars": 90,
+          "text": "Mister quilter is the apostle of the middle classes and we are glad to welcome his gospel."
+        },
+        {
+          "id": "M04",
+          "source": "dev_clean100:1673-143396-0002",
+          "chars": 118,
+          "text": "Yet the most charitable criticism must refuse these sectaries any knowledge of the pure and proper divinity of christ."
+        },
+        {
+          "id": "M05",
+          "source": "dev_clean100:3536-8226-0001",
+          "chars": 129,
+          "text": "And now it had come to pass that his sole remaining ally mister samuel bozzle the ex policeman was becoming weary of his service."
+        },
+        {
+          "id": "M06",
+          "source": "dev_clean100:84-121123-0003",
+          "chars": 86,
+          "text": "And the cry issued from his pores if we may thus speak a cry frightful in its silence."
+        },
+        {
+          "id": "M07",
+          "source": "dev_clean100:251-136532-0001",
+          "chars": 95,
+          "text": "Bill chandler the zoologist had been going deeper and deeper into the old sea bottom of syrtis."
+        },
+        {
+          "id": "M08",
+          "source": "dev_clean100:652-130726-0003",
+          "chars": 105,
+          "text": "Here as well as in a number of other places one can well appreciate the colloquial definition of cabaret."
+        },
+        {
+          "id": "M09",
+          "source": "dev_clean100:2086-149214-0001",
+          "chars": 113,
+          "text": "In good faith however he is not sufficiently imaginative to flatter himself with the slightest hope of this kind."
+        },
+        {
+          "id": "M10",
+          "source": "dev_clean100:2428-83705-0001",
+          "chars": 107,
+          "text": "But it is quite plain to me that all the arrangements for my wedding are going to be made by the snellings."
+        },
+        {
+          "id": "M11",
+          "source": "dev_clean100:3000-15664-0002",
+          "chars": 99,
+          "text": "Perhaps the profession of doing good may be full but every body should be kind at least to himself."
+        },
+        {
+          "id": "M12",
+          "source": "dev_clean100:5694-64029-0001",
+          "chars": 80,
+          "text": "The federal army was concentrating at nashville there was no rest for the weary."
+        },
+        {
+          "id": "M13",
+          "source": "dev_clean100:6295-244435-0001",
+          "chars": 114,
+          "text": "Colonel leonidas talbot regarded the white flag with feelings in which triumph and sadness were mingled strangely."
+        },
+        {
+          "id": "M14",
+          "source": "dev_clean100:6319-57405-0001",
+          "chars": 128,
+          "text": "After jupiter had bound prometheus on mount caucasus and had sent diseases and cares into the world men became very very wicked."
+        },
+        {
+          "id": "M15",
+          "source": "dev_clean100:7976-110124-0001",
+          "chars": 109,
+          "text": "Every year at a certain day of a certain month he went away to a distant city to collect money on an account."
+        },
+        {
+          "id": "M16",
+          "source": "dev_clean100:84-121123-0004",
+          "chars": 80,
+          "text": "D'avrigny rushed towards the old man and made him inhale a powerful restorative."
+        },
+        {
+          "id": "M17",
+          "source": "dev_clean100:251-136532-0002",
+          "chars": 91,
+          "text": "That took the center of interest away from archaeology and started a new burst of activity."
+        },
+        {
+          "id": "M18",
+          "source": "dev_clean100:1462-170138-0002",
+          "chars": 93,
+          "text": "I happen to have mac connell's box for tonight or there'd be no chance of our getting places."
+        },
+        {
+          "id": "M19",
+          "source": "dev_clean100:1673-143396-0007",
+          "chars": 119,
+          "text": "But the prevailing doctrine of the eternity and inherent pravity of matter infected the primitive churches of the east."
+        },
+        {
+          "id": "M20",
+          "source": "dev_clean100:2277-149896-0002",
+          "chars": 80,
+          "text": "Hurstwood walked the floor mentally arranging the chief points of his situation."
+        }
+      ]
+    },
+    {
+      "name": "L",
+      "min_chars": 350,
+      "max_chars": 510,
+      "prompts": [
+        {
+          "id": "L01",
+          "source": "latency_sweep_20:long_01",
+          "chars": 504,
+          "text": "Real-time voice agents fail in production when first-audio latency exceeds two hundred milliseconds, because human listeners interpret any longer pause as a broken connection or a turn-taking error. By inverting a streaming speech recognition encoder into an integer-quantized acoustic decoder, we eliminate expensive autoregression over high-rate audio tokens while preserving crisp articulation across long paragraphs without drift, repetition, or buffer underruns on a single commodity processor core."
+        },
+        {
+          "id": "L02",
+          "source": "latency_sweep_20:long_02",
+          "chars": 419,
+          "text": "During the early morning crossing, the ferry slowed near the outer channel marker as dense harbor fog drifted across the bow. Passengers gathered along the upper railing, listening to the steady rhythm of the diesel engines and the distant bell buoy marking the shoals. Within twenty minutes the sun broke through the low clouds, revealing the red lighthouse and the quiet line of fishing boats returning with the tide."
+        },
+        {
+          "id": "L03",
+          "source": "latency_sweep_20:long_03",
+          "chars": 473,
+          "text": "A reproducible systems benchmark must separate time to first byte from true audible time to first audio, because many neural synthesizers emit several hundred milliseconds of leading silence before speech energy actually begins. Measuring both metrics alongside single-core throughput, peak resident memory, and neutral speech recognition accuracy exposes the real deployment trade-offs between compact deterministic engines and large autoregressive speech language models."
+        },
+        {
+          "id": "L04",
+          "source": "latency_sweep_20:long_04",
+          "chars": 407,
+          "text": "The library archive opened its reading room at nine o'clock, and researchers immediately spread out maps, field notebooks, and glass photographic plates across the long oak tables. Each folder carried a handwritten catalog label describing the expedition route, the weather conditions, and the names of the surveyors who documented the valley before the railway arrived in the autumn of eighteen ninety two."
+        },
+        {
+          "id": "L05",
+          "source": "latency_sweep_20:long_05",
+          "chars": 410,
+          "text": "When deploying on-device speech synthesis to laptops, phones, and embedded kiosks, predictable memory footprints and zero external runtime dependencies matter just as much as peak benchmark speed. Eliminating Python interpreters, dynamic tensor libraries, and GPU drivers cuts cold-start overhead to milliseconds and guarantees identical waveform output across desktop workstations and portable ARM processors."
+        },
+        {
+          "id": "L06",
+          "source": "latency_sweep_20:long_06",
+          "chars": 366,
+          "text": "After the storm passed over the ridge, the trail crew inspected the wooden footbridge above the creek and cleared fallen pine branches from the switchbacks. The air smelled sharply of wet cedar and cold granite, and meltwater rushed down every narrow gully beside the path. By afternoon the sky had cleared completely, leaving sharp shadows along the eastern cliffs."
+        },
+        {
+          "id": "L07",
+          "source": "latency_sweep_20:long_07",
+          "chars": 427,
+          "text": "Closed-loop acoustic training pairs a differentiable speech synthesizer directly with a frozen streaming recognizer so every pronunciation error produces an immediate gradient back into the duration, pitch, and spectral predictors. Adding light acoustic perturbations before the critic prevents adversarial overfitting while steadily lowering word error rates across unseen speakers and challenging out-of-vocabulary compounds."
+        },
+        {
+          "id": "L08",
+          "source": "latency_sweep_20:long_08",
+          "chars": 352,
+          "text": "Inside the small bakery on Fourth Street, bakers pulled trays of dark rye loaves from the brick oven while steam curled toward the ceiling fans. Regular customers stood in line holding canvas bags, trading neighborhood news about the weekend market, the repaired streetcar line, and the brass quartet scheduled to play in the park square before sunset."
+        },
+        {
+          "id": "L09",
+          "source": "latency_sweep_20:long_09",
+          "chars": 430,
+          "text": "Evaluating intelligibility fairly requires an independent automatic speech recognition judge that had no role in training any candidate synthesizer. Computing normalized word error rates with bootstrap confidence intervals across clean read speech, adversarial text normalization cases, and extended multi-sentence passages ensures that reported gains reflect genuine perceptual clarity rather than overfitting to a single scorer."
+        },
+        {
+          "id": "L10",
+          "source": "latency_sweep_20:long_10",
+          "chars": 406,
+          "text": "Before launching the weather balloon from the coastal station, the technician verified the barometric sensor calibration, checked the radio telemetry frequency, and logged the surface wind speed in the station ledger. Once released, the white latex sphere climbed swiftly above the dunes, transmitting steady temperature and humidity readings every two seconds until it vanished into the high cirrus layer."
+        },
+        {
+          "id": "L11",
+          "source": "dev_clean100:84-121123-0001+174-50561-0000+251-136532-0000+422-122949-0002+652-130726-0000",
+          "chars": 451,
+          "text": "But in less than five minutes the staircase groaned beneath an extraordinary weight. Forgotten too the name of gillian the lovely captive. They also found a martian calendar the year had been divided into ten more or less equal months and one of them had been doma. We truthful ones the nobility in ancient greece called themselves. San francisco's care free spirit was fully exemplified before the ashes of the great fire of nineteen o six were cold."
+        },
+        {
+          "id": "L12",
+          "source": "dev_clean100:1988-147956-0001+1993-147965-0000+2035-147960-0000",
+          "chars": 393,
+          "text": "Occasionally one of the horses would tear off with his teeth a plant full of blossoms and walk along munching it the flowers nodding in time to his bites as he ate down toward them. Grandfather came down wearing a white shirt and his sunday coat. She was four years older than I to be sure and had seen more of the world but I was a boy and she was a girl and I resented her protecting manner."
+        },
+        {
+          "id": "L13",
+          "source": "dev_clean100:3000-15664-0000+3081-166546-0000+3170-137482-0004+3536-8226-0001",
+          "chars": 373,
+          "text": "Shasta rambles and modoc memories. When we took our seats at the breakfast table it was with the feeling of being no longer looked upon as connected in any way with this case. Our scandalous proceedings often exposed us to the greatest danger. And now it had come to pass that his sole remaining ally mister samuel bozzle the ex policeman was becoming weary of his service."
+        },
+        {
+          "id": "L14",
+          "source": "dev_clean100:5895-34629-0000+6241-66616-0000+6295-244435-0000+6313-66125-0000+6319-57405-0000",
+          "chars": 361,
+          "text": "It was established at southwark. But this power of discernment was denied them and only in after years with the loved ones of their own firesides close about them was the whole picture revealed. Chapter seven the homecoming. You'll all be over if you don't have a care. In those very early times there was a man named deucalion and he was the son of prometheus."
+        },
+        {
+          "id": "L15",
+          "source": "dev_clean100:84-121123-0003+174-50561-0003+251-136532-0001+422-122949-0004+652-130726-0003",
+          "chars": 426,
+          "text": "And the cry issued from his pores if we may thus speak a cry frightful in its silence. The wandering singer approaches them with his lute. Bill chandler the zoologist had been going deeper and deeper into the old sea bottom of syrtis. He honours whatever he recognizes in himself such morality equals self glorification. Here as well as in a number of other places one can well appreciate the colloquial definition of cabaret."
+        },
+        {
+          "id": "L16",
+          "source": "dev_clean100:1988-147956-0002+1993-147965-0001+2035-147960-0001+2078-142845-0009+2086-149214-0001+2277-149896-0001",
+          "chars": 428,
+          "text": "It's no better than a badger hole no proper dugout at all. Morning prayers were longer than usual. This change came about from an adventure we had together. Illustration italian millet. In good faith however he is not sufficiently imaginative to flatter himself with the slightest hope of this kind. He would have to pay her the money which she would now regularly demand or there would be trouble it did not matter what he did."
+        },
+        {
+          "id": "L17",
+          "source": "dev_clean100:3000-15664-0002+3081-166546-0001+3170-137482-0005",
+          "chars": 374,
+          "text": "Perhaps the profession of doing good may be full but every body should be kind at least to himself. Instantly they absorbed all my attention though I dared not give them a direct look and continued to observe them only in the glass. We would very often spend the whole night rambling about the city inventing and carrying into execution the most impertinent practical jokes."
+        },
+        {
+          "id": "L18",
+          "source": "dev_clean100:5895-34629-0001+6241-66616-0001+6295-244435-0001+6313-66125-0001",
+          "chars": 369,
+          "text": "The dome of saint paul's was a delight to ursus. One dark night at the head of a score of his tribe he fell upon wabigoon's camp his object being the abduction of the princess. Colonel leonidas talbot regarded the white flag with feelings in which triumph and sadness were mingled strangely. Looks like a clump of bushes down there but I ain't sure can you make it out."
+        },
+        {
+          "id": "L19",
+          "source": "dev_clean100:84-121123-0004+174-50561-0005+251-136532-0002+422-122949-0005",
+          "chars": 395,
+          "text": "D'avrigny rushed towards the old man and made him inhale a powerful restorative. Lady lady my rose white lady but will you not hear a roundel lady. That took the center of interest away from archaeology and started a new burst of activity. Probably a pessimistic suspicion with regard to the entire situation of man will find expression perhaps a condemnation of man together with his situation."
+        },
+        {
+          "id": "L20",
+          "source": "dev_clean100:1988-147956-0004+1993-147965-0002+2035-147960-0002",
+          "chars": 420,
+          "text": "Presently against one of those banks I saw a sort of shed thatched with the same wine colored grass that grew everywhere. He gave thanks for our food and comfort and prayed for the poor and destitute in great cities where the struggle for life was harder than it was here with us. One day when I rode over to the shimerdas I found antonia starting off on foot for russian peter's house to borrow a spade ambrosch needed."
+        }
+      ]
+    }
+  ]
+}
