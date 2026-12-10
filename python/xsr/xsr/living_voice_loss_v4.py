@@ -765,11 +765,19 @@ class SubbandHnrSyncTransientLoss(nn.Module):
             # Exact right-padded RFFT matching istft_configurable (ZERO 64-sample phase shift!),
             # evaluated on pre-burst `wav_istft` with `zero_dc_bin` mask applied to target (re, im)!
             y_ola = v4_aux.get("wav_istft", ys).float()
-            n_f_ola = max(0, 1 + (y_ola.shape[-1] - self.win) // self.hop)
+            n_bins_aux = int(v4_aux["re"].shape[-1])
+            n_fft_ola = max(512, (n_bins_aux - 1) * 2)
+            win_ola = 960 if n_fft_ola == 1024 else self.win
+            hann_ola = (
+                self.hann_1920
+                if win_ola == self.win
+                else torch.hann_window(win_ola, periodic=True, device=y_ola.device, dtype=torch.float32)
+            )
+            n_f_ola = max(0, 1 + (y_ola.shape[-1] - win_ola) // self.hop)
             Tz = min(v4_aux["re"].shape[1], n_f_ola)
             if Tz > 0:
-                f40 = y_ola.unfold(1, self.win, self.hop)[:, :Tz, :]
-                Z_re = torch.fft.rfft(f40 * self.hann_1920.view(1, 1, -1), n=2048, dim=-1)  # [B, Tz, 1025]
+                f40 = y_ola.unfold(1, win_ola, self.hop)[:, :Tz, :]
+                Z_re = torch.fft.rfft(f40 * hann_ola.view(1, 1, -1), n=n_fft_ola, dim=-1)
                 re_t = v4_aux["re"][:, :Tz].float().clone()
                 im_t = v4_aux["im"][:, :Tz].float().clone()
                 # Match zero_dc_bin=True attenuation on bins 0 & 1
