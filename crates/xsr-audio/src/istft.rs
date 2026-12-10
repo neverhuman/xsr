@@ -399,6 +399,7 @@ pub struct PortableIstft {
     pub win_samples: usize,
     pub hop_samples: usize,
     pub periodic_hann: bool,
+    pub sqrt_hann: bool,
     pub soft_cubic_head: bool,
     pub zero_dc_bin: bool,
     win: Vec<f64>,
@@ -516,6 +517,7 @@ impl PortableIstft {
             win_samples,
             hop_samples,
             periodic_hann,
+            sqrt_hann: false,
             soft_cubic_head,
             zero_dc_bin: false,
             win,
@@ -554,6 +556,30 @@ impl PortableIstft {
 
     pub fn with_zero_dc_bin(mut self, enabled: bool) -> Self {
         self.zero_dc_bin = enabled;
+        self
+    }
+
+    pub fn with_sqrt_hann(mut self, enabled: bool) -> Self {
+        if self.sqrt_hann == enabled {
+            return self;
+        }
+        self.sqrt_hann = enabled;
+        let denom = if self.periodic_hann {
+            self.win_samples as f64
+        } else {
+            (self.win_samples - 1) as f64
+        };
+        for n in 0..self.win_samples {
+            let ang = 2.0 * std::f64::consts::PI * (n as f64) / denom;
+            let (_s, c) = sin_cos_portable(ang);
+            let w_hann = ((0.5 - 0.5 * c) as f32).max(0.0);
+            let w_f32 = if enabled { w_hann.sqrt() } else { w_hann };
+            let w = f64::from(w_f32);
+            self.win[n] = w;
+            self.win2[n] = w * w;
+            self.win_f32[n] = w_f32;
+        }
+        self.win_half_pow = (self.win2.iter().sum::<f64>() * 0.5).max(1e-6);
         self
     }
 

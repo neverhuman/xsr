@@ -3401,11 +3401,14 @@ impl XsrEngine {
             } else {
                 vc.hns_harmonics
             };
-            Some(CausalHarmonicSource::new(
-                vc.effective_sample_rate(),
-                vc.effective_hop_samples(),
-                nh,
-            ))
+            Some(
+                CausalHarmonicSource::new(
+                    vc.effective_sample_rate(),
+                    vc.effective_hop_samples(),
+                    nh,
+                )
+                .with_smooth_gv_ramp(vc.smooth_gv_ramp),
+            )
         } else {
             None
         };
@@ -3416,11 +3419,14 @@ impl XsrEngine {
             } else {
                 vc.hns_harmonics
             };
-            Some(CausalHarmonicSource::new(
-                vc.effective_sample_rate(),
-                vc.effective_hop_samples(),
-                nh,
-            ))
+            Some(
+                CausalHarmonicSource::new(
+                    vc.effective_sample_rate(),
+                    vc.effective_hop_samples(),
+                    nh,
+                )
+                .with_smooth_gv_ramp(vc.smooth_gv_ramp),
+            )
         } else {
             None
         };
@@ -3654,6 +3660,7 @@ impl XsrEngine {
                 vc.periodic_hann,
                 vc.soft_cubic_head,
             )
+            .with_sqrt_hann(vc.sqrt_hann)
             .with_zero_dc_bin(vc.zero_dc_bin),
             post_proc,
             ws,

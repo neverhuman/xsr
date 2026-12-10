@@ -246,6 +246,12 @@ pub struct VocosArch {
     /// Enable v6.1 sparse post-iSTFT 16-tap plosive burst synthesizer (`burst_head`) on `source_true_v6`.
     #[serde(default)]
     pub use_burst_head: bool,
+    /// Use periodic sqrt(Hann) = sin(pi*n/W) analysis/synthesis window (0.000 dB 100 Hz ripple at 50% overlap).
+    #[serde(default)]
+    pub sqrt_hann: bool,
+    /// Sample-level linear voicing/shimmer ramp across each hop (eliminates 10 ms voicing brick-wall).
+    #[serde(default)]
+    pub smooth_gv_ramp: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

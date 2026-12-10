@@ -237,8 +237,9 @@ def istft_configurable(
     periodic_hann: bool = False,
     ola_eps: float | None = None,
     zero_dc_bin: bool = False,
+    sqrt_hann: bool = False,
 ) -> torch.Tensor:
-    """Exact differentiable IRFFT + Hann OLA matching `crates/xsr-audio::PortableIstft` bit-for-algorithm.
+    """Exact differentiable IRFFT + Hann/Sqrt-Hann OLA matching `crates/xsr-audio::PortableIstft` bit-for-algorithm.
 
     Supports:
       - v1.0.0 legacy:   fft=512,  win=400,  hop=160, periodic=False, eps=1e-4
@@ -246,6 +247,7 @@ def istft_configurable(
       - v2.0 24k 256h:   fft=1024, win=1024, hop=256, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
       - v2.0 24k 100Hz:  fft=1024, win=960,  hop=240, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
       - v2.0 48k 100Hz:  fft=2048, win=1920, hop=480, periodic=True,  eps=0.25 (sum w^2 = 1.500 exact)
+      - v6.1 48k 100Hz:  fft=1024, win=960,  hop=480, periodic=True,  sqrt_hann=True (sum w^2 = 1.000 exact, 0 dB ripple!)
     """
     squeeze = re.ndim == 2
     if squeeze:
@@ -260,6 +262,8 @@ def istft_configurable(
         win = torch.hann_window(
             win_length, periodic=periodic_hann, device=re.device, dtype=torch.float32
         )
+        if sqrt_hann:
+            win = torch.sqrt(win.clamp(min=0.0))
         re_f = re.float()
         im_f = im.float()
         if zero_dc_bin:

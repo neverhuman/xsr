@@ -443,6 +443,9 @@ pub struct CausalHarmonicSource {
     phase: u32,
     prev_inc: u32,
     prev_voiced: bool,
+    smooth_gv_ramp: bool,
+    prev_gv_amp: f32,
+    prev_f0_eff: f32,
     rng: u32,
     ar_rng: u32,
     ar_eps_prev1: [f32; 2],
@@ -481,6 +484,9 @@ impl CausalHarmonicSource {
             phase: 0,
             prev_inc: 0,
             prev_voiced: false,
+            smooth_gv_ramp: false,
+            prev_gv_amp: 0.0,
+            prev_f0_eff: 0.0,
             rng: HNS_DEFAULT_SEED,
             ar_rng: HNS_DEFAULT_SEED ^ 0x6A09_E667,
             ar_eps_prev1: [0.0; 2],
@@ -488,10 +494,17 @@ impl CausalHarmonicSource {
         }
     }
 
+    pub fn with_smooth_gv_ramp(mut self, enabled: bool) -> Self {
+        self.smooth_gv_ramp = enabled;
+        self
+    }
+
     pub fn reset(&mut self) {
         self.phase = 0;
         self.prev_inc = 0;
         self.prev_voiced = false;
+        self.prev_gv_amp = 0.0;
+        self.prev_f0_eff = 0.0;
         self.rng = HNS_DEFAULT_SEED;
         self.ar_rng = HNS_DEFAULT_SEED ^ 0x6A09_E667;
         self.ar_eps_prev1 = [0.0; 2];
@@ -502,6 +515,8 @@ impl CausalHarmonicSource {
         self.phase = 0;
         self.prev_inc = 0;
         self.prev_voiced = false;
+        self.prev_gv_amp = 0.0;
+        self.prev_f0_eff = 0.0;
         let s = if seed == 0 { HNS_DEFAULT_SEED } else { seed };
         self.rng = s;
         self.ar_rng = s ^ 0x6A09_E667;
@@ -1396,13 +1411,33 @@ impl CausalHarmonicSource {
             1.0
         };
         let gv_amp = gv * amp_mod;
+        let gv_cur = if voiced { gv_amp } else { 0.0 };
+        let active = if self.smooth_gv_ramp {
+            voiced || (self.prev_voiced && self.prev_f0_eff > 40.0)
+        } else {
+            voiced
+        };
+        let f0_harm = if voiced {
+            f0_eff
+        } else if self.smooth_gv_ramp {
+            self.prev_f0_eff
+        } else {
+            f0_eff
+        };
+        let start_gv = if self.smooth_gv_ramp {
+            self.prev_gv_amp
+        } else {
+            gv_amp
+        };
+        let end_gv = if self.smooth_gv_ramp { gv_cur } else { gv_amp };
+        let hop_f32 = self.hop_samples as f32;
 
-        let cur_inc = if voiced {
-            (f64::from(f0_eff) * self.scale_inc).round() as u32
+        let cur_inc = if active {
+            (f64::from(f0_harm) * self.scale_inc).round() as u32
         } else {
             0
         };
-        let start_inc = if self.prev_voiced && voiced {
+        let start_inc = if self.prev_voiced && active {
             self.prev_inc
         } else {
             cur_inc
@@ -1416,10 +1451,10 @@ impl CausalHarmonicSource {
         let mut wc = [0.0f32; HNS_MAX_HARMONICS];
         let mut ws = [0.0f32; HNS_MAX_HARMONICS];
         let mut max_k = 0usize;
-        if voiced {
+        if active {
             let span = (nyq_hi - nyq_lo).max(1.0);
             for k in 1..=self.n_harmonics {
-                let fk = f0_eff * (k as f32);
+                let fk = f0_harm * (k as f32);
                 if fk >= nyq_hi {
                     break;
                 }
@@ -1479,8 +1514,15 @@ impl CausalHarmonicSource {
                 out_c1[n..n + 16].copy_from_slice(&c1);
                 out_s1[n..n + 16].copy_from_slice(&s1);
                 let h = chebyshev_lf_block16(c1, s1, &wc[..max_k], &ws[..max_k]);
-                for lane in 0..16 {
-                    out_harm[n + lane] = gv_amp * h[lane];
+                if self.smooth_gv_ramp {
+                    for lane in 0..16 {
+                        let g_n = start_gv + (end_gv - start_gv) * (((n + lane) as f32) / hop_f32);
+                        out_harm[n + lane] = g_n * h[lane];
+                    }
+                } else {
+                    for lane in 0..16 {
+                        out_harm[n + lane] = gv_amp * h[lane];
+                    }
                 }
                 n += 16;
             }
@@ -1530,8 +1572,15 @@ impl CausalHarmonicSource {
                 out_c1[n..n + 8].copy_from_slice(&c1);
                 out_s1[n..n + 8].copy_from_slice(&s1);
                 let h = chebyshev_lf_block8(c1, s1, &wc[..max_k], &ws[..max_k]);
-                for lane in 0..8 {
-                    out_harm[n + lane] = gv_amp * h[lane];
+                if self.smooth_gv_ramp {
+                    for lane in 0..8 {
+                        let g_n = start_gv + (end_gv - start_gv) * (((n + lane) as f32) / hop_f32);
+                        out_harm[n + lane] = g_n * h[lane];
+                    }
+                } else {
+                    for lane in 0..8 {
+                        out_harm[n + lane] = gv_amp * h[lane];
+                    }
                 }
                 n += 8;
             }
@@ -1572,12 +1621,19 @@ impl CausalHarmonicSource {
                 out_c1[n] = 1.0;
                 out_s1[n] = 0.0;
             }
-            out_harm[n] = gv_amp * h;
+            let g_n = if self.smooth_gv_ramp {
+                start_gv + (end_gv - start_gv) * ((n as f32) / hop_f32)
+            } else {
+                gv_amp
+            };
+            out_harm[n] = g_n * h;
             n += 1;
         }
 
         self.prev_inc = cur_inc;
         self.prev_voiced = voiced;
+        self.prev_gv_amp = gv_cur;
+        self.prev_f0_eff = if voiced { f0_eff } else { 0.0 };
         gv
     }
 
@@ -1617,13 +1673,33 @@ impl CausalHarmonicSource {
         };
         let gv = ((vuv - 0.15) / 0.25).clamp(0.0, 1.0);
         let voiced = gv > 0.0 && f0 > 40.0;
+        let gv_cur = if voiced { gv } else { 0.0 };
+        let active = if self.smooth_gv_ramp {
+            voiced || (self.prev_voiced && self.prev_f0_eff > 40.0)
+        } else {
+            voiced
+        };
+        let f0_harm = if voiced {
+            f0
+        } else if self.smooth_gv_ramp {
+            self.prev_f0_eff
+        } else {
+            f0
+        };
+        let start_gv = if self.smooth_gv_ramp {
+            self.prev_gv_amp
+        } else {
+            gv
+        };
+        let end_gv = if self.smooth_gv_ramp { gv_cur } else { gv };
+        let hop_f32 = self.hop_samples as f32;
 
-        let cur_inc = if voiced {
-            (f64::from(f0) * self.scale_inc).round() as u32
+        let cur_inc = if active {
+            (f64::from(f0_harm) * self.scale_inc).round() as u32
         } else {
             0
         };
-        let start_inc = if self.prev_voiced && voiced {
+        let start_inc = if self.prev_voiced && active {
             self.prev_inc
         } else {
             cur_inc
@@ -1637,10 +1713,10 @@ impl CausalHarmonicSource {
         let mut wc = [0.0f32; HNS_MAX_HARMONICS];
         let mut ws = [0.0f32; HNS_MAX_HARMONICS];
         let mut max_k = 0usize;
-        if voiced {
+        if active {
             let span = (nyq_hi - nyq_lo).max(1.0);
             for k in 1..=self.n_harmonics {
-                let fk = f0 * (k as f32);
+                let fk = f0_harm * (k as f32);
                 if fk >= nyq_hi {
                     break;
                 }
@@ -1682,12 +1758,15 @@ impl CausalHarmonicSource {
             }
             self.prev_inc = cur_inc;
             self.prev_voiced = voiced;
+            self.prev_gv_amp = gv_cur;
+            self.prev_f0_eff = if voiced { f0 } else { 0.0 };
             return;
         }
 
         let mut o = 0usize;
         let mut n = 0usize;
         while o + 16 <= n_out {
+            let n_base = n;
             let mut angs = [[0.0f64; 4]; 4];
             for angs_blk in &mut angs {
                 for ang in angs_blk.iter_mut() {
@@ -1713,12 +1792,21 @@ impl CausalHarmonicSource {
                 }
             }
             let h = chebyshev_lf_block16(c1, s1, &wc[..max_k], &ws[..max_k]);
-            for lane in 0..16 {
-                out_strided[o + lane] = gv * h[lane];
+            if self.smooth_gv_ramp {
+                for lane in 0..16 {
+                    let g_n =
+                        start_gv + (end_gv - start_gv) * (((n_base + lane * s) as f32) / hop_f32);
+                    out_strided[o + lane] = g_n * h[lane];
+                }
+            } else {
+                for lane in 0..16 {
+                    out_strided[o + lane] = gv * h[lane];
+                }
             }
             o += 16;
         }
         while o + 8 <= n_out {
+            let n_base = n;
             let mut ang0 = [0.0f64; 4];
             let mut ang1 = [0.0f64; 4];
             for ang in ang0.iter_mut() {
@@ -1766,12 +1854,21 @@ impl CausalHarmonicSource {
                 s1_f64[3] as f32,
             ];
             let h = chebyshev_lf_block8(c1, s1, &wc[..max_k], &ws[..max_k]);
-            for lane in 0..8 {
-                out_strided[o + lane] = gv * h[lane];
+            if self.smooth_gv_ramp {
+                for lane in 0..8 {
+                    let g_n =
+                        start_gv + (end_gv - start_gv) * (((n_base + lane * s) as f32) / hop_f32);
+                    out_strided[o + lane] = g_n * h[lane];
+                }
+            } else {
+                for lane in 0..8 {
+                    out_strided[o + lane] = gv * h[lane];
+                }
             }
             o += 8;
         }
         while o < n_out {
+            let n_sample = n;
             let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
             self.phase = self.phase.wrapping_add(inc0);
             let ang = f64::from(self.phase) * PHASE_TO_RAD;
@@ -1799,12 +1896,19 @@ impl CausalHarmonicSource {
                 s_prev2 = s_prev1;
                 s_prev1 = sk;
             }
-            out_strided[o] = gv * h;
+            let g_n = if self.smooth_gv_ramp {
+                start_gv + (end_gv - start_gv) * ((n_sample as f32) / hop_f32)
+            } else {
+                gv
+            };
+            out_strided[o] = g_n * h;
             o += 1;
         }
 
         self.prev_inc = cur_inc;
         self.prev_voiced = voiced;
+        self.prev_gv_amp = gv_cur;
+        self.prev_f0_eff = if voiced { f0 } else { 0.0 };
     }
 
     /// XSR v6.0.0 Pitch-Period 4-16 kHz HF Noise Modulation Gate (`source_ctrl_head[8..9]`).

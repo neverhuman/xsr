@@ -771,7 +771,9 @@ class SubbandHnrSyncTransientLoss(nn.Module):
             hann_ola = (
                 self.hann_1920
                 if win_ola == self.win
-                else torch.hann_window(win_ola, periodic=True, device=y_ola.device, dtype=torch.float32)
+                else torch.sqrt(
+                    torch.hann_window(win_ola, periodic=True, device=y_ola.device, dtype=torch.float32).clamp(min=0.0)
+                )
             )
             n_f_ola = max(0, 1 + (y_ola.shape[-1] - win_ola) // self.hop)
             Tz = min(v4_aux["re"].shape[1], n_f_ola)

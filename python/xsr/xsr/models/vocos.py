@@ -70,6 +70,8 @@ class VocosConfig:
     fp32_weights: bool = False
     sub_frame_gate: bool = False  # v6.1: 4-subframe (2.5 ms) continuous post-iSTFT amplitude gate
     use_burst_head: bool = False  # v6.1: sparse post-iSTFT 16-tap plosive burst synthesizer on source_true_v6
+    sqrt_hann: bool = False  # v6.1: periodic sqrt(Hann)=sin(pi*n/W) window for 0.000 dB 100Hz ripple at 50% overlap (win=960, hop=480)
+    smooth_gv_ramp: bool = False  # v6.1: sample-level linear voicing/shimmer ramp across hop (kills 10ms lpc_kurt~flux step!)
 
     @property
     def feature_profile(self):
@@ -129,6 +131,10 @@ class VocosConfig:
             del out["sub_frame_gate"]
         if not self.use_burst_head:
             del out["use_burst_head"]
+        if not self.sqrt_hann:
+            del out["sqrt_hann"]
+        if not self.smooth_gv_ramp:
+            del out["smooth_gv_ramp"]
         return out
 
 
@@ -224,7 +230,7 @@ _STUDIO_48K_V6_1_VOCOS = dict(
     sample_rate=V2_48K.sample_rate, hop_samples=V2_48K.hop_samples,
     win_samples=960, fft_size=1024,
     n_bins=513, n_mels=V2_48K.n_mels,
-    periodic_hann=True, soft_cubic_head=True,
+    periodic_hann=True, sqrt_hann=True, smooth_gv_ramp=True, soft_cubic_head=True,
     prosody_conditioning=True, ap_conditioning=True,
     use_hns=True, hns_harmonics=48,
     hns_spectral_residual=False, three_comp_v3=False, four_comp_v4=False,
@@ -446,6 +452,8 @@ class XsrVocos(nn.Module):
                 fft_size=cfg.fft_size,
                 n_harmonics=cfg.hns_harmonics,
                 periodic_hann=cfg.periodic_hann,
+                sqrt_hann=cfg.sqrt_hann,
+                smooth_gv_ramp=cfg.smooth_gv_ramp,
             )
             exc_in_dim = cfg.hop_samples // self.exc_stride
             self.exc_in = nn.Linear(exc_in_dim, cfg.d_model)
@@ -460,7 +468,9 @@ class XsrVocos(nn.Module):
             else:
                 erb_mat = build_hybrid_erb96_to_bin_matrix(self.n_erb_noise, cfg.n_bins, cfg.sample_rate)
             self.register_buffer("erb_to_bin", erb_mat, persistent=False)
-            w_pow = float(torch.hann_window(cfg.win_samples, periodic=True).pow(2).sum().item()) * 0.5
+            w_base = torch.hann_window(cfg.win_samples, periodic=True)
+            w_stft = torch.sqrt(w_base.clamp(min=0.0)) if cfg.sqrt_hann else w_base
+            w_pow = float(w_stft.pow(2).sum().item()) * 0.5
             erb_w_sum = erb_mat.sum(dim=1).clamp(min=1e-6)  # [n_erb]
             self.register_buffer("erb_energy_norm", (erb_mat / erb_w_sum.unsqueeze(1)).t().contiguous(), persistent=False)  # [n_bins, n_erb]
             self.register_buffer("erb_expected_pow", torch.tensor(w_pow, dtype=torch.float32), persistent=False)
@@ -1097,6 +1107,7 @@ class XsrVocos(nn.Module):
             hop_length=self.cfg.hop_samples,
             periodic_hann=self.cfg.periodic_hann,
             zero_dc_bin=self.cfg.zero_dc_bin,
+            sqrt_hann=self.cfg.sqrt_hann,
         )
         wav = self._add_post_istft_burst(wav, burst_pcm=local_burst_pcm, aux=local_aux)
         if return_result:
