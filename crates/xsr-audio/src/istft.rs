@@ -1691,18 +1691,15 @@ impl PortableIstft {
         self.run_irfft_and_ola_v6_f32(out_f32);
     }
 
-    /// Build 0-ULP portable FP32 causal cepstral quefrency lifter `[cep_orders]`:
-    /// `lifter[0] = 1.0`, `lifter[q] = 2.0 / (1.0 + 0.15 * q)` for `q >= 1`.
+    /// Build 0-ULP portable FP32 exact causal Hilbert cepstral lifter `[cep_orders]`:
+    /// `lifter[0] = 1.0`, `lifter[q] = 2.0` for `q >= 1`.
     /// Passing `c_lif[q] = c_raw[q] * lifter[q]` through `RFFT_N` yields exact causal minimum-phase
-    /// `log|H(k)| = Re(RFFT_N(c_lif))[k]` and `arg(H(k)) = Im(RFFT_N(c_lif))[k]` in `O(N log N)`!
+    /// `log|H(k)| = Re(RFFT_N(c_lif))[k]` and `arg(H(k)) = Im(RFFT_N(c_lif))[k]` in `O(N log N)`
+    /// without attenuating high-quefrency formants or 4-8 kHz voiced harmonics!
     pub fn build_cepstral_lifter(cep_orders: usize) -> Vec<f32> {
-        let mut lifter = vec![0.0f32; cep_orders];
-        for (q, dst) in lifter.iter_mut().enumerate() {
-            *dst = if q == 0 {
-                1.0
-            } else {
-                (2.0 / (1.0 + 0.15 * (q as f64))) as f32
-            };
+        let mut lifter = vec![2.0f32; cep_orders];
+        if !lifter.is_empty() {
+            lifter[0] = 1.0;
         }
         lifter
     }
