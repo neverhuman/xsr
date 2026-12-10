@@ -2364,7 +2364,7 @@ def main() -> None:
                         ap_c = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
                     res_c = voc_ema(mel_c, prosody=pros_c, ap_4band=ap_c, f0_hz=f0_c, vuv=vuv_c, seed=0x5853_5236, return_result=True)
                     gt_c, _ = sf.read(wp, dtype="float32")
-                    _woff_c = max(0, (V2_48K.analysis_window - voc_cfg.win_samples) // 2)
+                    _woff_c = voc_cfg.gt_wav_offset
                     if _woff_c > 0 and len(gt_c) > _woff_c:
                         gt_c = gt_c[_woff_c:]
                     Sc = min(len(gt_c), res_c.waveform.shape[-1])
@@ -2385,7 +2385,11 @@ def main() -> None:
                         for mk, mv in rf.items():
                             acc_ref.setdefault(mk, []).append(mv)
                     else:
-                        _f0_c_dev = (1024.0 if voc_cfg.win_samples == 1920 else 0.5 * float(voc_cfg.win_samples)) / float(sr_v)
+                        _f0_c_dev = (
+                            1024.0
+                            if (voc_cfg.win_samples == 1920 and voc_cfg.effective_stft_sub_hops == 1)
+                            else float(voc_cfg.frame0_center_samples)
+                        ) / float(sr_v)
                         sm = hpl_v6.evaluate_sentinel_metrics(
                             syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c, f0_first_center_s=_f0_c_dev,
                         )
@@ -3038,8 +3042,8 @@ def main() -> None:
 
                 if args.stage == 3 and voc is not None and wav_gt is not None and disc_bs is not None and disc_tri is not None:
                     cf_a = max(32, (min(128, int(mel_lens.min().item()), T_a) // 4) * 4)
-                    wav_off_a = max(0, (V2_48K.analysis_window - voc_cfg.win_samples) // 2)
-                    n_s = (cf_a - 1) * voc_cfg.hop_samples + voc_cfg.win_samples
+                    wav_off_a = voc_cfg.gt_wav_offset
+                    n_s = voc_cfg.output_samples(cf_a)
                     mc_l, vp_l, va_l, f0_l, vuv_l, wr_l = [], [], [], [], [], []
                     use_gt_mel = (step % 3 == 0)
                     for b in range(B):
@@ -3105,7 +3109,7 @@ def main() -> None:
                         bg_m = res_a.source_aux["burst_gate"].mean()
                         bg_l1_w = 0.15 * min(1.0, max(0.0, float(step - 400) / 400.0))
                         l_core = l_core + bg_l1_w * bg_m + F.relu(bg_m - 0.05) * 0.5
-                    if voc_cfg.sub_frame_gate and res_a.source_aux is not None and "hf_gate_depth" in res_a.source_aux:
+                    if voc_cfg.sub_frame_gate and voc_cfg.cepstral_orders == 0 and res_a.source_aux is not None and "hf_gate_depth" in res_a.source_aux:
                         l_core = l_core + 0.05 * res_a.source_aux["hf_gate_depth"].mean()
                     if args.min_phase_prior > 0.0 and res_a.source_aux is not None and "m_re" in res_a.source_aux:
                         l_core = l_core + float(args.min_phase_prior) * min_phase_vocal_tract_prior(
@@ -3120,7 +3124,11 @@ def main() -> None:
                     stats["l_erb"] += float(l_erb_a.item()) / float(args.grad_accum)
 
                     # HPL-v6 F1..F8 active-only families (RT-33 sentinel split + RT-35 NaN auto-disable + live speed physics)
-                    _f0_c_a = (1024.0 if voc_cfg.win_samples == 1920 else 0.5 * float(voc_cfg.win_samples)) / float(voc_cfg.sample_rate)
+                    _f0_c_a = (
+                        1024.0
+                        if (voc_cfg.win_samples == 1920 and voc_cfg.effective_stft_sub_hops == 1)
+                        else float(voc_cfg.frame0_center_samples)
+                    ) / float(voc_cfg.sample_rate)
                     hpl_fams, _ = hpl_v6(
                         wav_syn_a, wav_real_crop, f0_hz=f0_a, vuv=vuv_a, wav_syn_draw2=wav_d2,
                         speed=1.0 / max(float(dur_scale_a), 0.25),

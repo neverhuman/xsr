@@ -189,9 +189,31 @@ pub fn align_word_timestamps(
     win_samples: usize,
     pcm: &[i16],
 ) -> SpeechTimestamps {
+    let pad_l_samples = win_samples.saturating_sub(hop_samples) / 2;
+    align_word_timestamps_with_pad_l(
+        text,
+        spans,
+        duration_trace,
+        sample_rate,
+        hop_samples,
+        pad_l_samples,
+        pcm,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn align_word_timestamps_with_pad_l(
+    text: &str,
+    spans: &[xsr_text::WordPhoneSpan],
+    duration_trace: &[(usize, usize)],
+    sample_rate: u32,
+    hop_samples: usize,
+    pad_l_samples: usize,
+    pcm: &[i16],
+) -> SpeechTimestamps {
     let sr = f64::from(sample_rate.max(1));
     let frame_ms = (hop_samples as f64) * 1000.0 / sr;
-    let pad_l_ms = ((win_samples.saturating_sub(hop_samples)) / 2) as f64 * 1000.0 / sr;
+    let pad_l_ms = (pad_l_samples as f64) * 1000.0 / sr;
     let raw_duration_ms = (pcm.len() as f64) * 1000.0 / sr;
     let duration_ms = round_tenth_ms(raw_duration_ms);
 
@@ -803,6 +825,7 @@ pub struct XsrStream {
     v6_hf_pushed_samples: usize,
     v6_hf_win_start: usize,
     v6_hf_band_mask: Vec<f64>,
+    v6_cep_lifter: Vec<f32>,
     v6_sub_env_ring: VecDeque<f32>,
     v6_sub_env_prev: f32,
     v4_pending_g_erb: Vec<f32>,       // flat [N_pending * n_erb]
@@ -856,13 +879,17 @@ impl XsrStream {
         let br = self.text_buf.effective_breath_rate(&self.engine.g2p);
         let (_, spans) = self.engine.g2p.encode_with_word_spans(text, true, br);
         let vc = &self.engine.model.arch.vocos;
-        Ok(align_word_timestamps(
+        let pad_l_samples = vc
+            .effective_win_samples()
+            .saturating_sub(vc.effective_istft_hop())
+            / 2;
+        Ok(align_word_timestamps_with_pad_l(
             text,
             &spans,
             trace,
             vc.effective_sample_rate(),
             vc.effective_hop_samples(),
-            vc.effective_win_samples(),
+            pad_l_samples,
             pcm,
         ))
     }
@@ -1086,19 +1113,21 @@ impl XsrStream {
     /// and optional 4-16 kHz pitch-period HF noise gate (`source_ctrl_head[8..9]`).
     fn drain_v6_source_true_frames(&mut self, flush: bool) {
         let vc = &self.engine.model.arch.vocos;
-        let hop = vc.effective_hop_samples();
+        let istft_hop = vc.effective_istft_hop();
         let win_len = vc.effective_win_samples();
-        let pad_r = (win_len - hop) - (win_len - hop) / 2;
+        let pad_r = (win_len - istft_hop) - (win_len - istft_hop) / 2;
         let hb = vc.effective_harm_bins();
-        let n_erb = vc.effective_n_erb_noise();
-        let spec_stride = 2 * hb + n_erb;
+        let cep_orders = vc.effective_cepstral_orders();
+        let spec_stride = vc.spec_sub_stride();
         if flush {
             self.v3_exc_harm_hist
                 .resize(self.v3_exc_harm_hist.len() + pad_r, 0.0);
             self.v3_exc_noise_hist
                 .resize(self.v3_exc_noise_hist.len() + pad_r, 0.0);
-            self.v6_exc_noise_hf_hist
-                .resize(self.v6_exc_noise_hf_hist.len() + pad_r, 0.0);
+            if cep_orders == 0 {
+                self.v6_exc_noise_hf_hist
+                    .resize(self.v6_exc_noise_hf_hist.len() + pad_r, 0.0);
+            }
         }
         let mut h_off = 0usize;
         let mut s_off = 0usize;
@@ -1108,37 +1137,51 @@ impl XsrStream {
             let spec_row =
                 &self.v3_pending_specs_flat[s_off * spec_stride..(s_off + 1) * spec_stride];
             let noise_win = &self.v3_exc_noise_hist[h_off..h_off + win_len];
-            let win_start = self.v6_hf_win_start;
-            while let Some(&(_, end_s)) = self.v6_hf_active_spans.front() {
-                if end_s <= win_start {
-                    self.v6_hf_active_spans.pop_front();
-                } else {
-                    break;
-                }
-            }
-            let hf_win = if h_off + win_len <= self.v6_exc_noise_hf_hist.len()
-                && self
-                    .v6_hf_active_spans
-                    .front()
-                    .is_some_and(|&(start_s, _)| start_s < win_start + win_len)
-            {
-                Some(&self.v6_exc_noise_hf_hist[h_off..h_off + win_len])
-            } else {
-                None
-            };
             let pcm_start = self.ws.pcm_f32.len();
-            self.istft.push_source_true_v6_f32(
-                spec_row,
-                &self.v3_exc_harm_hist[h_off..h_off + win_len],
-                noise_win,
-                hf_win,
-                &self.v6_hf_band_mask,
-                hb,
-                &self.erb_table,
-                &self.v5_erb_inv_w_sum,
-                room_floor,
-                &mut self.ws.pcm_f32,
-            );
+            if cep_orders > 0 {
+                self.istft.push_source_true_v6_cepstral_f32(
+                    spec_row,
+                    &self.v3_exc_harm_hist[h_off..h_off + win_len],
+                    noise_win,
+                    &self.v6_cep_lifter,
+                    hb,
+                    &self.erb_table,
+                    &self.v5_erb_inv_w_sum,
+                    room_floor,
+                    &mut self.ws.pcm_f32,
+                );
+            } else {
+                let win_start = self.v6_hf_win_start;
+                while let Some(&(_, end_s)) = self.v6_hf_active_spans.front() {
+                    if end_s <= win_start {
+                        self.v6_hf_active_spans.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                let hf_win = if h_off + win_len <= self.v6_exc_noise_hf_hist.len()
+                    && self
+                        .v6_hf_active_spans
+                        .front()
+                        .is_some_and(|&(start_s, _)| start_s < win_start + win_len)
+                {
+                    Some(&self.v6_exc_noise_hf_hist[h_off..h_off + win_len])
+                } else {
+                    None
+                };
+                self.istft.push_source_true_v6_f32(
+                    spec_row,
+                    &self.v3_exc_harm_hist[h_off..h_off + win_len],
+                    noise_win,
+                    hf_win,
+                    &self.v6_hf_band_mask,
+                    hb,
+                    &self.erb_table,
+                    &self.v5_erb_inv_w_sum,
+                    room_floor,
+                    &mut self.ws.pcm_f32,
+                );
+            }
             let pcm_end = self.ws.pcm_f32.len();
             if vc.has_sub_frame_gate() {
                 for s in &mut self.ws.pcm_f32[pcm_start..pcm_end] {
@@ -1154,8 +1197,8 @@ impl XsrStream {
                     }
                 }
             }
-            h_off += hop;
-            self.v6_hf_win_start += hop;
+            h_off += istft_hop;
+            self.v6_hf_win_start += istft_hop;
             s_off += 1;
         }
         if h_off > 0 {
@@ -1188,17 +1231,7 @@ impl XsrStream {
         let is_v6 = vc.is_source_true_v6();
         let is_v5 = vc.is_source_true_v5();
         let is_v4 = vc.is_four_comp_v4();
-        let is_v3 = vc.is_three_comp_v3();
-        let is_spec_res = vc.is_hns_spectral_residual();
-        let spec_stride = if is_v5 {
-            2 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
-        } else if is_v3 || is_v4 {
-            4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
-        } else if is_spec_res {
-            4 * vc.n_bins
-        } else {
-            2 * vc.n_bins
-        };
+        let spec_stride = vc.effective_stft_sub_hops() * vc.spec_sub_stride();
 
         let any_blk_primed = self.voc_blk_la_primed.iter().any(|&p| p);
         if emit_in == 0 && !(done_now && any_blk_primed) {
@@ -1563,15 +1596,8 @@ impl XsrStream {
         let is_v4 = vc.is_four_comp_v4();
         let is_v3 = vc.is_three_comp_v3();
         let is_spec_res = vc.is_hns_spectral_residual();
-        let spec_stride = if is_v5 {
-            2 * hb + n_erb
-        } else if is_v3 || is_v4 {
-            4 * hb + n_erb
-        } else if is_spec_res {
-            4 * vc.n_bins
-        } else {
-            2 * vc.n_bins
-        };
+        let cep_orders = vc.effective_cepstral_orders();
+        let spec_stride = vc.effective_stft_sub_hops() * vc.spec_sub_stride();
         let f_hmax_v5 = if is_v5 {
             ((hb.saturating_sub(1)) as f32) * (sr as f32 / vc.effective_fft_size() as f32)
         } else {
@@ -1665,18 +1691,20 @@ impl XsrStream {
                         b_dec,
                         &mut self.ws.v4_noise_mod_tmp[..hop],
                     );
-                    let hf_active = CausalHarmonicSource::apply_v6_hf_noise_gate(
-                        &self.ws.v4_noise_mod_tmp[..hop],
-                        &self.ws.v6_c1_tmp[..hop],
-                        &self.ws.v6_s1_tmp[..hop],
-                        gv_v6,
-                        hf_gate_depth,
-                        hf_gate_phase,
-                        &mut self.ws.v6_noise_hf_tmp[..hop],
-                    );
-                    if hf_active {
-                        let s0 = self.v6_hf_pushed_samples;
-                        self.v6_hf_active_spans.push_back((s0, s0 + hop));
+                    if cep_orders == 0 {
+                        let hf_active = CausalHarmonicSource::apply_v6_hf_noise_gate(
+                            &self.ws.v4_noise_mod_tmp[..hop],
+                            &self.ws.v6_c1_tmp[..hop],
+                            &self.ws.v6_s1_tmp[..hop],
+                            gv_v6,
+                            hf_gate_depth,
+                            hf_gate_phase,
+                            &mut self.ws.v6_noise_hf_tmp[..hop],
+                        );
+                        if hf_active {
+                            let s0 = self.v6_hf_pushed_samples;
+                            self.v6_hf_active_spans.push_back((s0, s0 + hop));
+                        }
                     }
                     if has_v6_burst {
                         run_v6_burst_frame(
@@ -1719,8 +1747,10 @@ impl XsrStream {
                 self.v6_hf_pushed_samples += hop;
                 self.v3_exc_noise_hist
                     .extend_from_slice(&self.ws.v4_noise_mod_tmp[..hop]);
-                self.v6_exc_noise_hf_hist
-                    .extend_from_slice(&self.ws.v6_noise_hf_tmp[..hop]);
+                if cep_orders == 0 {
+                    self.v6_exc_noise_hf_hist
+                        .extend_from_slice(&self.ws.v6_noise_hf_tmp[..hop]);
+                }
                 self.v3_pending_specs_flat
                     .extend_from_slice(&self.ws.spec[t * spec_stride..(t + 1) * spec_stride]);
             } else if is_v5 {
@@ -3533,13 +3563,20 @@ impl XsrEngine {
         } else {
             Vec::new()
         };
-        let v6_hf_band_mask = if is_v6 {
+        let cep_orders = vc.effective_cepstral_orders();
+        let v6_hf_band_mask = if is_v6 && cep_orders == 0 {
             PortableIstft::build_hf_band_mask(vc.n_bins, vc.effective_sample_rate())
         } else {
             Vec::new()
         };
+        let v6_cep_lifter = if cep_orders > 0 {
+            PortableIstft::build_cepstral_lifter(cep_orders)
+        } else {
+            Vec::new()
+        };
+        let istft_hop = vc.effective_istft_hop();
         let pad_l_v3 = if is_v5 || is_v4 || is_v3 {
-            (vc.effective_win_samples() - vc.effective_hop_samples()) / 2
+            (vc.effective_win_samples() - istft_hop) / 2
         } else {
             0
         };
@@ -3680,7 +3717,7 @@ impl XsrEngine {
             v4_exc_s1_head: 0,
             v4_frame_meta_queue: VecDeque::with_capacity(68),
             v6_frame_params_queue: VecDeque::with_capacity(if is_v6 { 68 } else { 0 }),
-            v6_exc_noise_hf_hist: if is_v6 {
+            v6_exc_noise_hf_hist: if is_v6 && cep_orders == 0 {
                 vec![0.0f32; pad_l_v3]
             } else {
                 Vec::new()
@@ -3689,6 +3726,7 @@ impl XsrEngine {
             v6_hf_pushed_samples: pad_l_v3,
             v6_hf_win_start: 0,
             v6_hf_band_mask,
+            v6_cep_lifter,
             v6_sub_env_ring,
             v6_sub_env_prev: 1.0,
             v4_pending_g_erb: Vec::with_capacity(16 * 96),
@@ -3702,7 +3740,7 @@ impl XsrEngine {
             istft: PortableIstft::new(
                 vc.effective_fft_size(),
                 vc.effective_win_samples(),
-                vc.effective_hop_samples(),
+                istft_hop,
                 vc.periodic_hann,
                 vc.soft_cubic_head,
             )

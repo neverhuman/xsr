@@ -854,18 +854,21 @@ def test_w1_rt33_zero_grad_with_twin_view_onset_slope_breath_div_and_psht():
 
 
 def test_v6_1_zero_ripple_vocoder_and_physics_priors():
-    """v6.1 zero-ripple K=4 geometry (win=1920, fft=2048, d=256, exc_stride=4) + min-phase & 2ms envelope priors."""
+    """v6.1 200 Hz K=4 causal cepstral min-phase vocoder (win=960, hop_istft=240, fft=1024, C=64) + physics priors."""
     from xsr.hvo6 import fast_envelope_2ms_loss, min_phase_vocal_tract_prior
 
     torch.manual_seed(0)
     cfg = VOCOS_PRESETS["NSF_VOCOS_48K_V6_1"]
     assert cfg.d_model == 256
-    assert cfg.win_samples == 1920 and cfg.fft_size == 2048 and cfg.harm_bins == 427
+    assert cfg.win_samples == 960 and cfg.fft_size == 1024 and cfg.harm_bins == 214
+    assert cfg.cepstral_orders == 64 and cfg.stft_sub_hops == 2 and cfg.effective_istft_hop == 240
+    assert cfg.pad_l_samples == 360 and cfg.frame0_center_samples == 600 and cfg.gt_wav_offset == 360
     assert cfg.periodic_hann is True and cfg.sqrt_hann is False
-    assert cfg.sub_frame_gate is True and cfg.use_burst_head is True and cfg.smooth_gv_ramp is True
+    assert cfg.sub_frame_gate is True and cfg.use_burst_head is False and cfg.smooth_gv_ramp is True
     assert cfg.exc_stride == 4 and cfg.n_erb_noise == 128
 
     voc = XsrVocos(cfg).train()
+    assert voc.head.out_features == 2 * (64 + 128) == 384
     B, T = 2, 12
     mel = torch.randn(B, T, 128)
     pros = torch.zeros(B, T, 3)
@@ -874,10 +877,13 @@ def test_v6_1_zero_ripple_vocoder_and_physics_priors():
     f0 = torch.full((B, T), 180.0)
     vuv = torch.ones(B, T)
     res = voc(mel, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv, return_result=True)
+    assert res.waveform.shape == (B, cfg.output_samples(T))
+    assert res.waveform.shape == (B, 480 * T + 720)
     assert res.source_aux is not None
     assert "m_re" in res.source_aux and "m_im" in res.source_aux
-    assert res.source_aux["m_re"].shape == (B, T, 427)
+    assert res.source_aux["m_re"].shape == (B, 2 * T, 214)
 
+    # Causal cepstral synthesis is structurally minimum-phase (zero min_phase_prior on full-band causal cepstrum)
     l_mp = min_phase_vocal_tract_prior(res.source_aux["m_re"], res.source_aux["m_im"], fft_size=cfg.fft_size)
     assert torch.isfinite(l_mp) and float(l_mp.item()) >= 0.0
     l_env = fast_envelope_2ms_loss(res.waveform, torch.randn_like(res.waveform), sr=cfg.sample_rate)
@@ -885,6 +891,7 @@ def test_v6_1_zero_ripple_vocoder_and_physics_priors():
     (l_mp + l_env).backward()
     assert voc.head.weight.grad is not None and torch.isfinite(voc.head.weight.grad).all()
     assert voc.sub_env_head.weight.grad is not None and torch.isfinite(voc.sub_env_head.weight.grad).all()
+    assert voc.source_ctrl_head.bias.grad is not None and torch.isfinite(voc.source_ctrl_head.bias.grad).all()
 
     # Exact zero on a true minimum-phase filter & identical waveforms
     mag = torch.linspace(0.5, 2.0, 427).view(1, 1, 427).repeat(1, 4, 1)

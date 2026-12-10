@@ -1036,22 +1036,19 @@ impl XsrModel {
                 )?,
             });
         }
-        let head_out = if vc.is_source_true_v5() {
-            2 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
-        } else if vc.is_three_comp_v3() || vc.is_four_comp_v4() {
-            4 * vc.effective_harm_bins() + vc.effective_n_erb_noise()
-        } else if vc.is_hns_spectral_residual() {
-            4 * vc.n_bins
-        } else {
-            2 * vc.n_bins
-        };
+        let head_out = vc.effective_stft_sub_hops() * vc.spec_sub_stride();
         let (ap_alpha, room_floor, glottal_mod_head, burst_head, source_ctrl_head, sub_env_head) =
             if vc.is_source_true_v5() {
                 let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;
                 let mut ap_a = [0.85f32; 4];
+                let use_wide_ap = vc.effective_cepstral_orders() > 0;
                 for b in 0..4 {
                     let sig = 1.0 / (1.0 + exp_portable(-raw_ap[b]));
-                    ap_a[b] = 0.35 + 0.60 * sig;
+                    ap_a[b] = if use_wide_ap {
+                        0.10 + 0.80 * sig
+                    } else {
+                        0.35 + 0.60 * sig
+                    };
                 }
                 let n_erb = vc.effective_n_erb_noise();
                 let rf_log = voc_st.f32("room_floor_log", &[n_erb])?;

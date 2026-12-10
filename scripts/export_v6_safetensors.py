@@ -190,7 +190,11 @@ def _track_flags(ac_cfg: AcousticConfig, voc_cfg: VocosConfig) -> dict[str, bool
         "vocoder_v6": bool(getattr(voc_cfg, "source_true_v6", False)),
         "vocoder_v6_1": bool(
             getattr(voc_cfg, "source_true_v6", False)
-            and (getattr(voc_cfg, "sub_frame_gate", False) or getattr(voc_cfg, "use_burst_head", False))
+            and (
+                getattr(voc_cfg, "cepstral_orders", 0) > 0
+                or getattr(voc_cfg, "sub_frame_gate", False)
+                or getattr(voc_cfg, "use_burst_head", False)
+            )
         ),
         "vocoder_v5": bool(getattr(voc_cfg, "source_true_v5", False)),
     }
@@ -330,6 +334,12 @@ def validate_arch(arch: dict[str, Any], *, bundle_schema: str = BUNDLE_SCHEMA) -
         problems.append("lookahead >= conv_kernel")
     if v.get("use_hns") and hop % exc_stride != 0:
         problems.append(f"hop {hop} is not a multiple of exc_stride {exc_stride}")
+    cep_orders = int(v.get("cepstral_orders", 0) or 0) if v.get("source_true_v6") else 0
+    sub_hops = max(int(v.get("stft_sub_hops", 1) or 1), 1) if cep_orders > 0 else 1
+    if cep_orders > fft // 2:
+        problems.append(f"cepstral_orders {cep_orders} exceeds fft/2 {fft // 2}")
+    if hop % sub_hops != 0:
+        problems.append(f"hop {hop} is not a multiple of stft_sub_hops {sub_hops}")
     geom = (int(v.get("sample_rate", 0)), hop, fft, win, int(v["n_mels"]))
     if geom not in (
         (24_000, 256, 1024, 1024, 100),
