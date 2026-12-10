@@ -16,22 +16,120 @@ Implements the complete XSR v6.0.0 4-route joint training architecture:
 Controlled end-to-end by `FullParameterBudgetController` + `project_cone` (3 protected normals:
 `content`, `auditory`, `core`) + earned adaptive `RhoSchedule`, Pure Convex SWA (`--swa-start`),
 and DiLoCo anchor/worker delta persistence (`--diloco-anchor`).
+
+Budget gate (`--rho-floor`, `--rho-target`, `--transfer-min`, `--gate-*`): rho moves inside
+`[--rho-floor, --rho-target]`.  The anchor / pause / CTC gates are measured against a step-0
+`controller_dev` baseline of this very model, so a warm-started model is never failed for a value
+it started with.  `/v3` physiology numbers (`rise-20`, `pre-echo`, `pct_bandpass`) are computed by
+the frozen benchmark functions in a child process and are log-only: nothing in this file reads
+them back into rho, trust, or checkpoint selection.
 """
 from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import os
 import random
+import shutil
+import subprocess
 import sys
 import time
+import traceback
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+PHYSIO_SCHEMA = "xsr.physio_monitor/v3"
+
+
+def _physio_worker_main(job_path: str) -> int:
+    """Child-process entry: score wav files with the frozen `/v3` benchmark functions.
+
+    Runs in its own interpreter because importing the benchmark module pins
+    `CUDA_VISIBLE_DEVICES=""` and BLAS thread counts for that process; none of that may reach the
+    trainer.  Reads a job JSON, writes `job["out"]` atomically, and never touches the model.
+    """
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    out_path = Path(job["out"])
+    result: dict[str, Any] = {"schema": PHYSIO_SCHEMA, "step": job.get("step"), "ok": False}
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import numpy as _np
+
+        import eval_v6_competitor_superloss as bench
+
+        result["formula_version"] = getattr(bench, "FORMULA_VERSION", None)
+        metric = None
+        bank_path = job.get("anchor_bank") or ""
+        if bank_path:
+            raw = Path(bank_path).read_bytes()
+            bank = json.loads(raw.decode("utf-8"))
+            profiles = [p for p in bank.get("speakers", {}).values() if isinstance(p, dict)]
+            metric = bench._build_whitened_pct_bandpass_metric(profiles)
+            result["anchor_bank_sha256"] = hashlib.sha256(raw).hexdigest()
+            result["anchor_bank_n_speakers"] = len(profiles)
+
+        def _score(paths: list[str]) -> dict[str, Any]:
+            r20, pre, mod, vs, vf = [], [], [], [], []
+            n_ok = 0
+            for p in paths:
+                clip = bench._analyze_clip_v6_worker(p)
+                if clip is None:
+                    continue
+                n_ok += 1
+                if len(clip["onset_r20"]):
+                    r20.append(clip["onset_r20"])
+                    pre.append(clip["onset_pre"])
+                if math.isfinite(float(clip["mod_gt_12_5hz"])):
+                    mod.append(float(clip["mod_gt_12_5hz"]))
+                if len(clip["bp_vs"]):
+                    vs.append(clip["bp_vs"])
+                    vf.append(clip["bp_vf"])
+            vec = bench._pct_bandpass_vec_from_velocities(vs, vf)
+            has_vec = bool(vs) and any(abs(x) > 0.0 for x in vec)
+            return {
+                "n_clips": n_ok,
+                "n_onsets": int(sum(len(x) for x in r20)),
+                "onset_rise20_ms_med": round(float(_np.median(_np.concatenate(r20))), 4) if r20 else None,
+                "onset_pre_echo_db_med": round(float(_np.median(_np.concatenate(pre))), 4) if pre else None,
+                "mod_gt_12_5hz_share": round(float(_np.median(mod)), 5) if mod else None,
+                "pct_bandpass_dist": (
+                    bench._eval_whitened_pct_bandpass(vec, metric) if (metric is not None and has_vec) else None
+                ),
+                "_pct_vec": vec if has_vec else None,
+            }
+
+        sets = {name: _score(list(paths)) for name, paths in job["sets"].items()}
+        ref_vec = sets.get("ref", {}).get("_pct_vec")
+        rms_vs_ref: dict[str, float] = {}
+        for name, sc in sets.items():
+            if name == "ref" or ref_vec is None or sc.get("_pct_vec") is None:
+                continue
+            diff = _np.asarray(sc["_pct_vec"], dtype=_np.float64) - _np.asarray(ref_vec, dtype=_np.float64)
+            rms_vs_ref[name] = round(float(_np.sqrt(_np.mean(diff * diff))), 5)
+        result["pct_bandpass_rms_vs_ref"] = rms_vs_ref
+        for v in sets.values():
+            v.pop("_pct_vec", None)
+        result["sets"] = sets
+        result["ok"] = True
+    except BaseException as exc:  # noqa: BLE001 - the monitor must never take the trainer down
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        result["traceback"] = traceback.format_exc()[-2000:]
+    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, out_path)
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--physio-worker":
+    raise SystemExit(_physio_worker_main(sys.argv[2]))
 
 import numpy as np
 import soundfile as sf
@@ -119,6 +217,7 @@ try:
         load_and_verify_splits,
         load_refbank_v6,
         project_cone,
+        sentinel_partition_sha256,
         voiced_compressed_complex_stft_loss,
     )
     from xsr.hvo6.controller import (
@@ -143,6 +242,58 @@ except Exception as _exc:
     RhoSchedule = None  # type: ignore[assignment,misc]
     all_generator_grads = None  # type: ignore[assignment,misc]
 
+# RT-45 audit fix (hvo6 `effective_audit_partition`): classify reference-bank features by what the
+# loss trains instead of by the bank's own hash split.  Optional so this trainer runs on an hvo6
+# build from before that fix; `audit_partition_source` in run_config.json says which one ran.
+try:
+    from xsr.hvo6.production_loss import canonical_sha256 as _canonical_sha256
+    from xsr.hvo6.production_loss import effective_audit_partition as _effective_audit_partition
+except Exception:  # noqa: BLE001 - older hvo6 build
+    _canonical_sha256 = None  # type: ignore[assignment]
+    _effective_audit_partition = None  # type: ignore[assignment]
+
+
+def build_sentinel_auditor(refbank: Any, loss_partition: Any, *, eps: float) -> tuple[Any, dict[str, Any]]:
+    """Sentinel auditor for the controller_dev refresh + a description of the partition it audits.
+
+    With a reference bank and an hvo6 build that has `effective_audit_partition`: each bank feature
+    is `active` if a loss term that trains it is active, `sentinel` only if every term that drives
+    it is a sentinel, and `undriven` (outside the transfer ratio) if no loss term drives it.  The
+    bank's stored split is a hash-ranked 70/30 split that labels trained features as sentinels.
+    Without that function the bank's stored split is used and reported as such.  Without a bank the
+    auditor follows the loss partition itself.
+    """
+    if refbank is None:
+        return AntiGoodhartSentinelAuditor(loss_partition, eps=eps), {"audit_partition_source": "loss_partition"}
+    if _effective_audit_partition is None or _canonical_sha256 is None:
+        return (AntiGoodhartSentinelAuditor.from_bank(refbank, eps=eps),
+                {"audit_partition_source": "bank_stored_partition"})
+    audit = _effective_audit_partition(refbank.feature_ids, refbank.families, loss_partition)
+    classes = dict(audit["classes"])
+    info = {
+        "audit_partition_source": "bank_features_mapped_to_loss_partition",
+        "refbank_partition_sha256": _canonical_sha256(dict(refbank.partition)),
+        "audit_partition_sha256": _canonical_sha256(audit["partition"]),
+        "audit_classes": classes,
+        "audit_partition": audit["partition"],
+        "bank_sentinel_but_loss_trained": sorted(f for f in refbank.sentinel_feature_ids() if classes.get(f) == "active"),
+        "undriven_features": sorted(f for f, c in classes.items() if c == "undriven"),
+    }
+    auditor = AntiGoodhartSentinelAuditor(
+        {f: {"active": v["active"], "sentinel": v["sentinel"]} for f, v in audit["partition"].items()},
+        noise_floor={fid: float(refbank.noise_floor[i]) for i, fid in enumerate(refbank.feature_ids)},
+        eps=eps,
+    )
+    return auditor, info
+
+
+def auditor_partition_fingerprint(auditor: Any) -> str | None:
+    """Identity of the active/sentinel split an auditor's baseline was measured under."""
+    if auditor is None:
+        return None
+    part = {f: {k: sorted(v[k]) for k in ("active", "sentinel")} for f, v in auditor.partition.items()}
+    return hashlib.sha256(json.dumps(part, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
 
 ARCH_PRESETS = {
     "v5": ("XSR_V5_48K_STUDIO", "NSF_VOCOS_48K_V5"),
@@ -151,20 +302,376 @@ ARCH_PRESETS = {
 
 
 def _select_device(requested: str = "auto") -> tuple[torch.device, torch.dtype]:
+    has_mps = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+    if requested == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("--device cuda requested but torch.cuda.is_available() is False")
+    if requested == "mps" and not has_mps:
+        raise RuntimeError("--device mps requested but torch.backends.mps.is_available() is False")
     if requested == "cuda" or (requested == "auto" and torch.cuda.is_available()):
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
         return torch.device("cuda"), torch.bfloat16
-    if requested == "mps" or (requested == "auto" and hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
-        return torch.device("mps"), torch.bfloat16
+    if requested == "mps" or (requested == "auto" and has_mps):
+        # bfloat16 autocast on MPS needs macOS 14+; older systems silently disable autocast, so
+        # ask for float16 there instead of running an unintended FP32 graph.
+        newer = getattr(torch.backends.mps, "is_macos_or_newer", None)
+        bf16_ok = bool(newer(14, 0)) if callable(newer) else False
+        return torch.device("mps"), (torch.bfloat16 if bf16_ok else torch.float16)
     return torch.device("cpu"), torch.float32
 
 
-def _extract_sd(ck: dict[str, Any], keys: tuple[str, ...]) -> dict[str, torch.Tensor]:
-    for k in keys:
-        if k in ck and isinstance(ck[k], dict):
-            return ck[k]
-    return ck
+# Sub-dict names, most specific first.  Combined archives (`v5_0_0_champion_archive.pt`, DiLoCo
+# merges, e2e checkpoints) hold the acoustic model under `ema`/`model` and the vocoder under
+# `vocoder*`; `train_v6_vocoder_48k.py` holds the vocoder under `swa`/`ema`/`model`.
+ACOUSTIC_SD_KEYS: tuple[str, ...] = ("swa", "ema", "acoustic", "model")
+VOCODER_ONLY_SD_KEYS: tuple[str, ...] = ("vocoder_swa", "vocoder_ema", "vocoder", "vocos")
+VOCODER_SD_KEYS: tuple[str, ...] = VOCODER_ONLY_SD_KEYS + ("swa_model", "swa", "ema", "gen_ema", "model", "gen")
+
+
+def _is_state_dict(obj: Any) -> bool:
+    return isinstance(obj, dict) and len(obj) > 0 and all(isinstance(v, torch.Tensor) for v in obj.values())
+
+
+def _pick_state_dict(
+    ck: Any, keys: tuple[str, ...], target: nn.Module, *, label: str, allow_bare: bool = True,
+) -> tuple[dict[str, torch.Tensor], str]:
+    """Pick the first sub-dict of `ck` whose tensor names actually belong to `target`.
+
+    A sub-dict is accepted only if at least half of its names exist in the target model, so an
+    acoustic `ema` is never handed to the vocoder (or the reverse) and a checkpoint that stores
+    the weights under an unexpected key raises instead of loading nothing.
+    """
+    target_names = set(target.state_dict().keys())
+
+    def _overlap(sd: dict[str, torch.Tensor]) -> float:
+        return sum(1 for k in sd if k in target_names) / float(max(len(sd), 1))
+
+    rejected: list[str] = []
+    if isinstance(ck, dict):
+        for k in keys:
+            sd = ck.get(k)
+            if not _is_state_dict(sd):
+                continue
+            ov = _overlap(sd)
+            if ov >= 0.5:
+                return sd, k
+            rejected.append(f"{k} (name overlap {ov:.2f})")
+        if allow_bare and _is_state_dict(ck) and _overlap(ck) >= 0.5:
+            return ck, "<bare state_dict>"
+    top = sorted(ck.keys()) if isinstance(ck, dict) else type(ck).__name__
+    raise RuntimeError(
+        f"fail-closed: no {label} state_dict found (tried {list(keys)}; rejected {rejected or 'none'}); "
+        f"top-level keys: {top}"
+    )
+
+
+def _load_state_checked(
+    model: nn.Module, sd: dict[str, torch.Tensor], *, label: str, min_coverage: float = 0.98,
+) -> dict[str, Any]:
+    """Load `sd` into `model`, raising on shape mismatches or on low coverage of the target."""
+    cur = model.state_dict()
+    matched = {k: v for k, v in sd.items() if k in cur and tuple(cur[k].shape) == tuple(v.shape)}
+    mismatched = [f"{k}: ckpt{tuple(v.shape)} != model{tuple(cur[k].shape)}" for k, v in sd.items()
+                  if k in cur and tuple(cur[k].shape) != tuple(v.shape)]
+    missing = [k for k in cur if k not in sd]
+    unexpected = [k for k in sd if k not in cur]
+    coverage = len(matched) / float(max(len(cur), 1))
+    info = {"matched": len(matched), "target": len(cur), "coverage": round(coverage, 4),
+            "missing": len(missing), "unexpected": len(unexpected), "shape_mismatch": len(mismatched)}
+    if mismatched or coverage < min_coverage:
+        raise RuntimeError(
+            f"fail-closed: {label} checkpoint does not fit the model ({info}); "
+            f"shape mismatches: {mismatched[:4]}; missing: {missing[:4]}; unexpected: {unexpected[:4]}"
+        )
+    model.load_state_dict(matched, strict=False)
+    return info
+
+
+def _direct_fit(model: nn.Module, sd: dict[str, torch.Tensor]) -> float:
+    cur = model.state_dict()
+    return sum(1 for k, v in sd.items() if k in cur and tuple(cur[k].shape) == tuple(v.shape)) / float(max(len(cur), 1))
+
+
+def load_acoustic_init(ac: XsrAcousticModel, path: str, *, arch: str, label: str, tag: str) -> dict[str, Any]:
+    """Load acoustic weights from any supported checkpoint, same-arch or v5 -> v6 surgical."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"{label} not found (fail-closed): {path}")
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    sd, key = _pick_state_dict(ck, ACOUSTIC_SD_KEYS, ac, label="acoustic")
+    fit = _direct_fit(ac, sd)
+    if fit >= 0.98:
+        info = _load_state_checked(ac, sd, label=label)
+        info.update({"mode": "direct", "key": key})
+    elif arch == "v6":
+        ws = warmstart_acoustic_v6_from_v5(ac, sd)
+        covered = sum(int(ws.get(k, 0)) for k in ("exact", "partial", "pruned_ffn", "widened_flow"))
+        target_n = len(ac.state_dict())
+        if covered < int(0.90 * target_n):
+            raise RuntimeError(f"RT-2 fail-closed: v5->v6 acoustic warmstart from {path} covered only {covered}/{target_n}: {ws}")
+        info = {"mode": "surgical_v5_to_v6", "key": key, "covered": covered, "target": target_n, "stats": dict(ws)}
+    else:
+        raise RuntimeError(
+            f"fail-closed: {label} {path} [{key}] fits only {fit:.2%} of the --arch {arch} acoustic model "
+            "(wrong architecture or wrong checkpoint?)"
+        )
+    info["path"] = str(path)
+    info["smoothquant_folded"] = bool(isinstance(ck, dict) and ck.get("smoothquant_folded"))
+    print(f"[{tag}] {label}: loaded acoustic from {path} [{key}] -> {info['mode']} "
+          f"({info.get('matched', info.get('covered'))}/{info['target']})", flush=True)
+    return info
+
+
+def load_vocoder_init(
+    voc: XsrVocos, path: str, *, label: str, tag: str, keys: tuple[str, ...] = VOCODER_SD_KEYS,
+    ck: Any = None,
+) -> dict[str, Any]:
+    """Load vocoder weights from `vocos_v6_latest.pt`, an e2e checkpoint, a DiLoCo merge, or the
+    v5 champion archive.  A v5-shaped vocoder going into a v6 model takes the surgical path."""
+    if ck is None:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"{label} not found (fail-closed): {path}")
+        ck = torch.load(path, map_location="cpu", weights_only=False)
+    sd, key = _pick_state_dict(ck, keys, voc, label="vocoder")
+    fit = _direct_fit(voc, sd)
+    if fit >= 0.98:
+        info = _load_state_checked(voc, sd, label=label)
+        info.update({"mode": "direct", "key": key})
+    elif voc.cfg.source_true_v6:
+        ws = warmstart_vocos_v6_from_v5(voc, sd)
+        covered = int(ws.get("exact", 0)) + int(ws.get("partial", 0))
+        if len(sd) == 0 or covered < int(0.90 * len(sd)):
+            raise RuntimeError(f"RT-2 fail-closed: v5->v6 vocoder warmstart from {path} covered only {covered}/{len(sd)}: {ws}")
+        info = {"mode": "surgical_v5_to_v6", "key": key, "covered": covered, "target": len(sd), "stats": dict(ws)}
+    else:
+        raise RuntimeError(
+            f"fail-closed: {label} {path} [{key}] fits only {fit:.2%} of the vocoder "
+            "(wrong architecture or wrong checkpoint?)"
+        )
+    info["path"] = str(path)
+    info["smoothquant_folded"] = bool(isinstance(ck, dict) and ck.get("smoothquant_folded"))
+    info["has_discriminators"] = bool(isinstance(ck, dict) and ("disc_bs" in ck or "disc_tri" in ck))
+    print(f"[{tag}] {label}: loaded vocoder from {path} [{key}] -> {info['mode']} "
+          f"({info.get('matched', info.get('covered'))}/{info['target']})", flush=True)
+    return info
+
+
+def _sha256_file(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _atomic_torch_save(obj: Any, path: Path) -> None:
+    """Never leave a truncated checkpoint behind: write next to the target, then rename."""
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+def _loss_state(mod: nn.Module) -> dict[str, torch.Tensor]:
+    return {k: v.detach().cpu().clone() for k, v in mod.state_dict().items()}
+
+
+def _load_loss_state(mod: nn.Module, state: Any) -> int:
+    """Restore a loss module's own running state (e.g. dual multipliers); same-shape entries only."""
+    if not isinstance(state, dict):
+        return 0
+    own = mod.state_dict()
+    fit = {k: v for k, v in state.items() if k in own and tuple(own[k].shape) == tuple(v.shape)}
+    mod.load_state_dict(fit, strict=False)
+    return len(fit)
+
+
+class _FixedSeed:
+    """Run a block under a fixed torch seed, then hand the training RNG stream back.
+
+    The controller_dev refresh samples free-run prosody.  Without this, every refresh would
+    compare a different noise draw against the step-0 baseline, and would also shift the
+    training stream by however many draws it consumed.
+    """
+
+    def __init__(self, seed: int, device: torch.device):
+        self.seed, self.device = int(seed), device
+        self._cpu: Any = None
+        self._cuda: Any = None
+
+    def __enter__(self) -> "_FixedSeed":
+        self._cpu = torch.random.get_rng_state()
+        if self.device.type == "cuda":
+            self._cuda = torch.cuda.get_rng_state_all()
+        torch.manual_seed(self.seed)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        torch.random.set_rng_state(self._cpu)
+        if self._cuda is not None:
+            torch.cuda.set_rng_state_all(self._cuda)
+        elif self.device.type == "mps":
+            # MPS exposes no get/set of its generator state; re-seed it from the restored CPU stream.
+            torch.mps.manual_seed(int(torch.randint(0, 2**31 - 1, (1,)).item()))
+
+
+def _git_head(repo: Path) -> str:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False,
+        ).stdout.strip()
+    except Exception:
+        return ""
+
+
+def build_rho_schedule(levels_csv: str, *, rho0: float, floor: float, target: float, transfer_min: float):
+    """RhoSchedule confined to `[floor, target]`.
+
+    `target <= 0` means "top of --rho-levels".  `floor == target` pins rho (a fixed-budget A/B).
+    The ladder is the configured levels inside the interval plus both end points, so a passing
+    gate can always climb from the floor and a failing gate can never drop below it.
+    """
+    levels = sorted({float(x) for x in levels_csv.split(",") if x.strip()})
+    if not levels:
+        raise ValueError("--rho-levels is empty")
+    top = float(target) if target and target > 0.0 else levels[-1]
+    if not (0.0 <= floor <= top):
+        raise ValueError(f"need 0 <= --rho-floor ({floor}) <= --rho-target ({top})")
+    ladder = sorted({lv for lv in levels if floor <= lv <= top} | {float(floor), top})
+    start = min(max(float(rho0), float(floor)), top)
+    sched = RhoSchedule(levels=tuple(ladder), transfer_min=float(transfer_min), floor=float(floor), rho0=start)
+    return sched, ladder
+
+
+def clamp_rho(sched: Any, floor: float, top: float) -> float:
+    sched.rho = min(max(float(sched.rho), float(floor)), float(top))
+    return sched.rho
+
+
+def gate_decision(
+    *, anchor_l1: float, anchor_base: float | None, p15_ms: float | None, p15_base: float | None,
+    ctc: float | None, ctc_base: float | None, anchor_tol: float, p15_target_ms: float, p15_tol: float,
+    ctc_tol: float, ctc_abs_max: float,
+) -> dict[str, Any]:
+    """Pass/fail for the anchor and content gates, relative to this run's own step-0 values.
+
+    * anchor: copy-synth mel L1 may not rise more than `anchor_tol` over its step-0 value.
+    * pause: the 1.5x sentence-pause median passes when it reaches `p15_target_ms`, or when it
+      has not shrunk by more than `p15_tol` from step 0 (a warm start that begins below the
+      target is not failed for where it began).
+    * content: free-run CTC NLL may not rise more than `ctc_tol` over step 0, and never above
+      `ctc_abs_max`.
+    A gate with no measurement is reported as `None` and does not fail the step.
+    """
+    out: dict[str, Any] = {}
+    l1_ok = math.isfinite(anchor_l1) and (anchor_base is None or anchor_l1 <= anchor_base * (1.0 + anchor_tol) + 0.05)
+    out["anchor_l1_ok"] = bool(l1_ok)
+    if p15_ms is None:
+        out["p15_ok"] = None
+    else:
+        floor_ms = p15_target_ms if p15_base is None else min(p15_target_ms, p15_base * (1.0 - p15_tol))
+        out["p15_ok"] = bool(p15_ms >= floor_ms)
+        out["p15_floor_ms"] = round(float(floor_ms), 2)
+    if ctc is None:
+        out["ctc_ok"] = None
+    else:
+        lim = ctc_abs_max if ctc_base is None else min(ctc_abs_max, ctc_base * (1.0 + ctc_tol) + 0.10)
+        out["ctc_ok"] = bool(math.isfinite(ctc) and ctc <= lim)
+        out["ctc_limit"] = round(float(lim), 4)
+    out["anchor_ok"] = bool(l1_ok and out["p15_ok"] is not False)
+    out["wer_ok"] = bool(out["ctc_ok"] is not False)
+    return out
+
+
+def set_pct_weight(suite: nn.Module, w_pct: float) -> str:
+    """Set the F5 PCT sub-term weight on the hvo6 suite, or raise if this build has no knob.
+
+    At `1b7d49e` PCT is a frozen sentinel (`F5/pct`), so a non-zero weight is only accepted when
+    the suite reports that its partition no longer lists it as one.
+    """
+    setter = getattr(suite, "set_pct_weight", None)
+    if callable(setter):
+        setter(float(w_pct))
+        return "suite.set_pct_weight"
+    coupling = getattr(suite, "f5_coupling", None)
+    if coupling is None or not hasattr(coupling, "w_pct"):
+        raise RuntimeError("--w-pct: this hvo6 build exposes no PCT weight (no set_pct_weight, no f5_coupling.w_pct)")
+    sentinels = tuple(getattr(suite, "partition", {}).get("F5", {}).get("sentinel", ()))
+    if float(w_pct) != 0.0 and bool(getattr(suite, "enforce_sentinel_split", False)) and "F5/pct" in sentinels:
+        raise RuntimeError(
+            "--w-pct > 0 refused: F5/pct is a frozen sentinel in this hvo6 partition "
+            f"({getattr(suite, 'partition_sha256', '?')[:16]}...). Training it would break the RT-33 "
+            "active/sentinel split; merge the hvo6 change that moves PCT to the active set first."
+        )
+    coupling.w_pct = float(w_pct)
+    return "f5_coupling.w_pct"
+
+
+class GroupLrCoreOnlyAdamW:
+    """`CoreOnlyAdamWController` with one learning-rate multiplier per parameter tensor.
+
+    The wrapped controller has a single `lr`.  A tensor with multiplier `r` is stepped in the
+    rescaled coordinate `q = p / r`: gradients are multiplied by `r` on the way in and the
+    resulting move by `r` on the way out.  Adam is invariant to that gradient scale, so the core
+    move is exactly `r * lr * m_hat / sqrt(v_hat)`, and every gradient-update inner product is
+    unchanged, so the protected-cone guarantee holds for the move that is actually applied.
+    """
+
+    def __init__(self, inner: Any, lr_scales: list[float]):
+        self.inner = inner
+        self.lr_scales = [float(r) for r in lr_scales]
+        if len(self.lr_scales) != len(inner.params):
+            raise ValueError("one lr scale per controlled parameter tensor is required")
+        self._scaled = [i for i, r in enumerate(self.lr_scales) if abs(r - 1.0) > 1e-12]
+
+    @property
+    def lr(self) -> float:
+        return float(self.inner.lr)
+
+    @lr.setter
+    def lr(self, value: float) -> None:
+        self.inner.lr = float(value)
+
+    def _scale(self, grads: Any) -> list[torch.Tensor]:
+        out = list(grads)
+        for i in self._scaled:
+            if out[i] is not None:
+                out[i] = out[i] * self.lr_scales[i]
+        return out
+
+    @torch.no_grad()
+    def step(self, g0: Any, family_grads: dict[str, Any], protected: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self._scaled:
+            return self.inner.step(g0, family_grads, protected=protected)
+        before = {i: self.inner.params[i].detach().clone() for i in self._scaled}
+        info = self.inner.step(
+            self._scale(g0), {k: self._scale(v) for k, v in family_grads.items()},
+            protected=None if protected is None else {k: self._scale(v) for k, v in protected.items()},
+        )
+        if info.get("skipped"):
+            return info
+        lr, wd = float(self.inner.lr), float(self.inner.wd)
+        for i in self._scaled:
+            r = self.lr_scales[i]
+            p = self.inner.params[i]
+            move = info["delta0"][i] + info["delta_aux"][i]
+            p.copy_(before[i] * (1.0 - r * lr * wd) + r * move)
+        return info
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "t": int(self.inner.t),
+            "exp_avg": [m.detach().cpu() for m in self.inner.exp_avg],
+            "exp_avg_sq": [v.detach().cpu() for v in self.inner.exp_avg_sq],
+            "lr_scales": list(self.lr_scales),
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        if len(state["exp_avg"]) != len(self.inner.exp_avg):
+            raise RuntimeError("core-only AdamW state does not match the parameter union")
+        for dst, src in zip(self.inner.exp_avg, state["exp_avg"], strict=True):
+            dst.copy_(src.to(device=dst.device, dtype=dst.dtype))
+        for dst, src in zip(self.inner.exp_avg_sq, state["exp_avg_sq"], strict=True):
+            dst.copy_(src.to(device=dst.device, dtype=dst.dtype))
+        self.inner.t = int(state["t"])
 
 
 def _call_disc(disc: nn.Module, wav_real: torch.Tensor, wav_fake: torch.Tensor, *, no_grad_real: bool = False):
@@ -197,6 +704,10 @@ class _JsrLexicalRecognizerAdapter(nn.Module):
         x = self.jsr.cmvn(mel)
         h, enc_lens, _ = self.jsr.encoder(x, mel_lens, capture_indices=(), chunk=0)
         logits = self.jsr.ctc_head(h.float())
+        if logits.device.type == "mps":
+            # MPS has no native CTC loss.  Hand the logits to the CPU here (the transfer is
+            # differentiable) so the lattice CTC and its backward never depend on the op fallback.
+            return logits.cpu(), enc_lens.cpu()
         return logits, enc_lens
 
 
@@ -305,7 +816,9 @@ def pause_floor_15x_loss(
 def compute_gt_phone_duration_floors(ds: Any, vocab_size: int = 256, min_floor_frames: float = 2.0) -> torch.Tensor:
     """Compute GT fastest-5% per-phone frame duration floors from training alignment durations."""
     by_phone: dict[int, list[int]] = defaultdict(list)
-    align_map = getattr(ds, "align", None)
+    # `MultiSentenceJennyDatasetV5` keeps its alignments in `.aligns`; reading `.align` returned
+    # None and left every floor at `min_floor_frames`.
+    align_map = getattr(ds, "aligns", None) or getattr(ds, "align", None)
     if isinstance(align_map, dict):
         for r in getattr(ds, "rows", []):
             ent = align_map.get(r["uid"])
@@ -556,6 +1069,12 @@ def main() -> None:
     ap.add_argument("--refbank", default="")
     ap.add_argument("--refbank-v6", default="", help="Frozen ReferenceBankV6 (.npz or prefix) for signed z-offsets, r_f, coupling scale & Route B quantiles")
     ap.add_argument("--core-only-adamw", action="store_true", help="Use CoreOnlyAdamWController (Adam moments see core gradients only)")
+    ap.add_argument("--controller-gram", action="store_true",
+                    help="Opt-in Gram-matrix FullParameterBudgetController.combine (same flag as train_v6_vocoder_48k.py: "
+                         "no parameter-sized FP64 / host transfers; falls back to the reference path, counted, on any doubt). "
+                         "Default OFF = reference path.")
+    ap.add_argument("--controller-gram-precision", default="auto", choices=["auto", "fp64", "fp32"],
+                    help="Gram accumulation: auto = fp64 on CPU/CUDA, float32 (chunked) on MPS")
     ap.add_argument("--exclude-uids", default="", help="Optional extra UID exclusion file (fail-closed if specified and missing)")
     ap.add_argument("--splits-json", default="", help="Verified splits_v6.json (required fail-closed unless --allow-unsplit-smoke)")
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
@@ -567,8 +1086,9 @@ def main() -> None:
     ap.add_argument("--warmstart-v5-vocoder", default="", help="Warm-start Track B vocoder from v5 champion weights")
     ap.add_argument("--diloco-anchor", default="", help="DiLoCo anchor E2E checkpoint for delta tracking")
     ap.add_argument("--worker-id", default="worker0")
-    ap.add_argument("--init-disc", default="")
-    ap.add_argument("--resume", default="")
+    ap.add_argument("--init-disc", default="", help="Stage 3: warm-start discriminators from a checkpoint holding disc_bs/disc_tri (e.g. vocos_v6_latest.pt)")
+    ap.add_argument("--resume", default="", help="Checkpoint to resume (fail-closed if missing), or 'auto' = <out-dir>/e2e_stage{N}_v6_latest.pt when it exists")
+    ap.add_argument("--allow-random-init", action="store_true", help="Allow a model with no init checkpoint (synthetic smoke tests only)")
     ap.add_argument("--jsr-ckpt", default="")
     ap.add_argument("--jsr-spm", default="")
     ap.add_argument("--steps", type=int, default=40_000)
@@ -583,6 +1103,21 @@ def main() -> None:
     ap.add_argument("--route-d-every", type=int, default=2, help="Target-anchored two-draw cadence")
     ap.add_argument("--rho0", type=float, default=0.05)
     ap.add_argument("--rho-levels", default="0.0,0.05,0.10,0.15")
+    ap.add_argument("--rho-floor", type=float, default=0.02, help="Lowest rho a failed gate can halve down to")
+    ap.add_argument("--rho-target", type=float, default=0.0, help="Highest rho the schedule may earn (0 = top of --rho-levels); equal to --rho-floor pins rho")
+    ap.add_argument("--transfer-min", type=float, default=0.50, help="Sentinel transfer ratio T required for a rho step up")
+    ap.add_argument("--w-pct", type=float, default=None, help="F5 PCT sub-term weight (unset = hvo6 default). Refused while F5/pct is a frozen sentinel")
+    ap.add_argument("--gate-anchor-tol", type=float, default=0.05, help="Allowed relative rise of controller_dev copy-synth mel L1 over step 0")
+    ap.add_argument("--gate-p15-target-ms", type=float, default=140.0, help="1.5x sentence-pause median that always passes the pause gate")
+    ap.add_argument("--gate-p15-tol", type=float, default=0.10, help="Allowed relative shrink of the 1.5x pause median versus step 0")
+    ap.add_argument("--gate-ctc-tol", type=float, default=0.25, help="Allowed relative rise of free-run CTC NLL over step 0")
+    ap.add_argument("--gate-ctc-max", type=float, default=5.0, help="Absolute ceiling on free-run CTC NLL")
+    ap.add_argument("--gate-min-active-delta", type=float, default=0.05,
+                    help="A family's sentinel transfer ratio is only defined once its active features moved this far "
+                         "(robust-z units beyond the human noise floor) from step 0; smaller moves are noise and do not vote")
+    ap.add_argument("--physio-clips", type=int, default=12, help="controller_dev clips scored by the /v3 physiology monitor per refresh (0 = off)")
+    ap.add_argument("--v3-anchor-bank", default="", help="human_ref_profiles_v6.json; enables the benchmark's pct_bandpass_dist in the physiology monitor")
+    ap.add_argument("--log-every", type=int, default=50)
     ap.add_argument("--wavlm-model", default="microsoft/wavlm-base-plus")
     ap.add_argument("--no-wavlm", action="store_true")
     ap.add_argument("--freerun-temp", type=float, default=0.80)
@@ -609,12 +1144,39 @@ def main() -> None:
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     device, amp_dtype = _select_device(args.device)
+    tag = f"S{args.stage}-v6/{args.arch}"
 
     cache_dir = Path(args.cache_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     cmvn = json.loads((cache_dir / "cmvn_48k.json").read_text(encoding="utf-8"))
     wh = cmvn["prosody_whitening"]
+
+    # Fail closed on every optional input that was named but does not exist.  Each of these used
+    # to be skipped silently, which turns a typo into a run without CTC / breaths / reference bank.
+    for flag, val in (("--jsr-ckpt", args.jsr_ckpt), ("--jsr-spm", args.jsr_spm), ("--breath-bank", args.breath_bank),
+                      ("--refbank", args.refbank), ("--init-disc", args.init_disc), ("--v3-anchor-bank", args.v3_anchor_bank)):
+        if val and not os.path.isfile(val):
+            raise FileNotFoundError(f"{flag} not found (fail-closed): {val}")
+    if bool(args.jsr_ckpt) != bool(args.jsr_spm):
+        raise ValueError("--jsr-ckpt and --jsr-spm must be given together")
+    if args.refbank and not args.refbank.endswith(".safetensors"):
+        raise ValueError(f"--refbank must be a .safetensors hvo4 ReferenceBank: {args.refbank}")
+    if args.batch_size < 1 or args.grad_accum < 1:
+        raise ValueError("--batch-size and --grad-accum must be >= 1")
+
+    latest_name = f"e2e_stage{args.stage}_v6_latest.pt"
+    resume_path = ""
+    if args.resume == "auto":
+        if (out_dir / latest_name).is_file():
+            resume_path = str(out_dir / latest_name)
+        else:
+            print(f"[{tag}] --resume auto: no {out_dir / latest_name}; starting from the init checkpoints", flush=True)
+    elif args.resume:
+        if not os.path.isfile(args.resume):
+            raise FileNotFoundError(f"--resume not found (fail-closed): {args.resume}")
+        resume_path = args.resume
+    init_report: dict[str, Any] = {}
 
     exclude_uids: set[str] = set()
     if args.exclude_uids:
@@ -654,45 +1216,45 @@ def main() -> None:
     )
 
     # Load acoustic weights (DiLoCo anchor > v5->v6 warmstart > init_acoustic)
+    # Every source goes through the same checked loader: the sub-dict must belong to this model
+    # and must cover it, or the run stops here.
     ac_anchor_sd: dict[str, torch.Tensor] | None = None
     voc_anchor_sd: dict[str, torch.Tensor] | None = None
-    if args.diloco_anchor and not args.resume:
-        if not os.path.exists(args.diloco_anchor):
-            raise FileNotFoundError(f"--diloco-anchor not found (fail-closed): {args.diloco_anchor}")
-        ack = torch.load(args.diloco_anchor, map_location="cpu", weights_only=False)
-        ac_sd = _extract_sd(ack, ("swa", "ema", "acoustic", "model"))
-        miss, unexp = ac.load_state_dict(ac_sd, strict=False)
-        matched = len(ac.state_dict()) - len(miss)
-        if matched < int(0.90 * len(ac.state_dict())):
-            raise RuntimeError(f"DiLoCo acoustic anchor coverage too low ({matched}/{len(ac.state_dict())})")
-        ac_anchor_sd = {k: v.detach().cpu().clone() for k, v in ac.state_dict().items()}
-        print(f"[S{args.stage}-v6] Loaded DiLoCo acoustic anchor {args.diloco_anchor} ({matched}/{len(ac.state_dict())})", flush=True)
-    elif args.warmstart_v5_acoustic and not args.resume:
-        if not os.path.exists(args.warmstart_v5_acoustic):
-            raise FileNotFoundError(f"--warmstart-v5-acoustic not found (fail-closed): {args.warmstart_v5_acoustic}")
-        wck = torch.load(args.warmstart_v5_acoustic, map_location="cpu", weights_only=False)
-        wsd = _extract_sd(wck, ("swa", "ema", "acoustic", "model"))
-        if args.arch == "v6":
-            ws_info = warmstart_acoustic_v6_from_v5(ac, wsd)
-            covered = sum(int(ws_info.get(k, 0)) for k in ("exact", "partial", "pruned_ffn", "widened_flow"))
-            target_n = len(ac.state_dict())
-            if target_n == 0 or covered < int(0.90 * target_n):
-                raise RuntimeError(f"RT-2 fail-closed: v5->v6 acoustic warmstart covered only {covered}/{target_n}: {ws_info}")
-            print(f"[S{args.stage}-v6] Surgical v5->v6 acoustic warmstart ({covered}/{target_n} target tensors): {ws_info}", flush=True)
+    for flag, val in (("--diloco-anchor", args.diloco_anchor), ("--warmstart-v5-acoustic", args.warmstart_v5_acoustic),
+                      ("--init-acoustic", args.init_acoustic), ("--warmstart-v5-vocoder", args.warmstart_v5_vocoder),
+                      ("--init-vocoder", args.init_vocoder)):
+        if val and not os.path.isfile(val):
+            raise FileNotFoundError(f"{flag} not found (fail-closed): {val}")
+    if not resume_path:
+        ac_src = next(((f, v) for f, v in (("--diloco-anchor", args.diloco_anchor),
+                                           ("--warmstart-v5-acoustic", args.warmstart_v5_acoustic),
+                                           ("--init-acoustic", args.init_acoustic)) if v), None)
+        if ac_src is not None:
+            init_report["acoustic"] = load_acoustic_init(ac, ac_src[1], arch=args.arch, label=ac_src[0], tag=tag)
+            init_report["acoustic"]["flag"] = ac_src[0]
+        elif not args.allow_random_init:
+            raise ValueError(
+                "fail-closed: no acoustic init (--diloco-anchor / --warmstart-v5-acoustic / --init-acoustic / --resume). "
+                "Pass --allow-random-init only for synthetic smoke tests."
+            )
         else:
-            miss, unexp = ac.load_state_dict(wsd, strict=False)
-            matched = len(ac.state_dict()) - len(miss)
-            if len(wsd) == 0 or matched < int(0.90 * len(wsd)):
-                raise RuntimeError(f"RT-2 fail-closed: v5 acoustic init matched only {matched}/{len(wsd)}")
-    elif args.init_acoustic and not args.resume:
-        if not os.path.exists(args.init_acoustic):
-            raise FileNotFoundError(f"--init-acoustic not found (fail-closed): {args.init_acoustic}")
-        ick = torch.load(args.init_acoustic, map_location="cpu", weights_only=False)
-        ac.load_state_dict(_extract_sd(ick, ("swa", "ema", "acoustic", "model")), strict=False)
-    ac.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
+            init_report["acoustic"] = {"mode": "random_init"}
+            print(f"[{tag}] WARNING: acoustic model starts from RANDOM INIT (--allow-random-init)", flush=True)
+    cache_mean = torch.tensor(cmvn["mean"], dtype=torch.float32)
+    cache_istd = torch.tensor(cmvn["istd"], dtype=torch.float32)
+    if init_report.get("acoustic", {}).get("mode") not in (None, "random_init"):
+        # The warm-started weights were trained against the CMVN stored with them.  If the cache
+        # carries different statistics, the model starts on shifted inputs; say so up front.
+        sd0 = ac.state_dict()
+        if "cmvn.mean" in sd0 and "cmvn.istd" in sd0:
+            d_mean = float((sd0["cmvn.mean"].float().cpu().reshape(-1) - cache_mean).abs().max())
+            d_istd = float((sd0["cmvn.istd"].float().cpu().reshape(-1) - cache_istd).abs().max())
+            init_report["acoustic"]["cmvn_max_abs_diff_vs_cache"] = {"mean": round(d_mean, 6), "istd": round(d_istd, 6)}
+            if d_mean > 1e-3 or d_istd > 1e-3:
+                print(f"[{tag}] WARNING: init checkpoint CMVN differs from {cache_dir / 'cmvn_48k.json'} "
+                      f"(max |d mean|={d_mean:.4f}, max |d istd|={d_istd:.4f}); the cache values are used", flush=True)
+    ac.set_cmvn(cache_mean, cache_istd)
     ac.set_prosody_whitening(wh)
-    if ac_anchor_sd is None:
-        ac_anchor_sd = {k: v.detach().cpu().clone() for k, v in ac.state_dict().items()}
 
     # Dataset & DataLoader (multi-sentence crops for Route C)
     breath_bank = RealBreathRoomBank(args.breath_bank)
@@ -704,22 +1266,14 @@ def main() -> None:
     )
     if splits_payload is not None:
         assert_train_eval_disjoint([r["uid"] for r in ds.rows], splits_payload, label=f"acoustic_s{args.stage}_ds")
-    import hashlib as _hl
     _e2e_uids_sorted = sorted(r["uid"] for r in ds.rows)
-    _e2e_uids_sha = _hl.sha256("\n".join(_e2e_uids_sorted).encode("utf-8")).hexdigest()
-    (out_dir / "run_config.json").write_text(json.dumps({
-        "schema": f"xsr.run_config.e2e_stage{args.stage}/v6",
-        "worker_id": args.worker_id,
-        "stage": args.stage,
-        "arch": args.arch,
-        "ac_preset": ac_preset,
-        "voc_preset": voc_preset,
-        "seed": args.seed,
-        "splits_manifest_sha256": splits_payload["manifest_sha256"] if splits_payload is not None else "",
-        "actual_train_uid_count": len(_e2e_uids_sorted),
-        "actual_train_uid_sha256": _e2e_uids_sha,
-    }, indent=2) + "\n", encoding="utf-8")
+    _e2e_uids_sha = hashlib.sha256("\n".join(_e2e_uids_sorted).encode("utf-8")).hexdigest()
     sampler = BucketBatchSampler(ds, batch_size=args.batch_size, seed=args.seed)
+    if len(sampler) == 0:
+        raise ValueError(
+            f"fail-closed: {len(ds)} training items cannot fill one batch of {args.batch_size} "
+            f"(rows={len(ds.rows)} after split/exclusion/length filters)"
+        )
     dl = DataLoader(
         ds, batch_sampler=sampler, num_workers=args.workers, collate_fn=collate_v5,
         pin_memory=(device.type == "cuda"), persistent_workers=(args.workers > 0),
@@ -752,39 +1306,59 @@ def main() -> None:
             f"MACs/s={vmacs['total_macs_m']:.1f}M)",
             flush=True,
         )
-        if args.diloco_anchor and not args.resume:
-            ack = torch.load(args.diloco_anchor, map_location="cpu", weights_only=False)
-            vsd = _extract_sd(ack, ("vocoder_swa", "vocoder_ema", "vocoder", "vocos"))
-            if isinstance(vsd, dict) and vsd is not ack:
-                voc.load_state_dict(vsd, strict=False)
-            voc_anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
-        elif args.warmstart_v5_vocoder and not args.resume:
-            if not os.path.exists(args.warmstart_v5_vocoder):
-                raise FileNotFoundError(f"--warmstart-v5-vocoder not found (fail-closed): {args.warmstart_v5_vocoder}")
-            vck = torch.load(args.warmstart_v5_vocoder, map_location="cpu", weights_only=False)
-            vsd = _extract_sd(vck, ("vocoder_swa", "vocoder_ema", "vocoder", "vocos", "swa", "ema", "model"))
-            if voc_cfg.source_true_v6:
-                vws = warmstart_vocos_v6_from_v5(voc, vsd)
-                vcov = int(vws.get("exact", 0)) + int(vws.get("partial", 0))
-                if len(vsd) == 0 or vcov < int(0.90 * len(vsd)):
-                    raise RuntimeError(f"RT-2 fail-closed: v5->v6 vocoder warmstart covered only {vcov}/{len(vsd)}: {vws}")
-                print(f"[S3-v6] Surgical v5->v6 vocoder warmstart ({vcov}/{len(vsd)}): {vws}", flush=True)
-            else:
-                vmiss, _ = voc.load_state_dict(vsd, strict=False)
-                vmat = len(voc.state_dict()) - len(vmiss)
-                if len(vsd) == 0 or vmat < int(0.90 * len(vsd)):
-                    raise RuntimeError(f"RT-2 fail-closed: v5 vocoder init matched only {vmat}/{len(vsd)}")
-        elif args.init_vocoder and not args.resume:
-            if not os.path.exists(args.init_vocoder):
-                raise FileNotFoundError(f"--init-vocoder not found (fail-closed): {args.init_vocoder}")
-            vck = torch.load(args.init_vocoder, map_location="cpu", weights_only=False)
-            voc.load_state_dict(_extract_sd(vck, ("vocoder_swa", "vocoder_ema", "vocoder", "vocos", "swa", "ema", "model")), strict=False)
-        voc.set_cmvn(torch.tensor(cmvn["mean"], dtype=torch.float32), torch.tensor(cmvn["istd"], dtype=torch.float32))
-        if voc_anchor_sd is None:
-            voc_anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
+        if not resume_path:
+            # Precedence: a DiLoCo anchor that actually carries a vocoder, then --warmstart-v5-vocoder,
+            # then --init-vocoder.  An acoustic-only anchor (Stage 2 merge) carries none, and used to
+            # leave the vocoder at random init while --init-vocoder was skipped.
+            loaded_voc = False
+            if args.diloco_anchor:
+                ack = torch.load(args.diloco_anchor, map_location="cpu", weights_only=False)
+                has_voc = isinstance(ack, dict) and any(_is_state_dict(ack.get(k)) for k in VOCODER_ONLY_SD_KEYS)
+                if has_voc:
+                    init_report["vocoder"] = load_vocoder_init(
+                        voc, args.diloco_anchor, label="--diloco-anchor", tag=tag, keys=VOCODER_ONLY_SD_KEYS, ck=ack,
+                    )
+                    init_report["vocoder"]["flag"] = "--diloco-anchor"
+                    loaded_voc = True
+                else:
+                    print(f"[{tag}] --diloco-anchor {args.diloco_anchor} carries no vocoder state; "
+                          "falling back to --warmstart-v5-vocoder / --init-vocoder", flush=True)
+                del ack
+            if not loaded_voc:
+                voc_src = next(((f, v) for f, v in (("--warmstart-v5-vocoder", args.warmstart_v5_vocoder),
+                                                    ("--init-vocoder", args.init_vocoder)) if v), None)
+                if voc_src is not None:
+                    init_report["vocoder"] = load_vocoder_init(voc, voc_src[1], label=voc_src[0], tag=tag)
+                    init_report["vocoder"]["flag"] = voc_src[0]
+                    if init_report["vocoder"].get("has_discriminators") and not args.init_disc:
+                        print(f"[{tag}] note: {voc_src[1]} also holds trained discriminators; pass "
+                              f"--init-disc {voc_src[1]} to start the GAN from them instead of from scratch", flush=True)
+                elif not args.allow_random_init:
+                    raise ValueError(
+                        "fail-closed: Stage 3 has no vocoder init (--diloco-anchor with a vocoder / "
+                        "--warmstart-v5-vocoder / --init-vocoder / --resume). Pass --allow-random-init only for smoke tests."
+                    )
+                else:
+                    init_report["vocoder"] = {"mode": "random_init"}
+                    print(f"[{tag}] WARNING: vocoder starts from RANDOM INIT (--allow-random-init)", flush=True)
+        voc.set_cmvn(cache_mean, cache_istd)
 
         disc_bs = BandSplitSpectralDiscriminator48k(sr=voc_cfg.sample_rate).to(device)
         disc_tri = TriDiscriminatorV4(sr=voc_cfg.sample_rate).to(device)
+        if args.init_disc and not resume_path:
+            dck = torch.load(args.init_disc, map_location="cpu", weights_only=False)
+            disc_loaded = {}
+            for dkey, dmod in (("disc_bs", disc_bs), ("disc_tri", disc_tri)):
+                dsd = dck.get(dkey) if isinstance(dck, dict) else None
+                if dkey == "disc_tri" and not _is_state_dict(dsd) and isinstance(dck, dict):
+                    dsd = dck.get("disc")
+                if _is_state_dict(dsd):
+                    disc_loaded[dkey] = _load_state_checked(dmod, dsd, label=f"--init-disc[{dkey}]")
+            if not disc_loaded:
+                raise RuntimeError(f"fail-closed: --init-disc {args.init_disc} holds neither disc_bs nor disc_tri")
+            init_report["discriminators"] = {"path": args.init_disc, **disc_loaded}
+            print(f"[{tag}] --init-disc: loaded {sorted(disc_loaded)} from {args.init_disc}", flush=True)
+            del dck
         ms_mel_loss = MultiScaleMelLoss(V2_48K).to(device)
         erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=voc_cfg.sample_rate).to(device)
         lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples).to(device)
@@ -801,17 +1375,65 @@ def main() -> None:
             print("[S3-v6] Wired CompleteSpanLatticeCTCLoss on JsrWaveformCriticV4 adapter", flush=True)
 
     # Optional SmoothQuant + Rust-exact INT8 QAT (using fixed qat.py FP32 allowlist!)
-    if args.smoothquant_fold and not args.resume:
-        calibrate_and_apply_smoothquant(
-            ac, voc, dl, device,
-            n_batches=args.smoothquant_calib_batches, alpha=args.smoothquant_alpha,
-        )
+    # The fold rescales LN -> Linear pairs.  It is applied exactly once per lineage: a checkpoint
+    # that was already folded says so (`smoothquant_folded`) and is not folded again.
+    init_folded = {k: bool(v.get("smoothquant_folded")) for k, v in init_report.items() if k in ("acoustic", "vocoder")}
+    smoothquant_info: dict[str, Any] = {"requested": bool(args.smoothquant_fold), "applied_this_run": False,
+                                        "alpha": args.smoothquant_alpha, "calib_batches": args.smoothquant_calib_batches}
+    smoothquant_folded = any(init_folded.values())
+    if args.smoothquant_fold and not resume_path:
+        if init_folded and all(init_folded.values()):
+            print(f"[{tag}] --smoothquant-fold: init checkpoint(s) are already folded; not folding again", flush=True)
+        elif any(init_folded.values()):
+            raise RuntimeError(
+                f"fail-closed: --smoothquant-fold with a mix of folded and unfolded init checkpoints ({init_folded}); "
+                "fold both from unfolded checkpoints, or start both from folded ones."
+            )
+        else:
+            smoothquant_info.update(calibrate_and_apply_smoothquant(
+                ac, voc, dl, device,
+                n_batches=args.smoothquant_calib_batches, alpha=args.smoothquant_alpha,
+            ))
+            smoothquant_info["applied_this_run"] = True
+            smoothquant_folded = True
+    qat_layers = {"acoustic": 0, "vocoder": 0}
     if args.qat:
-        q_ac = apply_int8_qat(ac, is_vocos=False, postnet_layers=0, v4_mixed_precision=True)
-        print(f"[S{args.stage}-v6] Enabled Rust-exact INT8 QAT on {len(q_ac)} acoustic layers", flush=True)
-    if args.qat_vocos and voc is not None:
+        q_ac = apply_int8_qat(ac, is_vocos=False, postnet_layers=ac_cfg.postnet_layers, v4_mixed_precision=True)
+        qat_layers["acoustic"] = len(q_ac)
+        print(f"[{tag}] Enabled Rust-exact INT8 QAT on {len(q_ac)} acoustic layers", flush=True)
+    if args.qat_vocos:
+        if voc is None:
+            raise ValueError("--qat-vocos needs --stage 3 (Stage 2 trains no vocoder)")
         q_voc = apply_int8_qat(voc, is_vocos=True, postnet_layers=0, v4_mixed_precision=True)
-        print(f"[S3-v6] Enabled Rust-exact INT8 QAT on {len(q_voc)} vocoder layers", flush=True)
+        qat_layers["vocoder"] = len(q_voc)
+        print(f"[{tag}] Enabled Rust-exact INT8 QAT on {len(q_voc)} vocoder layers", flush=True)
+
+    # DiLoCo anchor = the weights this worker starts from, in the coordinates it trains in (after
+    # the fold).  It is written once so a resumed run diffs against the same anchor, and it has
+    # the layout `diloco_outer_step.py` and `--diloco-anchor` read.
+    anchor_state_path = out_dir / "diloco_anchor_state.pt"
+    if not resume_path:
+        ac_anchor_sd = {k: v.detach().cpu().clone() for k, v in ac.state_dict().items()}
+        if voc is not None:
+            voc_anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
+        anchor_payload: dict[str, Any] = {
+            "schema": "xsr.diloco_anchor_state/v6", "stage": args.stage, "arch": args.arch,
+            "cfg": ac_cfg.to_dict(), "vocoder_cfg": voc_cfg.to_dict(), "prosody_whitening": wh,
+            "smoothquant_folded": smoothquant_folded, "model": ac_anchor_sd, "ema": ac_anchor_sd,
+        }
+        if voc_anchor_sd is not None:
+            anchor_payload["vocoder"] = voc_anchor_sd
+            anchor_payload["vocoder_ema"] = voc_anchor_sd
+        _atomic_torch_save(anchor_payload, anchor_state_path)
+        del anchor_payload
+    elif anchor_state_path.is_file():
+        _anc = torch.load(anchor_state_path, map_location="cpu", weights_only=False)
+        ac_anchor_sd = _anc.get("model")
+        voc_anchor_sd = _anc.get("vocoder")
+        del _anc
+    else:
+        print(f"[{tag}] resume: no {anchor_state_path}; diloco_worker_delta.pt will not be written "
+              "(the anchor this run started from is unknown)", flush=True)
 
     ac_ema = copy.deepcopy(ac).eval()
     for p in ac_ema.parameters():
@@ -828,7 +1450,7 @@ def main() -> None:
 
     # Free-run prosody & rhythm critics (dead unused pros_disc & mel_disc removed!)
     hnd = HumanNormDistance(queue_size=512, min_pool=4).to(device)
-    if args.refbank and os.path.exists(args.refbank) and args.refbank.endswith(".safetensors"):
+    if args.refbank:
         ref_bank = ReferenceBank.load(args.refbank, verify=True)
         hnd = HumanNormDistance.from_bank(ref_bank, queue_size=512).to(device)
     freerun_pros_loss = FreeRunProsodyLoss(hnd, temp=args.freerun_temp).to(device)
@@ -851,28 +1473,62 @@ def main() -> None:
     voc_params = [p for p in voc.parameters() if p.requires_grad] if voc is not None else []
     gen_params = ac_params + voc_params
 
-    rho_levels = tuple(float(x) for x in args.rho_levels.split(",") if x.strip())
-    rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
+    rho_sched, rho_ladder = build_rho_schedule(
+        args.rho_levels, rho0=args.rho0, floor=args.rho_floor, target=args.rho_target, transfer_min=args.transfer_min,
+    )
+    rho_top = rho_ladder[-1]
+    print(f"[{tag}] rho schedule: start={rho_sched.rho:.4f} ladder={rho_ladder} floor={args.rho_floor} "
+          f"target={rho_top} transfer_min={args.transfer_min}", flush=True)
     fam_shares = dict(NOMINAL_FAMILY_SHARES)
-    controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
+    controller = FullParameterBudgetController(
+        gen_params, shares=fam_shares, rho=rho_sched,
+        gram=args.controller_gram, gram_precision=args.controller_gram_precision,
+    )
     if refbank_v6 is not None:
         fam_rel = {f: float(refbank_v6.family_reliability(f)) for f in fam_shares}
         controller.set_step_factors(reliability=fam_rel)
         print(f"[S{args.stage}-v6] Set controller reliability r_f from ReferenceBankV6: {fam_rel}", flush=True)
     family_need: dict[str, float] = {f: 1.0 for f in fam_shares}
-    core_only_opt: CoreOnlyAdamWController | None = None
+
+    w_pct_via = ""
+    if args.w_pct is not None:
+        if hpl_v6 is None:
+            raise ValueError("--w-pct needs --stage 3 (the F5 coupling loss is a waveform family)")
+        w_pct_via = set_pct_weight(hpl_v6, args.w_pct)
+        print(f"[{tag}] F5 PCT weight set to {args.w_pct} via {w_pct_via}", flush=True)
+    partition_sha = hpl_v6.partition_sha256 if hpl_v6 is not None else sentinel_partition_sha256()
+
+    core_only_opt: GroupLrCoreOnlyAdamW | None = None
     if args.core_only_adamw:
-        core_only_opt = CoreOnlyAdamWController(
-            gen_params, controller, lr=args.lr, betas=(0.8, 0.98), weight_decay=1e-4,
+        # One multiplier per tensor so the vocoder keeps --voc-lr (the wrapped controller has a
+        # single lr and used to step the vocoder at the acoustic rate).
+        voc_scale = float(args.voc_lr) / float(args.lr) if args.lr > 0 else 1.0
+        core_only_opt = GroupLrCoreOnlyAdamW(
+            CoreOnlyAdamWController(gen_params, controller, lr=args.lr, betas=(0.8, 0.98), weight_decay=1e-4),
+            [1.0] * len(ac_params) + [voc_scale] * len(voc_params),
         )
-        print(f"[S{args.stage}-v6] Enabled CoreOnlyAdamWController (core-only Adam moments)", flush=True)
+        print(f"[{tag}] Enabled CoreOnlyAdamWController (core-only Adam moments; lr={args.lr}, "
+              f"vocoder lr scale={voc_scale:.4f})", flush=True)
 
     sentinel_auditor = None
+    audit_info: dict[str, Any] = {}
     if args.stage == 3:
-        sentinel_auditor = (
-            AntiGoodhartSentinelAuditor.from_bank(refbank_v6)
-            if refbank_v6 is not None
-            else AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6)
+        # `eps` is the smallest active-feature improvement for which a transfer ratio is defined.
+        # The hvo6 default (1e-6) lets measurement noise on 24 clips cast a vote, and the schedule
+        # takes the minimum over families: one noisy family then halves rho at every refresh.
+        # The partition is the one the loss trains under (after --w-pct), not the bank's stored split.
+        sentinel_auditor, audit_info = build_sentinel_auditor(
+            refbank_v6, getattr(hpl_v6, "partition", None) or SENTINEL_PARTITION_V6,
+            eps=float(args.gate_min_active_delta),
+        )
+        _n_cls = {c: sum(len(v.get(c, ())) for v in sentinel_auditor.partition.values()) for c in ("active", "sentinel")}
+        print(
+            f"[{tag}] sentinel audit partition: source={audit_info['audit_partition_source']} "
+            f"active={_n_cls['active']} sentinel={_n_cls['sentinel']} "
+            f"undriven={len(audit_info.get('undriven_features', []))}"
+            + (f" (sha256={audit_info['audit_partition_sha256'][:16]}...; bank-sentinel but trained by the loss: "
+               f"{audit_info['bank_sentinel_but_loss_trained']})" if "audit_partition_sha256" in audit_info else ""),
+            flush=True,
         )
 
     g_groups: list[dict[str, Any]] = [{"params": ac_params, "lr": args.lr}]
@@ -901,32 +1557,584 @@ def main() -> None:
     sched_g = torch.optim.lr_scheduler.LambdaLR(opt_g, _lr_mult)
     sched_d = torch.optim.lr_scheduler.LambdaLR(opt_d, _lr_mult) if opt_d is not None else None
 
+    # Step-0 controller_dev baselines the gates are measured against (persisted in checkpoints).
+    gate_base: dict[str, float | None] = {"anchor_l1": None, "p15_ms": None, "ctc": None, "step": None}
+    # Loss modules whose own state must survive a resume (the physics dual multipliers).  The
+    # hvo6 suite is left out on purpose: its reference buffers come from --refbank-v6 and its
+    # rolling banks refill within a few steps.
+    stateful_losses: dict[str, nn.Module] = {k: m for k, m in (("lvl4_voc", lvl4_voc),) if m is not None}
+
     start_step = 0
-    if args.resume and os.path.exists(args.resume):
-        rck = torch.load(args.resume, map_location="cpu", weights_only=False)
-        ac.load_state_dict(rck["acoustic"], strict=False)
-        if "ema" in rck:
-            ac_ema.load_state_dict(rck["ema"], strict=False)
-        if voc is not None and "vocoder" in rck:
-            voc.load_state_dict(rck["vocoder"], strict=False)
-        if voc_ema is not None and "vocoder_ema" in rck:
-            voc_ema.load_state_dict(rck["vocoder_ema"], strict=False)
+    if resume_path:
+        rck = torch.load(resume_path, map_location="cpu", weights_only=False)
+        if not isinstance(rck, dict) or "acoustic" not in rck:
+            raise RuntimeError(f"fail-closed: --resume {resume_path} is not an e2e trainer checkpoint (no 'acoustic' key)")
+        for meta_k, want in (("arch", args.arch), ("stage", args.stage)):
+            if meta_k in rck and rck[meta_k] != want:
+                raise RuntimeError(
+                    f"fail-closed: --resume {resume_path} is {meta_k}={rck[meta_k]!r} but this run is {meta_k}={want!r}. "
+                    "To start a new stage from it, pass it as --init-acoustic / --init-vocoder instead."
+                )
+        _load_state_checked(ac, rck["acoustic"], label="--resume[acoustic]")
+        _load_state_checked(ac_ema, rck.get("ema") or rck["acoustic"], label="--resume[ema]")
+        if voc is not None and voc_ema is not None:
+            if not _is_state_dict(rck.get("vocoder")):
+                raise RuntimeError(f"fail-closed: --resume {resume_path} has no vocoder state for Stage 3")
+            _load_state_checked(voc, rck["vocoder"], label="--resume[vocoder]")
+            _load_state_checked(voc_ema, rck.get("vocoder_ema") or rck["vocoder"], label="--resume[vocoder_ema]")
+            # The discriminators and their optimizer belong together: restore both or neither.
+            if _is_state_dict(rck.get("disc_bs")) and _is_state_dict(rck.get("disc_tri")):
+                _load_state_checked(disc_bs, rck["disc_bs"], label="--resume[disc_bs]")
+                _load_state_checked(disc_tri, rck["disc_tri"], label="--resume[disc_tri]")
+            else:
+                print(f"[{tag}] resume: checkpoint predates discriminator saving; discriminators and their "
+                      "optimizer restart from scratch", flush=True)
+                rck["opt_d"] = None
+                rck["sched_d"] = None
         if "controller" in rck:
             controller.load_state_dict(rck["controller"])
         for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
             if k in rck and obj is not None and rck[k] is not None:
                 obj.load_state_dict(rck[k])
+        if core_only_opt is not None:
+            if rck.get("core_only_adamw") is not None:
+                core_only_opt.load_state_dict(rck["core_only_adamw"])
+            else:
+                print(f"[{tag}] resume: checkpoint has no core-only AdamW moments; they restart from zero", flush=True)
         if "swa" in rck and isinstance(rck["swa"], dict):
             ac_swa_sd = rck["swa"]
             voc_swa_sd = rck.get("vocoder_swa")
             swa_count = int(rck.get("swa_count", 1))
+        if isinstance(rck.get("gate_baseline"), dict):
+            gate_base.update({k: rck["gate_baseline"].get(k) for k in gate_base})
+        if isinstance(rck.get("family_need"), dict):
+            family_need.update({k: float(v) for k, v in rck["family_need"].items() if k in family_need})
+        if sentinel_auditor is not None and isinstance(rck.get("sentinel_baseline"), dict):
+            saved_fp = rck.get("auditor_partition_fingerprint")
+            if saved_fp is None or saved_fp == auditor_partition_fingerprint(sentinel_auditor):
+                sentinel_auditor.baseline = dict(rck["sentinel_baseline"])
+            else:
+                # The baseline distances were averaged over another active/sentinel split (hvo6 changed
+                # between the two legs, or --w-pct did): comparing against them would be meaningless.
+                print(f"[{tag}] WARNING: the checkpoint's sentinel baseline was measured under a different audit "
+                      f"partition; it is dropped and re-taken at the next controller_dev refresh", flush=True)
+        for lname, lmod in stateful_losses.items():
+            _load_loss_state(lmod, (rck.get("loss_state") or {}).get(lname))
+        smoothquant_folded = bool(rck.get("smoothquant_folded", smoothquant_folded))
         start_step = int(rck.get("step", 0))
-        print(f"[S{args.stage}-v6] Resumed from {args.resume} at step {start_step}", flush=True)
+        sampler.epoch = (start_step * args.grad_accum) // max(len(sampler), 1)
+        print(f"[{tag}] Resumed from {resume_path} at step {start_step}", flush=True)
+        del rck
+    clamp_rho(rho_sched, args.rho_floor, rho_top)
+
+    run_config = {
+        "schema": f"xsr.run_config.e2e_stage{args.stage}/v6",
+        "worker_id": args.worker_id,
+        "stage": args.stage,
+        "arch": args.arch,
+        "ac_preset": ac_preset,
+        "voc_preset": voc_preset,
+        "seed": args.seed,
+        "device": device.type,
+        "amp_dtype": str(amp_dtype).replace("torch.", ""),
+        "torch_version": torch.__version__,
+        "git_head": _git_head(REPO_ROOT),
+        "splits_manifest_sha256": splits_payload["manifest_sha256"] if splits_payload is not None else "",
+        "splits_train_allowed_count": len(allowed_uids) if allowed_uids is not None else 0,
+        "actual_train_uid_count": len(_e2e_uids_sorted),
+        "actual_train_uid_sha256": _e2e_uids_sha,
+        "partition_sha256": partition_sha,
+        "sentinel_partition_sha256": partition_sha,
+        **{k: audit_info[k] for k in ("audit_partition_source", "refbank_partition_sha256", "audit_partition_sha256",
+                                      "bank_sentinel_but_loss_trained", "undriven_features") if k in audit_info},
+        "refbank_v6": str(args.refbank_v6),
+        "refbank_v6_sha256": _sha256_file(args.refbank_v6) if args.refbank_v6 and os.path.isfile(args.refbank_v6) else "",
+        "batch_size": args.batch_size,
+        "grad_accum": args.grad_accum,
+        "steps": args.steps,
+        "lr": args.lr,
+        "voc_lr": args.voc_lr,
+        "core_only_adamw": bool(args.core_only_adamw),
+        "controller_gram": bool(args.controller_gram),
+        "controller_gram_precision": args.controller_gram_precision if args.controller_gram else None,
+        "rho": {"rho0": rho_sched.rho, "floor": args.rho_floor, "target": rho_top, "ladder": rho_ladder,
+                "transfer_min": args.transfer_min},
+        "gates": {"anchor_tol": args.gate_anchor_tol, "p15_target_ms": args.gate_p15_target_ms,
+                  "p15_tol": args.gate_p15_tol, "ctc_tol": args.gate_ctc_tol, "ctc_max": args.gate_ctc_max,
+                  "min_active_delta": args.gate_min_active_delta},
+        "w_pct": args.w_pct,
+        "w_pct_via": w_pct_via,
+        "qat": bool(args.qat),
+        "qat_vocos": bool(args.qat_vocos),
+        "qat_layers": qat_layers,
+        "smoothquant": {**smoothquant_info, "folded": smoothquant_folded},
+        "swa_start": args.swa_start,
+        "swa_every": args.swa_every,
+        "sentinel_every": args.sentinel_every,
+        "jsr_ctc": bool(lattice_ctc is not None),
+        "physio_clips": args.physio_clips,
+        "v3_anchor_bank": str(args.v3_anchor_bank),
+        "resumed_from": resume_path,
+        "start_step": start_step,
+        "init": init_report,
+        "argv": sys.argv[1:],
+    }
+    (out_dir / "run_config.json").write_text(json.dumps(run_config, indent=2, default=str) + "\n", encoding="utf-8")
+    print(f"[{tag}] run_config.json: actual_train_uids={len(_e2e_uids_sorted)} (sha={_e2e_uids_sha[:16]}...) "
+          f"partition_sha256={partition_sha[:16]}...", flush=True)
 
     step = start_step
-    t0 = time.time()
-    anchor_baseline_mel_l1: float | None = None
     log_f = open(out_dir / f"train_stage{args.stage}_v6_{args.arch}.jsonl", "a", encoding="utf-8")
+
+    # ------------------------------------------------------------------ checkpoint save
+    def _save_checkpoint(cur_step: int) -> None:
+        ck: dict[str, Any] = {
+            "schema": "xsr.ckpt.e2e/v6",
+            "step": cur_step,
+            "stage": args.stage,
+            "arch": args.arch,
+            "ac_preset": ac_preset,
+            "voc_preset": voc_preset,
+            "cfg": ac_cfg.to_dict(),
+            "vocoder_cfg": voc_cfg.to_dict(),
+            "prosody_whitening": wh,
+            "qat": bool(args.qat),
+            "qat_vocos": bool(args.qat_vocos),
+            "smoothquant_folded": bool(smoothquant_folded),
+            "partition_sha256": partition_sha,
+            "actual_train_uid_sha256": _e2e_uids_sha,
+            "acoustic": ac.state_dict(),
+            "ema": ac_ema.state_dict(),
+            "swa": ac_swa_sd,
+            "swa_count": swa_count,
+            "controller": controller.state_dict(),
+            "core_only_adamw": core_only_opt.state_dict() if core_only_opt is not None else None,
+            "gate_baseline": dict(gate_base),
+            "family_need": dict(family_need),
+            "sentinel_baseline": dict(sentinel_auditor.baseline) if sentinel_auditor is not None and sentinel_auditor.baseline is not None else None,
+            "auditor_partition_fingerprint": auditor_partition_fingerprint(sentinel_auditor),
+            "loss_state": {k: _loss_state(m) for k, m in stateful_losses.items()},
+            "opt_g": opt_g.state_dict(),
+            "opt_d": opt_d.state_dict() if opt_d is not None else None,
+            "sched_g": sched_g.state_dict(),
+            "sched_d": sched_d.state_dict() if sched_d is not None else None,
+        }
+        if voc is not None and voc_ema is not None:
+            ck["vocoder"] = voc.state_dict()
+            ck["vocoder_ema"] = voc_ema.state_dict()
+            ck["vocoder_swa"] = voc_swa_sd
+        if disc_bs is not None and disc_tri is not None:
+            ck["disc_bs"] = disc_bs.state_dict()
+            ck["disc_tri"] = disc_tri.state_dict()
+        latest = out_dir / latest_name
+        _atomic_torch_save(ck, latest)
+        if cur_step % (args.save_every * 2) == 0 or cur_step == args.steps:
+            _atomic_torch_save(ck, out_dir / f"e2e_stage{args.stage}_v6_step{cur_step}.pt")
+        if ac_anchor_sd is not None:
+            save_diloco_e2e_delta(
+                out_dir / "diloco_worker_delta.pt",
+                ac.state_dict(), ac_anchor_sd,
+                voc.state_dict() if voc is not None else None, voc_anchor_sd,
+                worker_id=args.worker_id, step=cur_step, arch=args.arch,
+            )
+        print(f"  [Saved] {latest}" + (" + diloco_worker_delta.pt" if ac_anchor_sd is not None else "")
+              + f" (step {cur_step})", flush=True)
+
+    # ------------------------------------------------------------------ /v3 physiology monitor (log-only)
+    physio_jobs: list[dict[str, Any]] = []
+    physio_log = out_dir / "physio_metrics.jsonl"
+
+    def _spawn_physio(cur_step: int, sets: dict[str, list[str]], work: Path, *, baseline: bool) -> None:
+        sets = {k: v for k, v in sets.items() if v}
+        if not sets:
+            return
+        job = {"out": str(work / "result.json"), "step": cur_step, "anchor_bank": args.v3_anchor_bank, "sets": sets}
+        (work / "job.json").write_text(json.dumps(job) + "\n", encoding="utf-8")
+        env = dict(os.environ)
+        for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            env[k] = "2"
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--physio-worker", str(work / "job.json")]
+        if shutil.which("nice"):
+            cmd = ["nice", "-n", "10"] + cmd
+        wlog = open(work / "worker.log", "w", encoding="utf-8")
+        try:
+            proc = subprocess.Popen(cmd, stdout=wlog, stderr=subprocess.STDOUT, env=env)
+        except OSError as exc:
+            wlog.close()
+            print(f"  [physio monitor] could not start the scorer ({exc}); skipped (log-only)", flush=True)
+            return
+        physio_jobs.append({"proc": proc, "step": cur_step, "work": work, "sets": sets, "log": wlog, "baseline": baseline})
+
+    def _poll_physio(*, block: bool = False, timeout_s: float = 1800.0) -> None:
+        """Collect finished scorer jobs.  Results are appended to the logs and read by nothing else."""
+        deadline = time.time() + timeout_s
+        for job in list(physio_jobs):
+            proc = job["proc"]
+            if block and proc.poll() is None:
+                try:
+                    proc.wait(timeout=max(1.0, deadline - time.time()))
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            if proc.poll() is None:
+                continue
+            physio_jobs.remove(job)
+            job["log"].close()
+            try:
+                res = json.loads((job["work"] / "result.json").read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                res = {"schema": PHYSIO_SCHEMA, "step": job["step"], "ok": False,
+                       "error": f"no result ({type(exc).__name__}: {exc}); see {job['work'] / 'worker.log'}"}
+            res.pop("traceback", None)
+            res.update({"event": "physio", "log_only": True, "evidence_split": "controller_dev",
+                        "baseline": bool(job["baseline"])})
+            line = json.dumps(res) + "\n"
+            with open(physio_log, "a", encoding="utf-8") as fh:
+                fh.write(line)
+            log_f.write(line)
+            log_f.flush()
+            for paths in job["sets"].values():
+                for wp_ in paths:
+                    try:
+                        os.remove(wp_)
+                    except OSError:
+                        pass
+            if res.get("ok"):
+                bits = []
+                for sname, sc in res.get("sets", {}).items():
+                    bits.append(f"{sname}: rise20={sc.get('onset_rise20_ms_med')}ms pre_echo={sc.get('onset_pre_echo_db_med')}dB "
+                                f"pct_bandpass={sc.get('pct_bandpass_dist')} (onsets={sc.get('n_onsets')})")
+                print(f"  >>> [physio /v3 log-only, step {res.get('step')}] " + " | ".join(bits)
+                      + f" | pct_bandpass_rms_vs_ref={res.get('pct_bandpass_rms_vs_ref')}", flush=True)
+            else:
+                print(f"  [physio monitor warning, step {res.get('step')}] {res.get('error')} (log-only; training unaffected)", flush=True)
+
+    # ------------------------------------------------------------------ controller_dev refresh
+    refresh_enabled = bool(
+        args.stage == 3 and sentinel_auditor is not None and hpl_v6 is not None and voc_ema is not None
+        and splits_payload is not None and args.sentinel_every > 0
+    )
+    refresh_failures = 0
+    cdev_rows: list[dict[str, Any]] = []
+    if refresh_enabled:
+        assert splits_payload is not None
+        cdev_uids = set(splits_payload["splits"]["controller_dev"])
+        seen_cdev: set[str] = set()
+        # controller_dev membership comes from the verified split file; the rows may sit in any manifest.
+        for mname in ("manifest_dev.jsonl", "manifest_test.jsonl", "manifest_train.jsonl"):
+            mpath = cache_dir / mname
+            if not mpath.is_file():
+                continue
+            for ln in mpath.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                row = json.loads(ln)
+                if row.get("uid") in cdev_uids and row["uid"] not in seen_cdev:
+                    seen_cdev.add(row["uid"])
+                    cdev_rows.append(row)
+        cdev_rows = cdev_rows[:24]
+        if not cdev_rows:
+            raise ValueError(
+                f"fail-closed: none of the {len(cdev_uids)} controller_dev utterances of {args.splits_json} is in a "
+                f"manifest under {cache_dir}; the rho gate would have no evidence (pass --sentinel-every 0 to run without it)"
+            )
+
+    def _controller_dev_refresh(cur_step: int, *, baseline: bool) -> dict[str, Any]:
+        """Score the EMA models on controller_dev.
+
+        `baseline=True` records the step-0 values the gates are measured against and never moves
+        rho.  Later calls evaluate the gates and the sentinel transfer and let the schedule act.
+        """
+        assert voc is not None and voc_ema is not None and hpl_v6 is not None and ms_mel_loss is not None
+        assert sentinel_auditor is not None and splits_payload is not None
+        acc_gen: dict[str, list[float]] = {}
+        acc_ref: dict[str, list[float]] = {}
+        acc_fr1x: dict[str, list[float]] = {}
+        acc_fr15x: dict[str, list[float]] = {}
+        cdev_mel_l1s: list[float] = []
+        cdev_ctc_losses: list[float] = []
+        cdev_p15_ms: list[float] = []
+        n_fr_aligned = 0
+        lf0_m, lf0_s = float(wh["log_f0_mean"]), max(float(wh["log_f0_std"]), 0.05)
+        le_m, le_s = float(wh["log_e_mean"]), max(float(wh["log_e_std"]), 0.25)
+        align_map = getattr(ds, "aligns", None) or getattr(ds, "align", None) or {}
+        sr_v = int(voc_cfg.sample_rate)
+        want_physio = args.physio_clips > 0 and not physio_jobs
+        physio_dir = out_dir / "physio" / f"step{cur_step:07d}"
+        physio_sets: dict[str, list[str]] = {"gen": [], "ref": [], "freerun": []}
+        if want_physio:
+            for sub in physio_sets:
+                (physio_dir / sub).mkdir(parents=True, exist_ok=True)
+        was_tr_v, was_tr_a = voc_ema.training, ac_ema.training
+        voc_ema.eval()
+        ac_ema.eval()
+        try:
+            with _FixedSeed(0x5853_5236, device), torch.no_grad():
+                for idx_c, r in enumerate(cdev_rows):
+                    fp = str(cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")
+                    wp = str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac")
+                    with np.load(fp) as z:
+                        mel_c = torch.from_numpy(z["mel"].astype(np.float32)).unsqueeze(0).to(device)
+                        f0_c = torch.from_numpy(z["f0_hz"].astype(np.float32)).unsqueeze(0).to(device)
+                        vuv_c = torch.from_numpy(z["vuv"].astype(np.float32)).unsqueeze(0).to(device)
+                        lf0_zc = (z["log_f0_hz"].astype(np.float32) - lf0_m) / lf0_s
+                        le_zc = (z["log_e_raw"].astype(np.float32) - le_m) / le_s
+                        pros_c = torch.from_numpy(np.stack([lf0_zc, z["vuv"].astype(np.float32), le_zc], axis=-1)).unsqueeze(0).to(device)
+                        ap_c = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
+                    res_c = voc_ema(mel_c, prosody=pros_c, ap_4band=ap_c, f0_hz=f0_c, vuv=vuv_c, seed=0x5853_5236, return_result=True)
+                    gt_c, _ = sf.read(wp, dtype="float32")
+                    Sc = min(len(gt_c), res_c.waveform.shape[-1])
+                    gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
+                    syn_ct = res_c.waveform[:, :Sc].float()
+                    cdev_mel_l1s.append(float(ms_mel_loss(syn_ct, gt_ct).item()))
+                    if want_physio and idx_c < args.physio_clips:
+                        for sub, wv in (("gen", syn_ct), ("ref", gt_ct)):
+                            pw = str(physio_dir / sub / f"{r['uid']}.wav")
+                            sf.write(pw, wv[0].detach().cpu().numpy(), sr_v, subtype="FLOAT")
+                            physio_sets[sub].append(pw)
+
+                    if refbank_v6 is not None:
+                        gf = extract_utterance_features_v6(syn_ct, sr=sr_v)
+                        rf = extract_utterance_features_v6(gt_ct, sr=sr_v)
+                        for mk, mv in gf.items():
+                            acc_gen.setdefault(mk, []).append(mv)
+                        for mk, mv in rf.items():
+                            acc_ref.setdefault(mk, []).append(mv)
+                    else:
+                        sm = hpl_v6.evaluate_sentinel_metrics(
+                            syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c, f0_first_center_s=1024.0 / float(sr_v),
+                        )
+                        sm_r = hpl_v6.evaluate_sentinel_metrics(
+                            gt_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c, f0_first_center_s=1024.0 / float(sr_v),
+                        )
+                        for mk, mv in sm.items():
+                            acc_gen.setdefault(mk, []).append(mv)
+                        for mk, mv in sm_r.items():
+                            acc_ref.setdefault(mk, []).append(mv)
+
+                    # Free-run audit of ac_ema (1.0x and 1.5x) through voc_ema on the first 8 clips.
+                    if idx_c >= 8:
+                        continue
+                    ent = align_map.get(r["uid"])
+                    p_seq = ent.get("phone_ids") if isinstance(ent, dict) else None
+                    if not p_seq or len(p_seq) < 4:
+                        continue
+                    n_fr_aligned += 1
+                    pt = torch.tensor([p_seq], dtype=torch.long, device=device)
+                    pl = torch.tensor([len(p_seq)], dtype=torch.long, device=device)
+                    sp_t = torch.zeros(1, dtype=torch.long, device=device)
+                    for sp_tag, ds_val, bucket_d in (("1x", 1.0, acc_fr1x), ("15x", 2.0 / 3.0, acc_fr15x)):
+                        of_c = ac_ema.forward_closed_loop(
+                            pt, pl, sp_t, chunk=8, text_chunk=16, max_t100=600, dur_scale=ds_val,
+                        )
+                        cf_c = of_c["mel_raw"].shape[1]
+                        vp_cc = of_c["vocoder_prosody"][:, :cf_c]
+                        va_cc = of_c["vocoder_ap"][:, :cf_c]
+                        f0_cc = torch.exp((vp_cc[..., 0].float() * ac_ema.wh_lf0_std + ac_ema.wh_lf0_mean).clamp(4.1, 6.4))
+                        vuv_cc = vp_cc[..., 1].float().clamp(0.0, 1.0)
+                        w_fr = voc_ema(
+                            of_c["mel_raw"][:, :cf_c], prosody=vp_cc, ap_4band=va_cc,
+                            f0_hz=f0_cc, vuv=vuv_cc, seed=0x5853_5236, return_result=True,
+                        ).waveform.float()
+                        long_enough = w_fr.shape[-1] >= int(0.4 * sr_v)
+                        if refbank_v6 is not None and long_enough:
+                            fr_f = extract_utterance_features_v6(w_fr, sr=sr_v)
+                            for mk, mv in fr_f.items():
+                                bucket_d.setdefault(mk, []).append(mv)
+                                if sp_tag == "1x":
+                                    acc_gen.setdefault(mk, []).append(mv)
+                        if sp_tag == "15x":
+                            pd_c = of_c["pred_durs"][0].detach().float().cpu()
+                            for pi_v, di_v in zip(p_seq, pd_c.tolist()):
+                                if pi_v in (SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID, B_PARAGRAPH_ID):
+                                    cdev_p15_ms.append(float(di_v) * 10.0)
+                            continue
+                        if want_physio and long_enough and idx_c < args.physio_clips:
+                            pw = str(physio_dir / "freerun" / f"{r['uid']}.wav")
+                            sf.write(pw, w_fr[0].detach().cpu().numpy(), sr_v, subtype="FLOAT")
+                            physio_sets["freerun"].append(pw)
+                        if lattice_ctc is not None and jsr_critic is not None and str(r.get("text", "")).strip():
+                            from xsr.jsr_critic import _clean_text_for_jsr
+                            tgts_c = [[p_i + 1 for p_i in jsr_critic.jsr.sp.encode(_clean_text_for_jsr(r["text"]), out_type=int)]]
+                            if tgts_c[0]:
+                                cr_c = lattice_ctc(
+                                    w_fr, torch.tensor([w_fr.shape[-1]], device=device, dtype=torch.long),
+                                    lexical_targets=tgts_c,
+                                    complete_span=torch.ones(1, dtype=torch.bool, device=device),
+                                )
+                                lv_c = cr_c.lexical if hasattr(cr_c, "lexical") else cr_c
+                                n_sc = int(getattr(getattr(cr_c, "lexical_counters", None), "scored", 1))
+                                if n_sc > 0 and isinstance(lv_c, torch.Tensor) and bool(torch.isfinite(lv_c).all()):
+                                    cdev_ctc_losses.append(float(lv_c.item()))
+        finally:
+            if was_tr_v:
+                voc_ema.train()
+            if was_tr_a:
+                ac_ema.train()
+
+        cur_anchor_l1 = float(np.mean(cdev_mel_l1s)) if cdev_mel_l1s else float("nan")
+        p15_med_ms = float(np.median(cdev_p15_ms)) if cdev_p15_ms else None
+        ctc_mean = float(np.mean(cdev_ctc_losses)) if cdev_ctc_losses else None
+        if baseline:
+            if not math.isfinite(cur_anchor_l1):
+                raise RuntimeError("controller_dev baseline: copy-synth mel L1 is not finite at step 0")
+            gate_base.update({"anchor_l1": cur_anchor_l1, "p15_ms": p15_med_ms, "ctc": ctc_mean, "step": float(cur_step)})
+            sentinel_auditor.baseline = None  # this refresh IS the reference the transfers are measured from
+        gates = gate_decision(
+            anchor_l1=cur_anchor_l1, anchor_base=gate_base["anchor_l1"],
+            p15_ms=p15_med_ms, p15_base=gate_base["p15_ms"],
+            ctc=ctc_mean, ctc_base=gate_base["ctc"],
+            anchor_tol=args.gate_anchor_tol, p15_target_ms=args.gate_p15_target_ms, p15_tol=args.gate_p15_tol,
+            ctc_tol=args.gate_ctc_tol, ctc_abs_max=args.gate_ctc_max,
+        )
+        anchor_ok, wer_ok = bool(gates["anchor_ok"]), bool(gates["wer_ok"])
+        if baseline and n_fr_aligned == 0:
+            print(
+                f"[{tag}] WARNING: none of the first {min(8, len(cdev_rows))} controller_dev clips has an entry in "
+                f"--align-json; the free-run audit (1.5x pause median, dev CTC) is unmeasured and those gates cannot fail.",
+                flush=True,
+            )
+        if baseline and not (anchor_ok and wer_ok):
+            print(
+                f"[{tag}] WARNING: a gate already FAILS at step {cur_step} before any training ({gates}); rho will be "
+                f"cut to --rho-floor ({args.rho_floor}) at every refresh until it passes. Check --gate-ctc-max "
+                f"(step-0 CTC NLL={ctc_mean}) and the init checkpoints.", flush=True,
+            )
+
+        if refbank_v6 is not None:
+            z_offsets: dict[str, float] = {}
+            for fid in refbank_v6.feature_ids:
+                vals = acc_gen.get(fid)
+                if vals:
+                    med_g = float(np.median(vals))
+                    z_offsets[fid] = float(refbank_v6.robust_z(np.array([med_g]), [fid])[0])
+            audits = sentinel_auditor.record_refresh(z_offsets, step=cur_step)
+            # Per-family need s_f from the controller_dev deficit of the features the audit calls active.
+            for fam_k in fam_shares:
+                if "audit_partition" in audit_info:
+                    act_ids = list(audit_info["audit_partition"].get(fam_k, {}).get("active", []))
+                    nf_vals = [sentinel_auditor.noise_floor[i] for i in act_ids if i in sentinel_auditor.noise_floor]
+                    fam_nf = float(np.median(nf_vals)) if nf_vals else math.inf
+                else:
+                    act_ids = refbank_v6.active_feature_ids(fam_k)
+                    fam_nf = refbank_v6.family_noise_floor(fam_k)
+                zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
+                if zs:
+                    family_need[fam_k] = need_from_deficit(float(np.mean(zs)), fam_nf, width=1.0)
+        else:
+            mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
+            audits = sentinel_auditor.record_refresh(mean_m, step=cur_step)
+        n_act = sum(len(v["active"]) for v in sentinel_auditor.partition.values())
+        n_sen = sum(len(v["sentinel"]) for v in sentinel_auditor.partition.values())
+
+        rho_before = float(controller.rho)
+        deltas: dict[str, float] = {}
+        t_agg: float | None = None
+        if baseline:
+            rho_action = "baseline"
+        else:
+            deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
+            t_agg = sentinel_auditor.family_transfer(audits) if audits else None
+            if not (anchor_ok and wer_ok):
+                # A protected gate regressed against its own step-0 value: cut, whatever the transfer says.
+                rho_sched.evaluate(wer_ok=wer_ok, anchor_ok=anchor_ok, transfer_ratio=t_agg)
+                rho_action = "cut_gate_failed"
+            elif t_agg is not None:
+                rho_sched.evaluate(wer_ok=True, anchor_ok=True, transfer_ratio=t_agg)
+                rho_action = "step_up" if t_agg >= args.transfer_min else "cut_transfer_below_min"
+            else:
+                # No family moved its active features past the noise threshold: nothing to judge.
+                rho_action = "hold_no_transfer_evidence"
+            clamp_rho(rho_sched, args.rho_floor, rho_top)
+        _corr = compute_sentinel_active_correlations(acc_gen, sentinel_auditor.partition)
+        signed_ov = compute_signed_overshoot(acc_gen, acc_ref, sentinel_auditor.partition)
+        coeff_now = controller.coefficients()
+        receipt = {
+            "schema": "xsr.sentinel_receipt/v6",
+            "stage": 3,
+            "arch": args.arch,
+            "step": cur_step,
+            "baseline": bool(baseline),
+            "evidence_split": "controller_dev",
+            "splits_manifest_sha256": splits_payload["manifest_sha256"],
+            "partition_sha256": hpl_v6.partition_sha256,
+            "audit_partition_source": audit_info.get("audit_partition_source"),
+            "refbank_partition_sha256": audit_info.get("refbank_partition_sha256"),
+            "audit_partition_sha256": audit_info.get("audit_partition_sha256"),
+            "refbank_v6": str(args.refbank_v6),
+            "n_utts": len(cdev_rows),
+            "n_active": n_act,
+            "n_sentinel": n_sen,
+            "sentinel_fraction": round(float(n_sen) / max(float(n_act + n_sen), 1.0), 3),
+            "transfer_ratio": t_agg,
+            "transfer_ratio_min": t_agg,
+            "transfer_min": args.transfer_min,
+            "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
+            "freerun_15x_pause_median_ms": round(p15_med_ms, 1) if p15_med_ms is not None else None,
+            "freerun_15x_n_pauses": len(cdev_p15_ms),
+            "freerun_1x_ctc_mean": round(ctc_mean, 4) if ctc_mean is not None else None,
+            "freerun_1x_ctc_n": len(cdev_ctc_losses),
+            "freerun_n_aligned_clips": n_fr_aligned,
+            "freerun_1x_n_clips": len(acc_fr1x.get("F1/f0_med_oct", [])),
+            "freerun_15x_n_clips": len(acc_fr15x.get("F1/f0_med_oct", [])),
+            "gate_baseline": dict(gate_base),
+            "gates": gates,
+            "anchor_ok": anchor_ok,
+            "wer_ok": wer_ok,
+            "rho_before": rho_before,
+            "rho_after": controller.rho,
+            "rho_action": rho_action,
+            "rho_floor": args.rho_floor,
+            "rho_target": rho_top,
+            "rho_ladder": rho_ladder,
+            "w_pct": args.w_pct,
+            "family_need": {k: round(v, 4) for k, v in family_need.items()},
+            "family_coefficients": {k: round(float(v), 6) for k, v in coeff_now.items()},
+            "trust_deltas": deltas,
+            "sentinel_active_correlation": _corr,
+            "signed_overshoot_delta_m": signed_ov,
+            "nonfinite_drops": dict(hpl_v6.nonfinite_drops),
+            "refresh_failures": refresh_failures,
+            "families": {f: {
+                "delta_active": a.delta_active,
+                "delta_sentinel": a.delta_sentinel,
+                "transfer_ratio": a.transfer_ratio,
+                "overshoot_fraction": a.overshoot_fraction,
+                "decay": a.decay,
+                "reasons": a.reasons,
+            } for f, a in audits.items()},
+        }
+        tmp_r = out_dir / "sentinel_receipt.json.tmp"
+        tmp_r.write_text(json.dumps(receipt, indent=2, default=str) + "\n", encoding="utf-8")
+        os.replace(tmp_r, out_dir / "sentinel_receipt.json")
+        if baseline:
+            (out_dir / "sentinel_receipt_step0.json").write_text(json.dumps(receipt, indent=2, default=str) + "\n", encoding="utf-8")
+        log_f.write(json.dumps({
+            "step": cur_step, "event": "controller_dev_refresh", "baseline": bool(baseline),
+            "anchor_mel_l1": receipt["anchor_mel_l1"], "p15_ms": receipt["freerun_15x_pause_median_ms"],
+            "ctc": receipt["freerun_1x_ctc_mean"], "transfer_ratio": t_agg, "gates": gates,
+            "rho_before": rho_before, "rho_after": controller.rho, "rho_action": rho_action,
+            "family_T": {f: a.transfer_ratio for f, a in audits.items()},
+            "family_need": receipt["family_need"], "family_coefficients": receipt["family_coefficients"],
+        }, default=str) + "\n")
+        log_f.flush()
+        print(
+            f"  >>> [S3 SENTINEL controller_dev step {cur_step}{' BASELINE' if baseline else ''}] T={t_agg} "
+            f"anchor_l1={cur_anchor_l1:.4f} (base {gate_base['anchor_l1']}) p15_ms={p15_med_ms} (base {gate_base['p15_ms']}) "
+            f"ctc={ctc_mean} anchor_ok={anchor_ok} wer_ok={wer_ok} rho {rho_before:.4f}->{controller.rho:.4f} [{rho_action}]",
+            flush=True,
+        )
+        if want_physio:
+            _spawn_physio(cur_step, physio_sets, physio_dir, baseline=baseline)
+        return receipt
+
+    # Step-0 baseline: the same code path every later refresh takes, run once before any update.
+    # A failure here is fatal on purpose - it is far cheaper to find out now than at the first
+    # periodic refresh, and without a baseline the gates have nothing to be calibrated against.
+    if refresh_enabled and step < args.steps and gate_base["anchor_l1"] is None:
+        _controller_dev_refresh(step, baseline=True)
+
+    t0 = time.time()
     stream_chunks = [4, 8, 16]
     dl_iter = iter(dl)
 
@@ -948,6 +2156,8 @@ def main() -> None:
 
         grad_acc = GradientAccumulator(gen_params)
         stats: dict[str, float] = defaultdict(float)
+        fam_vals: dict[str, float] = defaultdict(float)
+        ctc_sum, ctc_micro = 0.0, 0
 
         for micro in range(args.grad_accum):
             batch = _next_batch()
@@ -1251,10 +2461,18 @@ def main() -> None:
                                     complete_span=torch.ones(len(ctc_idxs), dtype=torch.bool, device=device),
                                 )
                                 l_ctc = ctc_res.lexical if hasattr(ctc_res, "lexical") else (ctc_res.loss if hasattr(ctc_res, "loss") else ctc_res)
-                                if isinstance(l_ctc, torch.Tensor) and l_ctc.requires_grad and torch.isfinite(l_ctc).all():
-                                    l_content = l_content + l_ctc
-                                    l_core = l_core + 1.5 * l_ctc
-                                    stats["l_ctc"] += float(l_ctc.item()) / float(args.grad_accum)
+                                # A result with nothing scored is an exact zero that still carries a
+                                # graph; it is not a content measurement and must not become a
+                                # protected normal or a logged "ctc = 0".
+                                n_scored = int(getattr(getattr(ctc_res, "lexical_counters", None), "scored", len(ctc_idxs)))
+                                if isinstance(l_ctc, torch.Tensor):
+                                    l_ctc = l_ctc.to(device)  # the recognizer hops to CPU on MPS
+                                    if n_scored > 0 and l_ctc.requires_grad and torch.isfinite(l_ctc).all():
+                                        l_content = l_content + l_ctc
+                                        l_core = l_core + 1.5 * l_ctc
+                                        ctc_sum += float(l_ctc.item())
+                                        ctc_micro += 1
+                                        stats["ctc_scored"] += float(n_scored)
 
                     if wavlm is not None:
                         with torch.no_grad():
@@ -1297,6 +2515,7 @@ def main() -> None:
                 for idx_f, (fk, fv) in enumerate(active_fams):
                     gf = all_generator_grads(fv, gen_params, retain_graph=((idx_f + 1) < len(active_fams)))
                     grad_acc.add(fk, gf)
+                    fam_vals[fk] += float(fv.detach().item()) / float(args.grad_accum)
                 grad_acc.end_microbatch()
                 stats["l_core"] += float(l_core.item()) / float(args.grad_accum)
 
@@ -1321,15 +2540,33 @@ def main() -> None:
             opt_d.step()
             sched_d.step()
 
+        # Per-family budget view for the log: coefficient c_f = q*alpha*r*v*s, raw gradient norm,
+        # and share = ||h_f|| / ||g_core|| (what the family asked to add before the cone projection).
+        fam_ctrl: dict[str, dict[str, float]] = {}
+        ctrl_min_cos: float | None = None
+        ctrl_B = 0.0
+        aux_share = 0.0
         if core_only_opt is not None:
             core_only_opt.lr = args.lr * _lr_mult(step)
             co_info = core_only_opt.step(g0, fam_grads, protected=protected)
-            ctrl_reason = str(co_info.get("cone_reason", co_info.get("reason", "core_only_ok")))
-            ctrl_min_cos = 0.0
+            ctrl_reason = str(co_info.get("reason") if co_info.get("skipped") else co_info.get("cone_reason", "core_only_ok"))
+            ctrl_B = float(co_info.get("B", 0.0))
+            d0n = float(co_info.get("delta0_norm", 0.0))
+            aux_share = float(co_info.get("aux_norm", 0.0)) / d0n if d0n > 0.0 else 0.0
+            co_coeff = controller.coefficients()
+            fam_ctrl = {f: {"c": float(co_coeff.get(f, 0.0))} for f in fam_grads}
         else:
             ctrl_step = controller.combine(g0, fam_grads, protected=protected)
             ctrl_reason = str(ctrl_step.reason)
-            ctrl_min_cos = float(ctrl_step.diagnostics.get("min_protected_cos", 0.0))
+            cdiag = ctrl_step.diagnostics
+            mc = cdiag.get("min_protected_cos")
+            ctrl_min_cos = float(mc) if isinstance(mc, (int, float)) and math.isfinite(mc) else None
+            ctrl_B = float(cdiag.get("B", 0.0))
+            g0n = float(cdiag.get("g0_norm", 0.0))
+            aux_share = float(cdiag.get("h_norm", 0.0)) / g0n if g0n > 0.0 else 0.0
+            for f, fd in cdiag.get("families", {}).items():
+                fam_ctrl[f] = {"c": float(fd["c"]), "g_norm": float(fd["norm"]),
+                               "share": (float(fd["h_norm"]) / g0n) if g0n > 0.0 else 0.0}
             if controller.apply(ctrl_step):
                 torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
                 opt_g.step()
@@ -1350,7 +2587,8 @@ def main() -> None:
                     voc_swa_sd = _update_convex_swa(voc_swa_sd, voc.state_dict(), swa_count)
 
         step += 1
-        if step % 50 == 0 or step == 1:
+        _poll_physio()
+        if step % max(1, args.log_every) == 0 or step == 1 or step == args.steps:
             sps = max(1, step - start_step) / max(time.time() - t0, 1e-3)
             rec = {
                 "step": step,
@@ -1359,269 +2597,60 @@ def main() -> None:
                 "l_core": round(stats["l_core"], 4),
                 "l_ms_mel": round(stats["l_ms_mel"], 4),
                 "l_erb": round(stats["l_erb"], 4),
-                "l_ctc": round(stats["l_ctc"], 4),
+                "l_ctc": round(ctc_sum / ctc_micro, 4) if ctc_micro else None,
+                "ctc_scored": int(stats["ctc_scored"]),
                 "l_p15": round(stats["l_p15"], 4),
+                "d_loss": round(stats["d_loss"], 4) if use_disc else None,
                 "rho": round(controller.rho, 4),
-                "min_cos": round(ctrl_min_cos, 4),
+                "B": round(ctrl_B, 5),
+                "aux_share": round(aux_share, 6),
+                "min_cos": round(ctrl_min_cos, 4) if ctrl_min_cos is not None else None,
                 "ctrl_reason": ctrl_reason,
+                "fam_loss": {f: round(v, 5) for f, v in sorted(fam_vals.items())},
+                "fam_c": {f: round(d["c"], 5) for f, d in sorted(fam_ctrl.items())},
+                "fam_share": {f: round(d["share"], 6) for f, d in sorted(fam_ctrl.items()) if "share" in d},
+                "lr_mult": round(_lr_mult(step - 1), 5),
+                "swa_count": swa_count,
+                **({"ctrl_gram": {"calls": controller.gram_stats["calls"], "fallbacks": controller.gram_stats["fallbacks"],
+                                  "reasons": dict(controller.gram_stats["reasons"])}} if args.controller_gram else {}),
                 "sps": round(sps, 2),
             }
             log_f.write(json.dumps(rec) + "\n")
             log_f.flush()
+            ctc_txt = f"{rec['l_ctc']:.3f}" if rec["l_ctc"] is not None else "n/a"
+            cos_txt = f"{rec['min_cos']:+.3f}" if rec["min_cos"] is not None else "n/a"
+            share_txt = " ".join(f"{f}={v:.4f}" for f, v in rec["fam_share"].items())
             print(
-                f"[S{args.stage}-v6/{args.arch} {step:6d}/{args.steps}] core={rec['l_core']:.3f} "
-                f"mel={rec['l_ms_mel']:.3f} erb={rec['l_erb']:.3f} ctc={rec['l_ctc']:.3f} "
-                f"p15={rec['l_p15']:.3f} rho={rec['rho']:.3f} cos={rec['min_cos']:+.3f} | {sps:.2f} it/s",
+                f"[{tag} {step:6d}/{args.steps}] core={rec['l_core']:.3f} "
+                f"mel={rec['l_ms_mel']:.3f} erb={rec['l_erb']:.3f} ctc={ctc_txt} "
+                f"p15={rec['l_p15']:.3f} rho={rec['rho']:.3f} aux={rec['aux_share']:.4f} cos={cos_txt} "
+                f"[{ctrl_reason}] | {sps:.2f} it/s" + (f" | shares {share_txt}" if share_txt else ""),
                 flush=True,
             )
 
-        if (
-            args.stage == 3
-            and sentinel_auditor is not None
-            and hpl_v6 is not None
-            and voc_ema is not None
-            and splits_payload is not None
-            and args.sentinel_every > 0
-            and (step % args.sentinel_every == 0 or step == args.steps)
-        ):
+        if refresh_enabled and (step % args.sentinel_every == 0 or step == args.steps):
             try:
-                cdev_uids = set(splits_payload["splits"]["controller_dev"])
-                dev_mpath = cache_dir / "manifest_dev.jsonl"
-                if dev_mpath.is_file():
-                    cdev_rows = [
-                        json.loads(ln)
-                        for ln in dev_mpath.read_text(encoding="utf-8").splitlines()
-                        if ln.strip()
-                    ]
-                    cdev_rows = [r for r in cdev_rows if r["uid"] in cdev_uids][:24]
-                    if cdev_rows:
-                        was_tr_v = voc_ema.training
-                        was_tr_a = ac_ema.training
-                        voc_ema.eval()
-                        ac_ema.eval()
-                        acc_gen: dict[str, list[float]] = {}
-                        acc_ref: dict[str, list[float]] = {}
-                        acc_fr1x: dict[str, list[float]] = {}
-                        acc_fr15x: dict[str, list[float]] = {}
-                        cdev_mel_l1s: list[float] = []
-                        cdev_ctc_losses: list[float] = []
-                        cdev_p15_ms: list[float] = []
-                        lf0_m, lf0_s = float(wh["log_f0_mean"]), max(float(wh["log_f0_std"]), 0.05)
-                        le_m, le_s = float(wh["log_e_mean"]), max(float(wh["log_e_std"]), 0.25)
-                        align_map = getattr(ds, "align", {}) or {}
-                        with torch.no_grad():
-                            for idx_c, r in enumerate(cdev_rows):
-                                fp = str(cache_dir / "feat" / r["split"] / f"{r['uid']}.npz")
-                                wp = str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac")
-                                with np.load(fp) as z:
-                                    mel_c = torch.from_numpy(z["mel"].astype(np.float32)).unsqueeze(0).to(device)
-                                    f0_c = torch.from_numpy(z["f0_hz"].astype(np.float32)).unsqueeze(0).to(device)
-                                    vuv_c = torch.from_numpy(z["vuv"].astype(np.float32)).unsqueeze(0).to(device)
-                                    lf0_zc = (z["log_f0_hz"].astype(np.float32) - lf0_m) / lf0_s
-                                    le_zc = (z["log_e_raw"].astype(np.float32) - le_m) / le_s
-                                    pros_c = torch.from_numpy(np.stack([lf0_zc, z["vuv"].astype(np.float32), le_zc], axis=-1)).unsqueeze(0).to(device)
-                                    ap_c = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
-                                res_c = voc_ema(mel_c, prosody=pros_c, ap_4band=ap_c, f0_hz=f0_c, vuv=vuv_c, seed=0x5853_5236, return_result=True)
-                                gt_c, _ = sf.read(wp, dtype="float32")
-                                Sc = min(len(gt_c), res_c.waveform.shape[-1])
-                                gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
-                                syn_ct = res_c.waveform[:, :Sc].float()
-                                if ms_mel_loss is not None:
-                                    cdev_mel_l1s.append(float(ms_mel_loss(syn_ct, gt_ct).item()))
-
-                                if refbank_v6 is not None:
-                                    gf = extract_utterance_features_v6(syn_ct, sr=voc_cfg.sample_rate)
-                                    rf = extract_utterance_features_v6(gt_ct, sr=voc_cfg.sample_rate)
-                                    for mk, mv in gf.items():
-                                        acc_gen.setdefault(mk, []).append(mv)
-                                    for mk, mv in rf.items():
-                                        acc_ref.setdefault(mk, []).append(mv)
-                                else:
-                                    sm = hpl_v6.evaluate_sentinel_metrics(
-                                        syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
-                                        f0_first_center_s=1024.0 / float(voc_cfg.sample_rate),
-                                    )
-                                    sm_r = hpl_v6.evaluate_sentinel_metrics(
-                                        gt_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
-                                        f0_first_center_s=1024.0 / float(voc_cfg.sample_rate),
-                                    )
-                                    for mk, mv in sm.items():
-                                        acc_gen.setdefault(mk, []).append(mv)
-                                    for mk, mv in sm_r.items():
-                                        acc_ref.setdefault(mk, []).append(mv)
-
-                                # Also audit ac_ema free-run (1.0x & 1.5x) alongside voc_ema on controller_dev!
-                                if idx_c < 8:
-                                    ent = align_map.get(r["uid"])
-                                    p_seq = ent.get("phone_ids") if isinstance(ent, dict) else None
-                                    if p_seq and len(p_seq) >= 4:
-                                        pt = torch.tensor([p_seq], dtype=torch.long, device=device)
-                                        pl = torch.tensor([len(p_seq)], dtype=torch.long, device=device)
-                                        sp_t = torch.zeros(1, dtype=torch.long, device=device)
-                                        for sp_tag, ds_val, bucket_d in (
-                                            ("1x", 1.0, acc_fr1x),
-                                            ("15x", 2.0 / 3.0, acc_fr15x),
-                                        ):
-                                            of_c = ac_ema.forward_closed_loop(
-                                                pt, pl, sp_t, chunk=8, text_chunk=16, max_t100=600, dur_scale=ds_val,
-                                            )
-                                            cf_c = of_c["mel_raw"].shape[1]
-                                            vp_cc = of_c["vocoder_prosody"][:, :cf_c]
-                                            va_cc = of_c["vocoder_ap"][:, :cf_c]
-                                            f0_cc = torch.exp((vp_cc[..., 0].float() * ac_ema.wh_lf0_std + ac_ema.wh_lf0_mean).clamp(4.1, 6.4))
-                                            vuv_cc = vp_cc[..., 1].float().clamp(0.0, 1.0)
-                                            w_fr = voc_ema(
-                                                of_c["mel_raw"][:, :cf_c], prosody=vp_cc, ap_4band=va_cc,
-                                                f0_hz=f0_cc, vuv=vuv_cc, seed=0x5853_5236, return_result=True,
-                                            ).waveform.float()
-                                            if refbank_v6 is not None and w_fr.shape[-1] >= int(0.4 * voc_cfg.sample_rate):
-                                                fr_f = extract_utterance_features_v6(w_fr, sr=voc_cfg.sample_rate)
-                                                for mk, mv in fr_f.items():
-                                                    bucket_d.setdefault(mk, []).append(mv)
-                                                    if sp_tag == "1x":
-                                                        acc_gen.setdefault(mk, []).append(mv)
-                                            if sp_tag == "15x":
-                                                pd_c = of_c["pred_durs"][0].detach().cpu()
-                                                for pi_v, di_v in zip(p_seq, pd_c.tolist()):
-                                                    if pi_v in (SP_LONG_ID, QUESTION_ID, EXCLAMATION_ID, B_PARAGRAPH_ID):
-                                                        cdev_p15_ms.append(float(di_v) * 10.0)
-                                            elif lattice_ctc is not None and jsr_critic is not None and r.get("text", "").strip():
-                                                from xsr.jsr_critic import _clean_text_for_jsr
-                                                tgts_c = [[p_i + 1 for p_i in jsr_critic.jsr.sp.encode(_clean_text_for_jsr(r["text"]), out_type=int)]]
-                                                if tgts_c[0]:
-                                                    cr_c = lattice_ctc(
-                                                        w_fr, torch.tensor([w_fr.shape[-1]], device=device, dtype=torch.long),
-                                                        lexical_targets=tgts_c,
-                                                        complete_span=torch.ones(1, dtype=torch.bool, device=device),
-                                                    )
-                                                    lv_c = cr_c.lexical if hasattr(cr_c, "lexical") else cr_c
-                                                    if isinstance(lv_c, torch.Tensor) and torch.isfinite(lv_c):
-                                                        cdev_ctc_losses.append(float(lv_c.item()))
-                        if was_tr_v:
-                            voc_ema.train()
-                        if was_tr_a:
-                            ac_ema.train()
-
-                        cur_anchor_l1 = float(np.mean(cdev_mel_l1s)) if cdev_mel_l1s else float("nan")
-                        if anchor_baseline_mel_l1 is None and math.isfinite(cur_anchor_l1):
-                            anchor_baseline_mel_l1 = cur_anchor_l1
-                        p15_med_ms = float(np.median(cdev_p15_ms)) if cdev_p15_ms else None
-                        ctc_mean = float(np.mean(cdev_ctc_losses)) if cdev_ctc_losses else None
-                        anchor_ok = (
-                            math.isfinite(cur_anchor_l1)
-                            and (anchor_baseline_mel_l1 is None or cur_anchor_l1 <= anchor_baseline_mel_l1 * 1.05 + 0.05)
-                            and (p15_med_ms is None or p15_med_ms >= 140.0)
-                        )
-                        wer_ok = (ctc_mean is None) or (math.isfinite(ctc_mean) and ctc_mean < 5.0)
-
-                        if refbank_v6 is not None:
-                            z_offsets: dict[str, float] = {}
-                            for fid in refbank_v6.feature_ids:
-                                vals = acc_gen.get(fid)
-                                if vals:
-                                    med_g = float(np.median(vals))
-                                    z_offsets[fid] = float(refbank_v6.robust_z(np.array([med_g]), [fid])[0])
-                            audits = sentinel_auditor.record_refresh(z_offsets, step=step)
-                            for fam_k in fam_shares:
-                                act_ids = refbank_v6.active_feature_ids(fam_k)
-                                zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
-                                if zs:
-                                    family_need[fam_k] = need_from_deficit(
-                                        float(np.mean(zs)), refbank_v6.family_noise_floor(fam_k), width=1.0,
-                                    )
-                            n_act = len(refbank_v6.active_feature_ids())
-                            n_sen = len(refbank_v6.sentinel_feature_ids())
-                        else:
-                            mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
-                            audits = sentinel_auditor.record_refresh(mean_m, step=step)
-                            n_act = sum(len(v["active"]) for v in SENTINEL_PARTITION_V6.values())
-                            n_sen = sum(len(v["sentinel"]) for v in SENTINEL_PARTITION_V6.values())
-
-                        deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
-                        t_agg = sentinel_auditor.family_transfer(audits) if audits else None
-                        if audits and t_agg is not None:
-                            rho_sched.evaluate(wer_ok=wer_ok, anchor_ok=anchor_ok, transfer_ratio=t_agg)
-                        _corr = compute_sentinel_active_correlations(acc_gen, sentinel_auditor.partition)
-                        signed_ov = compute_signed_overshoot(acc_gen, acc_ref, sentinel_auditor.partition)
-                        receipt = {
-                            "schema": "xsr.sentinel_receipt/v6",
-                            "stage": 3,
-                            "step": step,
-                            "evidence_split": "controller_dev",
-                            "splits_manifest_sha256": splits_payload["manifest_sha256"],
-                            "partition_sha256": hpl_v6.partition_sha256,
-                            "refbank_v6": str(args.refbank_v6),
-                            "n_utts": len(cdev_rows),
-                            "n_active": n_act,
-                            "n_sentinel": n_sen,
-                            "sentinel_fraction": round(float(n_sen) / max(float(n_act + n_sen), 1.0), 3),
-                            "transfer_ratio": t_agg,
-                            "transfer_ratio_min": t_agg,
-                            "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
-                            "freerun_15x_pause_median_ms": round(p15_med_ms, 1) if p15_med_ms is not None else None,
-                            "freerun_1x_ctc_mean": round(ctc_mean, 4) if ctc_mean is not None else None,
-                            "freerun_1x_n_clips": len(acc_fr1x.get("F1/f0_med_oct", [])),
-                            "freerun_15x_n_clips": len(acc_fr15x.get("F1/f0_med_oct", [])),
-                            "anchor_ok": bool(anchor_ok),
-                            "wer_ok": bool(wer_ok),
-                            "rho_after": controller.rho,
-                            "family_need": {k: round(v, 4) for k, v in family_need.items()},
-                            "trust_deltas": deltas,
-                            "sentinel_active_correlation": _corr,
-                            "signed_overshoot_delta_m": signed_ov,
-                            "nonfinite_drops": dict(hpl_v6.nonfinite_drops),
-                            "families": {f: {
-                                "delta_active": a.delta_active,
-                                "delta_sentinel": a.delta_sentinel,
-                                "transfer_ratio": a.transfer_ratio,
-                                "overshoot_fraction": a.overshoot_fraction,
-                                "decay": a.decay,
-                                "reasons": a.reasons,
-                            } for f, a in audits.items()},
-                        }
-                        (out_dir / "sentinel_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-                        print(
-                            f"  >>> [S3 SENTINEL controller_dev step {step}] T={t_agg} anchor_l1={cur_anchor_l1:.4f} "
-                            f"p15_ms={p15_med_ms} rho={controller.rho:.3f}",
-                            flush=True,
-                        )
-            except Exception as exc:
-                print(f"  [S3 sentinel refresh warning] {exc}", flush=True)
+                _controller_dev_refresh(step, baseline=False)
+            except Exception as exc:  # noqa: BLE001 - a failed refresh holds rho; it must not kill hours of training
+                refresh_failures += 1
+                print(
+                    f"  [S3 controller_dev refresh FAILED at step {step}; {refresh_failures} failure(s) so far; "
+                    f"rho held at {controller.rho:.4f}] {type(exc).__name__}: {exc}\n{traceback.format_exc()}",
+                    flush=True,
+                )
+                log_f.write(json.dumps({
+                    "step": step, "event": "controller_dev_refresh_error",
+                    "error": f"{type(exc).__name__}: {exc}", "failures": refresh_failures,
+                }) + "\n")
+                log_f.flush()
 
         if step % args.save_every == 0 or step == args.steps:
-            ck: dict[str, Any] = {
-                "schema": "xsr.ckpt.e2e/v6",
-                "step": step,
-                "stage": args.stage,
-                "arch": args.arch,
-                "cfg": ac_cfg.to_dict(),
-                "vocoder_cfg": voc_cfg.to_dict(),
-                "prosody_whitening": wh,
-                "acoustic": ac.state_dict(),
-                "ema": ac_ema.state_dict(),
-                "swa": ac_swa_sd,
-                "swa_count": swa_count,
-                "controller": controller.state_dict(),
-                "opt_g": opt_g.state_dict(),
-                "opt_d": opt_d.state_dict() if opt_d is not None else None,
-                "sched_g": sched_g.state_dict(),
-                "sched_d": sched_d.state_dict() if sched_d is not None else None,
-            }
-            if voc is not None and voc_ema is not None:
-                ck["vocoder"] = voc.state_dict()
-                ck["vocoder_ema"] = voc_ema.state_dict()
-                ck["vocoder_swa"] = voc_swa_sd
-            torch.save(ck, out_dir / f"e2e_stage{args.stage}_v6_latest.pt")
-            if step % (args.save_every * 2) == 0 or step == args.steps:
-                torch.save(ck, out_dir / f"e2e_stage{args.stage}_v6_step{step}.pt")
-            save_diloco_e2e_delta(
-                out_dir / "diloco_worker_delta.pt",
-                ac.state_dict(), ac_anchor_sd,
-                voc.state_dict() if voc is not None else None, voc_anchor_sd,
-                worker_id=args.worker_id, step=step, arch=args.arch,
-            )
-            print(f"  [Saved] {out_dir / f'e2e_stage{args.stage}_v6_latest.pt'} + diloco_worker_delta.pt (step {step})", flush=True)
+            _save_checkpoint(step)
 
+    _poll_physio(block=True)
+    if start_step >= args.steps:
+        print(f"[{tag}] nothing to train (start_step={start_step} >= --steps={args.steps}); "
+              f"anchor state is at {anchor_state_path}", flush=True)
     log_f.close()
 
 
