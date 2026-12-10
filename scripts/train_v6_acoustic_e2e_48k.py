@@ -1387,7 +1387,9 @@ def main() -> None:
     ap.add_argument("--transfer-min", type=float, default=0.50, help="Sentinel transfer ratio T required for a rho step up")
     ap.add_argument("--w-pct", type=float, default=None, help="F5 PCT sub-term weight (unset = hvo6 default). Moves F5/pct into active partition cleanly when > 0")
     ap.add_argument("--flow-rollout-distill", type=float, default=0.0,
-                    help="v6.1: weight on 8-step ODE teacher -> 2-step student rollout + temporal mel-velocity distillation (0=off)")
+                    help="v6.1: weight on 2-step student rollout + temporal mel-velocity/accel matching against mel_gt (0=off)")
+    ap.add_argument("--freeze-non-flow", action="store_true",
+                    help="Stage 2 only: freeze all acoustic params except flow_refiner and distill 2-step flow in strict FP32")
     ap.add_argument("--gate-anchor-tol", type=float, default=0.05, help="Allowed relative rise of controller_dev copy-synth mel L1 over step 0")
     ap.add_argument("--gate-p15-target-ms", type=float, default=140.0, help="1.5x sentence-pause median that always passes the pause gate")
     ap.add_argument("--gate-p15-tol", type=float, default=0.10, help="Allowed relative shrink of the 1.5x pause median versus step 0")
@@ -1770,6 +1772,17 @@ def main() -> None:
             f"sentinel={len(refbank_v6.sentinel_feature_ids())}",
             flush=True,
         )
+
+    if args.freeze_non_flow:
+        if args.stage != 2:
+            raise ValueError("--freeze-non-flow is only supported with --stage 2")
+        n_tr = 0
+        for name, p in ac.named_parameters():
+            keep = name.startswith("flow_refiner.")
+            p.requires_grad_(keep)
+            if keep:
+                n_tr += p.numel()
+        print(f"[{tag}] --freeze-non-flow: training ONLY flow_refiner ({n_tr:,} params) in strict FP32", flush=True)
 
     # FullParameterBudgetController + earned RhoSchedule over the full trainable generator union
     ac_params = [p for p in ac.parameters() if p.requires_grad]
@@ -2811,6 +2824,43 @@ def main() -> None:
             # =====================================================================
             # ROUTE A: Aligned acoustic + flows + aligned vocoder
             # =====================================================================
+            if args.freeze_non_flow:
+                with torch.autocast(device_type=device.type, enabled=False):
+                    with torch.no_grad():
+                        out_a = ac(
+                            phone_ids, phone_lens, spk,
+                            durs_100=durs_100, log_f0=log_f0_z, vuv=vuv, log_e=log_e_z, ap_4band=ap_4band,
+                            clause_plan=clause_plans, dur_scale=dur_scale_a, chunk=dec_chunk, text_chunk=tc_choice,
+                            return_balancer=False, prosody_temp=0.80,
+                        )
+                    T_a = min(T_max, out_a["mel_pre_norm"].shape[1])
+                    m_a = mel_mask[:, :T_a]
+                    fc_a = out_a.get("film_cond")[:, :T_a].float() if out_a.get("film_cond") is not None else None
+                    l_flow_mel = ac.flow_refiner.cfm_loss(
+                        out_a["mel_pre_norm"][:, :T_a].float(), mel_gt_norm[:, :T_a].float(),
+                        out_a["h_up"][:, :T_a].float(), m_a,
+                        film_cond=fc_a,
+                        shortcut_weight=1.0,
+                        rollout_distill_weight=max(0.5, float(args.flow_rollout_distill)),
+                    )
+                    mel_post_s = ac.flow_refiner(
+                        out_a["mel_pre_norm"][:, :T_a].float(), out_a["h_up"][:, :T_a].float(),
+                        temp=0.80, film_cond=fc_a,
+                    )
+                    l_art, _ = art_loss(mel_post_s.float(), mel_gt_norm[:, :T_a].float(), mask=m_a)
+                    l_core = 2.0 * l_flow_mel + 0.5 * l_art
+                    l_auditory = l_core
+                    l_content = mel_gt.new_zeros(())
+                    fam_losses: dict[str, torch.Tensor] = {}
+                    wav_real_crop = wav_syn_a = wav_free_b = wav_ref_b = None
+                # Jump directly to gradient accumulation below
+                g0_micro = all_generator_grads(l_core, gen_params, retain_graph=False)
+                grad_acc.add("core", g0_micro)
+                grad_acc.add("auditory", g0_micro)
+                grad_acc.end_microbatch()
+                stats["l_core"] += float(l_core.item()) / float(args.grad_accum)
+                continue
+
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type != "cpu")):
                 out_a = ac(
                     phone_ids, phone_lens, spk,
