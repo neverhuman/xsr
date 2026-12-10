@@ -3,6 +3,7 @@
 \toprule
 \textbf{System} & \textbf{SR} & \textbf{RTFx$\uparrow$} & \textbf{Modelled Power$\downarrow$} & \textbf{Modelled \$/1M ch$\downarrow$} & \textbf{v6 Loss$\downarrow$} & \textbf{Max Clock$\downarrow$} & \textbf{PCT$\downarrow$} & \textbf{WER$\downarrow$} & \textbf{UTMOS$\uparrow$} \\
 \midrule
+Real Human Jenny Studio L0 (48 kHz) & 48\,kHz & --- & --- & --- & 0.089 & +1.2\,dB & 0.66 & 3.52\% & 4.37 \\
 Real Human HiFi-TTS test-clean (44.1 kHz) & 44\,kHz & --- & --- & --- & 0.115 & +1.6\,dB & 0.25 & 1.60\% & 4.07 \\
 Real Human LibriTTS-R dev-clean (24 kHz) & 24\,kHz & --- & --- & --- & 0.153 & +2.0\,dB & 0.79 & 1.55\% & 4.26 \\
 Piper en\_US-amy-medium (VITS, 22.05 kHz) & 22\,kHz & 9.5\x & 1.05\,W & \$0.0820 & 0.059 & +1.9\,dB & 0.47 & 3.55\% & 4.44 \\
@@ -24,7 +25,6 @@ Microsoft SpeechT5 + HiFi-GAN (16 kHz) & 16\,kHz & 0.7\x & 13.44\,W & \$1.05 & 0
 Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz) & 24\,kHz & 1.1\x & 8.86\,W & \$0.69 & 0.333 & +2.3\,dB & 0.37 & 3.81\% & 4.10 \\
 Zonos v0.1 transformer (Zyphra, 44.1 kHz) & 44\,kHz & --- & --- & --- & 0.346 & +8.6\,dB & 0.60 & 4.55\% & 4.03 \\
 Silero TTS v3\_en (48 kHz) & 48\,kHz & 2.9\x & 3.41\,W & \$0.27 & 0.359 & +1.4\,dB & 0.70 & 3.44\% & 3.59 \\
-XSR v5.0.0 (Pure-Rust INT8, 48 kHz) & 48\,kHz & 72.0\x & 76\,mW & \$0.0088 & 0.391 & +1.5\,dB & 1.36 & 3.50\% & 3.94 \\
 Nano-Edge v23 (ONNX) & 24\,kHz & 226.4\x & 20\,mW & \$0.0028 & 0.393 & +9.8\,dB & 0.29 & 2.44\% & 4.46 \\
 Facebook MMS-TTS eng (VITS, 16 kHz) & 16\,kHz & 1.8\x & 5.58\,W & \$0.44 & 0.410 & +3.3\,dB & 0.46 & 7.26\% & 4.10 \\
 VITS-VCTK (Sherpa-ONNX, 22.05 kHz) & 22\,kHz & 1.6\x & 6.35\,W & \$0.50 & 0.414 & +2.6\,dB & 0.85 & 7.47\% & 4.06 \\

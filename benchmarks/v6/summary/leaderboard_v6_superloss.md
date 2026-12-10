@@ -1,11 +1,12 @@
 # XSR v6.0.0 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard
 
-_Auto-compiled from `benchmarks/v6/engines/*.json` (36 total systems: 33 ranked waveform-measured, 3 unranked pending fleet rescore, 3 real-human references; schema `xsr.tts_benchmark_entry/v6`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `mobiuslabsgmbh/faster-whisper-large-v3-turbo`, UTMOS `tarepan/SpeechMOS:v1.2.0:utmos22_strong`. Low-RTFx (`< 0.1x`) economics are omitted (`—`)._
+_Auto-compiled from `benchmarks/v6/engines/*.json` (36 total systems: 34 ranked waveform-measured, 2 unranked pending fleet rescore, 3 real-human references; schema `xsr.tts_benchmark_entry/v6`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `mobiuslabsgmbh/faster-whisper-large-v3-turbo`, UTMOS `tarepan/SpeechMOS:v1.2.0:utmos22_strong`. Low-RTFx (`< 0.1x`) economics are omitted (`—`)._
 
 ## Ranked Leaderboard (Waveform-Measured, Pinned Judges)
 
 | System | Category | SR | RTFx ↑ | Compute / Audible TTFA ↓ | Modelled Power (assumed W) ↓ | Modelled $/1M Chars ↓ | v6 Super-Loss ↓ | Held-out (tile+UTMOS+WER) ↓ | Max Clock (4–7k) ↓ | 8-PC (4–7k) ↓ | PCT Dist ↓ | PSHT 2–4k | Air 12k ↓ | UTMOS ↑ | WER ↓ | Sentinel/JPC ↑ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Real Human Jenny Studio L0 (48 kHz)** | `real_human` | 48k | — | — | — | — | **0.089** [0.075, 0.139] | 0.001 | +1.16 dB | 18.1% | 0.656 | 0.317 | 4.6 dB | 4.37 | 3.52% | 0.431 |
 | **Real Human HiFi-TTS test-clean (44.1 kHz)** | `real_human` | 44.1k | — | — | — | — | **0.115** [0.092, 0.156] | 0.130 | +1.57 dB | 19.5% | 0.254 | 0.243 | 2.8 dB | 4.07 | 1.60% | 0.380 |
 | **Real Human LibriTTS-R dev-clean (24 kHz)** | `real_human` | 24k | — | — | — | — | **0.153** [0.142, 0.178] | 0.042 | +1.99 dB | 22.0% | 0.788 | 0.306 | — | 4.26 | 1.55% | 0.316 |
 | Piper en_US-amy-medium (VITS, 22.05 kHz) | `oss_cpu` | 22.1k | 9.5x | 690.0 / 748.4 ms | 1.05 W | $0.0820 | **0.059** [0.055, 0.098] | 0.004 | +1.93 dB | 22.4% | 0.468 | 0.461 | — | 4.44 | 3.55% | 0.323 |
@@ -40,12 +41,11 @@ _Auto-compiled from `benchmarks/v6/engines/*.json` (36 total systems: 33 ranked 
 | eSpeak NG 1.52 (formant, 22.05 kHz) | `oss_cpu` | 22.1k | — | — | — | — | **1.003** [0.973, 1.043] | 1.254 | +5.53 dB | 27.1% | 2.492 | 0.483 | — | 1.96 | 5.56% | 0.844 |
 | MeloTTS VITS2 (Sherpa-ONNX, 44.1 kHz) | `oss_cpu` | 44.1k | 1.1x | 6024.4 / 6142.3 ms | 9.23 W | $0.72 | **1.348** [1.243, 1.460] | 3.069 | +2.15 dB | 30.6% | 0.830 | 0.511 | 36.6 dB | 2.92 | 36.23% | 0.179 |
 
-## Pending Fleet Rescore — Unranked (3 systems)
+## Pending Fleet Rescore — Unranked (2 systems)
 
 _Unmeasured v6 physiological or pinned-judge perceptual terms are never scored as `0.0` (RT-1/RT-3). Rows move automatically to the ranked table once rescored across the 5-node fleet._
 
 | System | Category | SR | RTFx ↑ | Modelled Power (assumed W) ↓ | Modelled $/1M Chars ↓ | v6 Super-Loss ↓ | Held-out Loss ↓ | Max Clock (4–7k) ↓ | 8-PC (4–7k) ↓ | PCT Dist ↓ | PSHT 2–4k | Air 12k ↓ | UTMOS ↑ | WER ↓ | Sentinel/JPC ↑ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Real Human Jenny Studio L0 (48 kHz)** | `real_human` | 48k | — | — | — | — | _pending_ | — | +1.16 dB | 18.1% | 0.398 | 0.317 | 4.6 dB | — | — | 0.983 |
 | XSR v3.0.0 (Pure-Rust INT8, 48 kHz) | `xsr` | 48k | 45.1x | 9.9 / 9.9 ms | 122 mW | $0.0141 | _pending_ | — | +7.11 dB | 22.5% | — | — | — | 4.03 | — | 0.553 |
 | XSR v4.0.0 (Pure-Rust INT8, 48 kHz) | `xsr` | 48k | 56.1x | 11.9 / 11.9 ms | 98 mW | $0.0114 | _pending_ | — | +13.72 dB | 81.6% | — | — | — | 4.15 | — | 0.013 |

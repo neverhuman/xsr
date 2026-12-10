@@ -3,7 +3,7 @@
 XSR is a streaming text-to-speech system that runs 48 kHz studio speech on one CPU core in pure Rust. Version 6 adds a training objective that follows the speech-production chain (`hvo6`), a benchmark calibrated on held-out human speakers (`v6 Super-Loss`), and a vocoder whose voice source varies from cycle to cycle.
 
 > **Status: v6.0.0 is in final training. This README reports no final v6.0.0 quality score.**
-> Scores that depend on the trained v6.0.0 checkpoints, and the human narrator Jenny, still read **pending** and carry the source token `<!-- V6_FINAL_NUMBERS_PENDING -->`. Ranked `/v3` rows that have been measured are in the table below. A missing measurement stays unranked. The numbers that are printed are measured and each names its source. The latest released weights are [`v5.0.0`](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
+> Only scores that depend on the final Stage 3 v6.0.0 checkpoints still read **pending** (all 34 benchmark systems and all 3 real-human corpora, including the 48 kHz narrator Jenny, are now waveform-measured and ranked under `/v3`) and carry the source token `<!-- V6_FINAL_NUMBERS_PENDING -->`. Ranked `/v3` rows that have been measured are in the table below. A missing measurement stays unranked. The numbers that are printed are measured and each names its source. The latest released weights are [`v5.0.0`](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
 
 ![XSR v6.0.0: v6 Super-Loss (lower is closer to human speech) against one-core CPU speed, with the held-out sub-score](docs/images/xsr_v6_hero_superloss_vs_speed.png)
 
@@ -19,21 +19,22 @@ XSR is a streaming text-to-speech system that runs 48 kHz studio speech on one C
 
 | Metric | XSR v6.0.0 | Human narrator, 48 kHz |
 | :--- | ---: | ---: |
-| `v6 Super-Loss`, composite (lower is closer to human) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
-| Held-out sub-score (tile + UTMOS + WER) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
-| UTMOS22 | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
-| WER, Whisper-large-v3-turbo | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
+| `v6 Super-Loss`, composite (lower is closer to human) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | **0.0891** [0.0749, 0.1389] |
+| Held-out sub-score (tile + UTMOS + WER) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | 0.0011 [0, 0.0715] |
+| UTMOS22 | pending <!-- V6_FINAL_NUMBERS_PENDING --> | 4.3718 |
+| WER, Whisper-large-v3-turbo | pending <!-- V6_FINAL_NUMBERS_PENDING --> | 3.515% |
 | Speed, one Apple M3 Ultra core (released bundle) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
 | Compute TTFA / audible TTFA | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
 | Measured energy, J per audio second | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
 | Bundle size | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
 
-Ranked `/v3` rows at the freeze scorers `1b7d49e` / `9518967` (proven byte-equal on all scored fields, RT-62), formula `xsr.hpl_v6_superloss/v3` (`2265d628c72a`). Lower `v6 Super-Loss` is closer to human speech. The hero draws only non-legacy rows whose speed was measured on one 3995WX core (RT-7, RT-51). A speed of — was not recorded. A held-out score of 0 means tile, UTMOS, and WER are each at or beyond the three human anchors, and the raw columns are beside it. Still unranked under `/v3`: `real_human_jenny_l0_48k`, `xsr_v3_0_0`, `xsr_v4_0_0`. XSR v6.0.0 is not in this table yet. The compiled leaderboard is [`benchmarks/v6/summary/`](benchmarks/v6/summary/).
+Ranked `/v3` rows at the freeze scorers `1b7d49e` / `9518967` (proven byte-equal on all scored fields, RT-62), formula `xsr.hpl_v6_superloss/v3` (`2265d628c72a`). Lower `v6 Super-Loss` is closer to human speech. All 3 real-human reference corpora (Jenny 48 kHz, HiFi-TTS 44.1 kHz, LibriTTS-R 24 kHz) and all open-source systems are ranked (`--strict --require-ranked-humans` passes). The hero draws only non-legacy rows whose speed was measured on one 3995WX core (RT-7, RT-51). A speed of — was not recorded. A held-out score of 0 means tile, UTMOS, and WER are each at or beyond the three human anchors, and the raw columns are beside it. Legacy releases left unranked: `xsr_v3_0_0`, `xsr_v4_0_0`. XSR v6.0.0 enters once final Stage 3 certification completes. The compiled leaderboard is [`benchmarks/v6/summary/`](benchmarks/v6/summary/).
 
 | System | v6 Super-Loss | 95% CI | Held-out | UTMOS | WER % | Tile % | Speed |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
 | Piper en_US-amy-medium (VITS, 22.05 kHz) | 0.0588 | [0.0552, 0.0983] | 0.0036 | 4.4428 | 3.549 | 22.43 | 9.524× · 3995WX |
 | Piper VITS lessac-medium (ONNX) | 0.0862 | [0.0761, 0.116] | 0.0146 | 4.3182 | 3.39 | 34.07 | 18.36× · Apple M4 Max |
+| Real Human Jenny Studio L0 (48 kHz) | 0.0891 | [0.0749, 0.1389] | 0.0011 | 4.3718 | 3.515 | 18.05 | — |
 | Spark-TTS 0.5B (BiCodec, 16 kHz) | 0.1075 | [0.0798, 0.1379] | 0.016 | 4.3152 | 2.807 | 23.71 | — |
 | Real Human HiFi-TTS test-clean (44.1 kHz) | 0.1152 | [0.0919, 0.1557] | 0.1299 | 4.0679 | 1.6 | 19.46 | — |
 | Coqui VITS-LJSpeech (22.05 kHz) | 0.1204 | [0.1162, 0.1414] | 0 | 4.372 | 3.178 | 21.15 | 1.525× · 3995WX |
