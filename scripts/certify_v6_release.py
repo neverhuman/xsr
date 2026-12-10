@@ -10,12 +10,17 @@ For each candidate track, verifies:
   2. 4-way 0-ULP SHA-256 parity (`AVX2 == NEON == Scalar == Streaming`), accurately disclosing
      `RT-23` (AVX-512 VNNI is opt-in via `XSR_ENABLE_VNNI=1` and unverified on Zen 2 / non-VNNI silicon)
   3. `ldd` / `otool -L` zero-Python / zero-ONNX / zero-BLAS pure-Rust dependency audit
-  4. Full `eval_v6_gate.py` certification (locked `splits_v6.json` `test_153_uids`, `/v3` Super-Loss,
-     held-out sub-score, cross-fitted `sentinel_common_v6.joblib` P(human), `transfer_ratio_min`)
-  5. Track A vs Track B selection strictly by Jepson's Decision Rule:
-       (a) Pass every hard gate (fail-closed)
+  4. Phase 1 (Model Selection, RT-52): Full `eval_v6_gate.py --eval-split model_select` certification
+     (strictly disjoint from locked `test_153_uids`), `/v3` Super-Loss on `model_select`, held-out
+     sub-score non-regression gate vs v5 (`tile + UTMOS + WER` within 95% CI, RT-13/RT-52),
+     cross-fitted `sentinel_common_v6.joblib` P(human), `transfer_ratio_min`
+  5. Track A vs Track B selection strictly by Jepson's Decision Rule on `model_select`:
+       (a) Pass every hard gate (fail-closed, including `eval_split == "model_select"` & held-out non-regression vs v5)
        (b) Lowest `v6 Super-Loss (/v3)` when 95% bootstrap CIs do not overlap
        (c) Tie-break on overlapping 95% CIs by lowest measured `J / audio-s`
+  6. Phase 2 (One-Shot Locked Test Report, RT-52): AFTER `selection_decision.json` is written and hashed,
+     optionally evaluate/attach locked `test_153` ONCE on the chosen winner ONLY (plus v5 delta),
+     recording provenance order of operations (`selection_receipt_sha256` & timestamp precede `locked_test`).
 
 Emits `<out_dir>/certify_v6_release_report.json` and exits 0 iff `decision.ship_ready == true`.
 """
@@ -478,6 +483,100 @@ def extract_track_energy_j(
     return {"joules_per_audio_s": None, "energy_mj_per_audio_sec": None, "source": None}
 
 
+def check_heldout_non_regression(
+    cand_score: float | None,
+    cand_ci95: list[float] | tuple[float, float] | None,
+    v5_score: float | None,
+    v5_ci95: list[float] | tuple[float, float] | None,
+    *,
+    require_ci95: bool = True,
+) -> dict[str, Any]:
+    """RT-52 / RT-13 hard gate: candidate held-out sub-score (tile + UTMOS + WER, lower is better)
+    must NOT regress worse than v5 beyond its 95% CI."""
+    cs = _finite_float_or_none(cand_score)
+    cci = _valid_ci95_or_none(cand_ci95)
+    vs = _finite_float_or_none(v5_score)
+    vci = _valid_ci95_or_none(v5_ci95)
+
+    if vs is None and vci is None:
+        return {
+            "checked": False,
+            "pass": True,
+            "reason": "v5_heldout_baseline_not_provided",
+            "candidate_heldout_score": cs,
+            "candidate_heldout_ci95": cci,
+            "v5_heldout_score": None,
+            "v5_heldout_ci95": None,
+            "delta_vs_v5": None,
+        }
+    if cs is None:
+        return {
+            "checked": True,
+            "pass": False,
+            "reason": "missing_candidate_heldout_score",
+            "candidate_heldout_score": None,
+            "candidate_heldout_ci95": cci,
+            "v5_heldout_score": vs,
+            "v5_heldout_ci95": vci,
+            "delta_vs_v5": None,
+        }
+    delta = round(cs - vs, 6) if vs is not None else None
+    if vci is not None and cci is not None:
+        # Lower held-out penalty is better; regression beyond CI iff candidate lower bound > v5 upper bound
+        regressed = bool(cci[0] > vci[1])
+        return {
+            "checked": True,
+            "pass": not regressed,
+            "reason": (
+                f"heldout_regression_beyond_ci: cand_ci95={cci} > v5_ci95={vci}"
+                if regressed
+                else "within_or_better_than_v5_ci95"
+            ),
+            "candidate_heldout_score": round(cs, 6),
+            "candidate_heldout_ci95": cci,
+            "v5_heldout_score": round(vs, 6) if vs is not None else None,
+            "v5_heldout_ci95": vci,
+            "delta_vs_v5": delta,
+        }
+    if require_ci95:
+        return {
+            "checked": True,
+            "pass": False,
+            "reason": "missing_heldout_ci95_fail_closed",
+            "candidate_heldout_score": round(cs, 6),
+            "candidate_heldout_ci95": cci,
+            "v5_heldout_score": round(vs, 6) if vs is not None else None,
+            "v5_heldout_ci95": vci,
+            "delta_vs_v5": delta,
+        }
+    if vs is not None:
+        regressed = bool(cs > vs)
+        return {
+            "checked": True,
+            "pass": not regressed,
+            "reason": (
+                f"heldout_point_regression: cand={cs:.6f} > v5={vs:.6f}"
+                if regressed
+                else "within_or_better_than_v5_point"
+            ),
+            "candidate_heldout_score": round(cs, 6),
+            "candidate_heldout_ci95": cci,
+            "v5_heldout_score": round(vs, 6),
+            "v5_heldout_ci95": vci,
+            "delta_vs_v5": delta,
+        }
+    return {
+        "checked": True,
+        "pass": False,
+        "reason": "incomplete_v5_heldout_baseline",
+        "candidate_heldout_score": round(cs, 6),
+        "candidate_heldout_ci95": cci,
+        "v5_heldout_score": vs,
+        "v5_heldout_ci95": vci,
+        "delta_vs_v5": delta,
+    }
+
+
 def build_track_candidate_summary(
     *,
     track_id: str,
@@ -488,6 +587,7 @@ def build_track_candidate_summary(
     v3_heldout_score: float | None = None,
     v3_heldout_ci95: list[float] | None = None,
     v3_formula_version: str = "xsr.hpl_v6_superloss/v3",
+    eval_split: str | None = "model_select",
     sentinel_p_human: float | None = None,
     joules_per_audio_s: float | None = None,
     energy_source: str | None = None,
@@ -512,6 +612,7 @@ def build_track_candidate_summary(
     return {
         "track_id": track_id,
         "engine_id": engine_id,
+        "eval_split": str(eval_split) if eval_split else None,
         "hard_gates_pass": eligible,
         "failed_gates": reasons,
         "v3_formula_version": v3_formula_version,
@@ -530,41 +631,79 @@ def decide_release_winner(
     track_b: dict[str, Any],
     *,
     require_ci95: bool = True,
+    v5_heldout_score: float | None = None,
+    v5_heldout_ci95: list[float] | tuple[float, float] | None = None,
 ) -> dict[str, Any]:
-    """Compare Track A vs Track B strictly by Jepson's Release Decision Rule.
+    """Compare Track A vs Track B strictly by Jepson's Release Decision Rule on `model_select` (RT-52).
 
     Rule order (fail-closed):
-      1. Pass EVERY hard gate (verify, 0-ULP parity, ldd zero-Python/ONNX/BLAS, eval_v6_gate, finite /v3).
+      0. RT-52 Guard: EVERY provided track MUST have `eval_split == "model_select"` (refuses `locked_test` / `test_153`!).
+      1. Pass EVERY hard gate (verify, 0-ULP parity, ldd zero-Python/ONNX/BLAS, eval_v6_gate, finite /v3,
+         and RT-52 held-out non-regression vs v5 beyond 95% CI when v5 baseline is supplied).
       2. Lowest `v6 Super-Loss (/v3)` when 95% bootstrap CIs do NOT overlap.
       3. Tie-break on overlapping 95% CIs by lowest measured `J / audio-s` (fail-closed if energy missing).
     """
-    a_ok = bool(track_a.get("hard_gates_pass"))
-    b_ok = bool(track_b.get("hard_gates_pass"))
     a_id = str(track_a.get("engine_id") or TRACK_A_ENGINE_ID)
     b_id = str(track_b.get("engine_id") or TRACK_B_ENGINE_ID)
+    a_split = track_a.get("eval_split")
+    b_split = track_b.get("eval_split")
+    a_provided = "track_not_provided" not in list(track_a.get("failed_gates") or [])
+    b_provided = "track_not_provided" not in list(track_b.get("failed_gates") or [])
+
+    a_failed = list(track_a.get("failed_gates") or [])
+    b_failed = list(track_b.get("failed_gates") or [])
+
+    # RT-52 held-out non-regression hard gate against v5 (tile + UTMOS + WER)
+    a_ho_check = check_heldout_non_regression(
+        track_a.get("v3_heldout_score"),
+        track_a.get("v3_heldout_ci95"),
+        v5_heldout_score,
+        v5_heldout_ci95,
+        require_ci95=require_ci95,
+    )
+    b_ho_check = check_heldout_non_regression(
+        track_b.get("v3_heldout_score"),
+        track_b.get("v3_heldout_ci95"),
+        v5_heldout_score,
+        v5_heldout_ci95,
+        require_ci95=require_ci95,
+    )
+    if a_ho_check["checked"] and not a_ho_check["pass"]:
+        a_failed.append(f"rt52.heldout_non_regression_vs_v5:{a_ho_check['reason']}")
+    if b_ho_check["checked"] and not b_ho_check["pass"]:
+        b_failed.append(f"rt52.heldout_non_regression_vs_v5:{b_ho_check['reason']}")
+
+    a_ok = bool(track_a.get("hard_gates_pass")) and (not a_ho_check["checked"] or a_ho_check["pass"])
+    b_ok = bool(track_b.get("hard_gates_pass")) and (not b_ho_check["checked"] or b_ho_check["pass"])
 
     comparison = [
         {
             "track": "track_a",
             "engine_id": a_id,
+            "eval_split": a_split,
             "hard_gates_pass": a_ok,
             "v3_composite_score": track_a.get("v3_composite_score"),
             "v3_composite_ci95": track_a.get("v3_composite_ci95"),
             "v3_heldout_score": track_a.get("v3_heldout_score"),
+            "v3_heldout_ci95": track_a.get("v3_heldout_ci95"),
+            "heldout_non_regression_vs_v5": a_ho_check,
             "sentinel_p_human": track_a.get("sentinel_p_human"),
             "joules_per_audio_s": track_a.get("joules_per_audio_s"),
-            "failed_gates": track_a.get("failed_gates", []),
+            "failed_gates": a_failed,
         },
         {
             "track": "track_b",
             "engine_id": b_id,
+            "eval_split": b_split,
             "hard_gates_pass": b_ok,
             "v3_composite_score": track_b.get("v3_composite_score"),
             "v3_composite_ci95": track_b.get("v3_composite_ci95"),
             "v3_heldout_score": track_b.get("v3_heldout_score"),
+            "v3_heldout_ci95": track_b.get("v3_heldout_ci95"),
+            "heldout_non_regression_vs_v5": b_ho_check,
             "sentinel_p_human": track_b.get("sentinel_p_human"),
             "joules_per_audio_s": track_b.get("joules_per_audio_s"),
-            "failed_gates": track_b.get("failed_gates", []),
+            "failed_gates": b_failed,
         },
     ]
 
@@ -579,9 +718,10 @@ def decide_release_winner(
     ) -> dict[str, Any]:
         return {
             "rule": "jepson_v6_release_decision_rule",
+            "selection_eval_split": "model_select",
             "rule_description": (
-                "pass every hard gate -> lowest v6 Super-Loss (/v3) -> "
-                "tie-break on overlapping 95% CIs by lowest measured J/audio-s"
+                "RT-52 model_select only -> pass every hard gate (incl. held-out non-regression vs v5) -> "
+                "lowest v6 Super-Loss (/v3) -> tie-break on overlapping 95% CIs by lowest measured J/audio-s"
             ),
             "ship_ready": ship_ready,
             "winner_track": winner_track,
@@ -591,6 +731,25 @@ def decide_release_winner(
             "reason": reason,
             "comparison_table": comparison,
         }
+
+    # Stage 0 (RT-52): Fail closed if any provided candidate is NOT evaluated on `model_select`
+    bad_splits: list[str] = []
+    if a_provided and a_split != "model_select":
+        bad_splits.append(f"track_a.eval_split={a_split!r}")
+    if b_provided and b_split != "model_select":
+        bad_splits.append(f"track_b.eval_split={b_split!r}")
+    if bad_splits:
+        return _result(
+            ship_ready=False,
+            winner_track=None,
+            winner_engine_id=None,
+            stage="rt52_invalid_eval_split_fail_closed",
+            ci_overlap_val=None,
+            reason=(
+                "Fail-closed HOLD (RT-52): Track A vs Track B model selection MUST run strictly on "
+                f"`eval_split == 'model_select'` (never `locked_test`/`test_153`); rejected {', '.join(bad_splits)}."
+            ),
+        )
 
     # Stage 1: Hard-gate eligibility
     if not a_ok and not b_ok:
@@ -609,7 +768,7 @@ def decide_release_winner(
             winner_engine_id=a_id,
             stage="sole_hard_gate_pass",
             ci_overlap_val=None,
-            reason=f"Track A ({a_id}) passed all hard gates while Track B ({b_id}) failed: {track_b.get('failed_gates')}.",
+            reason=f"Track A ({a_id}) passed all hard gates while Track B ({b_id}) failed: {b_failed}.",
         )
     if b_ok and not a_ok:
         return _result(
@@ -618,7 +777,7 @@ def decide_release_winner(
             winner_engine_id=b_id,
             stage="sole_hard_gate_pass",
             ci_overlap_val=None,
-            reason=f"Track B ({b_id}) passed all hard gates while Track A ({a_id}) failed: {track_a.get('failed_gates')}.",
+            reason=f"Track B ({b_id}) passed all hard gates while Track A ({a_id}) failed: {a_failed}.",
         )
 
     # Both passed all hard gates
@@ -751,6 +910,7 @@ def _run_or_load_track_gate(
     cache_dir: str,
     splits_json: str,
     splits_sha256: str,
+    eval_split: str,
     allow_unsplit_smoke: bool,
     jpc_frozen: str,
     sentinel_receipt: str,
@@ -769,7 +929,7 @@ def _run_or_load_track_gate(
         data["_loaded_from"] = str(p.resolve())
         return data
 
-    g_out = out_dir / f"{track_id}_gate"
+    g_out = out_dir / f"{track_id}_{eval_split}_gate"
     g_out.mkdir(parents=True, exist_ok=True)
     cmd = [
         sys.executable,
@@ -778,6 +938,7 @@ def _run_or_load_track_gate(
         "--model", model_dir,
         "--cache-dir", cache_dir,
         "--splits-json", splits_json,
+        "--eval-split", eval_split,
         "--out-dir", str(g_out),
         "--prec", prec,
         "--bench-iters", str(bench_iters),
@@ -836,6 +997,7 @@ def certify_single_track(
     cache_dir: str = DEFAULT_V6_CACHE_DIR,
     splits_json: str = DEFAULT_V6_SPLITS_JSON,
     splits_sha256: str = "",
+    eval_split: str = "model_select",
     allow_unsplit_smoke: bool = False,
     jpc_frozen: str = "",
     sentinel_receipt: str = "",
@@ -846,7 +1008,7 @@ def certify_single_track(
     reuse_renders: bool = False,
     device: str = "cpu",
 ) -> dict[str, Any]:
-    """Run full certification pipeline for one track (Track A or Track B) and return structured report."""
+    """Run full certification pipeline for one track (Track A or Track B) on `eval_split` (default: `model_select`)."""
     t_out = out_dir / track_id
     t_out.mkdir(parents=True, exist_ok=True)
 
@@ -857,6 +1019,7 @@ def certify_single_track(
             hard_gates_pass=False,
             v3_composite_score=None,
             v3_composite_ci95=None,
+            eval_split=None,
             failed_gates=["track_not_provided"],
         )
         return {
@@ -905,6 +1068,7 @@ def certify_single_track(
         cache_dir=cache_dir,
         splits_json=splits_json,
         splits_sha256=splits_sha256,
+        eval_split=eval_split,
         allow_unsplit_smoke=allow_unsplit_smoke,
         jpc_frozen=jpc_frozen,
         sentinel_receipt=sentinel_receipt,
@@ -952,6 +1116,20 @@ def certify_single_track(
     if v3_err is not None:
         failed_gates.append(f"v3_receipt_error:{v3_err}")
 
+    # Resolve eval_split strictly from receipts (RT-52: never assume model_select on a precomputed receipt!)
+    gate_split = gate_res.get("eval_split") or (
+        (gate_res.get("splits_v6") or {}).get("eval_split")
+        if isinstance(gate_res.get("splits_v6"), dict)
+        else None
+    )
+    v3_split = v3_res.get("eval_split") if isinstance(v3_res, dict) else None
+    resolved_eval_split: str | None
+    if gate_split and v3_split and gate_split != v3_split:
+        failed_gates.append(f"rt52.eval_split_mismatch:gate={gate_split!r},v3={v3_split!r}")
+        resolved_eval_split = f"mismatch:{gate_split}!={v3_split}"
+    else:
+        resolved_eval_split = gate_split or v3_split
+
     summary = build_track_candidate_summary(
         track_id=track_id,
         engine_id=engine_id,
@@ -961,6 +1139,7 @@ def certify_single_track(
         v3_heldout_score=v3_res.get("heldout_composite_score") if v3_res else None,
         v3_heldout_ci95=v3_res.get("heldout_ci95") if v3_res else None,
         v3_formula_version=str((v3_res or {}).get("formula_version") or ""),
+        eval_split=resolved_eval_split,
         sentinel_p_human=sentinel_p_human,
         joules_per_audio_s=energy_info["joules_per_audio_s"],
         energy_source=energy_info["source"],
@@ -1040,6 +1219,32 @@ def main() -> int:
     ap.add_argument("--track-b-joules-per-audio-s", type=float, default=None, help="Measured J/audio-s for Track B")
     ap.add_argument("--track-b-neon-sha256", default="", help="Cross-arch aarch64 NEON 0-ULP SHA-256 for Track B")
     ap.add_argument("--track-b-avx2-sha256", default="", help="Cross-arch x86_64 AVX2 0-ULP SHA-256 for Track B")
+    # RT-52 baselines & Phase 2 one-shot locked_test report (winner ONLY)
+    ap.add_argument(
+        "--v5-model-select-v3-receipt",
+        default="",
+        help="Optional v5 /v3 receipt on model_select for RT-52 held-out non-regression hard gate (tile+UTMOS+WER vs v5 CI)",
+    )
+    ap.add_argument(
+        "--run-winner-locked-test",
+        action="store_true",
+        help="Phase 2 (RT-52): after selection_decision.json is written, run eval_v6_gate.py --eval-split locked_test ONCE on the chosen winner ONLY",
+    )
+    ap.add_argument(
+        "--winner-locked-test-gate-receipt",
+        default="",
+        help="Phase 2 (RT-52): precomputed one-shot locked_test gate receipt for the chosen winner ONLY",
+    )
+    ap.add_argument(
+        "--winner-locked-test-v3-receipt",
+        default="",
+        help="Phase 2 (RT-52): precomputed one-shot locked_test /v3 Super-Loss receipt for the chosen winner ONLY",
+    )
+    ap.add_argument(
+        "--v5-locked-test-v3-receipt",
+        default="",
+        help="Phase 2 (RT-52): optional v5 locked_test /v3 receipt for final winner-vs-v5 delta reporting",
+    )
     # Shared certification config
     ap.add_argument("--cache-dir", default=DEFAULT_V6_CACHE_DIR)
     ap.add_argument("--splits-json", default=DEFAULT_V6_SPLITS_JSON)
@@ -1062,6 +1267,9 @@ def main() -> int:
     ldd_audit = audit_binary_dependencies(args.xsr_bin)
     sentinel_joblib = args.sentinel_joblib if (args.sentinel_joblib and Path(args.sentinel_joblib).is_file()) else ""
 
+    v5_ms_v3 = load_v3_superloss_receipt(args.v5_model_select_v3_receipt) if args.v5_model_select_v3_receipt else None
+
+    # Phase 1 (RT-52): Track A vs Track B selection strictly on `model_select` (NEVER `locked_test`/`test_153`)
     track_a_rep = certify_single_track(
         track_id="track_a",
         engine_id=TRACK_A_ENGINE_ID,
@@ -1081,6 +1289,7 @@ def main() -> int:
         cache_dir=args.cache_dir,
         splits_json=args.splits_json,
         splits_sha256=args.splits_sha256,
+        eval_split="model_select",
         allow_unsplit_smoke=args.allow_unsplit_smoke,
         jpc_frozen=args.jpc_frozen,
         sentinel_receipt=args.track_a_sentinel_receipt,
@@ -1110,6 +1319,7 @@ def main() -> int:
         cache_dir=args.cache_dir,
         splits_json=args.splits_json,
         splits_sha256=args.splits_sha256,
+        eval_split="model_select",
         allow_unsplit_smoke=args.allow_unsplit_smoke,
         jpc_frozen=args.jpc_frozen,
         sentinel_receipt=args.track_b_sentinel_receipt,
@@ -1123,7 +1333,106 @@ def main() -> int:
     decision = decide_release_winner(
         track_a_rep["candidate_summary"],
         track_b_rep["candidate_summary"],
+        v5_heldout_score=(v5_ms_v3.get("heldout_composite_score") if v5_ms_v3 else None),
+        v5_heldout_ci95=(v5_ms_v3.get("heldout_ci95") if v5_ms_v3 else None),
     )
+
+    selection_ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    selection_payload = {
+        "schema": "xsr.certify_v6_selection/v1",
+        "rt52_selection_eval_split": "model_select",
+        "selection_timestamp_utc": selection_ts,
+        "git_sha": _git_sha(),
+        "v5_model_select_baseline": v5_ms_v3,
+        "decision": decision,
+    }
+    selection_path = out_dir / "selection_decision.json"
+    selection_path.write_text(json.dumps(selection_payload, indent=2), encoding="utf-8")
+    selection_sha256 = sha256_file(selection_path)
+
+    # Phase 2 (RT-52): One-shot locked_test (`test_153`) evaluation strictly on the chosen winner ONLY
+    locked_test_report: dict[str, Any] | None = None
+    locked_test_ts: str | None = None
+    want_locked_test = bool(
+        args.run_winner_locked_test
+        or args.winner_locked_test_gate_receipt
+        or args.winner_locked_test_v3_receipt
+    )
+    if decision["ship_ready"] and want_locked_test:
+        win_track = str(decision["winner_track"])
+        win_eid = str(decision["winner_engine_id"])
+        win_model = args.track_a_model if win_track == "track_a" else args.track_b_model
+        win_sent = args.track_a_sentinel_receipt if win_track == "track_a" else args.track_b_sentinel_receipt
+        lt_gate = None
+        if args.run_winner_locked_test or args.winner_locked_test_gate_receipt:
+            lt_gate = _run_or_load_track_gate(
+                track_id=win_track,
+                engine_id=win_eid,
+                xsr_bin=args.xsr_bin,
+                model_dir=win_model,
+                out_dir=out_dir / "winner_locked_test",
+                gate_receipt_path=args.winner_locked_test_gate_receipt,
+                v3_receipt_path=args.winner_locked_test_v3_receipt,
+                cache_dir=args.cache_dir,
+                splits_json=args.splits_json,
+                splits_sha256=args.splits_sha256,
+                eval_split="locked_test",
+                allow_unsplit_smoke=args.allow_unsplit_smoke,
+                jpc_frozen=args.jpc_frozen,
+                sentinel_receipt=win_sent,
+                sentinel_joblib=sentinel_joblib,
+                track_a_ref_bundle=(args.track_a_ref_bundle if win_track == "track_a" else ""),
+                prec=args.prec,
+                bench_iters=args.bench_iters,
+                reuse_renders=args.reuse_renders,
+                device=args.device,
+            )
+        lt_v3 = (
+            load_v3_superloss_receipt(args.winner_locked_test_v3_receipt)
+            if args.winner_locked_test_v3_receipt
+            else (lt_gate.get("v3_superloss") if isinstance(lt_gate, dict) else None)
+        )
+        v5_lt_v3 = load_v3_superloss_receipt(args.v5_locked_test_v3_receipt) if args.v5_locked_test_v3_receipt else None
+        locked_test_ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        delta_vs_v5: dict[str, Any] | None = None
+        if isinstance(lt_v3, dict) and isinstance(v5_lt_v3, dict):
+            wc = _finite_float_or_none(lt_v3.get("composite_score"))
+            vc = _finite_float_or_none(v5_lt_v3.get("composite_score"))
+            wh = _finite_float_or_none(lt_v3.get("heldout_composite_score"))
+            vh = _finite_float_or_none(v5_lt_v3.get("heldout_composite_score"))
+            delta_vs_v5 = {
+                "composite_delta": round(wc - vc, 6) if (wc is not None and vc is not None) else None,
+                "heldout_delta": round(wh - vh, 6) if (wh is not None and vh is not None) else None,
+                "heldout_non_regression": check_heldout_non_regression(
+                    wh, lt_v3.get("heldout_ci95"), vh, v5_lt_v3.get("heldout_ci95")
+                ),
+            }
+
+        locked_test_report = {
+            "eval_split": "locked_test",
+            "evaluated_winner_only": True,
+            "winner_track": win_track,
+            "winner_engine_id": win_eid,
+            "locked_test_timestamp_utc": locked_test_ts,
+            "gate_pass": bool(lt_gate.get("pass")) if isinstance(lt_gate, dict) else None,
+            "gate_receipt_path": (lt_gate.get("_receipt_path") or lt_gate.get("_loaded_from")) if isinstance(lt_gate, dict) else None,
+            "v3_superloss": lt_v3,
+            "v5_locked_test_v3": v5_lt_v3,
+            "delta_vs_v5": delta_vs_v5,
+        }
+
+    order_of_operations = {
+        "rt52_protocol": "select_on_model_select_then_oneshot_locked_test_on_winner_only",
+        "selection_receipt_path": str(selection_path.resolve()),
+        "selection_receipt_sha256": selection_sha256,
+        "selection_timestamp_utc": selection_ts,
+        "locked_test_timestamp_utc": locked_test_ts,
+        "selection_precedes_locked_test": (
+            bool(selection_ts <= locked_test_ts) if locked_test_ts is not None else None
+        ),
+        "locked_test_evaluated_winner_only": (locked_test_report is not None),
+    }
 
     report = {
         "schema": REPORT_SCHEMA,
@@ -1141,11 +1450,14 @@ def main() -> int:
             "ldd_audit": ldd_audit,
         },
         "rt23_vnni_status": vnni_rt23,
+        "order_of_operations": order_of_operations,
+        "v5_model_select_baseline": v5_ms_v3,
         "tracks": {
             "track_a": track_a_rep,
             "track_b": track_b_rep,
         },
         "decision": decision,
+        "winner_locked_test_report": locked_test_report,
     }
 
     report_path = out_dir / "certify_v6_release_report.json"

@@ -614,11 +614,15 @@ def load_v6_eval_splits_rows(
     *,
     splits_json: str | Path | None = DEFAULT_V6_SPLITS_JSON,
     splits_sha256: str = "",
+    subset: str = "locked_test",
     allow_unsplit_smoke: bool = False,
     max_test: int = 153,
     max_dev: int = 20,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """Load Jenny eval manifests enforcing fail-closed ``splits_v6.json`` ``test_153_uids`` (zero v5/train leakage)."""
+    """Load Jenny eval manifests enforcing fail-closed ``splits_v6.json`` (``locked_test`` or ``model_select``)."""
+    if subset not in ("locked_test", "model_select"):
+        raise ValueError(f"Fail-closed: unsupported eval subset {subset!r} (expected 'locked_test' or 'model_select')")
+
     cdir = Path(cache_dir)
     test_manifest = cdir / "manifest_test.jsonl"
     dev_manifest = cdir / "manifest_dev.jsonl"
@@ -632,18 +636,21 @@ def load_v6_eval_splits_rows(
     if not sp_str:
         if not allow_unsplit_smoke:
             raise ValueError(
-                "Fail-closed: --splits-json splits_v6.json is required to enforce locked test_153_uids "
+                "Fail-closed: --splits-json splits_v6.json is required to enforce locked splits "
                 "(pass --allow-unsplit-smoke ONLY for synthetic unit smoke tests)."
             )
+        selected_smoke = raw_dev_rows[:max_test] if subset == "model_select" else raw_test_rows[:max_test]
         return (
-            raw_test_rows[:max_test],
+            selected_smoke,
             raw_dev_rows[:max_dev],
             {
                 "enforced": False,
                 "allow_unsplit_smoke": True,
+                "eval_split": subset,
                 "splits_json": None,
                 "manifest_sha256": None,
-                "test_153_count": len(raw_test_rows[:max_test]),
+                "test_153_count": len(selected_smoke),
+                "eval_uids_selected": len(selected_smoke),
                 "zero_train_leakage": None,
             },
         )
@@ -654,6 +661,7 @@ def load_v6_eval_splits_rows(
     splits = payload["splits"]
     train_uids = set(splits["train"])
     locked_test_uids = set(splits["locked_test"])
+    model_select_uids = list(splits.get("model_select") or [])
     excluded_dup_uids = {
         str(r["uid"])
         for r in (payload.get("excluded_cross_split_text_duplicates") or [])
@@ -680,6 +688,24 @@ def load_v6_eval_splits_rows(
             f"(e.g. {sorted(leaked_t153)[:5]})"
         )
 
+    if not model_select_uids:
+        raise ValueError(f"Fail-closed: missing non-empty splits.model_select in {sp_str}")
+    if len(set(model_select_uids)) != len(model_select_uids):
+        raise ValueError(f"Fail-closed: duplicate UIDs in splits.model_select ({sp_str})")
+    model_select_set = set(model_select_uids)
+    ms_overlap_locked = model_select_set & (locked_test_uids | test_153_set)
+    if ms_overlap_locked:
+        raise ValueError(
+            f"Fail-closed (RT-52): {len(ms_overlap_locked)} model_select UIDs overlap locked_test/test_153 "
+            f"(e.g. {sorted(ms_overlap_locked)[:5]})"
+        )
+    ms_leaked = model_select_set & (train_uids | excluded_dup_uids)
+    if ms_leaked:
+        raise ValueError(
+            f"Fail-closed (RT-52): {len(ms_leaked)} model_select UIDs leaked into train/excluded duplicates "
+            f"(e.g. {sorted(ms_leaked)[:5]})"
+        )
+
     # Reject any cache manifest that leaks training UIDs (e.g. stale v5 cache mismatch)
     test_by_uid: dict[str, dict[str, Any]] = {}
     for row in raw_test_rows:
@@ -695,13 +721,25 @@ def load_v6_eval_splits_rows(
             raise ValueError(f"Fail-closed: cache manifest_dev.jsonl leaked train/excluded UID {uid!r} ({cdir})")
         dev_by_uid[uid] = row
 
-    missing_test = [u for u in test_153_uids if u not in test_by_uid]
-    if missing_test:
-        raise ValueError(
-            f"Fail-closed: {len(missing_test)}/{len(test_153_uids)} locked test_153_uids missing from "
-            f"{test_manifest} (e.g. {missing_test[:5]})"
-        )
-    ordered_test_rows = [test_by_uid[u] for u in test_153_uids]
+    if subset == "model_select":
+        all_non_train = {**test_by_uid, **dev_by_uid}
+        missing_ms = [u for u in model_select_uids if u not in all_non_train]
+        if missing_ms:
+            raise ValueError(
+                f"Fail-closed (RT-52): {len(missing_ms)}/{len(model_select_uids)} model_select UIDs missing from "
+                f"{dev_manifest}/{test_manifest} (e.g. {missing_ms[:5]})"
+            )
+        target_uids = model_select_uids
+        ordered_eval_rows = [all_non_train[u] for u in model_select_uids]
+    else:
+        missing_test = [u for u in test_153_uids if u not in test_by_uid]
+        if missing_test:
+            raise ValueError(
+                f"Fail-closed: {len(missing_test)}/{len(test_153_uids)} locked test_153_uids missing from "
+                f"{test_manifest} (e.g. {missing_test[:5]})"
+            )
+        target_uids = test_153_uids
+        ordered_eval_rows = [test_by_uid[u] for u in test_153_uids]
 
     allowed_dev_order = list(splits["model_select"]) + list(splits["controller_dev"])
     ordered_dev_rows = [dev_by_uid[u] for u in allowed_dev_order if u in dev_by_uid]
@@ -710,19 +748,25 @@ def load_v6_eval_splits_rows(
             f"Fail-closed: 0 dev rows in {dev_manifest} matched splits.model_select/controller_dev"
         )
 
-    uid_list_sha = hashlib.sha256(("\n".join(test_153_uids) + "\n").encode("utf-8")).hexdigest()
+    uid_list_sha = hashlib.sha256(("\n".join(target_uids) + "\n").encode("utf-8")).hexdigest()
+    t153_sha = hashlib.sha256(("\n".join(test_153_uids) + "\n").encode("utf-8")).hexdigest()
     audit = {
         "enforced": True,
         "allow_unsplit_smoke": False,
+        "eval_split": subset,
         "splits_json": str(Path(sp_str).resolve()),
         "manifest_sha256": payload["manifest_sha256"],
+        "eval_uids_total": len(target_uids),
+        "eval_uids_selected": len(ordered_eval_rows[:max_test]),
+        "eval_uids_sha256": uid_list_sha,
+        "disjoint_from_locked_test": bool(subset == "model_select" and model_select_set.isdisjoint(locked_test_uids | test_153_set)),
         "test_153_total": len(test_153_uids),
-        "test_153_selected": len(ordered_test_rows[:max_test]),
+        "test_153_selected": len(ordered_eval_rows[:max_test]) if subset == "locked_test" else 0,
         "dev_selected": len(ordered_dev_rows[:max_dev]),
-        "test_153_uids_sha256": uid_list_sha,
+        "test_153_uids_sha256": t153_sha,
         "zero_train_leakage": True,
     }
-    return ordered_test_rows[:max_test], ordered_dev_rows[:max_dev], audit
+    return ordered_eval_rows[:max_test], ordered_dev_rows[:max_dev], audit
 
 
 def load_v3_superloss_receipt(v3_receipt_path: str) -> dict[str, Any] | None:
@@ -745,11 +789,13 @@ def load_v3_superloss_receipt(v3_receipt_path: str) -> dict[str, Any] | None:
     energy_mj = _finite_float_or_none(econ.get("energy_mj_per_audio_sec"))
     energy_j = round(energy_mj / 1000.0, 6) if energy_mj is not None else None
 
+    eval_split = raw.get("eval_split") or sl.get("eval_split")
     return {
         "source_path": str(p.resolve()),
         "source_sha256": _sha256_file(p),
         "engine_id": raw.get("engine_id"),
         "schema_version": raw.get("schema_version"),
+        "eval_split": str(eval_split) if eval_split else None,
         "formula_version": formula_version,
         "formula_version_sha256": sl.get("formula_version_sha256"),
         "is_v3": formula_version == "xsr.hpl_v6_superloss/v3",
@@ -821,8 +867,14 @@ def main() -> int:
     ap.add_argument("--xsr-bin", required=True, help="Path to exported Pure-Rust `xsr` CLI binary")
     ap.add_argument("--model", required=True, help="Path to exported Pure-Rust SafeTensors bundle directory")
     ap.add_argument("--cache-dir", default=DEFAULT_V6_CACHE_DIR)
-    ap.add_argument("--splits-json", default=DEFAULT_V6_SPLITS_JSON, help="Verified splits_v6.json enforcing exact locked test_153_uids (zero v5 cache leakage)")
+    ap.add_argument("--splits-json", default=DEFAULT_V6_SPLITS_JSON, help="Verified splits_v6.json enforcing exact locked splits (zero v5 cache leakage)")
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
+    ap.add_argument(
+        "--eval-split",
+        default="locked_test",
+        choices=["locked_test", "model_select"],
+        help="Evaluation partition from splits_v6.json (RT-52: model_select for Track A/B selection; locked_test strictly for one-shot final report)",
+    )
     ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
     ap.add_argument("--dev-clean100-json", default=str(REPO_ROOT / "docs" / "paper" / "data" / "prompts" / "dev_clean100_cased.json"))
     ap.add_argument("--out-dir", required=True, help="Output directory for renders and `hsi_v6_receipt.json`")
@@ -879,6 +931,7 @@ def main() -> int:
             cache_dir,
             splits_json=args.splits_json,
             splits_sha256=args.splits_sha256,
+            subset=args.eval_split,
             allow_unsplit_smoke=args.allow_unsplit_smoke,
             max_test=args.max_test,
             max_dev=args.max_dev,
@@ -1166,6 +1219,7 @@ def main() -> int:
     receipt = {
         "schema": "xsr.hsi/v6",
         "pass": overall_pass,
+        "eval_split": args.eval_split,
         "xsr_bin": str(args.xsr_bin),
         "xsr_bin_sha256": _sha256_file(Path(args.xsr_bin)),
         "model_dir": str(args.model),
