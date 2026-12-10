@@ -909,9 +909,18 @@ def test_rt57_fail_closed_missing_v5_baseline_and_paired_clip_bootstrap():
     # 2. Paired clip-level bootstrap catches a consistent +0.018 held-out regression on Track B
     #    even though marginal CIs ([0.10,0.18] vs [0.118,0.198]) heavily overlap!
     base = [0.08 + 0.004 * i for i in range(30)]  # wide clip-to-clip variance
-    v5_clips = [{"uid": f"ms_{i:03d}", "heldout_score": base[i], "composite_score": base[i] + 0.15} for i in range(30)]
-    a_clips = [{"uid": f"ms_{i:03d}", "heldout_score": base[i] - 0.005, "composite_score": base[i] + 0.08} for i in range(30)]
-    b_clips_reg = [{"uid": f"ms_{i:03d}", "heldout_score": base[i] + 0.018, "composite_score": base[i] + 0.04} for i in range(30)]
+    v5_clips = [
+        {"uid": f"ms_{i:03d}", "heldout_score": base[i], "composite_score": base[i] + 0.15, "utmos": 4.42, "wer_edits": 1, "wer_ref_words": 50, "tile_pct": 28.0}
+        for i in range(30)
+    ]
+    a_clips = [
+        {"uid": f"ms_{i:03d}", "heldout_score": base[i] - 0.005, "composite_score": base[i] + 0.08, "utmos": 4.44, "wer_edits": 1, "wer_ref_words": 50, "tile_pct": 27.5}
+        for i in range(30)
+    ]
+    b_clips_reg = [
+        {"uid": f"ms_{i:03d}", "heldout_score": base[i] + 0.018, "composite_score": base[i] + 0.04, "utmos": 4.44, "wer_edits": 1, "wer_ref_words": 50, "tile_pct": 27.5}
+        for i in range(30)
+    ]
 
     d_paired_ho = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.22, ci=(0.18, 0.26), ho=0.135, ho_ci=(0.10, 0.17), j=0.055),
@@ -933,7 +942,10 @@ def test_rt57_fail_closed_missing_v5_baseline_and_paired_clip_bootstrap():
 
     # 3. Paired A-vs-B composite bootstrap separates Track B (consistently -0.020 better per clip)
     #    even when marginal CIs overlap AND Track A has lower energy!
-    b_clips_good = [{"uid": f"ms_{i:03d}", "heldout_score": base[i] - 0.008, "composite_score": base[i] + 0.06} for i in range(30)]
+    b_clips_good = [
+        {"uid": f"ms_{i:03d}", "heldout_score": base[i] - 0.008, "composite_score": base[i] + 0.06, "utmos": 4.46, "wer_edits": 1, "wer_ref_words": 50, "tile_pct": 27.0}
+        for i in range(30)
+    ]
     d_paired_comp = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.22, ci=(0.18, 0.26), ho=0.135, ho_ci=(0.10, 0.17), j=0.045),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.16, 0.24), ho=0.132, ho_ci=(0.10, 0.17), j=0.075),
@@ -1005,3 +1017,81 @@ def test_rt59_audit_noise_integrity_refuses_scalar_fallback_with_rho_step_up():
     assert c_mod.check_audit_noise_integrity(rc_bad, hist_up)["pass"] is False
     assert c_mod.check_audit_noise_integrity(rc_bad, hist_hold)["pass"] is True
     assert c_mod.check_audit_noise_integrity(rc_ok, hist_up)["pass"] is True
+
+
+def test_rt61_raw_missing_fails_closed_pooled_wer_and_system_draws():
+    """RT-61: (2) missing raw inputs fail closed, (3) WER uses pooled Σedits/Σref, (4) system draws pair cleanly."""
+    c_mod = _load_script("scripts/certify_v6_release.py", "certify_v6_test_rt61")
+
+    # (2) Missing raw UTMOS/WER/tile MUST fail closed (never pass silently!)
+    v5_minimal = [{"uid": f"u{i:02d}", "heldout_score": 0.0} for i in range(25)]
+    cand_minimal = [{"uid": f"u{i:02d}", "heldout_score": 0.0} for i in range(25)]
+    res_miss = c_mod.check_heldout_non_regression(0.0, [0.0, 0.0], 0.0, [0.0, 0.0], cand_heldout_clips=cand_minimal, v5_heldout_clips=v5_minimal)
+    assert res_miss["pass"] is False
+    assert res_miss["reason"].startswith("rt58a_raw_inputs_missing:")
+    assert set(res_miss["raw_heldout_non_regression"]["missing_metrics"]) == {"utmos", "wer", "tile"}
+
+    # (3) Pooled WER Σedits/Σref vs naive mean-of-ratios:
+    # Construct 30 clips where cand has 0 edits on 25-word clips and 1 edit on 5-word clips,
+    # while v5 has 2 edits on 25-word clips and 0 edits on 5-word clips.
+    # Pooled corpus WER: cand = 15/(15*5+15*25)=3.33% < v5 = 30/450=6.67% (cand improves!),
+    # whereas naive mean-of-clip-WER would say cand = 10% > v5 = 4% (wrong!).
+    v5_wer = []
+    cand_wer = []
+    for i in range(30):
+        if i % 2 == 0:
+            v5_wer.append({"uid": f"w{i:02d}", "heldout_score": 0.0, "utmos": 4.45, "wer_edits": 0, "wer_ref_words": 5, "tile_pct": 25.0})
+            cand_wer.append({"uid": f"w{i:02d}", "heldout_score": 0.0, "utmos": 4.45, "wer_edits": 1, "wer_ref_words": 5, "tile_pct": 25.0})
+        else:
+            v5_wer.append({"uid": f"w{i:02d}", "heldout_score": 0.0, "utmos": 4.45, "wer_edits": 2, "wer_ref_words": 25, "tile_pct": 25.0})
+            cand_wer.append({"uid": f"w{i:02d}", "heldout_score": 0.0, "utmos": 4.45, "wer_edits": 0, "wer_ref_words": 25, "tile_pct": 25.0})
+    raw_wer = c_mod.check_raw_heldout_non_regression(cand_wer, v5_wer, n_boot=200, seed=20260601)
+    assert raw_wer["pass"] is True
+    assert raw_wer["metrics"]["wer"]["point_delta"] < 0.0  # -3.333% pooled improvement!
+
+    # (4) Exact system-level paired bootstrap draws from xsr.v6_clips/v1 receipts
+    uids = [f"c{i:03d}" for i in range(25)]
+    sha = "a" * 64
+    draws_v5 = {
+        "schema": "xsr.v6_clips/v1",
+        "uids": uids,
+        "uid_list_sha256": sha,
+        "paired_bootstrap_draws": {
+            "seed": 20260601,
+            "n_boot": 50,
+            "n_clips": 25,
+            "uid_list_sha256": sha,
+            "composite_draws": [0.30 + 0.001 * i for i in range(50)],
+            "heldout_draws": [0.0] * 50,
+            "utmos_draws": [4.45 + 0.001 * i for i in range(50)],
+            "wer_pooled_draws": [2.0 + 0.01 * i for i in range(50)],
+            "tile_max_hop_draws": [28.0 + 0.02 * i for i in range(50)],
+        },
+    }
+    draws_cand_tile_reg = {
+        "schema": "xsr.v6_clips/v1",
+        "uids": uids,
+        "uid_list_sha256": sha,
+        "paired_bootstrap_draws": {
+            "seed": 20260601,
+            "n_boot": 50,
+            "n_clips": 25,
+            "uid_list_sha256": sha,
+            "composite_draws": [0.22 + 0.001 * i for i in range(50)],
+            "heldout_draws": [0.0] * 50,
+            "utmos_draws": [4.46 + 0.001 * i for i in range(50)],
+            "wer_pooled_draws": [1.8 + 0.01 * i for i in range(50)],
+            "tile_max_hop_draws": [31.5 + 0.02 * i for i in range(50)],  # +3.5pp tile regression despite heldout==0!
+        },
+    }
+    comp_d = c_mod.compute_paired_bootstrap_delta_ci(draws_cand_tile_reg, draws_v5, score_key="composite_score")
+    assert comp_d["method"] == "paired_system_bootstrap_draws" and comp_d["strictly_negative"] is True
+    raw_sys = c_mod.check_raw_heldout_non_regression(draws_cand_tile_reg, draws_v5)
+    assert raw_sys["pass"] is False
+    assert raw_sys["metrics"]["tile"]["method"] == "paired_system_bootstrap_draws"
+    assert raw_sys["metrics"]["tile"]["pass"] is False
+
+    # Mismatched uid_list_sha256 must fail closed
+    draws_bad_sha = {**draws_cand_tile_reg, "uid_list_sha256": "b" * 64, "paired_bootstrap_draws": {**draws_cand_tile_reg["paired_bootstrap_draws"], "uid_list_sha256": "b" * 64}}
+    with pytest.raises(ValueError, match="uid_list_sha256 mismatch"):
+        c_mod.compute_paired_bootstrap_delta_ci(draws_bad_sha, draws_v5, score_key="composite_score")
