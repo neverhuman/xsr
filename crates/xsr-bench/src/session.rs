@@ -839,7 +839,7 @@ mod tests {
         let f = idle_floor(&blocks, &r).expect("floor");
         assert_eq!(f.floor_w, 0.06);
         assert_eq!((f.clean_windows, f.windows), (4, 6));
-        assert_eq!(f.clean_median_w, 0.46);
+        assert!((f.clean_median_w - 0.46).abs() < 1e-12);
     }
 
     #[test]
