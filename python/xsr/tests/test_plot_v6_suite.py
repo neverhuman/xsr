@@ -249,10 +249,11 @@ def test_figure_file_names_are_the_ones_the_paper_includes() -> None:
         "fig3": "fig3_v6_energy_economics",
         "fig4": "fig4_v6_ablation_and_sentinel",
     }
-    # One Figure 1 PDF name whichever script writes it, and the suite's light PNG preview never lands on the README hero.
+    # One Figure 1 PDF name whichever script writes it; the hero PNG defaults to the path README.md embeds; and the
+    # suite's light PNG preview cannot land on the dark hero that generate_v6_plots.py writes.
     cli = inspect.getsource(hero.main)
     assert f'docs/paper/figures/{suite.FIG_STEMS["fig1"]}.pdf' in cli
-    assert f'docs/plots/v6/{suite.FIG_STEMS["fig1"]}.png' in cli
+    assert "docs/images/xsr_v6_hero_superloss_vs_speed.png" in cli
     assert suite.FIG1_PREVIEW_STEM != suite.FIG_STEMS["fig1"]
 
 
@@ -294,6 +295,11 @@ def test_rt51_hero_refuses_a_cpu_speed_axis_measured_on_more_than_one_host() -> 
     next(r for r in partial if r["engine_id"] == "xsr_v6_0_0_int8")["speed_host_cpu_model"] = None
     with pytest.raises(SystemExit, match="RT-51"):
         hero.render_hero(partial, "dark", "unused.png")
+    # Redteam 02:37Z gap: a roster where NO CPU row records speed_host_cpu_model must also fail closed.
+    all_missing = [dict(r, speed_host_cpu_model=None) for r in rows]
+    with pytest.raises(SystemExit, match="RT-51"):
+        hero.render_hero(all_missing, "dark", "unused.png")
+    assert hero.assert_single_speed_host([{"speed_host_cpu_model": None}], "test", allow_mixed=True) is True
     # Two machines with the same CPU model are one host class.
     same = [{"speed_host_cpu_model": "AMD Ryzen Threadripper PRO 3995WX 64-Cores"}, {"speed_host_cpu_model": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)"}]
     assert hero.assert_single_speed_host(same, "test") is False
