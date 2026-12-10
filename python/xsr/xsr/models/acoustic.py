@@ -968,8 +968,10 @@ class FlowMelRefiner(nn.Module):
         mask: torch.Tensor,
         film_cond: torch.Tensor | None = None,
         shortcut_weight: float = 0.25,
+        rollout_distill_weight: float = 0.0,
+        teacher_steps: int = 8,
     ) -> torch.Tensor:
-        """OT-CFM velocity MSE + v4 Shortcut Self-Consistency Distillation (0 extra Rust steps!)."""
+        """OT-CFM velocity MSE + Shortcut Self-Consistency + Optional 8-Step->2-Step Rollout Distillation."""
         B = mel_coarse.shape[0]
         cond_h = self.cond_proj(h_up)
         eps = torch.randn_like(mel_coarse) if self.stochastic_sigma > 0.0 else torch.zeros_like(mel_coarse)
@@ -985,6 +987,7 @@ class FlowMelRefiner(nn.Module):
         v_tgt = (x1 - x0).float()
         l_cfm = ((v_pred - v_tgt).square() * mm).sum() / denom
 
+        total = l_cfm
         if self.use_shortcut and shortcut_weight > 0.0:
             # Dyadic Shortcut Self-Consistency anchored directly to dt=0.0 (Frans et al.):
             # Half batch bootstraps dt=0.25 from dt=0.0 (2 steps of 0.125); half bootstraps dt=0.50 from dt=0.25!
@@ -1001,8 +1004,43 @@ class FlowMelRefiner(nn.Module):
                 v_sc_tgt = (0.5 * (v1 + v2)).float()
             v_2d = self.predict_velocity(x_sc, t_sc, cond_h, dt_val=dt_tgt, film_cond=film_cond).float()
             l_sc = ((v_2d - v_sc_tgt).square() * mm).sum() / denom
-            return l_cfm + float(shortcut_weight) * l_sc
-        return l_cfm
+            total = total + float(shortcut_weight) * l_sc
+
+        if self.use_shortcut and rollout_distill_weight > 0.0:
+            # v6.1: Direct 2-step inference rollout + temporal mel velocity/acceleration matching against
+            # ground-truth mel_gt (strictly FP32, zero moving-target drift, 0% extra Rust runtime cost!).
+            with torch.autocast(device_type=mel_coarse.device.type, enabled=False):
+                x0_f = x0.float()
+                x1_f = x1.float()
+                ch_f = cond_h.float()
+                fc_f = film_cond.float() if film_cond is not None else None
+                n_s = max(1, int(self.flow_steps))
+                dt_s = 1.0 / float(n_s)
+                dt_sf = x0_f.new_full((B, 1, 1), dt_s)
+                m_stu = x0_f
+                for s_i in range(n_s):
+                    tv = m_stu.new_full((B, 1, 1), float(s_i) * dt_s)
+                    m_stu = m_stu + dt_s * self.predict_velocity(
+                        m_stu, tv, ch_f, dt_val=dt_sf, film_cond=fc_f
+                    ).float()
+                l_ep = ((m_stu - x1_f).abs() * mm).sum() / denom
+                if m_stu.shape[1] >= 3:
+                    mm1 = mm[:, 1:] * mm[:, :-1]
+                    denom1 = mm1.sum().clamp(min=1.0) * self.n_mels
+                    d1_s = m_stu[:, 1:] - m_stu[:, :-1]
+                    d1_g = x1_f[:, 1:] - x1_f[:, :-1]
+                    l_vel = ((d1_s - d1_g).abs() * mm1).sum() / denom1
+                    mm2 = mm1[:, 1:] * mm1[:, :-1]
+                    denom2 = mm2.sum().clamp(min=1.0) * self.n_mels
+                    d2_s = d1_s[:, 1:] - d1_s[:, :-1]
+                    d2_g = d1_g[:, 1:] - d1_g[:, :-1]
+                    l_acc = ((d2_s - d2_g).abs() * mm2).sum() / denom2
+                else:
+                    l_vel = l_ep.new_zeros(())
+                    l_acc = l_ep.new_zeros(())
+                total = total + float(rollout_distill_weight) * (l_ep + 1.5 * l_vel + 0.5 * l_acc)
+
+        return total
 
     def forward(
         self,

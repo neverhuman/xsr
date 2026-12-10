@@ -68,12 +68,16 @@ class VocosConfig:
     ap_conditioning: bool = False
     zero_dc_bin: bool = False
     fp32_weights: bool = False
+    sub_frame_gate: bool = False  # v6.1: 4-subframe (2.5 ms) continuous post-iSTFT amplitude gate
+    use_burst_head: bool = False  # v6.1: sparse post-iSTFT 16-tap plosive burst synthesizer on source_true_v6
+    sqrt_hann: bool = False  # v6.1: periodic sqrt(Hann)=sin(pi*n/W) window for 0.000 dB 100Hz ripple at 50% overlap (win=960, hop=480)
+    smooth_gv_ramp: bool = False  # v6.1: sample-level linear voicing/shimmer ramp across hop (kills 10ms lpc_kurt~flux step!)
 
     @property
     def feature_profile(self):
-        if (self.sample_rate, self.hop_samples, self.fft_size, self.n_mels) == (
-            V2_48K.sample_rate, V2_48K.hop_samples, V2_48K.fft_size, V2_48K.n_mels
-        ):
+        if (self.sample_rate, self.hop_samples, self.n_mels) == (
+            V2_48K.sample_rate, V2_48K.hop_samples, V2_48K.n_mels
+        ) and self.fft_size in (V2_48K.fft_size, 1024):
             return V2_48K
         if (self.sample_rate, self.hop_samples, self.fft_size, self.n_mels) == (
             V2_24K.sample_rate, V2_24K.hop_samples, V2_24K.fft_size, V2_24K.n_mels
@@ -123,6 +127,14 @@ class VocosConfig:
             del out["zero_dc_bin"]
         if not self.fp32_weights:
             del out["fp32_weights"]
+        if not self.sub_frame_gate:
+            del out["sub_frame_gate"]
+        if not self.use_burst_head:
+            del out["use_burst_head"]
+        if not self.sqrt_hann:
+            del out["sqrt_hann"]
+        if not self.smooth_gv_ramp:
+            del out["smooth_gv_ramp"]
         return out
 
 
@@ -207,6 +219,26 @@ _STUDIO_48K_V6_VOCOS = dict(
     harm_bins=427, n_erb_noise=128,
     lookahead_blocks=2, exc_stride=4,
     zero_dc_bin=True, fp32_weights=False,
+)
+
+# Source-True v6.1.0 Vocoder (Near-Human Authenticity Closure at the SAME Speed):
+# - Short 20 ms exact-COLA periodic Hann synthesis window (win=960, hop=480, fft=1024 -> 513 bins, 2x faster FFT!)
+# - harm_bins=214 (~10.0 kHz at 1024-pt FFT -> -43% head MACs!) + 128 smooth ERB bands + live AR(1) jit/shim
+# - Post-iSTFT 4-subframe (2.5 ms) continuous amplitude gate (`sub_env_head`) + sparse 16-tap `burst_head`
+#   so plosive closures duck to <-60 dB and onset rise time drops from 5.35 ms -> ~1.5-2.0 ms!
+_STUDIO_48K_V6_1_VOCOS = dict(
+    sample_rate=V2_48K.sample_rate, hop_samples=V2_48K.hop_samples,
+    win_samples=960, fft_size=1024,
+    n_bins=513, n_mels=V2_48K.n_mels,
+    periodic_hann=True, sqrt_hann=True, smooth_gv_ramp=True, soft_cubic_head=True,
+    prosody_conditioning=True, ap_conditioning=True,
+    use_hns=True, hns_harmonics=48,
+    hns_spectral_residual=False, three_comp_v3=False, four_comp_v4=False,
+    source_true_v5=True, source_true_v6=True, no_quiet_smooth=True,
+    harm_bins=214, n_erb_noise=128,
+    lookahead_blocks=2, exc_stride=4,
+    zero_dc_bin=True, fp32_weights=False,
+    sub_frame_gate=True, use_burst_head=True,
 )
 
 
@@ -356,6 +388,7 @@ VOCOS_PRESETS: dict[str, VocosConfig] = {
     "NSF_VOCOS_48K_V4_NOSMOOTH": VocosConfig(d_model=256, lookahead=2, no_quiet_smooth=True, **_STUDIO_48K_V4_VOCOS),
     "NSF_VOCOS_48K_V5": VocosConfig(d_model=256, lookahead=2, **_STUDIO_48K_V5_VOCOS),
     "NSF_VOCOS_48K_V6": VocosConfig(d_model=320, ffn_mult=3, n_blocks=8, lookahead=2, **_STUDIO_48K_V6_VOCOS),
+    "NSF_VOCOS_48K_V6_1": VocosConfig(d_model=256, ffn_mult=3, n_blocks=8, lookahead=2, **_STUDIO_48K_V6_1_VOCOS),
 }
 
 
@@ -392,6 +425,8 @@ class XsrVocos(nn.Module):
         self.use_hns = bool(cfg.use_hns)
         self.source_true_v6 = bool(cfg.use_hns and cfg.source_true_v6)
         self.source_true_v5 = bool(cfg.use_hns and (cfg.source_true_v5 or cfg.source_true_v6))
+        self.sub_frame_gate = bool(self.source_true_v6 and cfg.sub_frame_gate)
+        self.use_burst_head = bool(self.source_true_v6 and cfg.use_burst_head)
         self.four_comp_v4 = bool(cfg.use_hns and cfg.four_comp_v4 and not self.source_true_v5)
         self.three_comp_v3 = bool(cfg.use_hns and cfg.three_comp_v3 and not self.four_comp_v4 and not self.source_true_v5)
         self.hns_spectral_residual = bool(
@@ -417,6 +452,8 @@ class XsrVocos(nn.Module):
                 fft_size=cfg.fft_size,
                 n_harmonics=cfg.hns_harmonics,
                 periodic_hann=cfg.periodic_hann,
+                sqrt_hann=cfg.sqrt_hann,
+                smooth_gv_ramp=cfg.smooth_gv_ramp,
             )
             exc_in_dim = cfg.hop_samples // self.exc_stride
             self.exc_in = nn.Linear(exc_in_dim, cfg.d_model)
@@ -431,7 +468,9 @@ class XsrVocos(nn.Module):
             else:
                 erb_mat = build_hybrid_erb96_to_bin_matrix(self.n_erb_noise, cfg.n_bins, cfg.sample_rate)
             self.register_buffer("erb_to_bin", erb_mat, persistent=False)
-            w_pow = float(torch.hann_window(cfg.win_samples, periodic=True).pow(2).sum().item()) * 0.5
+            w_base = torch.hann_window(cfg.win_samples, periodic=True)
+            w_stft = torch.sqrt(w_base.clamp(min=0.0)) if cfg.sqrt_hann else w_base
+            w_pow = float(w_stft.pow(2).sum().item()) * 0.5
             erb_w_sum = erb_mat.sum(dim=1).clamp(min=1e-6)  # [n_erb]
             self.register_buffer("erb_energy_norm", (erb_mat / erb_w_sum.unsqueeze(1)).t().contiguous(), persistent=False)  # [n_bins, n_erb]
             self.register_buffer("erb_expected_pow", torch.tensor(w_pow, dtype=torch.float32), persistent=False)
@@ -450,6 +489,24 @@ class XsrVocos(nn.Module):
             if self.source_true_v6:
                 self.source_ctrl_head.bias.data[8] = -3.0  # hf_gate_depth starts near 0 (~0.04)
                 self.source_ctrl_head.bias.data[9] = 0.0   # hf_gate_phase starts at 0 rad
+            if self.sub_frame_gate:
+                if cfg.hop_samples % 4 != 0:
+                    raise ValueError(f"hop_samples ({cfg.hop_samples}) must be divisible by 4 for sub_frame_gate")
+                self.sub_env_head = nn.Linear(cfg.d_model, 4)
+                nn.init.zeros_(self.sub_env_head.weight)
+                nn.init.zeros_(self.sub_env_head.bias)
+                sub_hop = cfg.hop_samples // 4
+                self.register_buffer(
+                    "sub_env_alpha",
+                    torch.arange(1, sub_hop + 1, dtype=torch.float32) / float(sub_hop),
+                    persistent=False,
+                )
+            if self.use_burst_head:
+                self.burst_head = nn.Linear(cfg.d_model, 19)
+                nn.init.zeros_(self.burst_head.weight)
+                nn.init.zeros_(self.burst_head.bias)
+                self.burst_head.bias.data[0] = -2.85  # sparse deadzone (sigmoid=0.055 > 0.05 -> live grad at step 0, prunes to exact 0 on non-plosives!)
+                self.register_buffer("burst_n_axis", torch.arange(cfg.hop_samples, dtype=torch.float32), persistent=False)
         elif self.four_comp_v4:
             self.register_buffer(
                 "erb_to_bin",
@@ -733,6 +790,35 @@ class XsrVocos(nn.Module):
                     "hf_gate_depth": hf_gate_depth,
                     "hf_gate_phase": hf_gate_phase,
                 }
+                if self.sub_frame_gate:
+                    se = self.sub_env_head(xf)  # [B, T, 4]
+                    knots = 2.0 * torch.sigmoid(se).reshape(x.shape[0], -1)  # [B, 4*T]
+                    prev_knots = torch.cat([knots.new_ones((x.shape[0], 1)), knots[:, :-1]], dim=1)
+                    sub_hop = self.cfg.hop_samples // 4
+                    alpha = self.sub_env_alpha.view(1, 1, sub_hop)
+                    sub_env_pcm = (
+                        prev_knots.unsqueeze(-1) + (knots - prev_knots).unsqueeze(-1) * alpha
+                    ).reshape(x.shape[0], -1)
+                    local_aux["sub_env_pcm"] = sub_env_pcm
+                    local_aux["sub_env_knots"] = knots
+                if self.use_burst_head:
+                    if prosody is not None:
+                        log_e_z = prosody[..., 2].float()
+                        g_sil = torch.sigmoid(6.0 * (log_e_z - (-2.0)))
+                    else:
+                        g_sil = xf.new_ones((x.shape[0], x.shape[1]))
+                    bp = self.burst_head(xf)  # [B, T, 19]
+                    b_gate = (F.relu(torch.sigmoid(bp[..., 0]) - 0.05) * (1.0 / 0.95)) * g_sil
+                    b_off = torch.sigmoid(bp[..., 1]) * float(self.cfg.hop_samples - 24)
+                    b_dec = (1.0 + 7.0 * torch.sigmoid(bp[..., 2])) * (float(self.cfg.sample_rate) / 1000.0)
+                    b_fir = torch.tanh(bp[..., 3:19]) * 0.15
+                    n_pad = F.pad(exc_noise_raw, (15, 0))
+                    n_unf = n_pad.unfold(-1, 16, 1)
+                    shaped = (n_unf * b_fir.unsqueeze(2)).sum(dim=-1)
+                    dt_s = self.burst_n_axis.view(1, 1, -1) - b_off.unsqueeze(-1)
+                    env_b = torch.sigmoid(dt_s * 0.5) * torch.exp(-F.relu(dt_s) / b_dec.unsqueeze(-1).clamp(min=24.0))
+                    local_burst_pcm = (b_gate.unsqueeze(-1) * env_b * shaped).reshape(x.shape[0], -1)
+                    local_aux["burst_gate"] = b_gate
             elif self.source_true_v5:
                 assert self.hns is not None and exc_t is not None and exc_noise_raw is not None
                 assert hns_phase_v4 is not None and hns_gv_v4 is not None
@@ -974,16 +1060,23 @@ class XsrVocos(nn.Module):
         burst_pcm: torch.Tensor | None = None,
         aux: dict[str, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        if self.four_comp_v4:
+        if self.four_comp_v4 or self.sub_frame_gate or self.use_burst_head:
             if aux is not None:
                 aux["wav_istft"] = wav
-            if burst_pcm is not None:
-                # Align frame centers: frame k's centered window spans [k*hop, k*hop + win), center at k*hop + win//2
-                off = (self.cfg.win_samples - self.cfg.hop_samples) // 2
+            # Align frame centers: frame k's centered window spans [k*hop, k*hop + win), center at k*hop + win//2
+            off = (self.cfg.win_samples - self.cfg.hop_samples) // 2
+            sub_env_pcm = aux.get("sub_env_pcm") if aux is not None else None
+            if self.sub_frame_gate and sub_env_pcm is not None:
+                n_mul = min(sub_env_pcm.shape[-1], wav.shape[-1] - off)
+                if n_mul > 0:
+                    right_pad = wav.shape[-1] - off - n_mul
+                    env_full = F.pad(sub_env_pcm[:, :n_mul].to(wav.dtype), (off, right_pad), value=1.0)
+                    wav = wav * env_full
+            if burst_pcm is not None and (self.four_comp_v4 or self.use_burst_head):
                 n_add = min(burst_pcm.shape[-1], wav.shape[-1] - off)
                 if n_add > 0:
-                    wav = wav.clone()
-                    wav[:, off : off + n_add] = wav[:, off : off + n_add] + burst_pcm[:, :n_add].to(wav.dtype)
+                    right_pad = wav.shape[-1] - off - n_add
+                    wav = wav + F.pad(burst_pcm[:, :n_add].to(wav.dtype), (off, right_pad), value=0.0)
         return wav
 
     def forward(
@@ -1014,6 +1107,7 @@ class XsrVocos(nn.Module):
             hop_length=self.cfg.hop_samples,
             periodic_hann=self.cfg.periodic_hann,
             zero_dc_bin=self.cfg.zero_dc_bin,
+            sqrt_hann=self.cfg.sqrt_hann,
         )
         wav = self._add_post_istft_burst(wav, burst_pcm=local_burst_pcm, aux=local_aux)
         if return_result:
@@ -1120,25 +1214,51 @@ def warmstart_vocos_v6_from_v5(
             partial += 1
             continue
 
-        # 3. head: harmonic rows [0:2*hb] direct slice; ERB rows [2*hb:] 96->128 interpolated
+        # 3. head: harmonic rows [0:2*hb] (with exact 2:1 freq-aligned subsampling if FFT 2048 -> 1024);
+        #          ERB rows [2*hb:] copied or 96->128 interpolated
         if k == "head.weight" and src.ndim == 2 and dst.ndim == 2:
             d_cp = min(src.shape[1], dst.shape[1])
             dst.zero_()
-            h_rows = min(2 * hb, src.shape[0], dst.shape[0])
-            dst[:h_rows, :d_cp].copy_(src[:h_rows, :d_cp])
-            if erb_xfer is not None and src.shape[0] == 2 * hb + erb_xfer.shape[1] and dst.shape[0] == 2 * hb + erb_xfer.shape[0]:
+            src_n_erb = int(v5_state_dict["room_floor_log"].shape[0]) if "room_floor_log" in v5_state_dict else voc_v6.n_erb_noise
+            src_hb = max(0, (src.shape[0] - src_n_erb) // 2)
+            if src_hb == hb:
+                dst[: 2 * hb, :d_cp].copy_(src[: 2 * hb, :d_cp])
+            elif src_hb > hb and src_hb == 2 * hb - 1:
+                # 2048-pt FFT (427 bins, 23.44 Hz) -> 1024-pt FFT (214 bins, 46.88 Hz): bin k maps to bin 2*k!
+                dst[0:hb, :d_cp].copy_(src[0:src_hb:2, :d_cp])
+                dst[hb : 2 * hb, :d_cp].copy_(src[src_hb : 2 * src_hb : 2, :d_cp])
+            else:
+                h_cp = min(src_hb, hb)
+                dst[0:h_cp, :d_cp].copy_(src[0:h_cp, :d_cp])
+                dst[hb : hb + h_cp, :d_cp].copy_(src[src_hb : src_hb + h_cp, :d_cp])
+            src_erb_slice = src[2 * src_hb : 2 * src_hb + src_n_erb, :d_cp]
+            if erb_xfer is not None and src_erb_slice.shape[0] == erb_xfer.shape[1] and dst.shape[0] == 2 * hb + erb_xfer.shape[0]:
                 xm = erb_xfer.to(device=dst.device, dtype=dst.dtype)
-                dst[2 * hb :, :d_cp].copy_(xm @ src[2 * hb :, :d_cp])
+                dst[2 * hb :, :d_cp].copy_(xm @ src_erb_slice)
+            elif src_erb_slice.shape[0] == voc_v6.n_erb_noise and dst.shape[0] == 2 * hb + voc_v6.n_erb_noise:
+                dst[2 * hb :, :d_cp].copy_(src_erb_slice)
             partial += 1
             continue
 
         if k == "head.bias" and src.ndim == 1 and dst.ndim == 1:
             dst.zero_()
-            h_rows = min(2 * hb, src.shape[0], dst.shape[0])
-            dst[:h_rows].copy_(src[:h_rows])
-            if erb_xfer is not None and src.shape[0] == 2 * hb + erb_xfer.shape[1] and dst.shape[0] == 2 * hb + erb_xfer.shape[0]:
+            src_n_erb = int(v5_state_dict["room_floor_log"].shape[0]) if "room_floor_log" in v5_state_dict else voc_v6.n_erb_noise
+            src_hb = max(0, (src.shape[0] - src_n_erb) // 2)
+            if src_hb == hb:
+                dst[: 2 * hb].copy_(src[: 2 * hb])
+            elif src_hb > hb and src_hb == 2 * hb - 1:
+                dst[0:hb].copy_(src[0:src_hb:2])
+                dst[hb : 2 * hb].copy_(src[src_hb : 2 * src_hb : 2])
+            else:
+                h_cp = min(src_hb, hb)
+                dst[0:h_cp].copy_(src[0:h_cp])
+                dst[hb : hb + h_cp].copy_(src[src_hb : src_hb + h_cp])
+            src_erb_slice = src[2 * src_hb : 2 * src_hb + src_n_erb]
+            if erb_xfer is not None and src_erb_slice.shape[0] == erb_xfer.shape[1] and dst.shape[0] == 2 * hb + erb_xfer.shape[0]:
                 xm = erb_xfer.to(device=dst.device, dtype=dst.dtype)
-                dst[2 * hb :].copy_(xm @ src[2 * hb :])
+                dst[2 * hb :].copy_(xm @ src_erb_slice)
+            elif src_erb_slice.shape[0] == voc_v6.n_erb_noise and dst.shape[0] == 2 * hb + voc_v6.n_erb_noise:
+                dst[2 * hb :].copy_(src_erb_slice)
             partial += 1
             continue
 
@@ -1241,7 +1361,7 @@ def estimate_vocos_macs_per_sec(cfg: VocosConfig) -> dict[str, float]:
 
     if cfg.source_true_v6 or cfg.source_true_v5:
         head_out = 2 * hb + cfg.n_erb_noise
-        sc_out = 10 if cfg.source_true_v6 else 8
+        sc_out = (10 if cfg.source_true_v6 else 8) + (4 if cfg.sub_frame_gate else 0) + (19 if cfg.use_burst_head else 0)
         ctrl_macs = d * sc_out * fps
     elif cfg.four_comp_v4 or cfg.three_comp_v3:
         head_out = 4 * hb + cfg.n_erb_noise

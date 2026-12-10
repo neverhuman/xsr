@@ -240,6 +240,18 @@ pub struct VocosArch {
     /// Keep vocoder weights in FP32 even when acoustic backbone is INT8 (recommended for studio v2.0).
     #[serde(default)]
     pub fp32_weights: bool,
+    /// Enable v6.1 4-subframe (2.5 ms) continuous post-iSTFT amplitude gate (`sub_env_head`).
+    #[serde(default)]
+    pub sub_frame_gate: bool,
+    /// Enable v6.1 sparse post-iSTFT 16-tap plosive burst synthesizer (`burst_head`) on `source_true_v6`.
+    #[serde(default)]
+    pub use_burst_head: bool,
+    /// Use periodic sqrt(Hann) = sin(pi*n/W) analysis/synthesis window (0.000 dB 100 Hz ripple at 50% overlap).
+    #[serde(default)]
+    pub sqrt_hann: bool,
+    /// Sample-level linear voicing/shimmer ramp across each hop (eliminates 10 ms voicing brick-wall).
+    #[serde(default)]
+    pub smooth_gv_ramp: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -297,6 +309,16 @@ impl VocosArch {
     }
 
     #[inline]
+    pub fn has_sub_frame_gate(&self) -> bool {
+        self.is_source_true_v6() && self.sub_frame_gate
+    }
+
+    #[inline]
+    pub fn has_v6_burst_head(&self) -> bool {
+        self.is_source_true_v6() && self.use_burst_head
+    }
+
+    #[inline]
     pub fn is_source_true_v5(&self) -> bool {
         self.use_hns && (self.source_true_v5 || self.source_true_v6)
     }
@@ -345,7 +367,12 @@ impl VocosArch {
     pub fn effective_harm_bins(&self) -> usize {
         if self.harm_bins == 0 {
             if self.source_true_v5 || self.source_true_v6 {
-                self.n_bins.min(427)
+                let default_hb = if self.effective_fft_size() <= 1024 {
+                    214
+                } else {
+                    427
+                };
+                self.n_bins.min(default_hb)
             } else {
                 self.n_bins.min(683)
             }
@@ -471,6 +498,7 @@ impl ArchConfig {
                 (24_000, 256, 1024, 1024, 100)
                     | (24_000, 240, 1024, 960, 100)
                     | (48_000, 480, 2048, 1920, 128)
+                    | (48_000, 480, 1024, 960, 128)
             );
             if !valid_v2_geom || !v.periodic_hann || !v.soft_cubic_head || !self.folded_layerscale {
                 return Err(XsrError::Format("invalid v2 native audio profile".into()));

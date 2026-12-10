@@ -245,9 +245,13 @@ def export_bundle(
 
         cfg = vocos.cfg
         prof = cfg.feature_profile
+        valid_win = (
+            cfg.win_samples == prof.synthesis_window
+            or (prof == V2_48K and cfg.win_samples == 960 and cfg.fft_size == 1024)
+        )
         if (
             prof in (NATIVE_V2, V2_24K, V2_48K)
-            and cfg.win_samples == prof.synthesis_window
+            and valid_win
             and cfg.periodic_hann
             and cfg.soft_cubic_head
             and acoustic.cfg.num_speakers >= 1
@@ -261,7 +265,11 @@ def export_bundle(
 
         cfg = vocos.cfg
         prof = cfg.feature_profile
-        if (prof not in (NATIVE_V2, V2_24K, V2_48K) or cfg.win_samples != prof.synthesis_window
+        valid_win = (
+            cfg.win_samples == prof.synthesis_window
+            or (prof == V2_48K and cfg.win_samples == 960 and cfg.fft_size == 1024)
+        )
+        if (prof not in (NATIVE_V2, V2_24K, V2_48K) or not valid_win
                 or not cfg.periodic_hann or not cfg.soft_cubic_head):
             raise ValueError("a v2 voice catalog requires a native v2 audio profile")
         voices = voice_catalog["voices"]
@@ -305,9 +313,13 @@ def export_bundle(
 
         cfg = vocos.cfg
         prof = cfg.feature_profile
+        valid_win = (
+            cfg.win_samples == prof.synthesis_window
+            or (prof == V2_48K and cfg.win_samples == 960 and cfg.fft_size == 1024)
+        )
         if (
             prof in (NATIVE_V2, V2_24K, V2_48K)
-            and cfg.win_samples == prof.synthesis_window
+            and valid_win
             and cfg.periodic_hann
             and cfg.soft_cubic_head
             and acoustic.cfg.num_speakers >= 1

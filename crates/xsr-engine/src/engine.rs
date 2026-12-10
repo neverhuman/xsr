@@ -578,16 +578,17 @@ fn run_bidir_clause_enc(
 }
 
 #[inline]
-fn run_v4_burst_frame(
+fn run_v4_burst_frame_min(
     bp19: &[f32],
     noise_raw_hop: &[f32],
     g_sil: f32,
     hop: usize,
     sr: u32,
+    min_gate: f32,
     out_burst: &mut [f32],
 ) {
     let b_gate = (1.0 / (1.0 + exp_portable(-bp19[0]))) * g_sil;
-    if b_gate < 0.01 {
+    if b_gate < min_gate {
         out_burst.fill(0.0);
         return;
     }
@@ -606,6 +607,61 @@ fn run_v4_burst_frame(
         // index also used for offset math / parallel slices; iterator form is less clear
         for tap in 0..16 {
             // Matches F.pad(exc_noise_raw, (15, 0)).unfold(-1, 16, 1): index (n + tap - 15)
+            let idx = n + tap;
+            if idx >= 15 {
+                shaped += noise_raw_hop[idx - 15] * fir[tap];
+            }
+        }
+        let dt_s = (n as f32) - b_off;
+        let onset = 1.0 / (1.0 + exp_portable(-dt_s * 0.5));
+        let decay = if dt_s > 0.0 {
+            exp_portable(-dt_s * inv_dec)
+        } else {
+            1.0
+        };
+        out_burst[n] = b_gate * onset * decay * shaped;
+    }
+}
+
+#[inline]
+fn run_v4_burst_frame(
+    bp19: &[f32],
+    noise_raw_hop: &[f32],
+    g_sil: f32,
+    hop: usize,
+    sr: u32,
+    out_burst: &mut [f32],
+) {
+    run_v4_burst_frame_min(bp19, noise_raw_hop, g_sil, hop, sr, 0.01, out_burst);
+}
+
+#[inline]
+fn run_v6_burst_frame(
+    bp19: &[f32],
+    noise_raw_hop: &[f32],
+    g_sil: f32,
+    hop: usize,
+    sr: u32,
+    out_burst: &mut [f32],
+) {
+    let raw_g = 1.0 / (1.0 + exp_portable(-bp19[0]));
+    let b_gate = ((raw_g - 0.05).max(0.0) * (1.0 / 0.95)) * g_sil;
+    if b_gate <= 0.0 {
+        out_burst.fill(0.0);
+        return;
+    }
+    let b_off = (1.0 / (1.0 + exp_portable(-bp19[1]))) * (hop.saturating_sub(24) as f32);
+    let b_dec = ((1.0 + 7.0 / (1.0 + exp_portable(-bp19[2]))) * (sr as f32 / 1000.0)).max(24.0);
+    let inv_dec = 1.0 / b_dec;
+    let mut fir = [0.0f32; 16];
+    for i in 0..16 {
+        fir[i] = tanh_portable(bp19[3 + i]) * 0.15;
+    }
+    #[allow(clippy::needless_range_loop)]
+    for n in 0..hop {
+        let mut shaped = 0.0f32;
+        #[allow(clippy::needless_range_loop)]
+        for tap in 0..16 {
             let idx = n + tap;
             if idx >= 15 {
                 shaped += noise_raw_hop[idx - 15] * fir[tap];
@@ -666,6 +722,10 @@ fn run_flow_block_stream(
 
 /// Dual-streaming synthesis state (`push_text` -> incremental TextEnc/Dur/LR -> zero-alloc
 /// adaptive-chunk AcousticDecoder -> CausalUpStem -> PostNet -> XsrVocos -> PortableIstft512).
+/// Per-frame source parameters queued from HNS excitation to v6 synthesis:
+/// `(f0_hz, vuv_t, ap4, ar_z, g_sil)`.
+type V6FrameParams = (f32, f32, [f32; 4], [f32; 2], f32);
+
 pub struct XsrStream {
     engine: XsrEngine,
     speaker: usize,
@@ -737,12 +797,14 @@ pub struct XsrStream {
     v4_exc_s1_flat: Vec<f32>,
     v4_exc_s1_head: usize,
     v4_frame_meta_queue: VecDeque<(f32, f32, f32)>, // (gv, vuv_t, g_sil)
-    v6_frame_params_queue: VecDeque<(f32, f32, [f32; 4], [f32; 2])>, // (f0_hz, vuv_t, ap4, ar_z)
+    v6_frame_params_queue: VecDeque<V6FrameParams>,
     v6_exc_noise_hf_hist: Vec<f32>,
     v6_hf_active_spans: VecDeque<(usize, usize)>,
     v6_hf_pushed_samples: usize,
     v6_hf_win_start: usize,
     v6_hf_band_mask: Vec<f64>,
+    v6_sub_env_ring: VecDeque<f32>,
+    v6_sub_env_prev: f32,
     v4_pending_g_erb: Vec<f32>,       // flat [N_pending * n_erb]
     v4_pending_meta: Vec<(f32, f32)>, // (vuv_t, g_sil)
     v4_prev_g_erb: Vec<f32>,          // last emitted frame's g_erb (len n_erb)
@@ -1064,6 +1126,7 @@ impl XsrStream {
             } else {
                 None
             };
+            let pcm_start = self.ws.pcm_f32.len();
             self.istft.push_source_true_v6_f32(
                 spec_row,
                 &self.v3_exc_harm_hist[h_off..h_off + win_len],
@@ -1076,6 +1139,21 @@ impl XsrStream {
                 room_floor,
                 &mut self.ws.pcm_f32,
             );
+            let pcm_end = self.ws.pcm_f32.len();
+            if vc.has_sub_frame_gate() {
+                for s in &mut self.ws.pcm_f32[pcm_start..pcm_end] {
+                    if let Some(g) = self.v6_sub_env_ring.pop_front() {
+                        *s *= g;
+                    }
+                }
+            }
+            if vc.has_v6_burst_head() {
+                for s in &mut self.ws.pcm_f32[pcm_start..pcm_end] {
+                    if let Some(b) = self.v4_burst_ring.pop_front() {
+                        *s += b;
+                    }
+                }
+            }
             h_off += hop;
             self.v6_hf_win_start += hop;
             s_off += 1;
@@ -1432,6 +1510,20 @@ impl XsrStream {
                     .q
                     .run_linear(isa, sch, &self.ws.v_fin[..cur_t * d_voc], cur_t, sc);
             }
+            if let Some(seh) = &m.vocos.sub_env_head {
+                let se = grow_f32(&mut self.ws.v6_sub_env_params, cur_t * 4);
+                self.ws
+                    .conf
+                    .q
+                    .run_linear(isa, seh, &self.ws.v_fin[..cur_t * d_voc], cur_t, se);
+            }
+            if let Some(bh) = &m.vocos.burst_head {
+                let bp = grow_f32(&mut self.ws.v4_burst_params, cur_t * 19);
+                self.ws
+                    .conf
+                    .q
+                    .run_linear(isa, bh, &self.ws.v_fin[..cur_t * d_voc], cur_t, bp);
+            }
         } else if is_v4 {
             if let Some(gmh) = &m.vocos.glottal_mod_head {
                 let gm = grow_f32(&mut self.ws.v4_glottal_mod, cur_t * 2);
@@ -1465,6 +1557,8 @@ impl XsrStream {
         let hb = vc.effective_harm_bins();
         let n_erb = vc.effective_n_erb_noise();
         let is_v6 = vc.is_source_true_v6();
+        let has_sub_gate = vc.has_sub_frame_gate();
+        let has_v6_burst = vc.has_v6_burst_head();
         let is_v5 = vc.is_source_true_v5();
         let is_v4 = vc.is_four_comp_v4();
         let is_v3 = vc.is_three_comp_v3();
@@ -1503,7 +1597,7 @@ impl XsrStream {
                     self.ws.v6_noise_hf_tmp.resize(hop, 0.0);
                 }
             }
-            if is_v4 && self.ws.v4_burst_tmp.len() < hop {
+            if (is_v4 || has_v6_burst) && self.ws.v4_burst_tmp.len() < hop {
                 self.ws.v4_burst_tmp.resize(hop, 0.0);
             }
         }
@@ -1523,10 +1617,10 @@ impl XsrStream {
                 let hf_gate_depth = 0.85 * sig(sc_r[8]);
                 let hf_gate_phase = std::f32::consts::PI * tanh_portable(sc_r[9]);
 
-                let (f0_hz, vuv_t, ap4, ar_z) = self
+                let (f0_hz, vuv_t, ap4, ar_z, g_sil) = self
                     .v6_frame_params_queue
                     .pop_front()
-                    .unwrap_or((0.0, 0.0, [0.0; 4], [0.0; 2]));
+                    .unwrap_or((0.0, 0.0, [0.0; 4], [0.0; 2], 1.0));
                 let gv_v6 = if let Some(hns6) = &mut self.v6_hns_synth {
                     hns6.push_frame_v6_harmonics(
                         f0_hz,
@@ -1580,10 +1674,43 @@ impl XsrStream {
                         let s0 = self.v6_hf_pushed_samples;
                         self.v6_hf_active_spans.push_back((s0, s0 + hop));
                     }
+                    if has_v6_burst {
+                        run_v6_burst_frame(
+                            &self.ws.v4_burst_params[t * 19..(t + 1) * 19],
+                            nr,
+                            g_sil,
+                            hop,
+                            sr,
+                            &mut self.ws.v4_burst_tmp[..hop],
+                        );
+                        self.v4_burst_ring
+                            .extend(self.ws.v4_burst_tmp[..hop].iter().copied());
+                    }
                     self.v4_exc_noise_head += hop;
                 } else {
                     self.ws.v4_noise_mod_tmp[..hop].fill(0.0);
                     self.ws.v6_noise_hf_tmp[..hop].fill(0.0);
+                    if has_v6_burst {
+                        self.ws.v4_burst_tmp[..hop].fill(0.0);
+                        self.v4_burst_ring
+                            .extend(self.ws.v4_burst_tmp[..hop].iter().copied());
+                    }
+                }
+                if has_sub_gate {
+                    let se_r = &self.ws.v6_sub_env_params[t * 4..(t + 1) * 4];
+                    let sub_hop = hop / 4;
+                    let inv_sub = 1.0 / (sub_hop as f32);
+                    let mut prev = self.v6_sub_env_prev;
+                    for &logit in se_r {
+                        let cur = 2.0 / (1.0 + exp_portable(-logit));
+                        let diff = cur - prev;
+                        for m_i in 0..sub_hop {
+                            let alpha = ((m_i + 1) as f32) * inv_sub;
+                            self.v6_sub_env_ring.push_back(prev + diff * alpha);
+                        }
+                        prev = cur;
+                    }
+                    self.v6_sub_env_prev = prev;
                 }
                 self.v6_hf_pushed_samples += hop;
                 self.v3_exc_noise_hist
@@ -1758,7 +1885,16 @@ impl XsrStream {
         if done_now {
             let tail_start = self.ws.pcm_f32.len();
             self.istft.flush_f32(&mut self.ws.pcm_f32);
-            if is_v4 {
+            if has_sub_gate {
+                for s in &mut self.ws.pcm_f32[tail_start..] {
+                    if let Some(g) = self.v6_sub_env_ring.pop_front() {
+                        *s *= g;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if is_v4 || has_v6_burst {
                 for s in &mut self.ws.pcm_f32[tail_start..] {
                     if let Some(b) = self.v4_burst_ring.pop_front() {
                         *s += b;
@@ -3006,8 +3142,9 @@ impl XsrStream {
                         &mut self.v4_exc_noise_flat[n_base + off..n_base + off + hop],
                     );
                     let ar_z = hns.next_v6_ar_z();
+                    let g_sil = 1.0 / (1.0 + exp_portable(-6.0 * (log_e_t - (-2.0))));
                     self.v6_frame_params_queue
-                        .push_back((f0_hz, vuv_t, ap4, ar_z));
+                        .push_back((f0_hz, vuv_t, ap4, ar_z, g_sil));
                 } else if is_v5 {
                     let off = t * hop;
                     let gv = hns.push_frame_v5(
@@ -3306,11 +3443,14 @@ impl XsrEngine {
             } else {
                 vc.hns_harmonics
             };
-            Some(CausalHarmonicSource::new(
-                vc.effective_sample_rate(),
-                vc.effective_hop_samples(),
-                nh,
-            ))
+            Some(
+                CausalHarmonicSource::new(
+                    vc.effective_sample_rate(),
+                    vc.effective_hop_samples(),
+                    nh,
+                )
+                .with_smooth_gv_ramp(vc.smooth_gv_ramp),
+            )
         } else {
             None
         };
@@ -3321,11 +3461,14 @@ impl XsrEngine {
             } else {
                 vc.hns_harmonics
             };
-            Some(CausalHarmonicSource::new(
-                vc.effective_sample_rate(),
-                vc.effective_hop_samples(),
-                nh,
-            ))
+            Some(
+                CausalHarmonicSource::new(
+                    vc.effective_sample_rate(),
+                    vc.effective_hop_samples(),
+                    nh,
+                )
+                .with_smooth_gv_ramp(vc.smooth_gv_ramp),
+            )
         } else {
             None
         };
@@ -3397,10 +3540,17 @@ impl XsrEngine {
             0
         };
         let mut v4_burst_ring = VecDeque::new();
-        if is_v4 {
+        if is_v4 || vc.has_v6_burst_head() {
             v4_burst_ring.reserve(pad_l_v3 + 16 * vc.effective_hop_samples());
             for _ in 0..pad_l_v3 {
                 v4_burst_ring.push_back(0.0f32);
+            }
+        }
+        let mut v6_sub_env_ring = VecDeque::new();
+        if vc.has_sub_frame_gate() {
+            v6_sub_env_ring.reserve(pad_l_v3 + 16 * vc.effective_hop_samples());
+            for _ in 0..pad_l_v3 {
+                v6_sub_env_ring.push_back(1.0f32);
             }
         }
         let exc_win_ring = if vc.is_hns_spectral_residual() {
@@ -3535,6 +3685,8 @@ impl XsrEngine {
             v6_hf_pushed_samples: pad_l_v3,
             v6_hf_win_start: 0,
             v6_hf_band_mask,
+            v6_sub_env_ring,
+            v6_sub_env_prev: 1.0,
             v4_pending_g_erb: Vec::with_capacity(16 * 96),
             v4_pending_meta: Vec::with_capacity(16),
             v4_prev_g_erb: Vec::new(),
@@ -3550,6 +3702,7 @@ impl XsrEngine {
                 vc.periodic_hann,
                 vc.soft_cubic_head,
             )
+            .with_sqrt_hann(vc.sqrt_hann)
             .with_zero_dc_bin(vc.zero_dc_bin),
             post_proc,
             ws,

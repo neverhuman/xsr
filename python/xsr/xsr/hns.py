@@ -124,6 +124,8 @@ class CausalHarmonicSourceTorch(nn.Module):
         fft_size: int = 2048,
         n_harmonics: int = 48,
         periodic_hann: bool = True,
+        sqrt_hann: bool = False,
+        smooth_gv_ramp: bool = False,
     ) -> None:
         super().__init__()
         self.sample_rate = int(sample_rate)
@@ -131,6 +133,8 @@ class CausalHarmonicSourceTorch(nn.Module):
         self.win_samples = int(win_samples)
         self.fft_size = int(fft_size)
         self.n_harmonics = max(1, min(int(n_harmonics), HNS_MAX_HARMONICS))
+        self.sqrt_hann = bool(sqrt_hann)
+        self.smooth_gv_ramp = bool(smooth_gv_ramp)
         ks = torch.arange(1, self.n_harmonics + 1, dtype=torch.float32)
         self.register_buffer("harm_k", ks, persistent=False)
         self.register_buffer("harm_w", 0.1 / torch.sqrt(ks), persistent=False)
@@ -143,11 +147,10 @@ class CausalHarmonicSourceTorch(nn.Module):
             torch.arange(self.hop_samples, dtype=torch.float32) / float(self.hop_samples),
             persistent=False,
         )
-        self.register_buffer(
-            "stft_win",
-            torch.hann_window(self.win_samples, periodic=periodic_hann, dtype=torch.float32),
-            persistent=False,
-        )
+        stft_win = torch.hann_window(self.win_samples, periodic=periodic_hann, dtype=torch.float32)
+        if self.sqrt_hann:
+            stft_win = torch.sqrt(stft_win.clamp(min=0.0))
+        self.register_buffer("stft_win", stft_win, persistent=False)
 
     def forward(
         self,
@@ -483,7 +486,21 @@ class CausalHarmonicSourceTorch(nn.Module):
         cur_inc = torch.where(voiced, f0_eff / float(self.sample_rate), torch.zeros_like(f0_eff))
         prev_inc = torch.cat([cur_inc[:, :1], cur_inc[:, :-1]], dim=1)
         prev_v = torch.cat([torch.zeros_like(voiced[:, :1]), voiced[:, :-1]], dim=1)
-        start_inc = torch.where(prev_v & voiced, prev_inc, cur_inc)
+        if self.smooth_gv_ramp:
+            gv_cur = torch.where(voiced, (gv * amp_mod) if amp_mod is not None else gv, torch.zeros_like(gv))
+            prev_gv = torch.cat([torch.zeros_like(gv_cur[:, :1]), gv_cur[:, :-1]], dim=1)
+            prev_f0 = torch.cat([torch.zeros_like(f0_eff[:, :1]), f0_eff[:, :-1]], dim=1)
+            active = voiced | (prev_v & (prev_f0 > 40.0))
+            f0_harm = torch.where(voiced, f0_eff, prev_f0)
+            cur_inc = torch.where(active, f0_harm / float(self.sample_rate), torch.zeros_like(f0_harm))
+            prev_inc = torch.cat([cur_inc[:, :1], cur_inc[:, :-1]], dim=1)
+            start_inc = torch.where(prev_v & active, prev_inc, cur_inc)
+        else:
+            active = voiced
+            f0_harm = f0_eff
+            cur_inc = torch.where(voiced, f0_eff / float(self.sample_rate), torch.zeros_like(f0_eff))
+            prev_inc = torch.cat([cur_inc[:, :1], cur_inc[:, :-1]], dim=1)
+            start_inc = torch.where(prev_v & voiced, prev_inc, cur_inc)
 
         inc_n = start_inc.unsqueeze(-1) + (cur_inc - start_inc).unsqueeze(-1) * self.hop_ramp.view(1, 1, -1)
         cs_in = inc_n.reshape(B, T * self.hop_samples)
@@ -491,11 +508,11 @@ class CausalHarmonicSourceTorch(nn.Module):
         phase_flat = (phase_flat - torch.floor(phase_flat)).float()
         phase = phase_flat.view(B, T, self.hop_samples)
 
-        fk = f0_eff.unsqueeze(-1) * self.harm_k.view(1, 1, -1)
+        fk = f0_harm.unsqueeze(-1) * self.harm_k.view(1, 1, -1)
         taper = ((fk - nyq_lo) / span).clamp(0.0, 1.0)
         aa_mask = 0.5 * (1.0 + torch.cos(math.pi * taper))
         aa_mask = torch.where(fk >= nyq_hi, torch.zeros_like(aa_mask), aa_mask)
-        aa_mask = aa_mask * voiced.float().unsqueeze(-1)
+        aa_mask = aa_mask * active.float().unsqueeze(-1)
 
         if ap_4band is not None:
             ap = ap_4band.float().clamp(0.0, 1.0)
@@ -523,7 +540,10 @@ class CausalHarmonicSourceTorch(nn.Module):
             wk = w_eff[..., k0:k1].unsqueeze(2)
             h = h + (torch.cos(two_pi_phase * ks + th) * wk).sum(dim=-1)
 
-        if amp_mod is not None:
+        if self.smooth_gv_ramp:
+            gv_n = prev_gv.unsqueeze(-1) + (gv_cur - prev_gv).unsqueeze(-1) * self.hop_ramp.view(1, 1, -1)
+            exc_harm = gv_n * h
+        elif amp_mod is not None:
             exc_harm = (gv * amp_mod).unsqueeze(-1) * h
         else:
             exc_harm = gv.unsqueeze(-1) * h

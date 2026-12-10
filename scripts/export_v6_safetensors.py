@@ -74,6 +74,7 @@ BUNDLE_SCHEMA = "xsr.bundle/v6"
 TRACK_BUNDLE_SCHEMAS: dict[str, tuple[str, ...]] = {
     "v5": ("xsr.bundle/v6", "xsr.bundle/v5"),
     "v6": ("xsr.bundle/v6",),
+    "v6_1": ("xsr.bundle/v6",),
 }
 PACKED_FORMAT = "xsr.packed_i8/v1"
 EXPORT_SCHEMA = "xsr.export_v6_safetensors/v1"
@@ -87,6 +88,8 @@ TRACKS: dict[str, dict[str, str]] = {
            "ac_preset": "XSR_V5_48K_STUDIO", "voc_preset": "NSF_VOCOS_48K_V5"},
     "v6": {"track": "B", "name": "xsr_v6_0_0_int8",
            "ac_preset": "XSR_V6_48K_STUDIO", "voc_preset": "NSF_VOCOS_48K_V6"},
+    "v6_1": {"track": "C", "name": "xsr_v6_1_0_int8",
+             "ac_preset": "XSR_V5_48K_STUDIO", "voc_preset": "NSF_VOCOS_48K_V6_1"},
 }
 DEFAULT_CATALOG = {"default": "jenny", "voices": [{"id": "jenny", "name": "Jenny Studio", "speaker": 0}]}
 
@@ -185,6 +188,8 @@ def _track_flags(ac_cfg: AcousticConfig, voc_cfg: VocosConfig) -> dict[str, bool
                             or getattr(ac_cfg, "breath_timbre_dim", 0) > 0),
         "acoustic_v5": bool(getattr(ac_cfg, "rate_aware_elastic", False)),
         "vocoder_v6": bool(getattr(voc_cfg, "source_true_v6", False)),
+        "vocoder_v6_1": bool(getattr(voc_cfg, "source_true_v6", False) and getattr(voc_cfg, "win_samples", 0) == 960
+                             and getattr(voc_cfg, "fft_size", 0) == 1024),
         "vocoder_v5": bool(getattr(voc_cfg, "source_true_v5", False)),
     }
 
@@ -195,12 +200,15 @@ def check_track(arch: str, ac_cfg: AcousticConfig, voc_cfg: VocosConfig, *, allo
     fl = _track_flags(ac_cfg, voc_cfg)
     if arch == "v5":
         ok = fl["acoustic_v5"] and fl["vocoder_v5"] and not fl["acoustic_v6"] and not fl["vocoder_v6"]
+    elif arch == "v6_1":
+        ok = (fl["acoustic_v5"] or fl["acoustic_v6"]) and fl["vocoder_v6_1"]
     else:
         ok = fl["acoustic_v6"] and fl["vocoder_v6"]
     if not ok:
         raise ExportError(
             f"--arch {arch} (Track {spec['track']}) does not match the checkpoint graph {fl}: "
             + ("Track A needs the v5 acoustic + source-true v5 vocoder." if arch == "v5"
+               else "Track C needs the v5/v6 acoustic + short-window source-true v6.1 vocoder." if arch == "v6_1"
                else "Track B needs the v6 acoustic + source-true v6 vocoder.")
         )
     diffs: dict[str, Any] = {}
@@ -321,7 +329,12 @@ def validate_arch(arch: dict[str, Any], *, bundle_schema: str = BUNDLE_SCHEMA) -
     if v.get("use_hns") and hop % exc_stride != 0:
         problems.append(f"hop {hop} is not a multiple of exc_stride {exc_stride}")
     geom = (int(v.get("sample_rate", 0)), hop, fft, win, int(v["n_mels"]))
-    if geom not in ((24_000, 256, 1024, 1024, 100), (24_000, 240, 1024, 960, 100), (48_000, 480, 2048, 1920, 128)):
+    if geom not in (
+        (24_000, 256, 1024, 1024, 100),
+        (24_000, 240, 1024, 960, 100),
+        (48_000, 480, 2048, 1920, 128),
+        (48_000, 480, 1024, 960, 128),
+    ):
         problems.append(f"audio geometry {geom} is not a native profile")
     if not v.get("periodic_hann") or not v.get("soft_cubic_head") or not arch.get("folded_layerscale"):
         problems.append("periodic_hann / soft_cubic_head / folded_layerscale must all be true")
