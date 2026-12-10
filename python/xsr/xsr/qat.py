@@ -83,6 +83,7 @@ def _should_quantize_rust_exact(
             "glottal_mod_head",
             "burst_head",
             "source_ctrl_head",
+            "sub_env_head",
         )
     if (
         name.endswith(".spk_film")

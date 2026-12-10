@@ -209,8 +209,9 @@ pub struct VocosW {
     pub ap_alpha: [f32; 4],
     pub room_floor: Vec<f32>, // exp(clamp(room_floor_log, -12, -3.5)), len n_erb_noise
     pub glottal_mod_head: Option<Linear>, // v4: (2, d_voc) FP32
-    pub burst_head: Option<Linear>, // v4: (19, d_voc) FP32
+    pub burst_head: Option<Linear>, // v4/v6.1: (19, d_voc) FP32
     pub source_ctrl_head: Option<Linear>, // v5: (8, d_voc) FP32; v6: (10, d_voc) FP32
+    pub sub_env_head: Option<Linear>, // v6.1: (4, d_voc) FP32
 }
 
 #[derive(Debug, Clone)]
@@ -1044,7 +1045,7 @@ impl XsrModel {
         } else {
             2 * vc.n_bins
         };
-        let (ap_alpha, room_floor, glottal_mod_head, burst_head, source_ctrl_head) =
+        let (ap_alpha, room_floor, glottal_mod_head, burst_head, source_ctrl_head, sub_env_head) =
             if vc.is_source_true_v5() {
                 let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;
                 let mut ap_a = [0.85f32; 4];
@@ -1067,7 +1068,31 @@ impl XsrModel {
                     Precision::F32,
                     false,
                 )?;
-                (ap_a, rf, None, None, Some(sch))
+                let bh = if vc.has_v6_burst_head() {
+                    Some(load_linear(
+                        &voc_st,
+                        "burst_head",
+                        19,
+                        vc.d_model,
+                        Precision::F32,
+                        false,
+                    )?)
+                } else {
+                    None
+                };
+                let seh = if vc.has_sub_frame_gate() {
+                    Some(load_linear(
+                        &voc_st,
+                        "sub_env_head",
+                        4,
+                        vc.d_model,
+                        Precision::F32,
+                        false,
+                    )?)
+                } else {
+                    None
+                };
+                (ap_a, rf, None, bh, Some(sch), seh)
             } else if vc.is_four_comp_v4() {
                 let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;
                 let mut ap_a = [0.85f32; 4];
@@ -1090,9 +1115,9 @@ impl XsrModel {
                     false,
                 )?;
                 let bh = load_linear(&voc_st, "burst_head", 19, vc.d_model, Precision::F32, false)?;
-                (ap_a, rf, Some(gmh), Some(bh), None)
+                (ap_a, rf, Some(gmh), Some(bh), None, None)
             } else {
-                ([0.65f32; 4], Vec::new(), None, None, None)
+                ([0.65f32; 4], Vec::new(), None, None, None, None)
             };
         let vocos = VocosW {
             cmvn_mean: voc_st.f32("cmvn.mean", &[vc.n_mels])?,
@@ -1117,6 +1142,7 @@ impl XsrModel {
             glottal_mod_head,
             burst_head,
             source_ctrl_head,
+            sub_env_head,
         };
 
         Ok(Self {
@@ -1160,7 +1186,8 @@ fn should_quantize_key(
             && prefix != "exc_mid"
             && prefix != "glottal_mod_head"
             && prefix != "burst_head"
-            && prefix != "source_ctrl_head";
+            && prefix != "source_ctrl_head"
+            && prefix != "sub_env_head";
     }
     if prefix.ends_with(".spk_film")
         || prefix.ends_with(".film")

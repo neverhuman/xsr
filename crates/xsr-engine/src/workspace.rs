@@ -110,6 +110,7 @@ pub struct StreamWorkspace {
     pub v4_burst_tmp: Vec<f32>,
     pub v4_g_sm_tmp: Vec<f32>,
     pub v5_source_ctrl: Vec<f32>,
+    pub v6_sub_env_params: Vec<f32>,
     pub v6_harm_tmp: Vec<f32>,
     pub v6_c1_tmp: Vec<f32>,
     pub v6_s1_tmp: Vec<f32>,

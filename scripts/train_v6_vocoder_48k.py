@@ -197,6 +197,7 @@ except Exception as _exc:
 ARCH_TO_PRESET = {
     "v5": "NSF_VOCOS_48K_V5",
     "v6": "NSF_VOCOS_48K_V6",
+    "v6_1": "NSF_VOCOS_48K_V6_1",
 }
 
 
@@ -285,7 +286,10 @@ class JennyVocoderDatasetV6(Dataset):
         cf = self.crop_frames
         f0_start = random.randint(0, max(0, T - cf))
         f0_end = f0_start + cf
-        s0 = f0_start * self.hop
+        # Center-align synthesis window (e.g. 960 in v6.1) to V2_48K analysis window (1920):
+        # frame k center is k*hop + analysis_window//2 in .flac == k*hop + synth_win//2 in wav_pred!
+        wav_offset = max(0, (V2_48K.analysis_window - self.win) // 2)
+        s0 = f0_start * self.hop + wav_offset
         n_samp = (cf - 1) * self.hop + self.win
         wav, _ = sf.read(wp, start=s0, frames=n_samp, dtype="float32", always_2d=False)
         if wav.ndim > 1:
@@ -439,6 +443,9 @@ def dump_dev_copy_synth_v6(
         wav = np.clip(res.waveform[0].float().cpu().numpy(), -0.99, 0.99)
         sf.write(str(out_dir / f"{r['uid']}.wav"), wav, 48_000, subtype="PCM_16")
         gt, _ = sf.read(wp, dtype="float32")
+        wav_off = max(0, (V2_48K.analysis_window - voc.cfg.win_samples) // 2)
+        if wav_off > 0 and len(gt) > wav_off:
+            gt = gt[wav_off:]
         m_len = min(len(gt), len(wav))
         m_errs.append(float(np.mean(np.abs(gt[:m_len] - wav[:m_len]))))
         r12 = _ridge_12khz_db(wav[:m_len], 48_000)
@@ -661,7 +668,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cache-dir", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--arch", default="v6", choices=["v5", "v6"], help="Track A frozen v5 graph or Track B v6 graph")
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A v5, Track B v6, or Track C v6.1 short-window")
     ap.add_argument("--preset", default="", help="Optional explicit Vocos preset override")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     ap.add_argument("--steps", type=int, default=20_000)
@@ -927,7 +934,7 @@ def main() -> None:
         print("[Stage1-v6] Enabled CoreOnlyAdamWController (update-space core-only Adam moments)", flush=True)
 
     if use_diff_lr:
-        new_prefixes = ("head.", "source_ctrl_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
+        new_prefixes = ("head.", "source_ctrl_head.", "sub_env_head.", "burst_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
         bb_params = [p for n, p in voc.named_parameters() if p.requires_grad and not n.startswith(new_prefixes)]
         new_params = [p for n, p in voc.named_parameters() if p.requires_grad and n.startswith(new_prefixes)]
         opt_g = torch.optim.AdamW(
@@ -1032,8 +1039,8 @@ def main() -> None:
         flush=True,
     )
 
-    # RT-36: Step-0 parity receipt (v5 vs warm-started v6 on 20 controller_dev clips)
-    if args.warmstart_v5 and args.arch == "v6" and not args.resume and splits_payload is not None:
+    # RT-36: Step-0 parity receipt (v5 vs warm-started v6/v6_1 on 20 controller_dev clips)
+    if args.warmstart_v5 and args.arch in ("v6", "v6_1") and not args.resume and splits_payload is not None:
         try:
             _dev_mpath = cache_dir / "manifest_dev.jsonl"
             if _dev_mpath.is_file():
@@ -1062,12 +1069,15 @@ def main() -> None:
                             _gt, _ = sf.read(str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac"), dtype="float32")
                             _w5 = _v5_ref(_mel, prosody=_pros, ap_4band=_ap, f0_hz=_f0, vuv=_vuv, seed=0x5853_5236).float()
                             _w6 = voc(_mel, prosody=_pros, ap_4band=_ap, f0_hz=_f0, vuv=_vuv, seed=0x5853_5236).float()
-                            _S = min(len(_gt), _w5.shape[-1], _w6.shape[-1])
-                            _gtt = torch.from_numpy(_gt[:_S]).unsqueeze(0).to(device)
-                            _m5_l.append(float(ms_mel(_w5[:, :_S], _gtt)))
+                            _woff = max(0, (V2_48K.analysis_window - cfg.win_samples) // 2)
+                            _gt_aligned = _gt[_woff:] if (_woff > 0 and len(_gt) > _woff) else _gt
+                            _w5_aligned = _w5[:, _woff:] if (_woff > 0 and _w5.shape[-1] > _woff) else _w5
+                            _S = min(len(_gt_aligned), _w5_aligned.shape[-1], _w6.shape[-1])
+                            _gtt = torch.from_numpy(_gt_aligned[:_S]).unsqueeze(0).to(device)
+                            _m5_l.append(float(ms_mel(_w5_aligned[:, :_S], _gtt)))
                             _m6_l.append(float(ms_mel(_w6[:, :_S], _gtt)))
-                            _m56_l.append(float(ms_mel(_w6[:, :_S], _w5[:, :_S])))
-                            _r5_l.append(float(_w5[:, :_S].pow(2).mean().sqrt().item()))
+                            _m56_l.append(float(ms_mel(_w6[:, :_S], _w5_aligned[:, :_S])))
+                            _r5_l.append(float(_w5_aligned[:, :_S].pow(2).mean().sqrt().item()))
                             _r6_l.append(float(_w6[:, :_S].pow(2).mean().sqrt().item()))
                     voc.train()
                     del _v5_ref
@@ -1199,6 +1209,11 @@ def main() -> None:
 
                 if res1.source_aux is not None and "b_depth" in res1.source_aux:
                     l_core = l_core + F.relu(res1.source_aux["b_depth"].mean() - 0.03) * 4.0
+                if res1.source_aux is not None and "sub_env_knots" in res1.source_aux:
+                    # Gentle prior keeping sub_env near 1.0 on steady vowels while letting closures duck to ~0
+                    l_core = l_core + 0.005 * (res1.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
+                if res1.source_aux is not None and "burst_gate" in res1.source_aux:
+                    l_core = l_core + F.relu(res1.source_aux["burst_gate"].mean() - 0.05) * 0.5
 
                 if use_disc:
                     for p in disc_params:
@@ -1219,6 +1234,7 @@ def main() -> None:
                 l_aud = l_mel + l_erb
 
                 # Auxiliary v6 F1..F8 active-only families (RT-33 sentinel split + RT-35 NaN tracking!)
+                f0_center_samples = 1024.0 if cfg.win_samples == 1920 else 0.5 * float(cfg.win_samples)
                 fam_losses, hpl_diag = hpl_v6(
                     wav_syn_s,
                     wav_gt_s,
@@ -1226,7 +1242,7 @@ def main() -> None:
                     vuv=vuv,
                     wav_syn_draw2=wav_syn_2s,
                     controller=controller,
-                    f0_first_center_s=1024.0 / float(cfg.sample_rate),
+                    f0_first_center_s=f0_center_samples / float(cfg.sample_rate),
                     ref_bank=refbank_v6,
                 )
                 l_hpl_log = sum(fam_shares[k] * v for k, v in hpl_diag.items() if k in fam_shares)
@@ -1430,6 +1446,9 @@ def main() -> None:
                                     ap_c = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
                                 res_c = voc_ema(mel_c, prosody=pros_c, ap_4band=ap_c, f0_hz=f0_c, vuv=vuv_c, seed=0x5853_5236, return_result=True)
                                 gt_c, _ = sf.read(wp, dtype="float32")
+                                _woff_c = max(0, (V2_48K.analysis_window - cfg.win_samples) // 2)
+                                if _woff_c > 0 and len(gt_c) > _woff_c:
+                                    gt_c = gt_c[_woff_c:]
                                 Sc = min(len(gt_c), res_c.waveform.shape[-1])
                                 gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
                                 syn_ct = res_c.waveform[:, :Sc].float()
@@ -1444,13 +1463,14 @@ def main() -> None:
                                     for mk, mv in rf.items():
                                         acc_ref.setdefault(mk, []).append(mv)
                                 else:
+                                    _f0_c_s = (1024.0 if cfg.win_samples == 1920 else 0.5 * float(cfg.win_samples)) / float(cfg.sample_rate)
                                     sm = hpl_v6.evaluate_sentinel_metrics(
                                         syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
-                                        f0_first_center_s=1024.0 / float(cfg.sample_rate),
+                                        f0_first_center_s=_f0_c_s,
                                     )
                                     sm_r = hpl_v6.evaluate_sentinel_metrics(
                                         gt_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
-                                        f0_first_center_s=1024.0 / float(cfg.sample_rate),
+                                        f0_first_center_s=_f0_c_s,
                                     )
                                     for mk, mv in sm.items():
                                         acc_gen.setdefault(mk, []).append(mv)
