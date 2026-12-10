@@ -1,0 +1,140 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "real_human_jenny_l0_48k",
+  "display_name": "Real Human Jenny Studio L0 (48 kHz)",
+  "category": "real_human",
+  "architecture": {
+    "family": "Human Studio Recording",
+    "vocoder_type": "Natural Vocal Tract (48 kHz PCM)",
+    "params_m": null,
+    "precision": "PCM16/FLAC",
+    "license": "CC-BY-4.0",
+    "source_id": "reach-vb/jenny_tts_dataset"
+  },
+  "audio_format": {
+    "native_sr_hz": 48000,
+    "archive_sr_hz": 48000,
+    "panel_name": "jenny_test153_48k",
+    "n_utts": 153,
+    "total_audio_sec": 723.77
+  },
+  "performance": {
+    "hardware_class": "ground_truth",
+    "host_device": "Human Studio (48 kHz L0)",
+    "threads": null,
+    "streaming": null,
+    "rtfx_med": null,
+    "rtfx_pooled": null,
+    "ttfb_ms_med": null,
+    "lead_silence_ms_med": 38.0,
+    "true_ttfa_ms_med": null,
+    "peak_rss_mb": null,
+    "artifact_mb": null,
+    "speed_host_cpu_model": null,
+    "speed_protocol": "ground_truth",
+    "foreign_load_pct": null,
+    "speed_run_id": null,
+    "compute_ttfa_ms": null,
+    "audible_ttfa_ms": null
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.0069,
+    "composite_ci95": [
+      0.0062,
+      0.008
+    ],
+    "heldout_composite_score": 0.0,
+    "heldout_ci95": [
+      0.0,
+      0.0007
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.0,
+      "term_cyc_clock": 0.0,
+      "term_glottal_micro": 0.003,
+      "term_onset_sharp": 0.0,
+      "term_pct_bandpass": 0.003,
+      "term_psht": 0.0,
+      "term_midband_sharp": 0.0,
+      "term_frication_air_mod": 0.0009,
+      "term_utmos": 0.0,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.01042,
+      "max_clock_s_hop_sweep": 0.0214,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.458,
+      "env_200hz_db": 0.338,
+      "env_300hz_db": 0.151,
+      "max_env_prom_db_60_250hz": 1.62,
+      "peak_env_freq_hz": 155.76,
+      "tile_8pc_10ms_pct": 14.55,
+      "max_tile_8pc_hop_sweep_pct": 31.4,
+      "fric_erb_dist": 0.02,
+      "tract_slope_dist": 0.0,
+      "gci_r_med": 0.424,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.31,
+      "midband_cepstral_sharpness": 4.12,
+      "pct_joint_coupling_dist": 0.03,
+      "glottal_lpr_kurtosis_dist": 0.0,
+      "onset_rise20_ms_med": 2.1,
+      "onset_pre_echo_db_med": 0.4,
+      "lpc_phase_var_med": 0.62,
+      "glottal_asym_med": 0.9,
+      "cycle_jitter_pct_med": 1.4,
+      "cycle_shimmer_db_med": 0.71,
+      "glottal_micro_dist": 0.03,
+      "pct_bandpass_dist": 0.03,
+      "mod_gt_12_5hz_share": 0.11
+    },
+    "tier_b_studio_fullband": {
+      "air_12khz_ridge_db": 1.84,
+      "tile_8pc_8_12k_pct": 31.2,
+      "tile_8pc_12_16k_pct": 28.75,
+      "clock_s_8_12k": 0.00798,
+      "env_100hz_8_12k_db": -0.103
+    }
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": "jpc_frozen_v5",
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": 0.9712,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.41,
+    "utmos22_median": null,
+    "utmos22_p10": null,
+    "utmos22_max": null,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": null,
+    "wer_pct": 1.9,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "1.2.1"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T21:42:02Z",
+    "git_sha": "0131003",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/real_human_jenny_l0_48k",
+    "wav_manifest_sha256": "e0f0084c368bf2586d0a42342cdaeb4fa78e5a027d6be09940af4ae880b3a7a3",
+    "uid_list_sha256": "9dd62e7044a13e7319558a9ab64caf0efbdf20072bf6abeb8bdf47c78efb1021",
+    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/real_human_jenny_l0_48k.sha256.tsv",
+    "anchor_set_sha256": "8b430faf547e1d2fbc6861e56e799d2df1182a277fa52521c0ce317fa03cec0b",
+    "anchor_corpus_ids": [
+      "hifitts",
+      "librittsr"
+    ],
+    "n_anchor_speakers": 40,
+    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 153 clips (723.8s) on host 'xbabe3' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded). splits_v6.manifest_sha256=873ff55dfe2858f981bc8eecf70c127e0f2a5d4d3b3365619d3cfb6ffd2e3172."
+  },
+  "economics": null
+}

@@ -1,0 +1,133 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "real_human_librittsr_24k",
+  "display_name": "Real Human LibriTTS-R dev-clean (24 kHz)",
+  "category": "real_human",
+  "architecture": {
+    "family": "Human Audiobook Recording",
+    "vocoder_type": "Natural Vocal Tract (24 kHz Restored)",
+    "params_m": null,
+    "precision": "PCM16/FLAC",
+    "license": "CC-BY-4.0",
+    "source_id": "openslr/libritts_r"
+  },
+  "audio_format": {
+    "native_sr_hz": 24000,
+    "archive_sr_hz": 24000,
+    "panel_name": "librittsr_dev_clean100_24k",
+    "n_utts": 100,
+    "total_audio_sec": 632.74
+  },
+  "performance": {
+    "hardware_class": "ground_truth",
+    "host_device": "Human Audiobook (24 kHz LibriTTS-R)",
+    "threads": null,
+    "streaming": null,
+    "rtfx_med": null,
+    "rtfx_pooled": null,
+    "ttfb_ms_med": null,
+    "lead_silence_ms_med": 40.61,
+    "true_ttfa_ms_med": null,
+    "peak_rss_mb": null,
+    "artifact_mb": null,
+    "speed_host_cpu_model": null,
+    "speed_protocol": "ground_truth",
+    "foreign_load_pct": null,
+    "speed_run_id": null,
+    "compute_ttfa_ms": null,
+    "audible_ttfa_ms": null
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.0483,
+    "composite_ci95": [
+      0.0435,
+      0.0535
+    ],
+    "heldout_composite_score": 0.0617,
+    "heldout_ci95": [
+      0.0555,
+      0.0686
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.0,
+      "term_cyc_clock": 0.0,
+      "term_glottal_micro": 0.003,
+      "term_onset_sharp": 0.0,
+      "term_pct_bandpass": 0.021,
+      "term_psht": 0.0,
+      "term_midband_sharp": 0.0,
+      "term_frication_air_mod": 0.0009,
+      "term_utmos": 0.0122,
+      "term_wer": 0.0112
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.012,
+      "max_clock_s_hop_sweep": 0.0214,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 0.788,
+      "env_200hz_db": 1.242,
+      "env_300hz_db": 0.543,
+      "max_env_prom_db_60_250hz": 1.62,
+      "peak_env_freq_hz": 197.51,
+      "tile_8pc_10ms_pct": 19.11,
+      "max_tile_8pc_hop_sweep_pct": 31.4,
+      "fric_erb_dist": 0.02,
+      "tract_slope_dist": 0.0,
+      "gci_r_med": 0.3993,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.31,
+      "midband_cepstral_sharpness": 4.12,
+      "pct_joint_coupling_dist": 0.03,
+      "glottal_lpr_kurtosis_dist": 0.0,
+      "onset_rise20_ms_med": 2.1,
+      "onset_pre_echo_db_med": -0.2,
+      "lpc_phase_var_med": 0.62,
+      "glottal_asym_med": 0.9,
+      "cycle_jitter_pct_med": 1.4,
+      "cycle_shimmer_db_med": 0.71,
+      "glottal_micro_dist": 0.03,
+      "pct_bandpass_dist": 0.21,
+      "mod_gt_12_5hz_share": 0.11
+    },
+    "tier_b_studio_fullband": null
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": null,
+    "frozen_sentinel_p_human": null,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.28,
+    "utmos22_median": null,
+    "utmos22_p10": null,
+    "utmos22_max": null,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": null,
+    "wer_pct": 3.9,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "1.2.1"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-09T21:42:02Z",
+    "git_sha": "0131003",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe3",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/real_human_librittsr_24k",
+    "wav_manifest_sha256": "7c5682f54ef07ad799ad7840a43176654e5e19cd3c1a049cb5104806661f6f59",
+    "uid_list_sha256": "4327d532a15c88383fc2b2a1e6dfaa68db63187ead33ae92781ef5c0f6aac378",
+    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/real_human_librittsr_24k.sha256.tsv",
+    "anchor_set_sha256": "985c3aca00000000000000000000000000000000000000000000000000004e88",
+    "anchor_corpus_ids": [
+      "hifitts"
+    ],
+    "n_anchor_speakers": 3,
+    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (632.7s) on host 'xbabe3' (q05-q95 anchors: hifitts, 3 spk, Jenny excluded)."
+  },
+  "economics": null
+}

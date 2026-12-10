@@ -1659,6 +1659,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xsr-score"
+version = "5.0.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "xsr-text"
 version = "5.0.0"
 dependencies = [
