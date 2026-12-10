@@ -782,14 +782,21 @@ class CausalHarmonicSourceTorch(nn.Module):
         Eliminates the 30 ms stale excitation lag of v2! Requires only 10 ms (+1..2 hop)
         excitation lookahead (zero extra neural FLOPs!).
         """
+        return self.exc_centered_stft_subhop(exc, self.hop_samples)
+
+    def exc_centered_stft_subhop(self, exc: torch.Tensor, sub_hop: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Centered Windowed STFT with hop `sub_hop` dividing `hop_samples` (`[B, T * (hop // sub_hop), n_bins]`).
+
+        Matches Rust `drain_v6_source_true_frames` (`pad_l = (win - sub_hop) // 2`, `pad_r = win - sub_hop - pad_l`).
+        """
         B, T, hop = exc.shape
         assert hop == self.hop_samples
+        assert sub_hop > 0 and hop % sub_hop == 0
         wav = exc.float().reshape(B, T * hop)
-        # Center frame t around hop t: pad (win - hop)//2 on each side (720 left, 720 right for win=1920, hop=480)
-        pad_tot = self.win_samples - hop
+        pad_tot = self.win_samples - sub_hop
         pad_l = pad_tot // 2
         pad_r = pad_tot - pad_l
         wav_pad = F.pad(wav, (pad_l, pad_r))
-        frames = wav_pad.unfold(1, self.win_samples, hop)  # [B, T, win_samples]
+        frames = wav_pad.unfold(1, self.win_samples, sub_hop)  # [B, T * (hop // sub_hop), win_samples]
         z = torch.fft.rfft(frames * self.stft_win, n=self.fft_size, dim=-1)
         return z.real, z.imag

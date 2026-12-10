@@ -252,6 +252,12 @@ pub struct VocosArch {
     /// Sample-level linear voicing/shimmer ramp across each hop (eliminates 10 ms voicing brick-wall).
     #[serde(default)]
     pub smooth_gv_ramp: bool,
+    /// Number of causal minimum-phase cepstral orders predicted per STFT sub-frame (`0` = complex `(m_re, m_im)`; `64` = v6.1).
+    #[serde(default)]
+    pub cepstral_orders: usize,
+    /// Number of STFT synthesis sub-hops per 100 Hz vocoder backbone frame (`0`/`1` = 100 Hz; `2` = 200 Hz K=4 COLA on win=960).
+    #[serde(default)]
+    pub stft_sub_hops: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -316,6 +322,45 @@ impl VocosArch {
     #[inline]
     pub fn has_v6_burst_head(&self) -> bool {
         self.is_source_true_v6() && self.use_burst_head
+    }
+
+    #[inline]
+    pub fn effective_cepstral_orders(&self) -> usize {
+        if self.is_source_true_v6() {
+            self.cepstral_orders
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub fn effective_stft_sub_hops(&self) -> usize {
+        if self.effective_cepstral_orders() > 0 && self.stft_sub_hops > 1 {
+            self.stft_sub_hops
+        } else {
+            1
+        }
+    }
+
+    #[inline]
+    pub fn effective_istft_hop(&self) -> usize {
+        self.effective_hop_samples() / self.effective_stft_sub_hops()
+    }
+
+    #[inline]
+    pub fn spec_sub_stride(&self) -> usize {
+        let c = self.effective_cepstral_orders();
+        if c > 0 {
+            c + self.effective_n_erb_noise()
+        } else if self.is_source_true_v5() {
+            2 * self.effective_harm_bins() + self.effective_n_erb_noise()
+        } else if self.is_three_comp_v3() || self.is_four_comp_v4() {
+            4 * self.effective_harm_bins() + self.effective_n_erb_noise()
+        } else if self.is_hns_spectral_residual() {
+            4 * self.n_bins
+        } else {
+            2 * self.n_bins
+        }
     }
 
     #[inline]
@@ -465,6 +510,7 @@ impl ArchConfig {
         let win = v.effective_win_samples();
         let hop = v.effective_hop_samples();
         let exc_stride = v.effective_exc_stride();
+        let sub_hops = v.effective_stft_sub_hops();
         if self.acoustic.n_mels != v.n_mels
             || v.n_mels == 0
             || !matches!(fft, 512 | 1024 | 2048)
@@ -473,6 +519,8 @@ impl ArchConfig {
             || win > fft
             || v.lookahead >= v.conv_kernel
             || (v.use_hns && hop % exc_stride != 0)
+            || hop % sub_hops != 0
+            || v.effective_cepstral_orders() > fft / 2
         {
             return Err(XsrError::Format(
                 "incompatible acoustic/vocoder geometry".into(),

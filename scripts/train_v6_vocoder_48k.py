@@ -214,6 +214,7 @@ class JennyVocoderDatasetV6(Dataset):
         crop_frames: int = 128,
         hop: int = 480,
         win: int = 1920,
+        istft_hop: int | None = None,
         preload_ram: bool = True,
         exclude_uids: set[str] | None = None,
         allowed_uids: set[str] | None = None,
@@ -237,6 +238,9 @@ class JennyVocoderDatasetV6(Dataset):
         self.crop_frames = crop_frames
         self.hop = hop
         self.win = win
+        self.istft_hop = int(istft_hop) if istft_hop is not None else hop
+        pad_l = (self.win - self.istft_hop) // 2
+        self.wav_offset = max(0, V2_48K.analysis_window // 2 - (pad_l + self.hop // 2))
         self.feat_cache: list[dict[str, np.ndarray]] | None = None
         if preload_ram:
             t0 = time.time()
@@ -288,11 +292,10 @@ class JennyVocoderDatasetV6(Dataset):
         cf = self.crop_frames
         f0_start = random.randint(0, max(0, T - cf))
         f0_end = f0_start + cf
-        # Center-align synthesis window (e.g. 960 in v6.1) to V2_48K analysis window (1920):
-        # frame k center is k*hop + analysis_window//2 in .flac == k*hop + synth_win//2 in wav_pred!
-        wav_offset = max(0, (V2_48K.analysis_window - self.win) // 2)
-        s0 = f0_start * self.hop + wav_offset
-        n_samp = (cf - 1) * self.hop + self.win
+        # Exact 0-sample center alignment between V2_48K analysis (center = 960 + k*480)
+        # and synthesis output (center = pad_l + hop//2 + k*480; length = cf*hop + win - istft_hop).
+        s0 = f0_start * self.hop + self.wav_offset
+        n_samp = cf * self.hop + self.win - self.istft_hop
         wav, _ = sf.read(wp, start=s0, frames=n_samp, dtype="float32", always_2d=False)
         if wav.ndim > 1:
             wav = wav.mean(axis=1)
@@ -445,7 +448,7 @@ def dump_dev_copy_synth_v6(
         wav = np.clip(res.waveform[0].float().cpu().numpy(), -0.99, 0.99)
         sf.write(str(out_dir / f"{r['uid']}.wav"), wav, 48_000, subtype="PCM_16")
         gt, _ = sf.read(wp, dtype="float32")
-        wav_off = max(0, (V2_48K.analysis_window - voc.cfg.win_samples) // 2)
+        wav_off = voc.cfg.gt_wav_offset
         if wav_off > 0 and len(gt) > wav_off:
             gt = gt[wav_off:]
         m_len = min(len(gt), len(wav))
@@ -1007,6 +1010,7 @@ def main() -> None:
     ds_short = JennyVocoderDatasetV6(
         str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
         crop_frames=args.crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
+        istft_hop=cfg.effective_istft_hop,
         preload_ram=not args.no_preload, exclude_uids=excl_uids, allowed_uids=allowed_uids,
     )
     if splits_payload is not None:
@@ -1084,7 +1088,7 @@ def main() -> None:
                             _gt, _ = sf.read(str(cache_dir / "wav48" / r["split"] / f"{r['uid']}.flac"), dtype="float32")
                             _w5 = _v5_ref(_mel, prosody=_pros, ap_4band=_ap, f0_hz=_f0, vuv=_vuv, seed=0x5853_5236).float()
                             _w6 = voc(_mel, prosody=_pros, ap_4band=_ap, f0_hz=_f0, vuv=_vuv, seed=0x5853_5236).float()
-                            _woff = max(0, (V2_48K.analysis_window - cfg.win_samples) // 2)
+                            _woff = cfg.gt_wav_offset
                             _gt_aligned = _gt[_woff:] if (_woff > 0 and len(_gt) > _woff) else _gt
                             _w5_aligned = _w5[:, _woff:] if (_woff > 0 and _w5.shape[-1] > _woff) else _w5
                             _S = min(len(_gt_aligned), _w5_aligned.shape[-1], _w6.shape[-1])
@@ -1124,6 +1128,7 @@ def main() -> None:
         ds_long = JennyVocoderDatasetV6(
             str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
             crop_frames=args.long_crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
+            istft_hop=cfg.effective_istft_hop,
             preload_ram=False, exclude_uids=excl_uids, allowed_uids=allowed_uids,
         )
         if splits_payload is not None:
@@ -1241,7 +1246,7 @@ def main() -> None:
                     # Ramp L1 sparsity after step 400 so burst_head learns plosive locations before pruning non-plosives
                     bg_l1_w = 0.15 * min(1.0, max(0.0, float(step - 400) / 400.0))
                     l_core = l_core + bg_l1_w * bg_m + F.relu(bg_m - 0.05) * 0.5
-                if cfg.sub_frame_gate and res1.source_aux is not None and "hf_gate_depth" in res1.source_aux:
+                if cfg.sub_frame_gate and cfg.cepstral_orders == 0 and res1.source_aux is not None and "hf_gate_depth" in res1.source_aux:
                     l_core = l_core + 0.05 * res1.source_aux["hf_gate_depth"].mean()
                 if args.min_phase_prior > 0.0 and res1.source_aux is not None and "m_re" in res1.source_aux:
                     l_core = l_core + float(args.min_phase_prior) * min_phase_vocal_tract_prior(
@@ -1271,7 +1276,11 @@ def main() -> None:
                 l_aud = l_mel + l_erb
 
                 # Auxiliary v6 F1..F8 active-only families (RT-33 sentinel split + RT-35 NaN tracking!)
-                f0_center_samples = 1024.0 if cfg.win_samples == 1920 else 0.5 * float(cfg.win_samples)
+                f0_center_samples = (
+                    1024.0
+                    if (cfg.win_samples == 1920 and cfg.effective_stft_sub_hops == 1)
+                    else float(cfg.frame0_center_samples)
+                )
                 fam_losses, hpl_diag = hpl_v6(
                     wav_syn_s,
                     wav_gt_s,
@@ -1501,7 +1510,7 @@ def main() -> None:
                                     ap_c = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
                                 res_c = voc_ema(mel_c, prosody=pros_c, ap_4band=ap_c, f0_hz=f0_c, vuv=vuv_c, seed=0x5853_5236, return_result=True)
                                 gt_c, _ = sf.read(wp, dtype="float32")
-                                _woff_c = max(0, (V2_48K.analysis_window - cfg.win_samples) // 2)
+                                _woff_c = cfg.gt_wav_offset
                                 if _woff_c > 0 and len(gt_c) > _woff_c:
                                     gt_c = gt_c[_woff_c:]
                                 Sc = min(len(gt_c), res_c.waveform.shape[-1])
@@ -1518,7 +1527,11 @@ def main() -> None:
                                     for mk, mv in rf.items():
                                         acc_ref.setdefault(mk, []).append(mv)
                                 else:
-                                    _f0_c_s = (1024.0 if cfg.win_samples == 1920 else 0.5 * float(cfg.win_samples)) / float(cfg.sample_rate)
+                                    _f0_c_s = (
+                                        1024.0
+                                        if (cfg.win_samples == 1920 and cfg.effective_stft_sub_hops == 1)
+                                        else float(cfg.frame0_center_samples)
+                                    ) / float(cfg.sample_rate)
                                     sm = hpl_v6.evaluate_sentinel_metrics(
                                         syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c,
                                         f0_first_center_s=_f0_c_s,

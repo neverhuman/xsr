@@ -768,17 +768,17 @@ class SubbandHnrSyncTransientLoss(nn.Module):
             n_bins_aux = int(v4_aux["re"].shape[-1])
             n_fft_ola = max(512, (n_bins_aux - 1) * 2)
             win_ola = 960 if n_fft_ola == 1024 else self.win
-            hann_ola = (
-                self.hann_1920
-                if win_ola == self.win
-                else torch.sqrt(
-                    torch.hann_window(win_ola, periodic=True, device=y_ola.device, dtype=torch.float32).clamp(min=0.0)
-                )
-            )
-            n_f_ola = max(0, 1 + (y_ola.shape[-1] - win_ola) // self.hop)
+            hop_ola = int(v4_aux.get("istft_hop", self.hop))
+            use_sqrt = bool(v4_aux.get("sqrt_hann", False))
+            if win_ola == self.win and not use_sqrt:
+                hann_ola = self.hann_1920
+            else:
+                w_base = torch.hann_window(win_ola, periodic=True, device=y_ola.device, dtype=torch.float32)
+                hann_ola = torch.sqrt(w_base.clamp(min=0.0)) if use_sqrt else w_base
+            n_f_ola = max(0, 1 + (y_ola.shape[-1] - win_ola) // hop_ola)
             Tz = min(v4_aux["re"].shape[1], n_f_ola)
             if Tz > 0:
-                f40 = y_ola.unfold(1, win_ola, self.hop)[:, :Tz, :]
+                f40 = y_ola.unfold(1, win_ola, hop_ola)[:, :Tz, :]
                 Z_re = torch.fft.rfft(f40 * hann_ola.view(1, 1, -1), n=n_fft_ola, dim=-1)
                 re_t = v4_aux["re"][:, :Tz].float().clone()
                 im_t = v4_aux["im"][:, :Tz].float().clone()

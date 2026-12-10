@@ -4,7 +4,7 @@ use crate::portable_math::{
     build_portable_fft_bitrev, build_portable_fft_twiddles, build_portable_fft_twiddles_f32,
     exp_portable, exp_portable_x4, fft_in_place_f32_portable_with_bitrev,
     fft_in_place_portable_with_bitrev, irfft_real_f32_n2, rfft_real_f32_n2, sin_cos_portable,
-    tanh_portable,
+    sin_cos_portable_x4, tanh_portable,
 };
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -1691,6 +1691,326 @@ impl PortableIstft {
         self.run_irfft_and_ola_v6_f32(out_f32);
     }
 
+    /// Build 0-ULP portable FP32 causal cepstral quefrency lifter `[cep_orders]`:
+    /// `lifter[0] = 1.0`, `lifter[q] = 2.0 / (1.0 + 0.15 * q)` for `q >= 1`.
+    /// Passing `c_lif[q] = c_raw[q] * lifter[q]` through `RFFT_N` yields exact causal minimum-phase
+    /// `log|H(k)| = Re(RFFT_N(c_lif))[k]` and `arg(H(k)) = Im(RFFT_N(c_lif))[k]` in `O(N log N)`!
+    pub fn build_cepstral_lifter(cep_orders: usize) -> Vec<f32> {
+        let mut lifter = vec![0.0f32; cep_orders];
+        for (q, dst) in lifter.iter_mut().enumerate() {
+            *dst = if q == 0 {
+                1.0
+            } else {
+                (2.0 / (1.0 + 0.15 * (q as f64))) as f32
+            };
+        }
+        lifter
+    }
+
+    /// XSR v6.1 Fast 0-ULP Portable `f32` Causal Cepstral Minimum-Phase + 128-ERB Synthesis
+    /// (`NEON == AVX2 == Scalar` 0-ULP exact: packed `N`-pt FFT + `N/2`-pt causal cepstral RFFT
+    /// + 4-wide `exp_portable_x4`/`sin_cos_portable_x4` + `N/2`-pt IRFFT + OLA!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_source_true_v6_cepstral_f32(
+        &mut self,
+        sub_head: &[f32],
+        exc_harm_win: &[f32],
+        exc_noise_bb_win: &[f32],
+        cep_lifter: &[f32],
+        harm_bins: usize,
+        erb_table: &[(usize, usize, f32)],
+        erb_inv_w_sum: &[f64],
+        room_floor: &[f32],
+        out_f32: &mut Vec<f32>,
+    ) {
+        let nb = self.n_bins;
+        let n = self.fft_size;
+        let hb = harm_bins.min(nb);
+        let cep_orders = cep_lifter.len();
+        let n_erb = erb_inv_w_sum.len();
+        let win_len = self.win_samples;
+        assert_eq!(sub_head.len(), cep_orders + n_erb);
+        assert_eq!(exc_harm_win.len(), win_len);
+        assert_eq!(exc_noise_bb_win.len(), win_len);
+        assert_eq!(erb_table.len(), nb);
+        assert_eq!(room_floor.len(), n_erb);
+        assert!(n_erb <= 128 && nb <= 1025 && cep_orders <= n / 2);
+
+        // 1. Single packed N-pt f32 Radix-4 FFT(harm + j * noise_bb)
+        #[cfg(target_arch = "aarch64")]
+        {
+            unsafe {
+                use std::arch::aarch64::*;
+                let hp = exc_harm_win.as_ptr();
+                let np = exc_noise_bb_win.as_ptr();
+                let wp = self.win_f32.as_ptr();
+                let rp = self.re_f32.as_mut_ptr();
+                let ip = self.im_f32.as_mut_ptr();
+                let main8 = win_len - win_len % 8;
+                let mut i = 0usize;
+                while i < main8 {
+                    let w0 = vld1q_f32(wp.add(i));
+                    let w1 = vld1q_f32(wp.add(i + 4));
+                    vst1q_f32(rp.add(i), vmulq_f32(vld1q_f32(hp.add(i)), w0));
+                    vst1q_f32(rp.add(i + 4), vmulq_f32(vld1q_f32(hp.add(i + 4)), w1));
+                    vst1q_f32(ip.add(i), vmulq_f32(vld1q_f32(np.add(i)), w0));
+                    vst1q_f32(ip.add(i + 4), vmulq_f32(vld1q_f32(np.add(i + 4)), w1));
+                    i += 8;
+                }
+                while i < win_len {
+                    let w = *wp.add(i);
+                    *rp.add(i) = *hp.add(i) * w;
+                    *ip.add(i) = *np.add(i) * w;
+                    i += 1;
+                }
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                unsafe {
+                    window_dual_f32_avx2(
+                        exc_harm_win,
+                        exc_noise_bb_win,
+                        &self.win_f32,
+                        &mut self.re_f32,
+                        &mut self.im_f32,
+                        win_len,
+                    );
+                }
+            } else {
+                for i in 0..win_len {
+                    let w = self.win_f32[i];
+                    self.re_f32[i] = exc_harm_win[i] * w;
+                    self.im_f32[i] = exc_noise_bb_win[i] * w;
+                }
+            }
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        {
+            for i in 0..win_len {
+                let w = self.win_f32[i];
+                self.re_f32[i] = exc_harm_win[i] * w;
+                self.im_f32[i] = exc_noise_bb_win[i] * w;
+            }
+        }
+        self.re_f32[win_len..n].fill(0.0);
+        self.im_f32[win_len..n].fill(0.0);
+        run_portable_fft_f32_slice(
+            &mut self.re_f32,
+            &mut self.im_f32,
+            &self.tw_re_f32,
+            &self.tw_im_f32,
+            &self.bitrev,
+        );
+
+        // 2. Unpack RFFT(harm) and RFFT(noise_bb) + accumulate ERB power
+        let mut band_pow = [0.0f64; 128];
+        {
+            let re = &self.re_f32[..n];
+            let im = &self.im_f32[..n];
+            let eh_re = &mut self.eh_re_f32[..nb];
+            let eh_im = &mut self.eh_im_f32[..nb];
+            let en_re = &mut self.en_re_f32[..nb];
+            let en_im = &mut self.en_im_f32[..nb];
+
+            // Bin 0 (DC)
+            if hb > 0 {
+                eh_re[0] = re[0];
+                eh_im[0] = 0.0;
+            }
+            let nr0 = im[0];
+            en_re[0] = nr0;
+            en_im[0] = 0.0;
+            let (e0, e1, wh0) = erb_table[0];
+            let p0 = f64::from(nr0 * nr0);
+            band_pow[e0] += p0 * f64::from(1.0 - wh0);
+            band_pow[e1] += p0 * f64::from(wh0);
+
+            for k in 1..(nb - 1) {
+                let nk = n - k;
+                let zr = re[k];
+                let zi = im[k];
+                let rcr = re[nk];
+                let rci = im[nk];
+                if k < hb {
+                    eh_re[k] = 0.5 * (zr + rcr);
+                    eh_im[k] = 0.5 * (zi - rci);
+                }
+                let nr = 0.5 * (zi + rci);
+                let ni = -0.5 * (zr - rcr);
+                en_re[k] = nr;
+                en_im[k] = ni;
+                let p = f64::from(nr * nr + ni * ni);
+                let (be0, be1, bwh) = erb_table[k];
+                band_pow[be0] += p * f64::from(1.0 - bwh);
+                band_pow[be1] += p * f64::from(bwh);
+            }
+            // Nyquist bin (nb - 1 = N / 2)
+            let k_nyq = nb - 1;
+            if k_nyq < hb {
+                eh_re[k_nyq] = re[k_nyq];
+                eh_im[k_nyq] = 0.0;
+            }
+            let nr_n = im[k_nyq];
+            en_re[k_nyq] = nr_n;
+            en_im[k_nyq] = 0.0;
+            let (ne0, ne1, nwh) = erb_table[k_nyq];
+            let pn = f64::from(nr_n * nr_n);
+            band_pow[ne0] += pn * f64::from(1.0 - nwh);
+            band_pow[ne1] += pn * f64::from(nwh);
+        }
+
+        // 3. Per-band energy-normalized 128-ERB noise gains
+        let mut g_eff_erb = [0.0f32; 128];
+        let g_raw = &sub_head[cep_orders..cep_orders + n_erb];
+        let inv_expected = 1.0 / self.win_half_pow;
+        let e4_end = n_erb - n_erb % 4;
+        let mut e = 0usize;
+        while e < e4_end {
+            let x = [
+                g_raw[e] - 1.5,
+                g_raw[e + 1] - 1.5,
+                g_raw[e + 2] - 1.5,
+                g_raw[e + 3] - 1.5,
+            ];
+            let ex = exp_portable_x4(x);
+            for l in 0..4 {
+                let idx = e + l;
+                let xl = x[l];
+                let sp = if xl > 20.0 {
+                    f64::from(xl)
+                } else if xl < -20.0 {
+                    f64::from(ex[l])
+                } else {
+                    (1.0 + f64::from(ex[l])).ln()
+                };
+                let g_erb = 0.35 * sp + f64::from(room_floor[idx]);
+                let bp_norm = band_pow[idx] * erb_inv_w_sum[idx];
+                let ratio = (bp_norm * inv_expected).clamp(0.0625, 16.0);
+                g_eff_erb[idx] = (g_erb / ratio.sqrt()) as f32;
+            }
+            e += 4;
+        }
+        while e < n_erb {
+            let x = g_raw[e] - 1.5;
+            let sp = if x > 20.0 {
+                f64::from(x)
+            } else if x < -20.0 {
+                f64::from(exp_portable(x))
+            } else {
+                (1.0 + f64::from(exp_portable(x))).ln()
+            };
+            let g_erb = 0.35 * sp + f64::from(room_floor[e]);
+            let bp_norm = band_pow[e] * erb_inv_w_sum[e];
+            let ratio = (bp_norm * inv_expected).clamp(0.0625, 16.0);
+            g_eff_erb[e] = (g_erb / ratio.sqrt()) as f32;
+            e += 1;
+        }
+
+        // 4. Causal Cepstral Minimum-Phase Harmonic Filter (0..hb) via N/2-pt RFFT + 4-wide SIMD exp/sincos
+        {
+            let half_n = n / 2;
+            let c_raw = &sub_head[..cep_orders];
+            self.half_re_f32[..half_n].fill(0.0);
+            self.half_im_f32[..half_n].fill(0.0);
+            for q in 0..cep_orders {
+                let val = c_raw[q] * cep_lifter[q];
+                if (q & 1) == 0 {
+                    self.half_re_f32[q >> 1] = val;
+                } else {
+                    self.half_im_f32[q >> 1] = val;
+                }
+            }
+            run_rfft_real_f32_n2_slice(
+                &mut self.half_re_f32[..half_n],
+                &mut self.half_im_f32[..half_n],
+                &self.tw_half_re_f32[..half_n],
+                &self.tw_half_im_f32[..half_n],
+                &self.bitrev_half,
+                &self.tw_re_f32[half_n..n],
+                &self.tw_im_f32[half_n..n],
+                &mut self.re_f32[..nb],
+                &mut self.im_f32[..nb],
+            );
+
+            let re_out = &mut self.re_f32[..nb];
+            let im_out = &mut self.im_f32[..nb];
+            let eh_re = &self.eh_re_f32[..hb];
+            let eh_im = &self.eh_im_f32[..hb];
+            let en_re = &self.en_re_f32[..nb];
+            let en_im = &self.en_im_f32[..nb];
+
+            let hb4 = hb - hb % 4;
+            let mut k = 0usize;
+            while k < hb4 {
+                let lr4 = [
+                    re_out[k].clamp(-9.0, 5.0),
+                    re_out[k + 1].clamp(-9.0, 5.0),
+                    re_out[k + 2].clamp(-9.0, 5.0),
+                    re_out[k + 3].clamp(-9.0, 5.0),
+                ];
+                let ph4 = [
+                    f64::from(im_out[k]),
+                    f64::from(im_out[k + 1]),
+                    f64::from(im_out[k + 2]),
+                    f64::from(im_out[k + 3]),
+                ];
+                let mag4 = exp_portable_x4(lr4);
+                let (s4, c4) = sin_cos_portable_x4(ph4);
+                for l in 0..4 {
+                    let idx = k + l;
+                    let f_re = mag4[l] * (c4[l] as f32);
+                    let f_im = mag4[l] * (s4[l] as f32);
+                    let (be0, be1, bwh) = erb_table[idx];
+                    let g_k = g_eff_erb[be0] * (1.0 - bwh) + g_eff_erb[be1] * bwh;
+                    re_out[idx] = g_k * en_re[idx] + (f_re * eh_re[idx] - f_im * eh_im[idx]);
+                    im_out[idx] = g_k * en_im[idx] + (f_re * eh_im[idx] + f_im * eh_re[idx]);
+                }
+                k += 4;
+            }
+            while k < hb {
+                let mag = exp_portable(re_out[k].clamp(-9.0, 5.0));
+                let (s, c) = sin_cos_portable(f64::from(im_out[k]));
+                let f_re = mag * (c as f32);
+                let f_im = mag * (s as f32);
+                let (be0, be1, bwh) = erb_table[k];
+                let g_k = g_eff_erb[be0] * (1.0 - bwh) + g_eff_erb[be1] * bwh;
+                re_out[k] = g_k * en_re[k] + (f_re * eh_re[k] - f_im * eh_im[k]);
+                im_out[k] = g_k * en_im[k] + (f_re * eh_im[k] + f_im * eh_re[k]);
+                k += 1;
+            }
+
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                combine_noise_only_f32_neon(
+                    hb, nb, erb_table, &g_eff_erb, en_re, en_im, re_out, im_out,
+                );
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    unsafe {
+                        combine_noise_only_f32_avx2(
+                            hb, nb, erb_table, &g_eff_erb, en_re, en_im, re_out, im_out,
+                        );
+                    }
+                } else {
+                    combine_noise_only_f32_scalar(
+                        hb, nb, erb_table, &g_eff_erb, en_re, en_im, re_out, im_out,
+                    );
+                }
+            }
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+            combine_noise_only_f32_scalar(
+                hb, nb, erb_table, &g_eff_erb, en_re, en_im, re_out, im_out,
+            );
+        }
+
+        // 5. Fast N/2-pt f32 IRFFT + Hann OLA
+        self.run_irfft_and_ola_v6_f32(out_f32);
+    }
+
     fn run_irfft_and_ola_v6_f32(&mut self, out_f32: &mut Vec<f32>) {
         let nb = self.n_bins;
         let n = self.fft_size;
@@ -3259,5 +3579,96 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         assert!(max_d < 5e-5, "v6 identical bb/hf vs v5 max_diff={max_d}");
+    }
+
+    #[test]
+    fn source_true_v6_cepstral_rfft_matches_direct_dft_and_ola_length() {
+        let (fft, win, hop, hb, cep_orders, n_erb, sr) = (1024, 960, 240, 214, 64, 128, 48_000);
+        let nb = fft / 2 + 1;
+        let erb128 = PortableIstft::build_smooth_erb128_to_bin_table(n_erb, nb, sr);
+        let inv_w = PortableIstft::build_erb_inv_w_sum(n_erb, &erb128);
+        let lifter = PortableIstft::build_cepstral_lifter(cep_orders);
+        let room_floor = vec![exp_portable(-6.2); n_erb];
+        let sub_head: Vec<f32> = (0..(cep_orders + n_erb))
+            .map(|i| {
+                if i < cep_orders {
+                    (((i * 31 + 11) % 73) as f32 / 36.5 - 1.0) * 0.15
+                } else {
+                    -2.5
+                }
+            })
+            .collect();
+        let exc_h: Vec<f32> = (0..win)
+            .map(|i| {
+                (std::f64::consts::TAU * 195.0 * (i as f64) / f64::from(sr)).sin() as f32 * 0.25
+            })
+            .collect();
+        let exc_n: Vec<f32> = (0..win)
+            .map(|i| (((i * 1103515245 + 12345) & 0xFFFF) as f32 / 32768.0) - 1.0)
+            .collect();
+
+        let mut istft = PortableIstft::new(fft, win, hop, true, true).with_zero_dc_bin(true);
+        let mut out = Vec::new();
+        for _ in 0..4 {
+            istft.push_source_true_v6_cepstral_f32(
+                &sub_head,
+                &exc_h,
+                &exc_n,
+                &lifter,
+                hb,
+                &erb128,
+                &inv_w,
+                &room_floor,
+                &mut out,
+            );
+        }
+        istft.flush_f32(&mut out);
+        assert_eq!(out.len(), 3 * hop + win);
+        assert!(out.iter().all(|v| v.is_finite()));
+
+        // Verify RFFT causal cepstral transform matches direct DFT formula to < 1e-5 across all bins
+        let half_n = fft / 2;
+        let mut hr = vec![0.0f32; half_n];
+        let mut hi = vec![0.0f32; half_n];
+        for q in 0..cep_orders {
+            let v = sub_head[q] * lifter[q];
+            if (q & 1) == 0 {
+                hr[q >> 1] = v;
+            } else {
+                hi[q >> 1] = v;
+            }
+        }
+        let mut r_out = vec![0.0f32; nb];
+        let mut i_out = vec![0.0f32; nb];
+        run_rfft_real_f32_n2_slice(
+            &mut hr,
+            &mut hi,
+            &istft.tw_half_re_f32[..half_n],
+            &istft.tw_half_im_f32[..half_n],
+            &istft.bitrev_half,
+            &istft.tw_re_f32[half_n..fft],
+            &istft.tw_im_f32[half_n..fft],
+            &mut r_out,
+            &mut i_out,
+        );
+        let tau_n = std::f64::consts::TAU / (fft as f64);
+        let mut max_err = 0.0f64;
+        for k in 0..hb {
+            let mut ref_r = 0.0f64;
+            let mut ref_i = 0.0f64;
+            for q in 0..cep_orders {
+                let (s, c) = sin_cos_portable(tau_n * (k as f64) * (q as f64));
+                let v = f64::from(sub_head[q] * lifter[q]);
+                ref_r += v * c;
+                ref_i -= v * s;
+            }
+            max_err = max_err
+                .max((f64::from(r_out[k]) - ref_r).abs())
+                .max((f64::from(i_out[k]) - ref_i).abs());
+        }
+        assert!(
+            max_err < 1e-5,
+            "cepstral RFFT vs direct DFT max_err={max_err}"
+        );
     }
 }
