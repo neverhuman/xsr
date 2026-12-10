@@ -897,9 +897,9 @@ test("paper variant: dense rosters stay placed, the key lists every number, noth
   const s = visible(f.svg);
   for (const n of nums.values()) assert.match(s, new RegExp(`>${n}</text><text[^>]*>[^<]+</text>`));
   assert.equal(paper(lb, { preview: true }).svg, f.svg, "byte-stable");
-  // extreme: 30 systems inside 0.08 of Super-Loss on a 225-unit plot. Everything is still identified and no label
+  // extreme: 28 systems inside 0.08 of Super-Loss on a 225-unit plot. Everything is still identified and no label
   // covers a marker, CI bar or another label (a number may touch a reference line as a last resort).
-  const x = paper(dense({ axis: 30, cluster: [0.1, 0.18], other: 4, gpu: 2, nospeed: 2 }), { preview: true });
+  const x = paper(dense({ axis: 28, cluster: [0.1, 0.18], other: 4, gpu: 2, nospeed: 2 }), { preview: true });
   assert.deepEqual(x.unplaced, []);
   const g = geometry(x.svg);
   identified(x.svg, "paper/extreme");

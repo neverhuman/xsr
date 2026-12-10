@@ -340,11 +340,13 @@ function heroBuild(inp: FigureInput, paper: boolean, reserveRows: number): { fig
     const dx = (r: Row): number => 16 + (col.off.get(r.engineId) as number);
     const labelX = colX + 16 + col.maxOff + 20;
     const names = wrapNames(rows, colX + w - labelX - 8, !opts.sub2, K);
+    // the key prints the full name even when the column label had to be cut to its first lines
+    const full = new Map<string, string>(opts.sub2 ? rows.map((r) => [r.engineId, shortName(r, 80)] as const) : uniqueLabels(rows, 80));
     const cxs = linearScale(0, 1, colX, colX + w);
     const pts = rows.map((r) => {
       const nm = names.get(r.engineId) as string[];
       const shape: ScatterPt["shape"] = opts.sub2 ? (r.hardware === "cpu_1core" ? "diamond" : "square") : "circle";
-      const p = pt(r, dx(r) / w, nm.join(" "), shape, opts.sub2 ? `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}` : undefined);
+      const p = pt(r, dx(r) / w, full.get(r.engineId) as string, shape, opts.sub2 ? `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}` : undefined);
       p.nameLines = nm;
       return p;
     });
