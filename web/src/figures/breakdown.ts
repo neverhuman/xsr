@@ -9,14 +9,27 @@ import { brokenLinearScale, chooseBreak, linearScale } from "../scale.ts";
 import type { Scale } from "../scale.ts";
 import { SZ, line, marker, noteBlock, svgDocument, text, titleBlock, uniqueLabels } from "../chart.ts";
 import { esc, fmt, textWidth } from "../util.ts";
-import { W, blend, figId, hatchDefs, isEmph, prepare, scoreTicks } from "./common.ts";
+import { W, blend, figId, dotsDefs, hatchDefs, isEmph, prepare, scoreTicks } from "./common.ts";
 import type { Figure, FigureInput } from "./common.ts";
+import type { Theme } from "../theme.ts";
 import { el } from "../util.ts";
 
 const NOTES = [
   "Segments are weighted costs and sum to the Super-Loss; the value at each bar end is the composite. Hover a segment for its term and value.",
-  "Hatched terms (tile, UTMOS, WER) form the held-out sub-score: strictly untrained by hvo6. Bars end at the composite, not a CI; see the hero figure for CIs.",
+  "Hatched terms (tile, UTMOS, WER) form the held-out sub-score. None is a training target; UTMOS is indirectly pressured (SSL-feature matching) and WER is indirectly pressured (in-house CTC).",
+  "Within a pillar the segments keep legend order; the six physiology terms are three tones, plain then dotted. Bars end at the composite, not a CI; see the hero figure for CIs.",
 ];
+
+/** Fill and texture of every term: pillar hue, tone by position, dots on terms 4-6 of a pillar. */
+export function termStyles(t: Theme): Map<string, { fill: string; dots: boolean }> {
+  const out = new Map<string, { fill: string; dots: boolean }>();
+  PILLARS.forEach((pl, p) => {
+    const base = t.pillars[p] as string;
+    const tones = [base, blend(base, t.surface, 0.42), blend(base, t.ink, 0.28)];
+    TERMS.filter((x) => x.pillar === pl.id).forEach((x, k) => out.set(x.id, { fill: tones[k % 3] as string, dots: k >= 3 }));
+  });
+  return out;
+}
 
 export function breakdownFigure(inp: FigureInput): Figure {
   const { humans, systems } = prepare(inp, "breakdown");
@@ -47,14 +60,10 @@ export function breakdownFigure(inp: FigureInput): Figure {
   const clipAt = br.cap === null ? Infinity : br.cap;
 
   const hatchId = `hatch-${t.name}`;
-  const tone = (pillarIdx: number, k: number): string => {
-    const base = t.pillars[pillarIdx] as string;
-    return [base, blend(base, t.surface, 0.42), blend(base, t.ink, 0.28)][k % 3] as string;
-  };
-  const termColor = new Map<string, string>();
-  for (const p of PILLARS.keys()) {
-    TERMS.filter((x) => x.pillar === (PILLARS[p] as { id: string }).id).forEach((x, k) => termColor.set(x.id, tone(p, k)));
-  }
+  const dotsId = `dots-${t.name}`;
+  const styles = termStyles(t);
+  const termColor = new Map([...styles].map(([k, v]) => [k, v.fill]));
+  const termDots = new Set([...styles].filter(([, v]) => v.dots).map(([k]) => k));
 
   const out: string[] = [];
   // legend: per pillar a row of swatches
@@ -63,11 +72,12 @@ export function breakdownFigure(inp: FigureInput): Figure {
     out.push(text(left - 14, ly, `${pl.label} (${(pl.weight * 100).toFixed(0)}%)`, { size: SZ.small, bold: true, fill: t.ink, anchor: "end" }));
     let lx = left;
     for (const term of TERMS.filter((x) => x.pillar === pl.id)) {
-      const lab = term.heldout ? `${term.label} (held-out)` : term.label;
+      const lab = term.heldout ? `${term.label} (held-out${term.pressure ? `; ${term.pressure}` : ""})` : term.label;
       const w = 22 + textWidth(lab, SZ.small) + 16;
       if (lx + w > W - 20) { lx = left; ly += 20; }
       out.push(el("rect", { x: lx, y: ly - 6, width: 18, height: 12, rx: 2, fill: termColor.get(term.id) as string }));
       if (term.heldout) out.push(el("rect", { x: lx, y: ly - 6, width: 18, height: 12, rx: 2, fill: `url(#${hatchId})` }));
+      if (termDots.has(term.id)) out.push(el("rect", { x: lx, y: ly - 6, width: 18, height: 12, rx: 2, fill: `url(#${dotsId})` }));
       out.push(text(lx + 24, ly, lab, { size: SZ.small, fill: t.ink2 }));
       lx += w;
     }
@@ -125,7 +135,7 @@ export function breakdownFigure(inp: FigureInput): Figure {
           : `M${fmt(x)} ${fmt(cy - barH / 2)}H${fmt(x + ww)}V${fmt(cy + barH / 2)}H${fmt(x)}Z`;
         const title = `${r.displayName}: ${term.label} ${v.toFixed(4)} (${term.pillar}${term.heldout ? ", held-out" : ""})`;
         const fill = termColor.get(term.id) as string;
-        segs.push(el("g", {}, [el("title", {}, esc(title)), el("path", { d, fill }), term.heldout ? el("path", { d, fill: `url(#${hatchId})` }) : ""]));
+        segs.push(el("g", {}, [el("title", {}, esc(title)), el("path", { d, fill }), term.heldout ? el("path", { d, fill: `url(#${hatchId})` }) : "", termDots.has(term.id) ? el("path", { d, fill: `url(#${dotsId})` }) : ""]));
       });
       out.push(...segs);
       const endX = xs(Math.min(acc, clipAt));
@@ -144,7 +154,7 @@ export function breakdownFigure(inp: FigureInput): Figure {
     width: W, height: H, theme: t, id: figId("breakdown", t),
     title: "Per-term Super-Loss breakdown",
     desc: `Horizontal stacked bars, one per ranked system, of the 11 weighted Super-Loss term costs in three pillars: vocoder hygiene, physiology, perceptual. ${hs.length} human reference rows first, then ${ss.length} systems sorted by composite.`,
-    defs: hatchDefs(t, hatchId),
+    defs: hatchDefs(t, hatchId) + dotsDefs(t, dotsId),
     body: [
       titleBlock(t, 20, "Where the Super-Loss comes from", [`11 terms in 3 pillars, ${ss.length} systems sorted best first; humans on top as the reference.`], inp.synthetic, W),
       ...out, noteBox.svg,

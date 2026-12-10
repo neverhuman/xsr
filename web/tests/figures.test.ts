@@ -5,7 +5,11 @@ import { test } from "node:test";
 import { buildFigures } from "../src/figures/index.ts";
 import type { BuiltFigure } from "../src/figures/index.ts";
 import { FONT_STACK } from "../src/theme.ts";
-import { dir, FIXTURES, load } from "./helpers.ts";
+import { termStyles } from "../src/figures/breakdown.ts";
+import { PILLARS, TERMS } from "../src/types.ts";
+import { THEMES } from "../src/theme.ts";
+import { renderLeaderboardPage } from "../src/page.ts";
+import { dir, FIXTURES, load, webRoot } from "./helpers.ts";
 
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 
@@ -124,5 +128,41 @@ test("light and dark variants differ only by colour: same geometry", () => {
     const d = figs.find((x) => x.name === n && x.theme === "dark") as BuiltFigure;
     assert.notEqual(l.svg, d.svg);
     assert.equal(geom(l.svg), geom(d.svg), `${n}: layout must not depend on the theme`);
+  }
+});
+
+test("red-team wording: no 'untrained' claims, no sentinel / P(human) marks anywhere", () => {
+  const bad = /untrain|never train|strictly held|anti-?goodhart|sentinel|p[_( ]?\(?human|jpc|independent evidence of/i;
+  const texts: [string, string][] = [];
+  for (const f of FIXTURES) {
+    for (const fig of build(f)) texts.push([`${f}/${fig.stem}`, fig.svg]);
+    texts.push([`${f}/page`, renderLeaderboardPage(load(f))]);
+  }
+  texts.push(["README", readFileSync(`${webRoot}README.md`, "utf8").replace(/not an independent one/g, "")]);
+  for (const [name, s] of texts) assert.equal(bad.exec(s.replace(/<title>[^<]*<\/title>/g, ""))?.[0], undefined, `${name} has a forbidden claim`);
+  const br = build("leaderboard_large40").find((x) => x.stem === "v6_superloss_breakdown_light") as BuiltFigure;
+  assert.match(br.svg, /UTMOS22 \(held-out; indirectly pressured \(SSL-feature matching\)\)/);
+  assert.match(br.svg, /Whisper WER \(held-out; indirectly pressured \(in-house CTC\)\)/);
+  assert.match(br.svg, /form the held-out sub-score\. None is a training target/); // footnote wraps: check its head
+  const ho = build("leaderboard_large40").find((x) => x.stem === "v6_heldout_companion_light") as BuiltFigure;
+  assert.match(ho.svg, /indirectly pressured/);
+});
+
+test("hero subtitle says plainly that the axis is inverted", () => {
+  const h = build("leaderboard_large40").find((x) => x.stem === "v6_hero_superloss_speed_light") as BuiltFigure;
+  assert.match(h.svg, /lower is better; the axis is inverted so higher on the chart is better/);
+  assert.ok(!/lower is better, up is better/.test(h.svg));
+});
+
+test("breakdown: every term is identifiable from the legend (unique fill + texture) in both themes", () => {
+  for (const th of [THEMES.light, THEMES.dark]) {
+    const s = termStyles(th);
+    assert.equal(s.size, TERMS.length);
+    const keys = new Set([...s.values()].map((v) => `${v.fill}|${v.dots}`));
+    assert.equal(keys.size, TERMS.length, `${th.name}: two terms share fill and texture inside one pillar set`);
+    for (const pl of PILLARS) {
+      const fills = TERMS.filter((x) => x.pillar === pl.id).map((x) => s.get(x.id)?.fill);
+      assert.ok(new Set(fills.slice(0, 3)).size === Math.min(3, fills.length), "three distinct tones");
+    }
   }
 });

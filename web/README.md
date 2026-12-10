@@ -58,8 +58,8 @@ off, never stacked, when the plot is too dense, and the figure says how many). E
 |---|---|
 | `hero_superloss_speed` | Super-Loss (up = better) against x real time on one core (log). GPU/Metal rows sit in a detached strip with their own x scale; rows without a speed measurement in a "no speed" column. |
 | `energy_frontier` | Super-Loss against J per second of audio (log). Measured energy (`energy_j_per_audio_s` with a `measured*` `energy_method`) overrides the modelled value (assumed platform power / speed), which is drawn hollow. CPU and GPU share this axis. |
-| `superloss_breakdown` | One stacked bar per ranked system, 11 term costs grouped in 3 pillars (hue = pillar, tone = term, hatch = held-out term), humans on top, sorted by composite. |
-| `heldout_companion` | Held-out sub-score (tile + UTMOS + WER) against the full composite with CIs on both axes, plus Spearman rho. |
+| `superloss_breakdown` | One stacked bar per ranked system, 11 term costs grouped in 3 pillars (hue = pillar, tone = term (the six physiology terms use three tones, plain then dotted), hatch = held-out term), humans on top, sorted by composite. |
+| `heldout_companion` | Held-out sub-score (tile + UTMOS + WER) against the full composite with CIs on both axes, plus Spearman rho. None of the three is a training target, but UTMOS (SSL-feature matching) and WER (in-house CTC) are indirectly pressured, so this is a consistency check, not an independent one. |
 | `first_audio` | Compute against audible time to first audio (dumbbell, log ms), grouped by hardware class. |
 
 A score axis gets a marked compressed segment only when a gap of more than 2.5x separates a few

@@ -152,7 +152,7 @@ export function heroFigure(inp: FigureInput): Figure {
     desc: `Scatter of v6 Super-Loss (lower is better) against median times real time on one CPU core, log scale. ${nCpu} one-core systems, ${gpu.length} GPU or Metal systems in a detached panel, ${humans.length} human reference recordings as a band. Whiskers are 95 percent bootstrap confidence intervals.`,
     body: [
       titleBlock(t, left, "Super-Loss against speed on one CPU core", [
-        `v6 Super-Loss (/v3), lower is better, up is better. ${systems.length} systems; ${humans.length} human reference corpora shown as a band.`,
+        `v6 Super-Loss (/v3): lower is better; the axis is inverted so higher on the chart is better. ${systems.length} systems; ${humans.length} human reference corpora shown as a band.`,
         xsrLine,
       ], inp.synthetic, W),
       ...panels, key.svg, nb.svg,

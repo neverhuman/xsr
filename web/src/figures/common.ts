@@ -65,3 +65,8 @@ export function blend(a: string, b: string, f: number): string {
 export function hatchDefs(theme: Theme, id: string): string {
   return `<pattern id="${id}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="${theme.surface}" stroke-width="1.6" opacity="0.7"/></pattern>`;
 }
+
+/** Dot texture for terms that reuse a tone inside a pillar; clearly different from the 45-degree held-out hatch. */
+export function dotsDefs(theme: Theme, id: string): string {
+  return `<pattern id="${id}" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="1.05" fill="${theme.surface}" opacity="0.85"/></pattern>`;
+}

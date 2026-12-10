@@ -52,13 +52,14 @@ test("rule: a ranked row scored under another formula is refused", () => {
   assert.equal(rule(() => parseLeaderboard(j)), "formula");
 });
 
-test("the committed leaderboard is refused unless it already carries the pinned formula", () => {
+test("the committed leaderboard parses under the pin and, with no ranked xsr_v6 row, the hero is refused", () => {
   const p = `${webRoot}../benchmarks/v6/summary/leaderboard_v6_superloss.json`;
   if (!existsSync(p)) return;
   const text = readFileSync(p, "utf8");
   const version = (JSON.parse(text) as J).formula_version;
-  if (version !== PINNED_FORMULA_VERSION) assert.equal(rule(() => parseLeaderboard(text)), "formula");
-  else parseLeaderboard(text); // must at least be well formed
+  if (version !== PINNED_FORMULA_VERSION) return void assert.equal(rule(() => parseLeaderboard(text)), "formula");
+  const lb = parseLeaderboard(text);
+  if (!lb.rows.some((r) => r.ranked && r.engineId.startsWith("xsr_v6_"))) assert.equal(rule(() => buildFigures(lb)), "no-xsr-v6");
 });
 
 test("rule: a ranked row without a CI is refused", () => {

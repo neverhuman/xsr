@@ -24,25 +24,27 @@ export interface TermInfo {
   id: TermId;
   label: string;
   pillar: PillarId;
-  /** Strictly untrained by hvo6: enters the held-out sub-score. */
+  /** In the held-out sub-score. Not a training target, but not independent of training either; see `pressure`. */
   heldout: boolean;
+  /** How training can still push on a held-out term (red-team ruling): never describe it as "untrained". */
+  pressure: string | null;
   /** Pinned weight of the /v3 formula. */
   weight: number;
 }
 
 /** Pinned /v3 structure (README: Benchmark Term x hvo6 matrix). Order = stacking order. */
 export const TERMS: readonly TermInfo[] = [
-  { id: "term_tile", label: "4-7 kHz 8-PC tile", pillar: "clock", heldout: true, weight: 0.1 },
-  { id: "term_env_clock", label: "1 ms envelope clock", pillar: "clock", heldout: false, weight: 0.08 },
-  { id: "term_cyc_clock", label: "cyclic clock", pillar: "clock", heldout: false, weight: 0.06 },
-  { id: "term_glottal_micro", label: "glottal micro-structure", pillar: "physiology", heldout: false, weight: 0.1 },
-  { id: "term_onset_sharp", label: "burst onset sharpness", pillar: "physiology", heldout: false, weight: 0.08 },
-  { id: "term_pct_bandpass", label: "bandpass PCT manifold", pillar: "physiology", heldout: false, weight: 0.1 },
-  { id: "term_psht", label: "2-4 kHz harmonicity", pillar: "physiology", heldout: false, weight: 0.06 },
-  { id: "term_midband_sharp", label: "mid-band cepstral sharpness", pillar: "physiology", heldout: false, weight: 0.06 },
-  { id: "term_frication_air_mod", label: "frication / air modulation", pillar: "physiology", heldout: false, weight: 0.08 },
-  { id: "term_utmos", label: "UTMOS22", pillar: "perceptual", heldout: true, weight: 0.14 },
-  { id: "term_wer", label: "Whisper WER", pillar: "perceptual", heldout: true, weight: 0.14 },
+  { id: "term_tile", label: "4-7 kHz 8-PC tile", pillar: "clock", heldout: true, pressure: null, weight: 0.1 },
+  { id: "term_env_clock", label: "1 ms envelope clock", pillar: "clock", heldout: false, pressure: null, weight: 0.08 },
+  { id: "term_cyc_clock", label: "cyclic clock", pillar: "clock", heldout: false, pressure: null, weight: 0.06 },
+  { id: "term_glottal_micro", label: "glottal micro-structure", pillar: "physiology", heldout: false, pressure: null, weight: 0.1 },
+  { id: "term_onset_sharp", label: "burst onset sharpness", pillar: "physiology", heldout: false, pressure: null, weight: 0.08 },
+  { id: "term_pct_bandpass", label: "bandpass PCT manifold", pillar: "physiology", heldout: false, pressure: null, weight: 0.1 },
+  { id: "term_psht", label: "2-4 kHz harmonicity", pillar: "physiology", heldout: false, pressure: null, weight: 0.06 },
+  { id: "term_midband_sharp", label: "mid-band cepstral sharpness", pillar: "physiology", heldout: false, pressure: null, weight: 0.06 },
+  { id: "term_frication_air_mod", label: "frication / air modulation", pillar: "physiology", heldout: false, pressure: null, weight: 0.08 },
+  { id: "term_utmos", label: "UTMOS22", pillar: "perceptual", heldout: true, pressure: "indirectly pressured (SSL-feature matching)", weight: 0.14 },
+  { id: "term_wer", label: "Whisper WER", pillar: "perceptual", heldout: true, pressure: "indirectly pressured (in-house CTC)", weight: 0.14 },
 ];
 
 export const PILLARS: readonly { id: PillarId; label: string; weight: number }[] = [

@@ -81,7 +81,7 @@ export function energyFigure(inp: FigureInput): Figure {
     desc: `Scatter of v6 Super-Loss against joules per second of generated audio on a log axis. ${pts.length} systems; hollow markers are modelled energy, filled markers measured. Human recordings shown as a band.`,
     body: [
       titleBlock(t, left, "Super-Loss against energy per second of audio", [
-        `Lower is better on both axes; up and left is better. ${pts.length} of ${systems.length} systems have an energy value.`,
+        `Lower is better on both axes; the score axis is inverted, so up and left is better. ${pts.length} of ${systems.length} systems have an energy value.`,
         xsrLine,
       ], inp.synthetic, W),
       res.svg, key.svg, nb.svg,

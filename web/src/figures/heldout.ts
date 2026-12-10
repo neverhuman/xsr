@@ -1,6 +1,6 @@
-// Held-out companion: held-out sub-score (tile + UTMOS + WER, strictly untrained terms,
-// renormalised) against the full composite. If the ranking depended on terms a model could have
-// trained on, the two would disagree.
+// Held-out companion: held-out sub-score (tile + UTMOS + WER, renormalised) against the full composite.
+// None of the three is a training target, but UTMOS and WER are indirectly pressured (SSL-feature
+// matching, in-house CTC), so this is a consistency check, not an independent one.
 
 import { FailClosedError } from "../loader.ts";
 import { brokenLinearScale, chooseBreak, linearScale } from "../scale.ts";
@@ -61,7 +61,7 @@ export function heldoutFigure(inp: FigureInput): Figure {
   const key = drawKey(items, left, H - bottom + 54, pw, t);
   const notes = [
     ...(res.dropped.length > 0 ? [`${res.dropped.length} marker${res.dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover a marker (SVG) or see the leaderboard page.`] : []),
-    "Held-out sub-score = tile + UTMOS + WER renormalised to 1.00: the only terms hvo6 never trains on. Its ranking should track the full composite.",
+    "Held-out sub-score = tile + UTMOS + WER renormalised to 1.00. None is a training target; UTMOS is indirectly pressured (SSL-feature matching) and WER is indirectly pressured (in-house CTC), so agreement here is a consistency check, not independent evidence.",
   ];
   const rhoText = Number.isNaN(rho) ? "rank correlation unavailable (too few systems)" : `Spearman rank correlation of the two scores across ${have.length} systems: rho = ${rho.toFixed(2)}`;
   const noteY = H - bottom + 54 + key.h + 8;
@@ -71,7 +71,7 @@ export function heldoutFigure(inp: FigureInput): Figure {
     title: "Held-out sub-score against the full Super-Loss",
     desc: `Scatter of the held-out sub-score (tile, UTMOS, WER) against the full v6 Super-Loss for ${have.length} ranked systems with 95 percent bootstrap intervals on both axes. ${rhoText}.`,
     body: [
-      titleBlock(t, left, "Held-out sub-score against full Super-Loss", ["Does the ranking depend on terms a model could train on? " + rhoText + "."], inp.synthetic, W),
+      titleBlock(t, left, "Held-out sub-score against full Super-Loss", ["Do the terms that are not training targets rank systems the same way? " + rhoText + "."], inp.synthetic, W),
       res.svg, key.svg, nb.svg,
     ],
   });
