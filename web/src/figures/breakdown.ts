@@ -29,7 +29,7 @@ export function breakdownFigure(inp: FigureInput): Figure {
 
   // geometry
   const left = 262, right = 78, pitch = 25, barH = 17;
-  const legendTop = 66;
+  const legendTop = 84;
   const legendH = 96;
   const plotTop = legendTop + legendH + 22;
   const nRows = hs.length + ss.length;

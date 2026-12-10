@@ -323,6 +323,12 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     out.push(el("rect", { x: x0, y: top, width: p.width, height: h, fill: t.human, opacity: 0.16 }));
     out.push(line(x0, top, x1, top, t.human, 1), line(x0, top + h, x1, top + h, t.human, 1));
     softBlockers.push({ x0, y0: top - 1, x1, y1: top + h + 1 });
+    if (p.bandY.text !== "") {
+      const lw = textWidth(p.bandY.text, SZ.small) + 12;
+      const inside0 = h >= 17;
+      const ty0 = inside0 ? top + h / 2 : top - 9 > y0 + 6 ? top - 9 : top + h + 10;
+      blockers.push(p.bandY.side === "right" ? { x0: x1 - lw, y0: ty0 - 8, x1, y1: ty0 + 8 } : { x0, y0: ty0 - 8, x1: x0 + lw, y1: ty0 + 8 });
+    }
   }
   if (p.bandX) {
     const xa = p.xs(p.bandX.lo);
@@ -469,11 +475,11 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
   return { svg: clip + out.join(""), unplaced: res.unplaced, dropped: res.dropped, labelBoxes };
 }
 
-export function titleBlock(t: Theme, x: number, title: string, subtitle: readonly string[], synthetic: boolean, width: number): string {
+export function titleBlock(t: Theme, x: number, title: string, subtitle: readonly string[], synthetic: boolean, _width: number): string {
   const out = [text(x, 26, title, { size: SZ.title, bold: true, fill: t.ink })];
   subtitle.forEach((s, i) => out.push(text(x, 48 + i * 17, s, { size: SZ.sub, fill: t.ink2 })));
   if (synthetic) {
-    out.push(text(width - 16, 48, "SYNTHETIC FIXTURE DATA - NOT BENCHMARK RESULTS", { size: 12, bold: true, fill: t.xsr, anchor: "end" }));
+    out.push(text(x, 48 + subtitle.length * 17, "SYNTHETIC FIXTURE DATA - NOT BENCHMARK RESULTS", { size: 12, bold: true, fill: t.xsr }));
   }
   return out.join("");
 }
