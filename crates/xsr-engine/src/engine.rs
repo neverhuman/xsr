@@ -635,6 +635,49 @@ fn run_v4_burst_frame(
     run_v4_burst_frame_min(bp19, noise_raw_hop, g_sil, hop, sr, 0.01, out_burst);
 }
 
+#[inline]
+fn run_v6_burst_frame(
+    bp19: &[f32],
+    noise_raw_hop: &[f32],
+    g_sil: f32,
+    hop: usize,
+    sr: u32,
+    out_burst: &mut [f32],
+) {
+    let raw_g = 1.0 / (1.0 + exp_portable(-bp19[0]));
+    let b_gate = ((raw_g - 0.05).max(0.0) * (1.0 / 0.95)) * g_sil;
+    if b_gate <= 0.0 {
+        out_burst.fill(0.0);
+        return;
+    }
+    let b_off = (1.0 / (1.0 + exp_portable(-bp19[1]))) * (hop.saturating_sub(24) as f32);
+    let b_dec = ((1.0 + 7.0 / (1.0 + exp_portable(-bp19[2]))) * (sr as f32 / 1000.0)).max(24.0);
+    let inv_dec = 1.0 / b_dec;
+    let mut fir = [0.0f32; 16];
+    for i in 0..16 {
+        fir[i] = tanh_portable(bp19[3 + i]) * 0.15;
+    }
+    #[allow(clippy::needless_range_loop)]
+    for n in 0..hop {
+        let mut shaped = 0.0f32;
+        #[allow(clippy::needless_range_loop)]
+        for tap in 0..16 {
+            let idx = n + tap;
+            if idx >= 15 {
+                shaped += noise_raw_hop[idx - 15] * fir[tap];
+            }
+        }
+        let dt_s = (n as f32) - b_off;
+        let onset = 1.0 / (1.0 + exp_portable(-dt_s * 0.5));
+        let decay = if dt_s > 0.0 {
+            exp_portable(-dt_s * inv_dec)
+        } else {
+            1.0
+        };
+        out_burst[n] = b_gate * onset * decay * shaped;
+    }
+}
+
 fn next_flow_gaussian(rng: &mut u32) -> f32 {
     const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let mut sum = 0.0f32;
@@ -1632,13 +1675,12 @@ impl XsrStream {
                         self.v6_hf_active_spans.push_back((s0, s0 + hop));
                     }
                     if has_v6_burst {
-                        run_v4_burst_frame_min(
+                        run_v6_burst_frame(
                             &self.ws.v4_burst_params[t * 19..(t + 1) * 19],
                             nr,
                             g_sil,
                             hop,
                             sr,
-                            1e-5,
                             &mut self.ws.v4_burst_tmp[..hop],
                         );
                         self.v4_burst_ring

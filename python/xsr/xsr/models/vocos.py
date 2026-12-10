@@ -388,7 +388,7 @@ VOCOS_PRESETS: dict[str, VocosConfig] = {
     "NSF_VOCOS_48K_V4_NOSMOOTH": VocosConfig(d_model=256, lookahead=2, no_quiet_smooth=True, **_STUDIO_48K_V4_VOCOS),
     "NSF_VOCOS_48K_V5": VocosConfig(d_model=256, lookahead=2, **_STUDIO_48K_V5_VOCOS),
     "NSF_VOCOS_48K_V6": VocosConfig(d_model=320, ffn_mult=3, n_blocks=8, lookahead=2, **_STUDIO_48K_V6_VOCOS),
-    "NSF_VOCOS_48K_V6_1": VocosConfig(d_model=320, ffn_mult=3, n_blocks=8, lookahead=2, **_STUDIO_48K_V6_1_VOCOS),
+    "NSF_VOCOS_48K_V6_1": VocosConfig(d_model=256, ffn_mult=3, n_blocks=8, lookahead=2, **_STUDIO_48K_V6_1_VOCOS),
 }
 
 
@@ -505,7 +505,7 @@ class XsrVocos(nn.Module):
                 self.burst_head = nn.Linear(cfg.d_model, 19)
                 nn.init.zeros_(self.burst_head.weight)
                 nn.init.zeros_(self.burst_head.bias)
-                self.burst_head.bias.data[0] = -3.5  # sparse gate init near 0 (~3% active)
+                self.burst_head.bias.data[0] = -2.85  # sparse deadzone (sigmoid=0.055 > 0.05 -> live grad at step 0, prunes to exact 0 on non-plosives!)
                 self.register_buffer("burst_n_axis", torch.arange(cfg.hop_samples, dtype=torch.float32), persistent=False)
         elif self.four_comp_v4:
             self.register_buffer(
@@ -808,7 +808,7 @@ class XsrVocos(nn.Module):
                     else:
                         g_sil = xf.new_ones((x.shape[0], x.shape[1]))
                     bp = self.burst_head(xf)  # [B, T, 19]
-                    b_gate = torch.sigmoid(bp[..., 0]) * g_sil
+                    b_gate = (F.relu(torch.sigmoid(bp[..., 0]) - 0.05) * (1.0 / 0.95)) * g_sil
                     b_off = torch.sigmoid(bp[..., 1]) * float(self.cfg.hop_samples - 24)
                     b_dec = (1.0 + 7.0 * torch.sigmoid(bp[..., 2])) * (float(self.cfg.sample_rate) / 1000.0)
                     b_fir = torch.tanh(bp[..., 3:19]) * 0.15
