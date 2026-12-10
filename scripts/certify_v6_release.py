@@ -491,12 +491,18 @@ def _align_paired_clip_records(
     clips_a: dict[str, Any] | list[dict[str, Any]],
     clips_b: dict[str, Any] | list[dict[str, Any]],
 ) -> tuple[list[str], list[Any], list[Any]]:
-    """Align two per-clip mappings/lists by exact `uid`, failing closed on mismatch or <2 clips."""
-    def _to_map(obj: dict[str, Any] | list[dict[str, Any]], label: str) -> dict[str, Any]:
+    """Align two per-clip mappings/lists by exact `uid`, failing closed on mismatch or <2 clips.
+
+    Preserves the canonical clip order of `clips_a` (RT-54 / RT-57 follow-up 2) so pooled
+    order-sensitive statistics (e.g. tile PCA) match the receipts' canonical order.
+    """
+    def _to_map_and_order(obj: dict[str, Any] | list[dict[str, Any]], label: str) -> tuple[dict[str, Any], list[str]]:
         if isinstance(obj, dict):
-            return {str(k): v for k, v in obj.items()}
+            order = [str(k) for k in obj.keys()]
+            return {str(k): v for k, v in obj.items()}, order
         if isinstance(obj, list):
             out: dict[str, Any] = {}
+            order: list[str] = []
             for idx, item in enumerate(obj):
                 if not isinstance(item, dict) or not item.get("uid"):
                     raise ValueError(f"Fail-closed (RT-57): {label}[{idx}] missing 'uid'")
@@ -504,11 +510,12 @@ def _align_paired_clip_records(
                 if uid in out:
                     raise ValueError(f"Fail-closed (RT-57): duplicate uid {uid!r} in {label}")
                 out[uid] = item
-            return out
+                order.append(uid)
+            return out, order
         raise ValueError(f"Fail-closed (RT-57): unsupported clip container for {label}")
 
-    map_a = _to_map(clips_a, "clips_a")
-    map_b = _to_map(clips_b, "clips_b")
+    map_a, order_a = _to_map_and_order(clips_a, "clips_a")
+    map_b, _ = _to_map_and_order(clips_b, "clips_b")
     keys_a = set(map_a.keys())
     keys_b = set(map_b.keys())
     if keys_a != keys_b:
@@ -517,10 +524,9 @@ def _align_paired_clip_records(
         raise ValueError(
             f"Fail-closed (RT-57): paired clip UID mismatch (only_a={only_a}, only_b={only_b})"
         )
-    uids = sorted(keys_a)
-    if len(uids) < 2:
-        raise ValueError(f"Fail-closed (RT-57): paired bootstrap requires >= 2 aligned clips, got {len(uids)}")
-    return uids, [map_a[u] for u in uids], [map_b[u] for u in uids]
+    if len(order_a) < 2:
+        raise ValueError(f"Fail-closed (RT-57): paired bootstrap requires >= 2 aligned clips, got {len(order_a)}")
+    return order_a, [map_a[u] for u in order_a], [map_b[u] for u in order_a]
 
 
 def _extract_scalar_clip_val(item: Any, score_key: str) -> float:
@@ -849,6 +855,7 @@ def decide_release_winner(
     *,
     require_ci95: bool = True,
     require_v5_baseline: bool = True,
+    require_paired_composite: bool = True,
     v5_heldout_score: float | None = None,
     v5_heldout_ci95: list[float] | tuple[float, float] | None = None,
     track_a_heldout_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
@@ -1090,6 +1097,18 @@ def decide_release_winner(
                 ),
             )
         ov = True
+    elif require_paired_composite:
+        return _result(
+            ship_ready=False,
+            winner_track=None,
+            winner_engine_id=None,
+            stage="rt57_missing_paired_composite_fail_closed",
+            ci_overlap_val=None,
+            reason=(
+                "Fail-closed HOLD (RT-57): paired clip-level bootstrap Δ(B-A) is required on the release path "
+                "(pass paired clip manifests, or --allow-unpaired-smoke for unit/smoke fallback only)."
+            ),
+        )
     else:
         ov = cis_overlap(track_a.get("v3_composite_ci95"), track_b.get("v3_composite_ci95"))
         if ov is None and require_ci95:
@@ -1528,6 +1547,11 @@ def main() -> int:
         action="store_true",
         help="Smoke-test override ONLY: allow running without --v5-model-select-v3-receipt (release mode fails closed!)",
     )
+    ap.add_argument(
+        "--allow-unpaired-smoke",
+        action="store_true",
+        help="Smoke-test override ONLY: allow unpaired CI overlap fallback when paired clip JSONs are omitted (release mode requires paired Δ CI!)",
+    )
     ap.add_argument("--track-a-clips-json", default="", help="Optional Track A model_select per-clip scores JSON for RT-57 paired bootstrap")
     ap.add_argument("--track-b-clips-json", default="", help="Optional Track B model_select per-clip scores JSON for RT-57 paired bootstrap")
     ap.add_argument("--v5-model-select-clips-json", default="", help="Optional v5 model_select per-clip scores JSON for RT-57 paired bootstrap")
@@ -1643,6 +1667,7 @@ def main() -> int:
         track_a_rep["candidate_summary"],
         track_b_rep["candidate_summary"],
         require_v5_baseline=(not args.allow_missing_v5_baseline),
+        require_paired_composite=(not args.allow_unpaired_smoke),
         v5_heldout_score=(v5_ms_v3.get("heldout_composite_score") if v5_ms_v3 else None),
         v5_heldout_ci95=(v5_ms_v3.get("heldout_ci95") if v5_ms_v3 else None),
         track_a_heldout_clips=a_clips,
