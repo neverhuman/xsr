@@ -1,5 +1,6 @@
 //! `xsr` CLI: pure-Rust INT8 dual-streaming & offline TTS synthesizer, INT8 packer, and benchmarker.
 
+mod serve_bench;
 mod tui;
 
 use std::fs::File;
@@ -9,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use xsr_audio::{wav::wav_pcm16_header, write_wav_pcm16};
+use xsr_audio::{energy_onset_ms, wav::wav_pcm16_header, write_wav_pcm16, StreamingOnset};
 use xsr_core::manifest::verify_manifest;
 use xsr_engine::{
     prepare_int8_bundle, speed_to_dur_scale, ChunkSchedule, Isa, Precision, XsrEngine, MAX_SPEED,
@@ -138,7 +139,8 @@ fn usage() {
            xsr speak  --model DIR --text TEXT [-o out.wav] [--speaker N | --voice ID] [--speed 1.0] [--seed U32] [--prosody-temp F] [--breath-rate F] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
            xsr stream --model DIR (--text TEXT | --stdin | --stdin-deltas) [--speed 1.0] [--seed U32] [--prosody-temp F] [--breath-rate F] [--chunk-schedule 4,8,16] [--raw-pcm] [-o out.wav] [--telemetry-stderr]\n  \
            xsr prepare-int8 --in FP32_DIR --out INT8_DIR\n  \
-           xsr bench  --model DIR [--speed 1.0] [--chunk 4 | --chunk-schedule 4,8,16] [--dual-stream] [--token-delay-ms N] [--iters 15] [--json] [--profile] [--playback-rate HZ] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
+           xsr bench  --model DIR [--text TEXT] [--speed 1.0] [--seed U32] [--chunk 4 | --chunk-schedule 4,8,16] [--dual-stream] [--token-delay-ms N] [--iters 15] [--json] [--profile] [--playback-rate HZ] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
+           xsr serve-bench --model DIR [--speaker N | --voice ID] [--speed 1.0] [--chunk-schedule 4,8,16] [--max-lead-sil-ms N] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]   (xsr.bench_adapter/v1: JSON lines on stdin/stdout, PCM16LE on fd 3)\n  \
            xsr verify --model DIR\n\n\
          Speed & prosody tuning:\n  \
            --speed F         speaking speed multiplier [{MIN_SPEED:.2}..{MAX_SPEED:.2}] (e.g. 1.25 = 25% faster; default 1.0 or $XSR_SPEED)\n  \
@@ -165,87 +167,37 @@ fn thread_cpu_ms() -> Option<f64> {
     None
 }
 
-fn audible(samples: &[i16]) -> bool {
-    let power = samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
-    // Match the published 10 ms RMS, 5 ms hop, -40 dBFS definition.
-    power >= samples.len() as f64 * (32768.0_f64 * 0.01).powi(2)
+/// Linear-interpolation quantile of an ascending slice; `None` when it is empty.
+fn quantile_sorted(sorted: &[f64], q: f64) -> Option<f64> {
+    let last = sorted.len().checked_sub(1)?;
+    let pos = q.clamp(0.0, 1.0) * last as f64;
+    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+    Some(sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64))
 }
 
-fn energy_onset_ms(pcm: &[i16], sr: u32) -> Option<f64> {
-    if pcm.is_empty() {
-        return None;
-    }
-    let frame = sr as usize / 100;
-    let hop = frame / 2;
-    let n_starts = pcm.len().saturating_sub(frame) + 1;
-    for start in (0..n_starts).step_by(hop) {
-        let samples = &pcm[start..(start + frame).min(pcm.len())];
-        if audible(samples) {
-            return Some(start as f64 * 1000.0 / f64::from(sr));
-        }
-    }
-    None
+/// True median of an ascending slice: the mean of the two middle values when the count is even.
+fn median_sorted(sorted: &[f64]) -> Option<f64> {
+    quantile_sorted(sorted, 0.5)
 }
 
-#[derive(Default)]
-struct StreamingOnset {
-    pending: Vec<i16>,
-    offset: usize,
-    onset: Option<usize>,
-}
-
-impl StreamingOnset {
-    fn push(&mut self, pcm: &[i16], sr: u32) {
-        if self.onset.is_some() || pcm.is_empty() {
-            return;
+/// Playback-deadline margin of every chunk after the first, in milliseconds.
+///
+/// With playback starting when the first PCM arrives, chunk `i` is due at
+/// `first arrival + audio delivered before it`; the margin is that deadline minus the chunk's
+/// own arrival.  Negative means the listener would have heard a gap.
+fn chunk_deadline_margins(chunks: &[(f64, usize)], sr: u32) -> Vec<f64> {
+    let Some(&(first_ms, _)) = chunks.first() else {
+        return Vec::new();
+    };
+    let mut delivered = 0usize;
+    let mut margins = Vec::with_capacity(chunks.len().saturating_sub(1));
+    for (i, &(arrival_ms, n)) in chunks.iter().enumerate() {
+        if i > 0 {
+            margins.push(first_ms + delivered as f64 * 1000.0 / f64::from(sr) - arrival_ms);
         }
-        let frame = sr as usize / 100;
-        let hop = frame / 2;
-        self.pending.extend_from_slice(pcm);
-        if self.pending.len() < frame {
-            return;
-        }
-        if let Some(index) = self.pending.windows(frame).step_by(hop).position(audible) {
-            self.onset = Some(self.offset + index * hop);
-            self.pending.clear();
-            return;
-        }
-        let consumed = ((self.pending.len() - frame) / hop + 1) * hop;
-        self.offset += consumed;
-        self.pending.drain(..consumed);
+        delivered += n;
     }
-
-    fn milliseconds(&self, sr: u32) -> Option<f64> {
-        if let Some(sample) = self.onset {
-            Some(sample as f64 * 1000.0 / f64::from(sr))
-        } else if self.offset == 0 {
-            energy_onset_ms(&self.pending, sr)
-        } else {
-            None
-        }
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn streaming_onset_matches_pcm_scan() {
-    for sr in [16_000, 24_000] {
-        let frame = sr as usize / 100;
-        let mut signal = vec![0; frame * 3];
-        signal.extend(std::iter::repeat_n(1600, frame + 5));
-        for pcm in [
-            &signal[..],
-            &signal[..frame * 2],
-            &signal[frame * 3..frame * 3 + 19],
-            &[],
-        ] {
-            let mut tracker = StreamingOnset::default();
-            for chunk in pcm.chunks(47) {
-                tracker.push(chunk, sr);
-            }
-            assert_eq!(tracker.milliseconds(sr), energy_onset_ms(pcm, sr));
-        }
-    }
+    margins
 }
 
 fn run() -> Result<(), String> {
@@ -687,10 +639,10 @@ fn run() -> Result<(), String> {
             if iters == 0 {
                 return Err("--iters must be positive".into());
             }
-            // Warmup
-            let _ = engine
-                .synthesize_scheduled(&text, speaker, schedule.clone(), dur_scale)
-                .map_err(|e| e.to_string())?;
+            let seed = get_opt("--seed")
+                .map(|s| s.parse::<u32>())
+                .transpose()
+                .map_err(|e| format!("--seed: {e}"))?;
 
             let mut speeds = Vec::with_capacity(iters);
             let mut ttfas = Vec::with_capacity(iters);
@@ -720,6 +672,22 @@ fn run() -> Result<(), String> {
             let mut resampling_input = Vec::new();
             let mut resampling_output = Vec::new();
             let profile = has_flag("--profile");
+            // Warm-up through the same streaming path the timed iterations use; discarded.
+            {
+                let mut st = engine
+                    .create_stream(speaker, schedule.clone(), dur_scale)
+                    .map_err(|e| e.to_string())?;
+                st.set_max_lead_sil_ms(lead_cap);
+                if let Some(seed) = seed {
+                    st.set_seed(seed);
+                }
+                st.push_text(&text).map_err(|e| e.to_string())?;
+                st.finish_text().map_err(|e| e.to_string())?;
+                while st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp).is_some() {}
+            }
+            let mut wall_speeds = Vec::with_capacity(iters);
+            let mut all_margins: Vec<f64> = Vec::new();
+            let mut total_underruns = 0usize;
             for iteration in 0..iters {
                 pcm.clear();
                 let t_wall = Instant::now();
@@ -728,6 +696,9 @@ fn run() -> Result<(), String> {
                     .create_stream(speaker, schedule.clone(), dur_scale)
                     .map_err(|e| e.to_string())?;
                 st.set_max_lead_sil_ms(lead_cap);
+                if let Some(seed) = seed {
+                    st.set_seed(seed);
+                }
                 if profile {
                     st.enable_profiling();
                 }
@@ -739,6 +710,8 @@ fn run() -> Result<(), String> {
                 let mut first_compute = None;
                 let mut first_stages = None;
                 let (mut ac_ms, mut voc_ms, mut is_ms) = (0.0, 0.0, 0.0);
+                // Wall-clock arrival and size of every non-empty chunk.
+                let mut chunk_log: Vec<(f64, usize)> = Vec::new();
                 let mut drain = |st: &mut xsr_engine::XsrStream| {
                     while let Some((_, _, a, v, i)) = st.poll_chunk_into(&mut pcm_tmp, &mut mel_tmp)
                     {
@@ -746,8 +719,10 @@ fn run() -> Result<(), String> {
                         voc_ms += v;
                         is_ms += i;
                         if !pcm_tmp.is_empty() {
+                            let arrival_ms = t_wall.elapsed().as_secs_f64() * 1000.0;
+                            chunk_log.push((arrival_ms, pcm_tmp.len()));
                             if first_pcm.is_none() {
-                                first_pcm = Some(t_wall.elapsed().as_secs_f64() * 1000.0);
+                                first_pcm = Some(arrival_ms);
                                 first_compute = Some(st.text_ms + ac_ms + voc_ms + is_ms);
                                 if profile {
                                     let voc = st.vocoder_profile();
@@ -792,6 +767,8 @@ fn run() -> Result<(), String> {
                 }
                 st.finish_text().map_err(|e| e.to_string())?;
                 drain(&mut st);
+                // Wall clock from stream creation to the last sample: what a caller waits for.
+                let wall_ms = t_wall.elapsed().as_secs_f64() * 1000.0;
                 let cpu = t_cpu.zip(thread_cpu_ms()).map(|(a, b)| b - a);
                 if let Some(ms) = cpu {
                     cpu_times.push(ms);
@@ -805,6 +782,17 @@ fn run() -> Result<(), String> {
                     0.0
                 };
                 speeds.push(speed);
+                let rtfx_wall = if wall_ms > 0.0 {
+                    aud_s * 1000.0 / wall_ms
+                } else {
+                    0.0
+                };
+                wall_speeds.push(rtfx_wall);
+                let mut margins = chunk_deadline_margins(&chunk_log, sr);
+                let underruns = margins.iter().filter(|m| **m < 0.0).count();
+                total_underruns += underruns;
+                all_margins.extend_from_slice(&margins);
+                margins.sort_by(f64::total_cmp);
                 if let Some(ms) = first_compute {
                     ttfas.push(ms);
                 }
@@ -832,6 +820,24 @@ fn run() -> Result<(), String> {
                             "iteration": iteration, "sample_rate_hz": sr,
                             "acoustic_frame_rate_hz": f64::from(sr) / (4 * vc.effective_hop_samples()) as f64,
                             "samples": pcm.len(), "rtfx": speed, "compute_ms": compute,
+                            // `rtfx`, `compute_ms`, `ttfb_ms` and `compute_ttfb_ms` are sums of
+                            // stage timers; the `*_compute` / `compute_sum_*` names say so.
+                            "rtfx_compute": speed, "compute_sum_ms": compute,
+                            "compute_sum_ttfb_ms": first_compute,
+                            // Wall clock, stream creation to last sample.
+                            "wall_ms": wall_ms, "rtfx_wall": rtfx_wall,
+                            "rtf_wall": if aud_s > 0.0 { Some(wall_ms / 1000.0 / aud_s) } else { None },
+                            "seed": seed,
+                            "chunks": chunk_log.iter().enumerate().map(|(i, &(at, n))| serde_json::json!({
+                                "seq": i, "n_samples": n, "wall_ms": at,
+                            })).collect::<Vec<_>>(),
+                            "chunk_margin_ms": {
+                                "n": margins.len(),
+                                "min": margins.first(),
+                                "p05": quantile_sorted(&margins, 0.05),
+                                "p50": median_sorted(&margins),
+                            },
+                            "underruns": underruns,
                             "first_commit_ms": st.first_commit_at().map(|t| (t - t_wall).as_secs_f64() * 1000.0),
                             "first_pcm_ms": first_pcm,
                             "ttfb_ms": first_compute,
@@ -854,16 +860,21 @@ fn run() -> Result<(), String> {
             }
             speeds.sort_by(|a, b| a.total_cmp(b));
             ttfas.sort_by(|a, b| a.total_cmp(b));
-            let med_speed = speeds[speeds.len() / 2];
-            let med_ttfa = ttfas.get(ttfas.len() / 2).copied().unwrap_or(0.0);
+            wall_speeds.sort_by(f64::total_cmp);
+            all_margins.sort_by(f64::total_cmp);
+            let med_speed = median_sorted(&speeds).unwrap_or(0.0);
+            let med_wall = median_sorted(&wall_speeds).unwrap_or(0.0);
+            let med_ttfa = median_sorted(&ttfas).unwrap_or(0.0);
             cpu_times.sort_by(f64::total_cmp);
             onsets.sort_by(f64::total_cmp);
-            let med_cpu = cpu_times.get(cpu_times.len() / 2).copied();
-            let med_onset = onsets.get(onsets.len() / 2).copied();
+            let med_cpu = median_sorted(&cpu_times);
+            let med_onset = median_sorted(&onsets);
+            let margin_p05 = quantile_sorted(&all_margins, 0.05);
+            let margin_min = all_margins.first().copied();
             let pooled_rtfx = s_aud * 1000.0 / total_ms.max(f64::EPSILON);
             let n = iters as f64;
             println!(
-                "XSR BENCH | isa={} prec={:?} sched={:?} dual={} speed={:.2}x | audio={:.2}s | median={:.1}x RT | TTFA={:.2}ms | pooled={pooled_rtfx:.1}x RT | CPU p50={med_cpu:?} ms | energy onset p50={med_onset:?} ms | mean_ms: text={:.2} ac={:.2} voc={:.2} istft={:.2}",
+                "XSR BENCH | isa={} prec={:?} sched={:?} dual={} speed={:.2}x | audio={:.2}s | median={:.1}x RT | TTFA={:.2}ms | pooled={pooled_rtfx:.1}x RT | CPU p50={med_cpu:?} ms | energy onset p50={med_onset:?} ms | mean_ms: text={:.2} ac={:.2} voc={:.2} istft={:.2} | wall median={med_wall:.1}x RT | chunk margin p05={margin_p05:?} min={margin_min:?} ms | underruns={total_underruns}",
                 isa.name(),
                 prec,
                 schedule.steps,
@@ -898,8 +909,49 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
+        "serve-bench" => {
+            let (speed, dur_scale) = parse_speed_to_dur_scale(&get_opt)?;
+            let cfg = serve_bench::ServeConfig {
+                dir: PathBuf::from(get_opt("--model").ok_or("--model required")?),
+                schedule: parse_schedule(ChunkSchedule::adaptive_default())?,
+                speed,
+                dur_scale,
+                max_lead_sil_ms: parse_max_lead_sil_ms(&get_opt, 0)?,
+                isa: parse_isa(&get_opt("--isa").unwrap_or_else(|| "auto".into()))?,
+                prec: parse_prec(&get_opt("--prec").unwrap_or_else(|| "int8".into()))?,
+            };
+            serve_bench_on_fd3(&cfg, &select_speaker)
+        }
         other => Err(format!("unknown subcommand {other}")),
     }
+}
+
+/// Run the pipe protocol on stdin/stdout with PCM on fd 3, which the harness provides.
+#[cfg(unix)]
+fn serve_bench_on_fd3(
+    cfg: &serve_bench::ServeConfig,
+    select_speaker: &dyn Fn(&XsrEngine) -> Result<usize, String>,
+) -> Result<(), String> {
+    use std::os::unix::io::FromRawFd;
+    // SAFETY: F_GETFD only inspects the descriptor table.
+    if unsafe { libc::fcntl(3, libc::F_GETFD) } < 0 {
+        return Err("serve-bench: fd 3 is not open; the harness passes the PCM pipe there".into());
+    }
+    // SAFETY: fd 3 is open (checked above), was handed to this process for PCM output, and
+    // nothing else in this process owns it.
+    let mut pcm = unsafe { File::from_raw_fd(3) };
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut events = io::stdout().lock();
+    serve_bench::serve(cfg, select_speaker, &mut input, &mut events, &mut pcm)
+}
+
+#[cfg(not(unix))]
+fn serve_bench_on_fd3(
+    _cfg: &serve_bench::ServeConfig,
+    _select_speaker: &dyn Fn(&XsrEngine) -> Result<usize, String>,
+) -> Result<(), String> {
+    Err("serve-bench needs a Unix host (PCM is delivered on fd 3)".into())
 }
 
 fn main() -> ExitCode {
@@ -909,5 +961,30 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn median_is_the_true_median() {
+        assert_eq!(median_sorted(&[]), None);
+        assert_eq!(median_sorted(&[7.0]), Some(7.0));
+        assert_eq!(median_sorted(&[1.0, 2.0, 3.0]), Some(2.0));
+        // The previous `v[n / 2]` shortcut reported 3.0 here.
+        assert_eq!(median_sorted(&[1.0, 2.0, 3.0, 4.0]), Some(2.5));
+        assert_eq!(quantile_sorted(&[10.0, 20.0], 0.25), Some(12.5));
+    }
+
+    #[test]
+    fn chunk_margins_follow_the_playback_deadline() {
+        // 48 kHz; 100 ms chunks arriving at 10, 20 and 260 ms.
+        let chunks = [(10.0, 4800), (20.0, 4800), (260.0, 4800)];
+        // Deadlines: 10 + 100 = 110 ms and 10 + 200 = 210 ms.
+        assert_eq!(chunk_deadline_margins(&chunks, 48_000), vec![90.0, -50.0]);
+        assert!(chunk_deadline_margins(&[], 48_000).is_empty());
+        assert!(chunk_deadline_margins(&[(5.0, 480)], 48_000).is_empty());
     }
 }
