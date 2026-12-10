@@ -854,7 +854,7 @@ def main() -> None:
     # Core & v6 Physics Losses (all run strictly in FP32 inside hvo6!)
     ms_mel = MultiScaleMelLoss(V2_48K).to(device)
     erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=cfg.sample_rate).to(device)
-    lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=cfg.win_samples).to(device)
+    lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=V2_48K.analysis_window).to(device)
     hpl_v6 = Hvo6WaveformFamilySuite(
         sr=cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True, w_pct=args.w_pct,
         closure_floor_weight=args.closure_floor_weight, closure_floor_margin_db=args.closure_floor_margin_db,
