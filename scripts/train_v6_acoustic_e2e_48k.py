@@ -2202,6 +2202,7 @@ def main() -> None:
                 )
 
             with torch.autocast(device_type=device.type, enabled=False):
+                out_a = {k: (v.float() if torch.is_tensor(v) and v.is_floating_point() else v) for k, v in out_a.items()}
                 T_a = min(T_max, out_a["mel_pre_norm"].shape[1])
                 m_a = mel_mask[:, :T_a]
                 m_af = m_a.float()
