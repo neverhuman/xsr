@@ -79,6 +79,11 @@ try:
         sentinel_partition_sha256,
         voiced_compressed_complex_stft_loss,
     )
+    from xsr.hvo6.production_loss import (
+        canonical_sha256,
+        effective_audit_partition,
+        effective_loss_partition,
+    )
     from xsr.hvo6.controller import (
         GradientAccumulator,
         RhoSchedule,
@@ -582,20 +587,45 @@ def main() -> None:
     hpl_v6 = Hvo6WaveformFamilySuite(sr=cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True).to(device)
 
     refbank_v6 = None
+    audit_info: dict[str, Any] = {}
     if args.refbank_v6:
         refbank_v6 = load_refbank_v6(args.refbank_v6)
         hpl_v6.set_reference_bank(refbank_v6)
-        sentinel_auditor = AntiGoodhartSentinelAuditor.from_bank(refbank_v6)
+        # The bank's stored partition (stratified hash split) is NOT what the loss trains.  Reconcile at load time
+        # (the bank file is immutable): classify every bank feature by the loss partition via an explicit mapping.
+        _audit = effective_audit_partition(refbank_v6.feature_ids, refbank_v6.families, hpl_v6.partition)
+        audit_info = {
+            "refbank_partition_sha256": canonical_sha256(dict(refbank_v6.partition)),
+            "audit_partition_sha256": canonical_sha256(_audit["partition"]),
+            "audit_classes": _audit["classes"],
+            "audit_partition": _audit["partition"],
+            "bank_sentinel_but_loss_trained": sorted(
+                f for f in refbank_v6.sentinel_feature_ids() if _audit["classes"][f] == "active"
+            ),
+            "undriven_features": sorted(f for f, c in _audit["classes"].items() if c == "undriven"),
+        }
+        sentinel_auditor = AntiGoodhartSentinelAuditor(
+            {f: {"active": v["active"], "sentinel": v["sentinel"]} for f, v in _audit["partition"].items()},
+            noise_floor={fid: float(refbank_v6.noise_floor[i]) for i, fid in enumerate(refbank_v6.feature_ids)},
+        )
+        _n_cls = {c: sum(1 for x in _audit["classes"].values() if x == c) for c in ("active", "sentinel", "undriven")}
         print(
             f"[Stage1-v6] Loaded ReferenceBankV6 ({args.refbank_v6}): n_samples={refbank_v6.n_samples}, "
-            f"n_features={len(refbank_v6.feature_ids)}, active={len(refbank_v6.active_feature_ids())}, "
-            f"sentinel={len(refbank_v6.sentinel_feature_ids())}",
+            f"n_features={len(refbank_v6.feature_ids)}; bank-stored partition active={len(refbank_v6.active_feature_ids())}/"
+            f"sentinel={len(refbank_v6.sentinel_feature_ids())} (sha256={audit_info['refbank_partition_sha256'][:16]}...) -> "
+            f"EFFECTIVE audit partition (from the loss) active={_n_cls['active']}/sentinel={_n_cls['sentinel']}/"
+            f"undriven={_n_cls['undriven']} (sha256={audit_info['audit_partition_sha256'][:16]}...)",
+            flush=True,
+        )
+        print(
+            f"[Stage1-v6] bank-sentinel but trained by the loss (moved to active in the audit): "
+            f"{audit_info['bank_sentinel_but_loss_trained']}; undriven by any F1..F8 term: {audit_info['undriven_features']}",
             flush=True,
         )
     else:
-        sentinel_auditor = AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6)
+        sentinel_auditor = AntiGoodhartSentinelAuditor(hpl_v6.partition)
     print(
-        f"[Stage1-v6] RT-33 Active/Frozen-Sentinel split ENABLED (partition_sha256={hpl_v6.partition_sha256[:16]}...)",
+        f"[Stage1-v6] RT-33 Active/Frozen-Sentinel split ENABLED (loss partition_sha256={hpl_v6.partition_sha256[:16]}...)",
         flush=True,
     )
 
@@ -706,6 +736,10 @@ def main() -> None:
         "warmstart_v5_path": args.warmstart_v5,
         "warmstart_v5_sha256": _ws_sha,
         "sentinel_partition_sha256": hpl_v6.partition_sha256,
+        "refbank_v6": str(args.refbank_v6),
+        "audit_partition_source": "loss_partition" if refbank_v6 is None else "bank_features_mapped_to_loss_partition",
+        **{k: audit_info[k] for k in ("refbank_partition_sha256", "audit_partition_sha256", "bank_sentinel_but_loss_trained",
+                                      "undriven_features") if k in audit_info},
     }
     (out_dir / "run_config.json").write_text(json.dumps(run_cfg_payload, indent=2) + "\n", encoding="utf-8")
     print(
@@ -1133,21 +1167,21 @@ def main() -> None:
                                     med_g = float(np.median(vals))
                                     z_offsets[fid] = float(refbank_v6.robust_z(np.array([med_g]), [fid])[0])
                             audits = sentinel_auditor.record_refresh(z_offsets, step=step)
-                            # Update per-family calibrated dead-zone need s_f from controller_dev deficits
+                            # Update per-family calibrated dead-zone need s_f from controller_dev deficits of the
+                            # features the LOSS trains (effective audit partition, not the bank's stored one)
                             for fam_k in fam_shares:
-                                act_ids = refbank_v6.active_feature_ids(fam_k)
+                                act_ids = audit_info["audit_partition"].get(fam_k, {}).get("active", [])
                                 zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
                                 if zs:
-                                    family_need[fam_k] = need_from_deficit(
-                                        float(np.mean(zs)), refbank_v6.family_noise_floor(fam_k), width=1.0,
-                                    )
-                            n_act = len(refbank_v6.active_feature_ids())
-                            n_sen = len(refbank_v6.sentinel_feature_ids())
+                                    nf = float(np.median([refbank_v6.noise_floor[refbank_v6.index(i)] for i in act_ids]))
+                                    family_need[fam_k] = need_from_deficit(float(np.mean(zs)), nf, width=1.0)
+                            n_act = sum(1 for c in audit_info["audit_classes"].values() if c == "active")
+                            n_sen = sum(1 for c in audit_info["audit_classes"].values() if c == "sentinel")
                         else:
                             mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
                             audits = sentinel_auditor.record_refresh(mean_m, step=step)
-                            n_act = sum(len(v["active"]) for v in SENTINEL_PARTITION_V6.values())
-                            n_sen = sum(len(v["sentinel"]) for v in SENTINEL_PARTITION_V6.values())
+                            n_act = sum(len(v["active"]) for v in hpl_v6.partition.values())
+                            n_sen = sum(len(v["sentinel"]) for v in hpl_v6.partition.values())
 
                         deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
@@ -1161,6 +1195,10 @@ def main() -> None:
                             "evidence_split": "controller_dev",
                             "splits_manifest_sha256": splits_payload["manifest_sha256"],
                             "partition_sha256": hpl_v6.partition_sha256,
+                            "audit_partition_source": "loss_partition" if refbank_v6 is None else "bank_features_mapped_to_loss_partition",
+                            "refbank_partition_sha256": audit_info.get("refbank_partition_sha256"),
+                            "audit_partition_sha256": audit_info.get("audit_partition_sha256", hpl_v6.partition_sha256),
+                            "n_undriven": len(audit_info.get("undriven_features", [])),
                             "refbank_v6": str(args.refbank_v6),
                             "n_utts": len(cdev_rows),
                             "n_active": n_act,

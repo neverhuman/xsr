@@ -746,11 +746,116 @@ def compute_sentinel_active_correlations(
     }
 
 
-def sentinel_partition_sha256() -> str:
+def canonical_sha256(obj: Any) -> str:
+    """SHA-256 of the canonical (sorted-key, compact) JSON encoding of ``obj``."""
     import hashlib
     import json
-    payload = {f: {"active": list(v["active"]), "sentinel": list(v["sentinel"])} for f, v in sorted(SENTINEL_PARTITION_V6.items())}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def sentinel_partition_sha256(partition: Mapping[str, Mapping[str, Sequence[str]]] | None = None) -> str:
+    """Hash of a loss partition (default: the pinned ``SENTINEL_PARTITION_V6``)."""
+    part = SENTINEL_PARTITION_V6 if partition is None else partition
+    payload = {f: {"active": list(v["active"]), "sentinel": list(v["sentinel"])} for f, v in sorted(part.items())}
+    return canonical_sha256(payload)
+
+
+def effective_loss_partition(w_pct: float = 0.0) -> dict[str, dict[str, tuple[str, ...]]]:
+    """The partition the loss actually trains under.  ``w_pct > 0`` trains ``F5/pct`` (planned ablation), so it
+    moves from sentinel to active; refuses if that would leave F5 without any sentinel term."""
+    part = {f: {"active": tuple(v["active"]), "sentinel": tuple(v["sentinel"])} for f, v in SENTINEL_PARTITION_V6.items()}
+    if float(w_pct) > 0.0:
+        f5 = part["F5"]
+        if "F5/pct" in f5["sentinel"]:
+            sen = tuple(t for t in f5["sentinel"] if t != "F5/pct")
+            if not sen:
+                raise ValueError("w_pct > 0 would leave F5 without any sentinel term (RT-33): refusing")
+            part["F5"] = {"active": f5["active"] + ("F5/pct",), "sentinel": sen}
+    return part
+
+
+#: Bank (single-utterance) feature id -> the loss term(s) of ``SENTINEL_PARTITION_V6`` whose training drives it.
+#: Direct: the loss matches that very quantity of reference and render.  F5/swd: the 24-D summary it matches is
+#: exactly the valid-weighted mean and std of the 12 state tracks (``extract_utterance_features_v6`` m24), so
+#: every state-track mean/std feature is trained through it.  An empty tuple = no F1..F8 term drives the feature.
+BANK_FEATURE_TO_LOSS_TERMS: dict[str, tuple[str, ...]] = {
+    "F1/f0_med_oct": ("F1/posterior",),
+    "F1/voicing_frac": (),
+    "F1/cpp_db": ("F1/cpp",),
+    "F1/lpc_kurtosis": ("F1/kurtosis",),
+    "F1/lpc_flatness": ("F1/lpc_flatness",),
+    "F1/lpc_phase_var": ("F1/lpc_phase_var",),
+    "F1/psht_rps_var": ("F1/psht",),
+    "F1/psht_hf_sync": ("F1/psht",),
+    "F2/air_ratio_db": ("F2/air/air_ratio_db",),
+    "F2/edge_ridge_db": ("F2/air/edge_ridge_db",),
+    "F2/roughness_db": ("F2/air/roughness_db",),
+    "F2/comod": ("F2/air/comod",),
+    "F2/air_slope_db_oct": ("F2/air/air_slope_db_oct",),
+    "F2/scint": ("F2/air/scint",),
+    "F3/onset_rate_hz": (),
+    "F3/attack_slope_p95_db_ms": ("F3/onset_slope",),
+    "F3/hf_crest_db": (),
+    "F3/onset_pre_echo_db": ("F3/onset_slope",),          # onset_slope_loss has an explicit one-sided pre-echo term
+    "F4/centroid_oct": ("F5/swd",),
+    "F4/low_centroid_oct": ("F5/swd",),
+    "F4/mid_centroid_oct": ("F5/swd",),
+    "F4/tilt_db": ("F5/swd",),
+    "F4/nasal_ratio_db": ("F5/swd",),
+    "F4/flatness_db": ("F5/swd",),
+    "F5/logE_std": ("F5/swd",),
+    "F5/logF0_std": ("F5/swd",),
+    "F5/h1_h2_mean": ("F5/swd",),
+    "F5/pulse_lock_mean": ("F5/swd",),
+    "F5/periodicity_1_4k": ("F5/swd",),
+    "F5/logE_logF0_corr": ("F5/lagged",),                 # lag-0 entry of the lagged cross-moment tensor
+    "F6/phase_time_coh": ("F6/time",),
+    "F6/phase_freq_coh": ("F6/freq",),
+    "F6/psht_odd_even_db": ("F1/psht",),                   # psht_scales include odd_even
+    "F7/breath_frac": (),
+    "F7/room_tone_frac": (),
+    "F7/pause_level_db": ("F7/level",),
+    "F7/speech_dyn_range_db": (),
+    "F8/clock_480": ("F8/clock/480",),
+    "F8/clock_240": ("F8/clock/240",),
+    "F8/hf_ratio_db": ("F5/swd",),
+    "F8/true_peak_dbfs": (),
+}
+
+
+def effective_audit_partition(
+    feature_ids: Sequence[str],
+    families: Sequence[str],
+    loss_partition: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    mapping: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, Any]:
+    """Classify bank features by what the loss trains (the loss partition is the single source of truth).
+
+    A feature is ``active`` if ANY mapped loss term is active, ``sentinel`` if it has mapped terms and ALL are
+    sentinels, ``undriven`` if no loss term drives it (measured, but not evidence of transfer).  Groups by the
+    bank family.  Returns ``{"partition": {fam: {"active","sentinel","undriven"}}, "classes": {fid: cls}}``."""
+    lp = SENTINEL_PARTITION_V6 if loss_partition is None else loss_partition
+    mp = BANK_FEATURE_TO_LOSS_TERMS if mapping is None else mapping
+    active = {t for v in lp.values() for t in v["active"]}
+    sentinel = {t for v in lp.values() for t in v["sentinel"]}
+    classes: dict[str, str] = {}
+    part: dict[str, dict[str, list[str]]] = {}
+    for fid, fam in zip(feature_ids, families):
+        if fid not in mp:
+            raise KeyError(f"bank feature {fid!r} has no entry in BANK_FEATURE_TO_LOSS_TERMS")
+        terms = tuple(mp[fid])
+        unknown = [t for t in terms if t not in active and t not in sentinel]
+        if unknown:
+            raise KeyError(f"{fid}: mapped loss terms not in the loss partition: {unknown}")
+        if not terms:
+            cls = "undriven"
+        elif any(t in active for t in terms):
+            cls = "active"
+        else:
+            cls = "sentinel"
+        classes[fid] = cls
+        part.setdefault(fam, {"active": [], "sentinel": [], "undriven": []})[cls].append(fid)
+    return {"partition": part, "classes": classes}
 
 
 class Hvo6WaveformFamilySuite(nn.Module):
@@ -769,6 +874,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
         enforce_sentinel_split: bool = True,
         max_consec_nonfinite: int = 5,
         use_twin_view: bool = True,
+        w_pct: float = 0.0,
     ):
         super().__init__()
         from .auditory import SharedFP32STFTCache
@@ -807,8 +913,10 @@ class Hvo6WaveformFamilySuite(nn.Module):
         self.sr = int(sr)
         self.enforce_sentinel_split = bool(enforce_sentinel_split)
         self.use_twin_view = bool(use_twin_view)
-        self.partition = SENTINEL_PARTITION_V6
-        self.partition_sha256 = sentinel_partition_sha256()
+        # Effective partition = what is actually trained: w_pct > 0 (planned ablation) moves F5/pct to active.
+        self.w_pct = float(w_pct)
+        self.partition = effective_loss_partition(self.w_pct) if self.enforce_sentinel_split else SENTINEL_PARTITION_V6
+        self.partition_sha256 = sentinel_partition_sha256(self.partition)
         self.max_consec_nonfinite = int(max_consec_nonfinite)
         self.nonfinite_drops: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
         self._consec_nonfinite: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
@@ -840,7 +948,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
             self.f4_tract = VocalTractLoss(
                 weights={"envelope": 1.0, "delta": 1.0, "delta2": 0.0, "velo": 1.0, "subglottal": 0.0},
             )
-            self.f5_coupling = ProductionCouplingLoss(w_lagged=1.0, w_pct=0.0, tremor_beta=0.0)
+            self.f5_coupling = ProductionCouplingLoss(w_lagged=1.0, w_pct=self.w_pct, tremor_beta=0.0)
             self.f6_phase = GuardedCircularPhaseLoss(w_time=1.0, w_freq=0.0)
             self.f7_breath = BreathAndRespiratoryLoss(w_shape=1.0, w_level=0.5, w_effort=0.0)
             self.f8_clock = MaskedCyclicClockExcessLoss(w_prominence=0.0, w_curvature=0.0)
@@ -1215,7 +1323,8 @@ class Hvo6WaveformFamilySuite(nn.Module):
 __all__ = [
     "HPL_VERSION", "Route", "PairingType", "ROUTE_PAIRINGS", "CORE_GROUPS", "PROTECTED_GROUPS", "PairingError",
     "LossPiece", "ProductionLossOutput", "HplV6ProductionLoss",
-    "SENTINEL_PARTITION_V6", "sentinel_terms", "UTTERANCE_FEATURE_SPEC_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
+    "SENTINEL_PARTITION_V6", "sentinel_terms", "effective_loss_partition", "effective_audit_partition",
+    "BANK_FEATURE_TO_LOSS_TERMS", "canonical_sha256", "UTTERANCE_FEATURE_SPEC_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
     "compute_sentinel_active_correlations", "extract_utterance_features_v6", "load_refbank_v6",
     "Hvo6WaveformFamilySuite",
 ]
