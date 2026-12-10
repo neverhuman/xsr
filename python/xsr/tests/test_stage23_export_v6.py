@@ -749,9 +749,11 @@ def test_rho_schedule_floor_target_and_gates():
     assert sched.rho == 0.02
     sched.evaluate(wer_ok=True, anchor_ok=True, transfer_ratio=0.8)
     assert sched.rho == 0.05, "the floor is not a trap: one passing refresh climbs off it"
-    # Unmeasured gates do not fail the step; a non-finite anchor does.
+    # RT-67 fail-closed: unmeasured pause gate is "undefined" (HOLD -> anchor_ok=False); 0 pauses fails with no_pauses.
     none = mod.gate_decision(anchor_l1=1.0, anchor_base=None, p15_ms=None, p15_base=None, ctc=None, ctc_base=None, **kw)
-    assert none["anchor_ok"] and none["wer_ok"] and none["p15_ok"] is None and none["ctc_ok"] is None
+    assert not none["anchor_ok"] and none["wer_ok"] and none["p15_ok"] == "undefined" and none["ctc_ok"] is None
+    zero_p = mod.gate_decision(anchor_l1=1.0, anchor_base=None, p15_ms=None, p15_base=None, p15_n_pauses=0, ctc=None, ctc_base=None, **kw)
+    assert not zero_p["anchor_ok"] and zero_p["p15_ok"] is False and zero_p["p15_reason"] == "no_pauses"
     assert not mod.gate_decision(anchor_l1=float("nan"), anchor_base=1.0, p15_ms=None, p15_base=None, ctc=None, ctc_base=None, **kw)["anchor_ok"]
 
     # --rho-target caps the ladder; --rho-floor == --rho-target pins rho for a fixed-budget A/B.
