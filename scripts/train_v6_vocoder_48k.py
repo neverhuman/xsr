@@ -1238,7 +1238,9 @@ def main() -> None:
                     l_core = l_core + 0.005 * (res1.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
                     bg_m = res1.source_aux["burst_gate"].mean()
-                    l_core = l_core + 0.15 * bg_m + F.relu(bg_m - 0.05) * 0.5
+                    # Ramp L1 sparsity after step 400 so burst_head learns plosive locations before pruning non-plosives
+                    bg_l1_w = 0.15 * min(1.0, max(0.0, float(step - 400) / 400.0))
+                    l_core = l_core + bg_l1_w * bg_m + F.relu(bg_m - 0.05) * 0.5
                 if cfg.sub_frame_gate and res1.source_aux is not None and "hf_gate_depth" in res1.source_aux:
                     l_core = l_core + 0.05 * res1.source_aux["hf_gate_depth"].mean()
                 if args.min_phase_prior > 0.0 and res1.source_aux is not None and "m_re" in res1.source_aux:

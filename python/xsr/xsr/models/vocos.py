@@ -506,7 +506,11 @@ class XsrVocos(nn.Module):
                 self.burst_head = nn.Linear(cfg.d_model, 19)
                 nn.init.zeros_(self.burst_head.weight)
                 nn.init.zeros_(self.burst_head.bias)
-                self.burst_head.bias.data[0] = -2.85  # sparse deadzone (sigmoid=0.055 > 0.05 -> live grad at step 0, prunes to exact 0 on non-plosives!)
+                # Break bilinear zero saddle point (b_gate * b_fir) at step 0:
+                # small live gate above 0.05 deadzone (sigmoid(-2.40)=0.083 -> b_gate=0.035) + weak HP dipole FIR
+                self.burst_head.bias.data[0] = -2.40
+                self.burst_head.bias.data[3] = 0.50
+                self.burst_head.bias.data[4] = -0.50
                 self.register_buffer("burst_n_axis", torch.arange(cfg.hop_samples, dtype=torch.float32), persistent=False)
         elif self.four_comp_v4:
             self.register_buffer(
