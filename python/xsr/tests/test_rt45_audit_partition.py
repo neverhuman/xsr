@@ -9,7 +9,8 @@ from xsr.hvo6 import SENTINEL_PARTITION_V6, UTTERANCE_FEATURE_SPEC_V6, sentinel_
 from xsr.hvo6 import production_loss as pl
 from xsr.hvo6.audit import AntiGoodhartSentinelAuditor
 
-PINNED_LOSS_PARTITION_SHA256 = "0c4897bb7f19cee8fa3a69c62bcfb59bb36ac378def3f1e2a7b0ee18d883575a"   # as on origin/main
+OLD_LOSS_PARTITION_SHA256 = "0c4897bb7f19cee8fa3a69c62bcfb59bb36ac378def3f1e2a7b0ee18d883575a"   # origin/main, pre RT-46
+PINNED_LOSS_PARTITION_SHA256 = "5d8e7019d9c527b4765e5ffb04a166529c175024e8efa584ad99058b016e121b"   # with the F3/closure_floor active term (RT-46)
 REAL_BANK = Path("/mnt/xbabe3-external/xsr/v6_studio/refbank/refbank_v6.npz")
 
 IDS = [f for f, _ in UTTERANCE_FEATURE_SPEC_V6]
@@ -18,9 +19,12 @@ ALL_ACTIVE = {t for v in SENTINEL_PARTITION_V6.values() for t in v["active"]}
 ALL_SENTINEL = {t for v in SENTINEL_PARTITION_V6.values() for t in v["sentinel"]}
 
 
-def test_loss_partition_hash_unchanged_by_default():
+def test_loss_partition_hash_pinned():
     assert sentinel_partition_sha256() == PINNED_LOSS_PARTITION_SHA256
     assert sentinel_partition_sha256(pl.effective_loss_partition(0.0)) == PINNED_LOSS_PARTITION_SHA256
+    # without the closure-floor guard the partition (and hash) is exactly the one on origin/main
+    assert sentinel_partition_sha256(pl.effective_loss_partition(0.0, closure_floor=False)) == OLD_LOSS_PARTITION_SHA256
+    assert OLD_LOSS_PARTITION_SHA256 != PINNED_LOSS_PARTITION_SHA256
 
 
 def test_mapping_is_total_and_refers_to_real_loss_terms():

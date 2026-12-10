@@ -132,6 +132,7 @@ def _install_term_capture(stack, suite, terms: dict, rec: _DetachRecorder):
     wrap_term("F2/two_draw", suite.f2_two_draw, "forward")
     wrap_term("F7/breath_div", suite.f7_breath_div, "forward")
     wrap_term("F3/onset_slope", suite, "_onset_slope_loss", is_module=False)
+    wrap_term("F3/closure_floor", suite, "_closure_floor_loss", is_module=False)
 
 
 # ------------------------------------------------------------------------------------------------

@@ -167,6 +167,7 @@ try:
         voiced_compressed_complex_stft_loss,
     )
     from xsr.hvo6.production_loss import (
+        closure_floor_diag,
         canonical_sha256,
         effective_audit_partition,
         effective_loss_partition,
@@ -618,6 +619,19 @@ def _fam_ctrl_record(diag: dict[str, Any]) -> dict[str, dict[str, float | None]]
     }
 
 
+def _closure_floor_summary(gen: list[dict[str, float]], ref: list[dict[str, float]]) -> dict[str, Any]:
+    """Log-only (RT-46): detected-closure floor level (dB rel. clip RMS, median over clips) and onset counts."""
+    def side(rows):
+        fl = [r["floor_db_rel_rms"] for r in rows if math.isfinite(r["floor_db_rel_rms"])]
+        return {"floor_db_rel_rms_median": _num(np.median(fl), 3) if fl else None,
+                "n_onsets_total": int(sum(r["n_onsets"] for r in rows)), "n_clips_with_closure": len(fl), "n_clips": len(rows)}
+    g, r = side(gen), side(ref)
+    dfl = (None if g["floor_db_rel_rms_median"] is None or r["floor_db_rel_rms_median"] is None
+           else round(g["floor_db_rel_rms_median"] - r["floor_db_rel_rms_median"], 3))
+    return {"generated": g, "reference": r, "floor_diff_db": dfl, "n_onsets_diff": g["n_onsets_total"] - r["n_onsets_total"],
+            "diagnostic_only": True}
+
+
 def _write_refresh_log(path: Path, rec: dict[str, Any]) -> None:
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, default=str) + "\n")
@@ -655,6 +669,11 @@ def main() -> None:
     ap.add_argument("--w-pct", type=float, default=0.0,
                     help="F5/pct weight (default 0 = pct stays a sentinel). >0 moves F5/pct to active in the effective "
                          "partition (hash changes); refused if F5 would be left without a sentinel term")
+    ap.add_argument("--closure-floor-weight", type=float, default=None,
+                    help="RT-46 F3/closure_floor weight inside F3. Default None = tied to the F3/onset_slope weight (0.35), "
+                         "i.e. on whenever onset_slope is on; 0 disables the term")
+    ap.add_argument("--closure-floor-margin-db", type=float, default=3.0,
+                    help="generated closure level may exceed the reference's by this many dB before the guard acts")
     ap.add_argument("--no-physio-diag", action="store_true", help="disable the log-only benchmark physiology diagnostics at refresh")
     ap.add_argument("--physio-diag-max-clips", type=int, default=6, help="cap on dev clips for the diagnostics (0 = off)")
     ap.add_argument("--physio-diag-timeout-s", type=float, default=600.0)
@@ -804,6 +823,7 @@ def main() -> None:
     lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=cfg.win_samples).to(device)
     hpl_v6 = Hvo6WaveformFamilySuite(
         sr=cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True, w_pct=args.w_pct,
+        closure_floor_weight=args.closure_floor_weight, closure_floor_margin_db=args.closure_floor_margin_db,
     ).to(device)   # raises if --w-pct>0 would leave F5 without a sentinel
 
     refbank_v6 = None
@@ -961,6 +981,7 @@ def main() -> None:
         "sentinel_partition_sha256": hpl_v6.partition_sha256,
         "refbank_v6": str(args.refbank_v6),
         "w_pct": args.w_pct,
+        "closure_floor": {"weight": hpl_v6.f3_closure_floor_weight, "margin_db": hpl_v6.f3_closure_floor_margin_db},
         "rho_gate": w1_gate.describe(),
         "rho_schedule": {"levels": list(rho_levels), "rho0": args.rho0, "transfer_min": args.transfer_min,
                          "floor": args.rho_floor},
@@ -1353,6 +1374,8 @@ def main() -> None:
                     if cdev_rows:
                         was_tr = voc_ema.training
                         voc_ema.eval()
+                        _cf_gen: list[dict[str, float]] = []      # log-only closure-floor diagnostics
+                        _cf_ref: list[dict[str, float]] = []
                         acc_gen: dict[str, list[float]] = {}
                         acc_ref: dict[str, list[float]] = {}
                         cdev_mel_l1s: list[float] = []
@@ -1375,6 +1398,8 @@ def main() -> None:
                                 Sc = min(len(gt_c), res_c.waveform.shape[-1])
                                 gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
                                 syn_ct = res_c.waveform[:, :Sc].float()
+                                _cf_gen.append(closure_floor_diag(syn_ct))
+                                _cf_ref.append(closure_floor_diag(gt_ct))
                                 cdev_mel_l1s.append(float(ms_mel(syn_ct, gt_ct).item()))
                                 if refbank_v6 is not None:
                                     gf = extract_utterance_features_v6(syn_ct, sr=cfg.sample_rate)
@@ -1492,7 +1517,9 @@ def main() -> None:
                                 max_clips=args.physio_diag_max_clips, timeout_s=args.physio_diag_timeout_s,
                             )
                         )
+                        _closure_diag = _closure_floor_summary(_cf_gen, _cf_ref)
                         _write_refresh_log(out_dir / "refresh_log.jsonl", {
+                            "closure_floor_diag": _closure_diag,
                             "step": step, "decision": decision, "dev_metrics": ev, "partition_sha256": hpl_v6.partition_sha256,
                             "transfer_ratio": t_agg, "anchor_mel_l1": receipt["anchor_mel_l1"],
                             PHYSIO_DIAG_KEY: _diag_result,

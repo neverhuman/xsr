@@ -211,3 +211,11 @@ def test_diagnostics_can_never_reach_the_gating_code_path(tr):
     mentions = [i + 1 for i, ln in enumerate(src_lines) if "run_physiology_diagnostics(" in ln and "def " not in ln]
     assert len(mentions) == 1
     assert sum("PHYSIO_DIAG_KEY" in ln for ln in src_lines) == 2    # definition + the log record
+    # RT-46 closure-floor diagnostics obey the same rule
+    cf_uses = [n for n in ast.walk(main) if isinstance(n, ast.Name) and n.id == "_closure_diag" and isinstance(n.ctx, ast.Load)]
+    assert cf_uses
+    for u in cf_uses:
+        p = parents[u]
+        while not isinstance(p, ast.Call):
+            p = parents[p]
+        assert getattr(p.func, "id", None) == "_write_refresh_log"

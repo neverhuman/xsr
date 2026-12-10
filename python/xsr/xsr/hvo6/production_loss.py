@@ -35,6 +35,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import torch
 import torch.nn as nn
 
+from .contracts import as_fp, fp32_region, one_sided_huber
 from .controller import (
     CONTROLLER_VERSION,
     NOMINAL_FAMILY_SHARES,
@@ -293,7 +294,7 @@ SENTINEL_PARTITION_V6: dict[str, dict[str, tuple[str, ...]]] = {
         "sentinel": ("F2/profile/diffuse", "F2/air/air_slope_db_oct", "F2/air/scint"),
     },
     "F3": {
-        "active": ("F3/transport_ms", "F3/energy", "F3/vot_microjerk", "F3/onset_slope"),
+        "active": ("F3/transport_ms", "F3/energy", "F3/vot_microjerk", "F3/onset_slope", "F3/closure_floor"),
         "sentinel": ("F3/lag",),
     },
     "F4": {
@@ -760,10 +761,13 @@ def sentinel_partition_sha256(partition: Mapping[str, Mapping[str, Sequence[str]
     return canonical_sha256(payload)
 
 
-def effective_loss_partition(w_pct: float = 0.0) -> dict[str, dict[str, tuple[str, ...]]]:
+def effective_loss_partition(w_pct: float = 0.0, closure_floor: bool = True) -> dict[str, dict[str, tuple[str, ...]]]:
     """The partition the loss actually trains under.  ``w_pct > 0`` trains ``F5/pct`` (planned ablation), so it
     moves from sentinel to active; refuses if that would leave F5 without any sentinel term."""
     part = {f: {"active": tuple(v["active"]), "sentinel": tuple(v["sentinel"])} for f, v in SENTINEL_PARTITION_V6.items()}
+    if not closure_floor:        # --closure-floor-weight 0: the guard is not trained, so it is not an active term
+        part["F3"] = {"active": tuple(t for t in part["F3"]["active"] if t != "F3/closure_floor"),
+                      "sentinel": part["F3"]["sentinel"]}
     if float(w_pct) > 0.0:
         f5 = part["F5"]
         if "F5/pct" in f5["sentinel"]:
@@ -858,6 +862,65 @@ def effective_audit_partition(
     return {"partition": part, "classes": classes}
 
 
+def closure_floor_windows(y_ref: torch.Tensor, max_events: int = 16, stride: int = 12) -> tuple[torch.Tensor, torch.Tensor]:
+    """Closure intervals of the REFERENCE, from F3's own stop-release detector (``events.detect_onsets``): the
+    detector's closure window is the 40 ms ``[onset-45 ms, onset-5 ms)``.  Returns sample indices
+    ``[B, E, 40 ms / stride]`` (every ``stride`` samples) and a validity mask ``[B, E]``.  No gradient."""
+    from .events import MS, detect_onsets
+    with torch.no_grad():
+        on = detect_onsets(y_ref.detach(), max_events=max_events)
+        off = torch.arange(-45 * MS, -5 * MS, stride, device=y_ref.device)
+        idx = on["positions"][..., None] + off
+        valid = on["valid"] & (idx[..., 0] >= 0) & (idx[..., -1] < y_ref.shape[-1])
+        return idx.clamp(0, y_ref.shape[-1] - 1), valid
+
+
+def closure_floor_loss(y_hat: torch.Tensor, y_ref: torch.Tensor, margin_db: float = 3.0, knee: float = 1.0,
+                       max_events: int = 16) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """RT-46 one-sided closure-floor guard for ``F3/onset_slope``.
+
+    The benchmark measures onset rise relative to each onset's own pre-onset level, so faint noise in stop closures
+    shortens the measured rise without sharpening the attack.  This term penalises the generated signal ONLY where its
+    mean > 1.5 kHz level (the detector's own measure, dB) inside the reference's closure intervals exceeds the
+    reference's level there by more than ``margin_db``; pseudo-Huber on the excess, exactly zero value and zero
+    gradient at or below ``reference + margin`` (it never pushes closures quieter than the recording)."""
+    from .events import fast_envelope_db
+    yh, yr = as_fp(y_hat), as_fp(y_ref).detach()
+    n = min(yh.shape[-1], yr.shape[-1])
+    yh, yr = yh[..., :n], yr[..., :n]
+    zero = yh.sum() * 0.0
+    if n < 110 * (48_000 // 1000):
+        return zero, {"excess_db": zero.detach(), "n_events": zero.detach()}
+    with fp32_region(yh.device.type):
+        idx, valid = closure_floor_windows(yr, max_events=max_events)
+        Lh = fast_envelope_db(yh).gather(1, idx.flatten(1)).view(idx.shape).mean(-1)
+        with torch.no_grad():
+            Lr = fast_envelope_db(yr).gather(1, idx.flatten(1)).view(idx.shape).mean(-1)
+        excess = Lh - Lr - float(margin_db)
+        v = valid.to(yh.dtype)
+        loss = (one_sided_huber(excess, knee) * v).sum() / v.sum().clamp_min(1.0) / 20.0   # same /20 dB scale as onset_slope
+        mean_ex = (excess.detach().clamp_min(0.0) * v).sum() / v.sum().clamp_min(1.0)
+    return loss + zero, {"excess_db": mean_ex, "n_events": v.sum().detach()}
+
+
+@torch.no_grad()
+def closure_floor_diag(y: torch.Tensor, max_events: int = 16) -> dict[str, float]:
+    """Log-only: closures detected in ``y`` by F3's own detector -> number of onsets and the mean > 1.5 kHz level inside
+    those closures in dB relative to the clip RMS (NaN when none are detected)."""
+    from .events import fast_envelope_db
+    y = as_fp(y).detach()
+    if y.dim() == 1:
+        y = y[None]
+    y = y[:1]
+    idx, valid = closure_floor_windows(y, max_events=max_events)
+    n = int(valid.sum())
+    if n == 0:
+        return {"n_onsets": 0, "floor_db_rel_rms": float("nan")}
+    lv = fast_envelope_db(y).gather(1, idx.flatten(1)).view(idx.shape).mean(-1)[valid].mean()
+    rms_db = 10.0 * torch.log10(y.pow(2).mean().clamp_min(1e-20))
+    return {"n_onsets": n, "floor_db_rel_rms": float(lv - rms_db)}
+
+
 class Hvo6WaveformFamilySuite(nn.Module):
     """Differentiable F1..F8 physiological waveform loss suite enforcing RT-33 (active/sentinel split),
     RT-35 (non-finite drop tracking + auto-disable), and v6 breakthrough upgrades:
@@ -875,6 +938,8 @@ class Hvo6WaveformFamilySuite(nn.Module):
         max_consec_nonfinite: int = 5,
         use_twin_view: bool = True,
         w_pct: float = 0.0,
+        closure_floor_weight: float | None = None,
+        closure_floor_margin_db: float = 3.0,
     ):
         super().__init__()
         from .auditory import SharedFP32STFTCache
@@ -915,7 +980,13 @@ class Hvo6WaveformFamilySuite(nn.Module):
         self.use_twin_view = bool(use_twin_view)
         # Effective partition = what is actually trained: w_pct > 0 (planned ablation) moves F5/pct to active.
         self.w_pct = float(w_pct)
-        self.partition = effective_loss_partition(self.w_pct) if self.enforce_sentinel_split else SENTINEL_PARTITION_V6
+        # RT-46: closure-floor guard for F3/onset_slope.  None = tied to the onset_slope weight (on whenever it is on).
+        self.f3_onset_slope_weight = 0.35
+        self.f3_closure_floor_weight = (self.f3_onset_slope_weight if closure_floor_weight is None
+                                        else float(closure_floor_weight))
+        self.f3_closure_floor_margin_db = float(closure_floor_margin_db)
+        self.partition = (effective_loss_partition(self.w_pct, closure_floor=self.f3_closure_floor_weight > 0.0)
+                          if self.enforce_sentinel_split else SENTINEL_PARTITION_V6)
         self.partition_sha256 = sentinel_partition_sha256(self.partition)
         self.max_consec_nonfinite = int(max_consec_nonfinite)
         self.nonfinite_drops: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
@@ -929,6 +1000,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
         self._tex_emb = functools.partial(stochastic_texture_embedding, exclude_air=_tex_exclude)
         self._state_tracks = physiological_state_tracks
         self._onset_slope_loss = onset_slope_loss
+        self._closure_floor_loss = closure_floor_loss
         self._twin_view = twin_view
         self._breath_shapes = breath_shapes
         self._resp_masks = respiratory_state_masks
@@ -970,7 +1042,6 @@ class Hvo6WaveformFamilySuite(nn.Module):
         self.f2_two_draw = TargetAnchoredTwoDrawKernelLoss(
             dim=texture_embedding_dim(_tex_exclude), legacy_dim=_legacy_dim, legacy_drop=_legacy_drop,
         )
-        self.f3_onset_slope_weight = 0.35
         self.f7_breath_div = BatchBreathDiversityLoss(target=0.85, scale=0.02)
         self.f7_breath_div_weight = 0.25
 
@@ -1107,6 +1178,11 @@ class Hvo6WaveformFamilySuite(nn.Module):
         l_os = self._onset_slope_loss(y_hat, y_ref)
         l_f3 = l_f3 + self.f3_onset_slope_weight * l_os
         d3["onset_slope"] = l_os.detach()
+        if self.f3_closure_floor_weight > 0.0:
+            l_cf, cf_aux = self._closure_floor_loss(y_hat, y_ref, margin_db=self.f3_closure_floor_margin_db)
+            l_f3 = l_f3 + self.f3_closure_floor_weight * l_cf
+            d3["closure_floor"] = l_cf.detach()
+            d3["closure_floor_excess_db"] = cf_aux["excess_db"]
 
         l_f4, d4 = self.f4_tract(y_hat, y_ref, f0_ref=f0_m, voicing_ref=vuv_m, cache=cache)
 
@@ -1335,7 +1411,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
 __all__ = [
     "HPL_VERSION", "Route", "PairingType", "ROUTE_PAIRINGS", "CORE_GROUPS", "PROTECTED_GROUPS", "PairingError",
     "LossPiece", "ProductionLossOutput", "HplV6ProductionLoss",
-    "SENTINEL_PARTITION_V6", "sentinel_terms", "effective_loss_partition", "effective_audit_partition",
+    "SENTINEL_PARTITION_V6", "sentinel_terms", "closure_floor_loss", "closure_floor_windows", "closure_floor_diag", "effective_loss_partition", "effective_audit_partition",
     "BANK_FEATURE_TO_LOSS_TERMS", "canonical_sha256", "UTTERANCE_FEATURE_SPEC_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
     "compute_sentinel_active_correlations", "extract_utterance_features_v6", "load_refbank_v6",
     "Hvo6WaveformFamilySuite",
