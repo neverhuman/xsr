@@ -181,19 +181,118 @@ test("footer carries formula, sha prefix, scorer commit, clips, CPU machine and 
 
 // ------------------------------------------------------------------ computed title
 
-function mk(id: string, rtfx: number, c: number, lo: number, hi: number): Row {
-  return { ...(load("leaderboard_ranked13").rows.find((x) => x.engineId === "kokoro_82m") as Row), engineId: id, displayName: id, category: id.startsWith("xsr") ? "xsr" : "oss_cpu", rtfx, composite: c, compositeCi: [lo, hi] };
+function mk(
+  id: string,
+  rtfx: number,
+  c: number,
+  lo: number,
+  hi: number,
+  extra: Partial<Pick<Row, "utmos" | "werPct" | "terms">> = {},
+): Row {
+  return {
+    ...(load("leaderboard_ranked13").rows.find((x) => x.engineId === "kokoro_82m") as Row),
+    engineId: id,
+    displayName: id,
+    category: id.startsWith("xsr") ? "xsr" : "oss_cpu",
+    rtfx,
+    composite: c,
+    compositeCi: [lo, hi],
+    utmos: extra.utmos ?? 4.35,
+    werPct: extra.werPct ?? 2.5,
+    ...(extra.terms !== undefined ? { terms: extra.terms } : {}),
+  };
 }
 
-test("claim: lowest / tied / neutral are computed from the rows", () => {
-  const field = [mk("a", 10, 0.3, 0.28, 0.32), mk("b", 20, 0.4, 0.38, 0.42), mk("c", 2, 0.05, 0.04, 0.06)];
-  const low = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.11), ...field]);
+test("claim (RT-60): fixed K=1, raw held-out non-regression, paired delta CI, certified row only, exact N", () => {
+  const field = [mk("a", 10, 0.3, 0.28, 0.32), mk("b", 20, 0.4, 0.38, 0.42)];
+  const low = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.11, { utmos: 4.42, werPct: 2.0 }), ...field]);
   assert.equal(low.kind, "lowest");
-  assert.equal(low.k, 2, "smallest threshold at which XSR leads (c is not faster than 2x)");
-  assert.equal(low.title, "XSR v6.0.0: lowest Super-Loss of any system faster than 2× real time on one core");
-  const tied = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.115), mk("a", 10, 0.105, 0.1, 0.12), mk("b", 20, 0.4, 0.38, 0.42)]);
-  assert.equal(tied.kind, "tied");
-  assert.match(tied.title, /statistically tied with a for the lowest Super-Loss above 1× real time on one core/);
+  assert.equal(low.k, 1);
+  assert.equal(low.nField, 3);
+  assert.equal(low.title, "XSR v6.0.0: lowest Super-Loss of the 3 systems faster than 1× real time on one core");
+
+  // RT-60 B1 (redteam required test 1): a tie (or loss) at K=1 MUST NOT become "lowest" at K=10!
+  const tieAtK1 = computeClaim([
+    mk("xsr_v6_x", 50, 0.1, 0.09, 0.115),
+    mk("slow_champ", 2, 0.105, 0.1, 0.12),
+    mk("fast_a", 15, 0.3, 0.28, 0.32),
+    mk("fast_b", 25, 0.4, 0.38, 0.42),
+  ]);
+  assert.equal(tieAtK1.kind, "not_distinguishable", "must evaluate fixed K=1, never escalate to K=10");
+  assert.equal(tieAtK1.k, 1);
+  assert.match(tieAtK1.title, /not distinguishable from slow_champ among the 4 systems faster than 1× real time on one core/);
+  assert.ok(!/statistically tied/.test(tieAtK1.title));
+
+  // If rival at 2x beats XSR on composite, XSR must get NEUTRAL (never jump to K=5/K=10 to drop rival!)
+  const beatenAtK1 = computeClaim([
+    mk("xsr_v6_x", 50, 0.1, 0.09, 0.11),
+    mk("better_2x", 2, 0.05, 0.04, 0.06),
+    mk("fast_a", 15, 0.3, 0.28, 0.32),
+    mk("fast_b", 25, 0.4, 0.38, 0.42),
+  ]);
+  assert.deepEqual([beatenAtK1.kind, beatenAtK1.title], ["none", NEUTRAL_TITLE]);
+
+  // RT-60 B2 (redteam required test 2): composite-better but UTMOS-worse MUST return NEUTRAL_TITLE!
+  const utmosWorse = computeClaim([
+    mk("xsr_v6_x", 50, 0.08, 0.07, 0.09, { utmos: 4.10, werPct: 2.0 }),
+    mk("a", 10, 0.3, 0.28, 0.32, { utmos: 4.35, werPct: 2.5 }),
+    mk("b", 20, 0.4, 0.38, 0.42, { utmos: 4.30, werPct: 2.5 }),
+  ]);
+  assert.deepEqual([utmosWorse.kind, utmosWorse.title], ["none", NEUTRAL_TITLE]);
+
+  // RT-60 B2 via paired bootstrap draws: paired UTMOS CI < 0 downgrades to NEUTRAL even if composite CI < 0
+  const pairedUtmosWorse = computeClaim(
+    [mk("xsr_v6_x", 50, 0.08, 0.07, 0.09, { utmos: 4.35 }), ...field],
+    {
+      paired: {
+        rivalEngineId: "a",
+        compositeDeltaCi95: [-0.24, -0.20],
+        utmosDeltaCi95: [-0.12, -0.03],
+        werDeltaCi95: [-0.5, 0.1],
+        tileDeltaCi95: [-1.0, 0.2],
+      },
+    },
+  );
+  assert.deepEqual([pairedUtmosWorse.kind, pairedUtmosWorse.title], ["none", NEUTRAL_TITLE]);
+
+  // RT-60 m1: paired compositeDeltaCi95 < 0 separates even when marginal CIs overlap!
+  const pairedSep = computeClaim(
+    [mk("xsr_v6_x", 50, 0.10, 0.08, 0.12), mk("a", 10, 0.11, 0.09, 0.13), mk("b", 20, 0.4, 0.38, 0.42)],
+    {
+      paired: {
+        rivalEngineId: "a",
+        compositeDeltaCi95: [-0.015, -0.005],
+        utmosDeltaCi95: [0.01, 0.05],
+        werDeltaCi95: [-0.3, 0.1],
+        tileDeltaCi95: [-1.0, 0.2],
+      },
+    },
+  );
+  assert.equal(pairedSep.kind, "lowest");
+  assert.equal(pairedSep.rawCheckMode, "paired_clips");
+
+  // RT-60 m2: interim / Stage 2 dress-rehearsal rows NEVER get a headline claim (even if sole xsr_v6_* row!)
+  const interimOnly = computeClaim([mk("xsr_v6_stage2_interim", 50, 0.08, 0.07, 0.09), ...field]);
+  assert.deepEqual([interimOnly.kind, interimOnly.title], ["none", NEUTRAL_TITLE]);
+  const interimEvenSelected = computeClaim([mk("xsr_v6_stage2_interim", 50, 0.08, 0.07, 0.09), ...field], {
+    selectedEngineId: "xsr_v6_stage2_interim",
+  });
+  assert.deepEqual([interimEvenSelected.kind, interimEvenSelected.title], ["none", NEUTRAL_TITLE]);
+
+  // RT-60 m2: multiple xsr_v6_* rows without selectedEngineId must fail closed to NEUTRAL (never cherry-pick!)
+  const multiNoSel = computeClaim([
+    mk("xsr_v6_0_0_int8", 50, 0.09, 0.08, 0.10),
+    mk("xsr_v6_0_0_tracka_int8", 52, 0.11, 0.10, 0.12),
+    ...field,
+  ]);
+  assert.deepEqual([multiNoSel.kind, multiNoSel.title], ["none", NEUTRAL_TITLE]);
+  const multiWithSel = computeClaim(
+    [mk("xsr_v6_0_0_int8", 50, 0.09, 0.08, 0.10), mk("xsr_v6_0_0_tracka_int8", 52, 0.11, 0.10, 0.12), ...field],
+    { selectedEngineId: "xsr_v6_0_0_int8" },
+  );
+  assert.equal(multiWithSel.kind, "lowest");
+  assert.equal(multiWithSel.rawCheckMode, "point_fallback");
+
   const worse = computeClaim([mk("xsr_v6_x", 50, 0.35, 0.3, 0.4), ...field]);
   assert.deepEqual([worse.kind, worse.title], ["none", NEUTRAL_TITLE]);
   const thin = computeClaim([mk("xsr_v6_x", 50, 0.1, 0.09, 0.11), mk("a", 10, 0.3, 0.28, 0.32)]);
@@ -216,8 +315,8 @@ test("hero title: the claim appears only when computed true, never in a preview"
   }, "leaderboard_large40");
   const t = visible(hero(bad).svg);
   assert.match(t, />v6 Super-Loss against speed on one CPU core</);
-  assert.ok(!/lowest Super-Loss|statistically tied/.test(t));
-  assert.ok(!/lowest Super-Loss|statistically tied/.test(visible(hero(variant(noXsr), "light", { preview: true }).svg)));
+  assert.ok(!/lowest Super-Loss|not distinguishable|statistically tied/.test(t));
+  assert.ok(!/lowest Super-Loss|not distinguishable|statistically tied/.test(visible(hero(variant(noXsr), "light", { preview: true }).svg)));
 });
 
 // ------------------------------------------------------------------ geometry

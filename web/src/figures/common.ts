@@ -14,6 +14,8 @@ export interface HeroMeta {
   pendingHumans: number;
 }
 
+import type { PairedClaimEvidence } from "./claim.ts";
+
 export interface FigureInput {
   /** Ranked rows only, legacy XSR already removed by selectFigureRows. */
   rows: readonly Row[];
@@ -23,6 +25,10 @@ export interface FigureInput {
   preview?: boolean;
   /** Hero only: CPU model for the speed axis when no xsr_v6 row fixes it. */
   speedHost?: string;
+  /** Hero only (RT-60 m2): certified release row id from selection_decision.json. */
+  selectedEngineId?: string | null;
+  /** Hero only (RT-60 m1/B2): paired clip-level bootstrap delta CIs vs best rival. */
+  pairedClaim?: PairedClaimEvidence | null;
   meta?: HeroMeta;
 }
 
