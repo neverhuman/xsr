@@ -57,6 +57,8 @@ class FamilyAudit:
     overshoot_fraction: float
     decay: bool
     reasons: list[str] = field(default_factory=list)
+    eps: float | None = None          # the active-improvement threshold used for this family (RT-50)
+    defined: bool | None = None       # True iff T was defined (active improvement > eps AND a sentinel measurement)
 
 
 class AntiGoodhartSentinelAuditor:
@@ -69,8 +71,12 @@ class AntiGoodhartSentinelAuditor:
 
     def __init__(self, partition: Mapping[str, Mapping[str, Sequence[str]]], *, noise_floor: Mapping[str, float] | None = None,
                  transfer_min: float = 0.3, overshoot_z: float = 1.0, overshoot_max_fraction: float = 0.25,
-                 decay_step: float = 0.05, eps: float = 1e-6):
-        """partition: ``{family: {"active": [...ids], "sentinel": [...ids]}}``."""
+                 decay_step: float = 0.05, eps: "float | Mapping[str, float]" = 1e-6):
+        """partition: ``{family: {"active": [...ids], "sentinel": [...ids]}}``.
+
+        ``eps`` is the improvement a family's ACTIVE distance must exceed before its transfer ratio is defined: a scalar
+        (legacy, shared by all families) or a per-family mapping (RT-50: measurement-noise derived, see
+        :meth:`calibrate_noise`; families missing from the mapping fall back to ``eps_default``)."""
         self.partition = {f: {"active": list(v["active"]), "sentinel": list(v["sentinel"])} for f, v in partition.items()}
         for f, v in self.partition.items():
             if set(v["active"]) & set(v["sentinel"]):
@@ -80,7 +86,13 @@ class AntiGoodhartSentinelAuditor:
         self.overshoot_z = overshoot_z
         self.overshoot_max_fraction = overshoot_max_fraction
         self.decay_step = decay_step
-        self.eps = eps
+        if isinstance(eps, Mapping):
+            self.eps = 1e-6
+            self.eps_by_family: dict[str, float] = {str(k): float(v) for k, v in eps.items()}
+        else:
+            self.eps = float(eps)
+            self.eps_by_family = {}
+        self.noise_report: dict[str, Any] | None = None
         self.baseline: dict[str, float] | None = None
         self.history: list[dict[str, Any]] = []
 
@@ -90,6 +102,63 @@ class AntiGoodhartSentinelAuditor:
         part = {f: {"active": bank.active_feature_ids(f), "sentinel": bank.sentinel_feature_ids(f)} for f in fams}
         floor = {fid: float(bank.noise_floor[i]) for i, fid in enumerate(bank.feature_ids)}
         return cls(part, noise_floor=floor, **kw)
+
+    def state_dict(self) -> dict[str, Any]:
+        """Baseline + noise calibration, so audits stay comparable across a restart (RT-50)."""
+        return {"baseline": None if self.baseline is None else dict(self.baseline),
+                "eps_by_family": dict(self.eps_by_family), "noise_report": self.noise_report}
+
+    def load_state_dict(self, st: Mapping[str, Any]) -> None:
+        b = st.get("baseline")
+        self.baseline = None if b is None else {str(k): float(v) for k, v in b.items()}
+        self.eps_by_family = {str(k): float(v) for k, v in (st.get("eps_by_family") or {}).items()}
+        self.noise_report = st.get("noise_report")
+
+    def eps_for(self, family: str) -> float:
+        return max(float(self.eps_by_family.get(family, self.eps)), 0.0)
+
+    def calibrate_noise(self, per_clip: Mapping[str, Sequence[float]],
+                        summarize: Callable[[str, np.ndarray], float], *, k: float = 2.0, n_boot: int = 200,
+                        seed: int = 20260610) -> dict[str, Any]:
+        """RT-50: derive per-family ``eps_f = k * SE_f`` from MEASUREMENT NOISE at the baseline refresh.
+
+        ``per_clip[fid]`` = the per-clip values of one feature over the audit clips (same clip order for every
+        feature); ``summarize(fid, values) -> z`` turns a clip sample into the family-input the auditor uses
+        (e.g. the signed robust z of the median, or the mean metric).  The clips are resampled with replacement
+        ``n_boot`` times (fixed seed); the standard error of each family's mean active (and sentinel) distance over the
+        resamples is SE_f.  Nothing here looks at outcomes (later refreshes).  The result is stored on the auditor
+        (``eps_by_family``, ``noise_report``) and returned for logging."""
+        if n_boot < 200:
+            raise ValueError("n_boot must be >= 200")
+        cols = {f: np.asarray(v, dtype=np.float64) for f, v in per_clip.items() if len(v) > 0}
+        n = max((len(v) for v in cols.values()), default=0)
+        cols = {f: v for f, v in cols.items() if len(v) == n}
+        if n < 2:
+            raise ValueError("need >= 2 audit clips to estimate measurement noise")
+        rng = np.random.default_rng(int(seed))
+        idx = rng.integers(0, n, size=(int(n_boot), n))
+        se_a: dict[str, float] = {}
+        se_s: dict[str, float] = {}
+        eps: dict[str, float] = {}
+        for fam, ids in self.partition.items():
+            draws_a: list[float] = []
+            draws_s: list[float] = []
+            for b in range(int(n_boot)):
+                z = {fid: summarize(fid, cols[fid][idx[b]]) for fid in list(ids["active"]) + list(ids["sentinel"]) if fid in cols}
+                da, ds = self._mean_dist(ids["active"], z), self._mean_dist(ids["sentinel"], z)
+                if da is not None and math.isfinite(da):
+                    draws_a.append(da)
+                if ds is not None and math.isfinite(ds):
+                    draws_s.append(ds)
+            if len(draws_a) >= 2:
+                se_a[fam] = float(np.std(draws_a, ddof=1))
+                eps[fam] = max(float(k) * se_a[fam], 1e-12)
+            if len(draws_s) >= 2:
+                se_s[fam] = float(np.std(draws_s, ddof=1))
+        self.eps_by_family = eps
+        self.noise_report = {"method": "bootstrap_over_audit_clips", "k": float(k), "n_boot": int(n_boot), "seed": int(seed),
+                             "n_clips": int(n), "se_active": se_a, "se_sentinel": se_s, "eps_active": dict(eps)}
+        return self.noise_report
 
     def _dist(self, fid: str, z: float) -> float:
         return max(abs(z) - self.noise_floor.get(fid, 0.0), 0.0)
@@ -112,14 +181,16 @@ class AntiGoodhartSentinelAuditor:
             if a0 is None or a1 is None:
                 continue
             d_act = a0 - a1  # positive = active features moved towards human
+            eps_f = self.eps_for(fam)
             d_sen = (s0 - s1) if (s0 is not None and s1 is not None) else float("nan")
             reasons: list[str] = []
             T: float | None = None
-            if d_act > self.eps and math.isfinite(d_sen):
-                T = d_sen / max(d_act, self.eps)
+            # T is UNDEFINED (neither pass nor fail) unless the active improvement exceeds the family's eps
+            if d_act > eps_f and math.isfinite(d_sen):
+                T = d_sen / max(d_act, eps_f)
                 if T < self.transfer_min:
                     reasons.append(f"transfer_ratio {T:.3f} < {self.transfer_min}")
-            elif d_act > self.eps:
+            elif d_act > eps_f:
                 reasons.append("no_sentinel_features")
             # Overshoot: feature pushed through the human range to the other side.
             n_over = 0
@@ -135,7 +206,7 @@ class AntiGoodhartSentinelAuditor:
             frac = n_over / n_all if n_all else 0.0
             if frac > self.overshoot_max_fraction:
                 reasons.append(f"overshoot_fraction {frac:.3f} > {self.overshoot_max_fraction}")
-            out[fam] = FamilyAudit(fam, d_act, d_sen, T, frac, bool(reasons), reasons)
+            out[fam] = FamilyAudit(fam, d_act, d_sen, T, frac, bool(reasons), reasons, eps=eps_f, defined=T is not None)
         self.history.append({"step": step, "families": {f: vars(a) for f, a in out.items()}})
         return out
 
@@ -151,9 +222,18 @@ class AntiGoodhartSentinelAuditor:
         return deltas
 
     def family_transfer(self, audits: Mapping[str, FamilyAudit]) -> float | None:
-        """Aggregate T (min over families with defined T) for the rho schedule gate."""
+        """Aggregate T (min over families with DEFINED T) for the rho schedule gate; ``None`` when no family is
+        defined (the schedule then holds: it neither rises nor halves)."""
         ts = [a.transfer_ratio for a in audits.values() if a.transfer_ratio is not None]
         return min(ts) if ts else None
+
+    def defined_summary(self, audits: Mapping[str, FamilyAudit]) -> dict[str, Any]:
+        """How many of the monitored families had a defined T at this refresh (flag when fewer than half)."""
+        n_total = len(self.partition)
+        defined = sorted(f for f, a in audits.items() if a.transfer_ratio is not None)
+        return {"n_defined": len(defined), "defined_families": defined, "n_families": n_total,
+                "n_audited": len(audits), "fewer_than_half_defined": bool(2 * len(defined) < n_total),
+                "eps_by_family": {f: a.eps for f, a in audits.items()}}
 
 
 # ======================================================================================
