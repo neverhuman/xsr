@@ -136,6 +136,7 @@ from xsr.hvo5.transport import ConsonantTemporalTransportLoss
 from xsr.living_voice_loss_v4 import LivingVoiceVocoderLossV4, TriDiscriminatorV4
 from xsr.models.vocos import (
     VOCOS_PRESETS,
+    MultiResolutionSTFTLoss,
     MultiScaleMelLoss,
     SynthesisTrainingResult,
     XsrVocos,
@@ -869,6 +870,7 @@ def main() -> None:
 
     # Core & v6 Physics Losses (all run strictly in FP32 inside hvo6!)
     ms_mel = MultiScaleMelLoss(V2_48K).to(device)
+    mr_stft = MultiResolutionSTFTLoss().to(device)
     erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=cfg.sample_rate).to(device)
     lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=V2_48K.analysis_window).to(device)
     hpl_v6 = Hvo6WaveformFamilySuite(
@@ -1230,12 +1232,19 @@ def main() -> None:
             with torch.autocast(device_type=device.type, enabled=False):
                 l_mel = ms_mel(wav_syn_s, wav_gt_s)
                 l_erb, _ = erb_ap_loss(wav_syn_s, wav_gt_s)
-                l_cplx = voiced_compressed_complex_stft_loss(wav_syn_s, wav_gt_s, vuv=vuv, sr=cfg.sample_rate)
+                if cfg.cepstral_orders > 0:
+                    # Causal min-phase vocal tract cannot rotate arg(H) to match arbitrary recording-mic phase;
+                    # paired complex STFT L1 crushes min-phase harmonics to -38 dB. Use phase-invariant MR-STFT!
+                    l_cplx = mr_stft(wav_gt_s, wav_syn_s)
+                    w_cplx = 1.5
+                else:
+                    l_cplx = voiced_compressed_complex_stft_loss(wav_syn_s, wav_gt_s, vuv=vuv, sr=cfg.sample_rate)
+                    w_cplx = 0.5
                 l_lvl4, _ = lvl4_loss(
                     wav_gt_s, wav_syn_s, f0_hz, vuv,
                     v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
                 )
-                l_core = 10.0 * l_mel + 4.0 * l_erb + 0.5 * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
+                l_core = 10.0 * l_mel + 4.0 * l_erb + w_cplx * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
 
                 if res1.source_aux is not None and "b_depth" in res1.source_aux:
                     l_core = l_core + F.relu(res1.source_aux["b_depth"].mean() - 0.03) * 4.0
@@ -1246,19 +1255,24 @@ def main() -> None:
                     l_se_slot = (kn4.mean(dim=1) - 1.0).pow(2).mean()
                     l_core = l_core + 0.05 * (kn4 - 1.0).pow(2).mean() + 10.0 * l_se_slot
                 if res1.source_aux is not None and "c_raw" in res1.source_aux and "g_erb_raw" in res1.source_aux and cfg.effective_stft_sub_hops > 1:
-                    # Enforce sub-hop symmetry & suppress 100/200 Hz alternating ripple (0 on ramps & transients!)
+                    # Enforce BOTH global and voiced-only sub-hop symmetry (prevents voiced +38% 100 Hz square wave
+                    # compensated by opposite-sign unvoiced bias) + mild 2nd-diff smoothness + 100/200 Hz clock guard!
                     cr = res1.source_aux["c_raw"]
                     gr = res1.source_aux["g_erb_raw"]
+                    vm = (vuv > 0.5).float().unsqueeze(-1)
+                    v_den = vm.sum(dim=1).clamp(min=1.0)
                     l_sub_sym = (
                         (cr[:, 0::2].mean(dim=1) - cr[:, 1::2].mean(dim=1)).pow(2).mean()
                         + (gr[:, 0::2].mean(dim=1) - gr[:, 1::2].mean(dim=1)).pow(2).mean()
+                        + (((cr[:, 0::2] - cr[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
+                        + (((gr[:, 0::2] - gr[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
                     )
                     l_sub_d2 = cr.new_zeros(())
                     if cr.shape[1] >= 3:
                         d2_c = cr[:, :-2] - 2.0 * cr[:, 1:-1] + cr[:, 2:]
                         d2_g = gr[:, :-2] - 2.0 * gr[:, 1:-1] + gr[:, 2:]
                         l_sub_d2 = F.smooth_l1_loss(d2_c, torch.zeros_like(d2_c), beta=0.25) + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
-                    l_core = l_core + 10.0 * l_sub_sym + 0.20 * l_sub_d2 + 0.5 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate)
+                    l_core = l_core + 10.0 * l_sub_sym + 0.05 * l_sub_d2 + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
                     bg_m = res1.source_aux["burst_gate"].mean()
                     # Ramp L1 sparsity after step 400 so burst_head learns plosive locations before pruning non-plosives

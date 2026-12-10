@@ -225,6 +225,7 @@ from xsr.models.acoustic import (
 )
 from xsr.models.vocos import (
     VOCOS_PRESETS,
+    MultiResolutionSTFTLoss,
     MultiScaleMelLoss,
     SynthesisTrainingResult,
     XsrVocos,
@@ -1609,6 +1610,7 @@ def main() -> None:
     disc_bs: nn.Module | None = None
     disc_tri: TriDiscriminatorV4 | None = None
     ms_mel_loss: MultiScaleMelLoss | None = None
+    mr_stft_loss: MultiResolutionSTFTLoss | None = None
     erb_ap_loss: nn.Module | None = None
     lvl4_voc: LivingVoiceVocoderLossV4 | None = None
     hpl_v6: nn.Module | None = None
@@ -1678,6 +1680,7 @@ def main() -> None:
             print(f"[{tag}] --init-disc: loaded {sorted(disc_loaded)} from {args.init_disc}", flush=True)
             del dck
         ms_mel_loss = MultiScaleMelLoss(V2_48K).to(device)
+        mr_stft_loss = MultiResolutionSTFTLoss().to(device)
         erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=voc_cfg.sample_rate).to(device)
         lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=V2_48K.analysis_window).to(device)
         hpl_v6 = Hvo6WaveformFamilySuite(
@@ -3098,12 +3101,17 @@ def main() -> None:
                     # Core aligned waveform fidelity (strictly FP32)
                     l_ms_mel = ms_mel_loss(wav_syn_a, wav_real_crop)
                     l_erb_a, _ = erb_ap_loss(wav_syn_a, wav_real_crop)
-                    l_cplx_a = voiced_compressed_complex_stft_loss(wav_syn_a, wav_real_crop, vuv=vuv_a, sr=voc_cfg.sample_rate)
+                    if voc_cfg.cepstral_orders > 0 and mr_stft_loss is not None:
+                        l_cplx_a = mr_stft_loss(wav_real_crop, wav_syn_a)
+                        w_cplx_a = 1.0
+                    else:
+                        l_cplx_a = voiced_compressed_complex_stft_loss(wav_syn_a, wav_real_crop, vuv=vuv_a, sr=voc_cfg.sample_rate)
+                        w_cplx_a = 0.3
                     l_lvl4_a, _ = lvl4_voc(
                         wav_real_crop, wav_syn_a, f0_a, vuv_a,
                         v4_aux=res_a.source_aux, anchor=res_a.anchor, update_dual=(step >= 500 and micro == 0),
                     )
-                    l_core = l_core + w_ms_mel * l_ms_mel + 2.5 * l_erb_a + 0.3 * l_cplx_a + 0.5 * l_lvl4_a
+                    l_core = l_core + w_ms_mel * l_ms_mel + 2.5 * l_erb_a + w_cplx_a * l_cplx_a + 0.5 * l_lvl4_a
                     if res_a.source_aux is not None and "sub_env_knots" in res_a.source_aux:
                         kn4 = res_a.source_aux["sub_env_knots"].reshape(res_a.source_aux["sub_env_knots"].shape[0], -1, 4)
                         l_se_slot = (kn4.mean(dim=1) - 1.0).pow(2).mean()
@@ -3111,16 +3119,20 @@ def main() -> None:
                     if res_a.source_aux is not None and "c_raw" in res_a.source_aux and "g_erb_raw" in res_a.source_aux and voc_cfg.effective_stft_sub_hops > 1:
                         cr = res_a.source_aux["c_raw"]
                         gr = res_a.source_aux["g_erb_raw"]
+                        vm_a = (vuv_a > 0.5).float().unsqueeze(-1)
+                        v_den_a = vm_a.sum(dim=1).clamp(min=1.0)
                         l_sub_sym = (
                             (cr[:, 0::2].mean(dim=1) - cr[:, 1::2].mean(dim=1)).pow(2).mean()
                             + (gr[:, 0::2].mean(dim=1) - gr[:, 1::2].mean(dim=1)).pow(2).mean()
+                            + (((cr[:, 0::2] - cr[:, 1::2]) * vm_a).sum(dim=1) / v_den_a).pow(2).mean()
+                            + (((gr[:, 0::2] - gr[:, 1::2]) * vm_a).sum(dim=1) / v_den_a).pow(2).mean()
                         )
                         l_sub_d2 = cr.new_zeros(())
                         if cr.shape[1] >= 3:
                             d2_c = cr[:, :-2] - 2.0 * cr[:, 1:-1] + cr[:, 2:]
                             d2_g = gr[:, :-2] - 2.0 * gr[:, 1:-1] + gr[:, 2:]
                             l_sub_d2 = F.smooth_l1_loss(d2_c, torch.zeros_like(d2_c), beta=0.25) + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
-                        l_core = l_core + 10.0 * l_sub_sym + 0.20 * l_sub_d2 + 0.5 * env_clock_100_200_loss(wav_syn_a, sr=voc_cfg.sample_rate)
+                        l_core = l_core + 10.0 * l_sub_sym + 0.05 * l_sub_d2 + 0.8 * env_clock_100_200_loss(wav_syn_a, sr=voc_cfg.sample_rate, margin_db=1.0)
                     if res_a.source_aux is not None and "burst_gate" in res_a.source_aux:
                         bg_m = res_a.source_aux["burst_gate"].mean()
                         bg_l1_w = 0.15 * min(1.0, max(0.0, float(step - 400) / 400.0))
