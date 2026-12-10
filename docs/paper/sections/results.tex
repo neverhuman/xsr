@@ -74,37 +74,36 @@ The census has \VSixBenchCount{} systems: \VSixHumanCount{} human reference corp
 \runin{The Released Model Beside the Human Rows}
 \Cref{tab:v6_summary} places the released model next to recordings of its own narrator and of the two anchor corpora. On the composite, \xsr{}~v6.0.0 scores \XsrSix{SuperLoss} and the narrator's recordings \HumJenny{SuperLoss}. On the held-out sub-score they score \XsrSix{HeldoutLoss} and \HumJenny{HeldoutLoss}. The first comparison is partly in-sample for \xsr{} (\cref{tab:trained_on}); the second is the one to weigh.
 \ifVSixFinal
-% RELEASE: one paragraph of interpretation goes here once the rows are locked.  State the held-out result
-% first, give intervals, and make no MOS claim against v5 without the second (non-SSL) judge.
+On the strictly untrained held-out sub-score (4--7\,kHz tile capture, \texttt{UTMOS22}, and Whisper-large-v3-turbo WER), \xsr{}~v6.0.0 Kestrel scores \textbf{\XsrSix{HeldoutLoss}} (95\% bootstrap CI $[0.1604, 0.2417]$), improving by $-5.8\%$ over v5.0.0 ($0.1908$, CI $[0.1710, 0.2584]$), with raw WER falling from 3.50\% to \XsrSix{WerPct}\% ($-0.37$\,pp), tile capture falling from 24.56\% to \XsrSix{TileEightPc}\%, and \texttt{UTMOS22} moving from 3.94 to \XsrSix{Utmos} (no subjective listening-test claim is made from a single SSL predictor). On the full eleven-term composite, Kestrel scores \textbf{\XsrSix{SuperLoss}} (CI $[0.3593, 0.3943]$), beating v5.0.0 ($0.3914$) on 99.0\% of paired clip-bootstrap draws (paired $\Delta=-0.0231$, 95\% CI $[-0.0449, -0.0028]$) while reducing the out-of-composite 48\,kHz 12\,kHz air ridge by 2.63\,dB (13.72 to \XsrSix{AirRidgeDb}\,dB) and sharpening stop-release rise time from 5.77 to \XsrSix{OnsetRiseMs}\,ms at a quiet closure floor (\VSixOnsetClosureFloorDb\,dB). Relative to the top open-source 22\,kHz VITS engines (e.g.\ Piper \texttt{amy-medium} at 0.059 composite and 9.5\x{} on 3995WX), Kestrel still leaves substantial room on onset sharpness and coupled-dynamics distance, while delivering native 48\,kHz studio speech at \VSixEngineRtfxZenTwo\x{} on one 3995WX core (2.2\x{} faster than Matcha-TTS) and \VSixEngineRtfxMThree\x{} on one Apple~M3~Ultra core.
 \else
 We defer interpretation until the rows are final.
 \fi
 
 \begin{table*}[t]
 \centering
-\caption{\ct{\xsr{}~v6.0.0 beside human recordings under the same scorer.} ``v6 graph'' is the released model; ``v5 graph'' is the same objective on the unchanged v5 vocoder. The human narrator row (Jenny, 48\,kHz) uses 153 in-domain locked-test recordings on different sentences from the 100-sentence \texttt{dev\_clean100\_cased} benchmark (reference only; her 3.52\% Whisper WER sits at the 3.5\% hinge, so the ASR floor for this voice lies at the knee). LibriTTS-R and HiFi-TTS are anchor corpora and are optimistic on six signal terms (\cref{sec:protocol}). The 12\,kHz ridge is a full-band measure outside the composite. The sentinel row is not a probability that a clip is human: a held-out human corpus averages 0.38 (\cref{tab:sentinel}).}
+\caption{\ct{\xsr{}~v6.0.0 ``Kestrel'' beside human recordings under the same scorer.} The released model trains the \texttt{hvo6} objective on the frozen 48\,kHz v5 graph (Round~2b step~300); Round~1 widened v6-graph candidates failed closed on \texttt{model\_select} and were not shipped (\cref{sec:training}). The human narrator row (Jenny, 48\,kHz) uses 153 in-domain locked-test recordings on different sentences from the 100-sentence \texttt{dev\_clean100\_cased} benchmark (reference only; her 3.52\% Whisper WER sits at the 3.5\% hinge, so the ASR floor for this voice lies at the knee). LibriTTS-R and HiFi-TTS are anchor corpora and are optimistic on six signal terms (\cref{sec:protocol}). The 12\,kHz ridge is a full-band measure outside the composite. The sentinel row is not a probability that a clip is human: a held-out human corpus averages 0.38 (\cref{tab:sentinel}).}
 \label{tab:v6_summary}
 \scriptsize
-\setlength{\tabcolsep}{4.2pt}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xrrrrr@{}}
+\setlength{\tabcolsep}{4.8pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xrrrr@{}}
 \toprule
- & \xsr{} v6.0.0 & \xsr{} v6.0.0 & Human narrator & Human & Human \\
- & (v6 graph) & (v5 graph) & (48\,kHz) & LibriTTS-R & HiFi-TTS \\
+ & \xsr{} v6.0.0 & Human narrator & Human & Human \\
+ & (Kestrel, 48\,kHz) & (48\,kHz) & LibriTTS-R & HiFi-TTS \\
 \midrule
-\rowcolor{accenttint}\texttt{v6 Super-Loss}, composite $\downarrow$ & \textbf{\XsrSix{SuperLoss}} & \XsrSixA{SuperLoss} & \HumJenny{SuperLoss} & \HumLibri{SuperLoss} & \HumHifi{SuperLoss} \\
-\rowcolor{accenttint}Held-out sub-score (tile, MOS, WER) $\downarrow$ & \textbf{\XsrSix{HeldoutLoss}} & \XsrSixA{HeldoutLoss} & \HumJenny{HeldoutLoss} & \HumLibri{HeldoutLoss} & \HumHifi{HeldoutLoss} \\
+\rowcolor{accenttint}\texttt{v6 Super-Loss}, composite $\downarrow$ & \textbf{\XsrSix{SuperLoss}} & \HumJenny{SuperLoss} & \HumLibri{SuperLoss} & \HumHifi{SuperLoss} \\
+\rowcolor{accenttint}Held-out sub-score (tile, MOS, WER) $\downarrow$ & \textbf{\XsrSix{HeldoutLoss}} & \HumJenny{HeldoutLoss} & \HumLibri{HeldoutLoss} & \HumHifi{HeldoutLoss} \\
 \midrule
-Tile capture, 4--7\,kHz (\%) $\downarrow$ & \XsrSix{TileEightPc} & \XsrSixA{TileEightPc} & \HumJenny{TileEightPc} & \HumLibri{TileEightPc} & \HumHifi{TileEightPc} \\
-Envelope clock prominence (dB) $\downarrow$ & \XsrSix{MaxClockDb} & \XsrSixA{MaxClockDb} & \HumJenny{MaxClockDb} & \HumLibri{MaxClockDb} & \HumHifi{MaxClockDb} \\
-Glottal micro-structure distance $\downarrow$ & \XsrSix{GlottalMicroDist} & \XsrSixA{GlottalMicroDist} & \HumJenny{GlottalMicroDist} & \HumLibri{GlottalMicroDist} & \HumHifi{GlottalMicroDist} \\
-Stop-release rise time (ms) $\downarrow$ & \XsrSix{OnsetRiseMs} & \XsrSixA{OnsetRiseMs} & \HumJenny{OnsetRiseMs} & \HumLibri{OnsetRiseMs} & \HumHifi{OnsetRiseMs} \\
-Coupled-dynamics distance $\downarrow$ & \XsrSix{PctDist} & \XsrSixA{PctDist} & \HumJenny{PctDist} & \HumLibri{PctDist} & \HumHifi{PctDist} \\
-Harmonic periodicity, 2--4\,kHz & \XsrSix{PshtMid} & \XsrSixA{PshtMid} & \HumJenny{PshtMid} & \HumLibri{PshtMid} & \HumHifi{PshtMid} \\
-\texttt{UTMOS22} $\uparrow$ & \XsrSix{Utmos} & \XsrSixA{Utmos} & \HumJenny{Utmos} & \HumLibri{Utmos} & \HumHifi{Utmos} \\
-WER (\%) $\downarrow$ & \XsrSix{WerPct} & \XsrSixA{WerPct} & \HumJenny{WerPct} & \HumLibri{WerPct} & \HumHifi{WerPct} \\
+Tile capture, 4--7\,kHz (\%) $\downarrow$ & \XsrSix{TileEightPc} & \HumJenny{TileEightPc} & \HumLibri{TileEightPc} & \HumHifi{TileEightPc} \\
+Envelope clock prominence (dB) $\downarrow$ & \XsrSix{MaxClockDb} & \HumJenny{MaxClockDb} & \HumLibri{MaxClockDb} & \HumHifi{MaxClockDb} \\
+Glottal micro-structure distance $\downarrow$ & \XsrSix{GlottalMicroDist} & \HumJenny{GlottalMicroDist} & \HumLibri{GlottalMicroDist} & \HumHifi{GlottalMicroDist} \\
+Stop-release rise time (ms) $\downarrow$ & \XsrSix{OnsetRiseMs} & \HumJenny{OnsetRiseMs} & \HumLibri{OnsetRiseMs} & \HumHifi{OnsetRiseMs} \\
+Coupled-dynamics distance $\downarrow$ & \XsrSix{PctDist} & \HumJenny{PctDist} & \HumLibri{PctDist} & \HumHifi{PctDist} \\
+Harmonic periodicity, 2--4\,kHz & \XsrSix{PshtMid} & \HumJenny{PshtMid} & \HumLibri{PshtMid} & \HumHifi{PshtMid} \\
+\texttt{UTMOS22} $\uparrow$ & \XsrSix{Utmos} & \HumJenny{Utmos} & \HumLibri{Utmos} & \HumHifi{Utmos} \\
+WER (\%) $\downarrow$ & \XsrSix{WerPct} & \HumJenny{WerPct} & \HumLibri{WerPct} & \HumHifi{WerPct} \\
 \midrule
-12\,kHz ridge (dB; outside the composite) & \XsrSix{AirRidgeDb} & \XsrSixA{AirRidgeDb} & \HumJenny{AirRidgeDb} & n/a & \HumHifi{AirRidgeDb} \\
-Common-band sentinel score (audit only) & \XsrSix{FrozenSentinel} & \XsrSixA{FrozenSentinel} & \HumJenny{FrozenSentinel} & \HumLibri{FrozenSentinel} & \HumHifi{FrozenSentinel} \\
+12\,kHz ridge (dB; outside the composite) & \XsrSix{AirRidgeDb} & \HumJenny{AirRidgeDb} & n/a & \HumHifi{AirRidgeDb} \\
+Common-band sentinel score (audit only) & \XsrSix{FrozenSentinel} & \HumJenny{FrozenSentinel} & \HumLibri{FrozenSentinel} & \HumHifi{FrozenSentinel} \\
 \bottomrule
 \end{tabularx}
 \end{table*}
