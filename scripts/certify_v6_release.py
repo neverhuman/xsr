@@ -537,6 +537,61 @@ def _extract_scalar_clip_val(item: Any, score_key: str) -> float:
     return f
 
 
+def _paired_draws_delta_ci(
+    clips_a: Any,
+    clips_b: Any,
+    draw_key: str,
+) -> dict[str, Any] | None:
+    """RT-61: Exact system-level paired bootstrap Δ = A - B from matching `xsr.v6_clips/v1` draw vectors.
+
+    Verifies canonical `uids`, `uid_list_sha256`, `seed`, `n_boot`, and `n_clips` match identically
+    before taking element-wise draw differences across the identical bootstrap resample indices.
+    """
+    if not (isinstance(clips_a, dict) and isinstance(clips_b, dict)):
+        return None
+    if clips_a.get("schema") != "xsr.v6_clips/v1" or clips_b.get("schema") != "xsr.v6_clips/v1":
+        return None
+    da = clips_a.get("paired_bootstrap_draws")
+    db = clips_b.get("paired_bootstrap_draws")
+    if not (isinstance(da, dict) and isinstance(db, dict)):
+        return None
+    va = da.get(draw_key)
+    vb = db.get(draw_key)
+    if not (isinstance(va, list) and isinstance(vb, list) and len(va) >= 20 and len(va) == len(vb)):
+        return None
+    if clips_a.get("uids") and clips_b.get("uids") and list(clips_a["uids"]) != list(clips_b["uids"]):
+        raise ValueError("Fail-closed (RT-61): paired clips.json canonical UID order mismatch")
+    sha_a = da.get("uid_list_sha256") or clips_a.get("uid_list_sha256")
+    sha_b = db.get("uid_list_sha256") or clips_b.get("uid_list_sha256")
+    if sha_a and sha_b and sha_a != sha_b:
+        raise ValueError(f"Fail-closed (RT-61): paired clips.json uid_list_sha256 mismatch ({sha_a} != {sha_b})")
+    if da.get("seed") != db.get("seed") or da.get("n_boot") != db.get("n_boot") or da.get("n_clips") != db.get("n_clips"):
+        raise ValueError("Fail-closed (RT-61): paired clips.json bootstrap seed/n_boot/n_clips mismatch")
+    arr_a = np.asarray(va, dtype=np.float64)
+    arr_b = np.asarray(vb, dtype=np.float64)
+    if not (np.all(np.isfinite(arr_a)) and np.all(np.isfinite(arr_b))):
+        raise ValueError(f"Fail-closed (RT-61): non-finite value in paired_bootstrap_draws[{draw_key!r}]")
+    deltas = arr_a - arr_b
+    lo = float(np.percentile(deltas, 2.5))
+    hi = float(np.percentile(deltas, 97.5))
+    pt = float(np.mean(deltas))
+    return {
+        "paired": True,
+        "method": "paired_system_bootstrap_draws",
+        "draw_key": draw_key,
+        "n_clips": int(da.get("n_clips") or len(clips_a.get("uids") or [])),
+        "n_paired": int(da.get("n_clips") or len(clips_a.get("uids") or [])),
+        "n_boot": int(da["n_boot"]),
+        "seed": int(da["seed"]),
+        "uid_list_sha256": sha_a,
+        "point_delta": round(pt, 6),
+        "ci95": [round(lo, 6), round(hi, 6)],
+        "strictly_positive": bool(lo > 0.0),
+        "strictly_negative": bool(hi < 0.0),
+        "includes_zero": bool(lo <= 0.0 <= hi),
+    }
+
+
 def compute_paired_bootstrap_delta_ci(
     clips_a: dict[str, Any] | list[dict[str, Any]],
     clips_b: dict[str, Any] | list[dict[str, Any]],
@@ -546,12 +601,30 @@ def compute_paired_bootstrap_delta_ci(
     n_boot: int = PAIRED_BOOTSTRAP_N_BOOT,
     seed: int = PAIRED_BOOTSTRAP_SEED,
 ) -> dict[str, Any]:
-    """RT-57 paired clip-level bootstrap CI for ``Δ = stat(clips_a) - stat(clips_b)``.
+    """RT-57 / RT-61 paired clip-level bootstrap CI for ``Δ = stat(clips_a) - stat(clips_b)``.
 
-    Resamples the EXACT SAME clip index draws for both systems (matching `BOOTSTRAP_N_BOOT=200`,
-    `BOOTSTRAP_SEED=20260601`). Supports either per-clip scalar scores or a pooled clip-set
-    evaluator `pooled_stat_fn` (e.g. pooled tile + MOS + WER held-out or full /v3 composite).
+    Prefers exact system-level `paired_bootstrap_draws` when both inputs are `xsr.v6_clips/v1`
+    receipts produced by the frozen `/v3` scorer on the identical canonical UID order.
+    Otherwise resamples the EXACT SAME clip index draws for both systems (matching `BOOTSTRAP_N_BOOT=200`,
+    `BOOTSTRAP_SEED=20260601`).
     """
+    draw_map = {
+        "composite_score": "composite_draws",
+        "heldout_score": "heldout_draws",
+        "utmos": "utmos_draws",
+        "wer": "wer_pooled_draws",
+        "tile": "tile_max_hop_draws",
+    }
+    if pooled_stat_fn is None and score_key in draw_map:
+        exact_draws = _paired_draws_delta_ci(clips_a, clips_b, draw_map[score_key])
+        if exact_draws is not None:
+            return exact_draws
+
+    if isinstance(clips_a, dict) and clips_a.get("schema") == "xsr.v6_clips/v1" and isinstance(clips_a.get("per_clip"), list):
+        clips_a = clips_a["per_clip"]
+    if isinstance(clips_b, dict) and clips_b.get("schema") == "xsr.v6_clips/v1" and isinstance(clips_b.get("per_clip"), list):
+        clips_b = clips_b["per_clip"]
+
     uids, aligned_a, aligned_b = _align_paired_clip_records(clips_a, clips_b)
     n = len(uids)
     rng = np.random.default_rng(int(seed))
@@ -602,6 +675,8 @@ def _load_paired_clips_json(path_str: str) -> dict[str, Any] | list[dict[str, An
     if not p.is_file():
         raise FileNotFoundError(f"Fail-closed (RT-57): paired clips JSON not found: {p}")
     raw = json.loads(p.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and raw.get("schema") == "xsr.v6_clips/v1":
+        return raw
     if isinstance(raw, dict) and isinstance(raw.get("clips"), (list, dict)):
         return raw["clips"]
     if isinstance(raw, (list, dict)):
@@ -611,7 +686,10 @@ def _load_paired_clips_json(path_str: str) -> dict[str, Any] | list[dict[str, An
 
 def _extract_raw_metric_key(clips: dict[str, Any] | list[dict[str, Any]], aliases: tuple[str, ...]) -> str | None:
     """Return the first raw metric key present in clip records, or None."""
-    rows = list(clips.values()) if isinstance(clips, dict) else list(clips)
+    if isinstance(clips, dict) and clips.get("schema") == "xsr.v6_clips/v1" and isinstance(clips.get("per_clip"), list):
+        rows = list(clips["per_clip"])
+    else:
+        rows = list(clips.values()) if isinstance(clips, dict) else list(clips)
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -621,50 +699,105 @@ def _extract_raw_metric_key(clips: dict[str, Any] | list[dict[str, Any]], aliase
     return None
 
 
+def _pooled_wer_ratio_pct(rows: list[Any]) -> float:
+    """RT-61 #3: Corpus-level pooled WER = 100 * sum(wer_edits) / sum(wer_ref_words)."""
+    edits = 0.0
+    refs = 0.0
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        ed = _finite_float_or_none(r.get("wer_edits"))
+        rw = _finite_float_or_none(r.get("wer_ref_words"))
+        if ed is not None and rw is not None and rw > 0.0:
+            edits += ed
+            refs += rw
+    if refs <= 0.0:
+        return float("nan")
+    return float(100.0 * edits / refs)
+
+
 def check_raw_heldout_non_regression(
     cand_clips: dict[str, Any] | list[dict[str, Any]] | None,
     v5_clips: dict[str, Any] | list[dict[str, Any]] | None,
     *,
-    n_boot: int = 1000,
-    seed: int = 20260601,
+    n_boot: int = PAIRED_BOOTSTRAP_N_BOOT,
+    seed: int = PAIRED_BOOTSTRAP_SEED,
+    require_all_raw: bool = True,
 ) -> dict[str, Any]:
-    """RT-58(a): paired clip-level non-regression on raw held-out inputs (UTMOS, WER, tile).
+    """RT-58(a) / RT-61: fail-closed paired non-regression on raw held-out inputs (UTMOS, WER, tile).
 
     Because the `/v3` held-out composite uses zero-clamped hinges (UTMOS >= 4.35, WER <= 3.5%,
     tile <= 36.98%), two systems with held-out == 0 can still differ meaningfully on raw UTMOS,
-    WER, or tile. When raw fields are present in both clip sets, verify:
+    WER, or tile. Enforces:
       - UTMOS (higher is better): fail iff 95% paired bootstrap CI of Δ = cand - v5 lies < 0.
-      - WER (lower is better): fail iff 95% paired bootstrap CI of Δ = cand - v5 lies > 0.
-      - Tile (lower is better): fail iff 95% paired bootstrap CI of Δ = cand - v5 lies > 0.
+      - WER (lower is better): exact pooled corpus ratio Σedits/Σref (RT-61 #3); fail iff CI > 0.
+      - Tile (lower is better): exact system-level max-hop tile draws when `xsr.v6_clips/v1` is
+        provided (RT-61 #4), or per-clip `tile_max_hop_pct`/`tile_pct`; fail iff CI > 0.
+      - Fail-closed (RT-61 #2): when `require_all_raw=True` and clip containers are provided, any
+        missing raw metric fails with `rt58a_raw_inputs_missing`.
     """
     if cand_clips is None or v5_clips is None:
-        return {"checked": False, "pass": True, "metrics": {}, "failed_metrics": []}
+        return {"checked": False, "pass": True, "metrics": {}, "failed_metrics": [], "missing_metrics": []}
 
     specs = (
-        ("utmos", ("utmos", "utmos_score", "utmos_mean"), "higher"),
-        ("wer", ("wer", "wer_pct", "asr_wer", "asr_wer_pct"), "lower"),
-        ("tile", ("tile", "tile_pct", "tile_win_pct", "tile_rate"), "lower"),
+        ("utmos", "utmos_draws", ("utmos", "utmos_score", "utmos_mean"), "higher"),
+        ("wer", "wer_pooled_draws", ("wer", "wer_pct", "asr_wer", "asr_wer_pct"), "lower"),
+        ("tile", "tile_max_hop_draws", ("tile_max_hop_pct", "tile", "tile_pct", "tile_win_pct", "tile_rate"), "lower"),
     )
     metrics: dict[str, Any] = {}
     failed: list[str] = []
-    for canonical, aliases, direction in specs:
-        ck = _extract_raw_metric_key(cand_clips, aliases)
-        vk = _extract_raw_metric_key(v5_clips, aliases)
-        if ck is None or vk is None:
-            continue
-        # Normalize key name if cand and v5 used different aliases
-        if ck == vk:
-            c_in, v_in, key = cand_clips, v5_clips, ck
-        else:
-            def _remap(src: dict[str, Any] | list[dict[str, Any]], old_k: str) -> Any:
-                if isinstance(src, dict):
-                    return {u: ({**r, canonical: r[old_k]} if isinstance(r, dict) and old_k in r else r) for u, r in src.items()}
-                return [({**r, canonical: r[old_k]} if isinstance(r, dict) and old_k in r else r) for r in src]
-            c_in, v_in, key = _remap(cand_clips, ck), _remap(v5_clips, vk), canonical
+    missing: list[str] = []
+    for canonical, draw_key, aliases, direction in specs:
+        pd: dict[str, Any] | None = None
+        err: str | None = None
         try:
-            pd = compute_paired_bootstrap_delta_ci(c_in, v_in, score_key=key, n_boot=n_boot, seed=seed)
+            pd = _paired_draws_delta_ci(cand_clips, v5_clips, draw_key)
         except ValueError as exc:
-            metrics[canonical] = {"checked": True, "pass": False, "error": str(exc)}
+            err = str(exc)
+
+        if pd is None and err is None:
+            # RT-61 #3: For WER, prefer exact pooled ratio Σedits / Σref_words when edit counts exist
+            if canonical == "wer":
+                c_ed = _extract_raw_metric_key(cand_clips, ("wer_edits",))
+                c_rw = _extract_raw_metric_key(cand_clips, ("wer_ref_words",))
+                v_ed = _extract_raw_metric_key(v5_clips, ("wer_edits",))
+                v_rw = _extract_raw_metric_key(v5_clips, ("wer_ref_words",))
+                if c_ed and c_rw and v_ed and v_rw:
+                    try:
+                        pd = compute_paired_bootstrap_delta_ci(
+                            cand_clips,
+                            v5_clips,
+                            pooled_stat_fn=_pooled_wer_ratio_pct,
+                            n_boot=n_boot,
+                            seed=seed,
+                        )
+                    except ValueError as exc:
+                        err = str(exc)
+            if pd is None and err is None:
+                ck = _extract_raw_metric_key(cand_clips, aliases)
+                vk = _extract_raw_metric_key(v5_clips, aliases)
+                if ck is None or vk is None:
+                    missing.append(canonical)
+                    metrics[canonical] = {"checked": False, "pass": not require_all_raw, "reason": "missing_raw_field"}
+                    if require_all_raw:
+                        failed.append(f"{canonical}:missing")
+                    continue
+                if ck == vk:
+                    c_in, v_in, key = cand_clips, v5_clips, ck
+                else:
+                    def _remap(src: dict[str, Any] | list[dict[str, Any]], old_k: str) -> Any:
+                        base = src["per_clip"] if (isinstance(src, dict) and src.get("schema") == "xsr.v6_clips/v1") else src
+                        if isinstance(base, dict):
+                            return {u: ({**r, canonical: r[old_k]} if isinstance(r, dict) and old_k in r else r) for u, r in base.items()}
+                        return [({**r, canonical: r[old_k]} if isinstance(r, dict) and old_k in r else r) for r in base]
+                    c_in, v_in, key = _remap(cand_clips, ck), _remap(v5_clips, vk), canonical
+                try:
+                    pd = compute_paired_bootstrap_delta_ci(c_in, v_in, score_key=key, n_boot=n_boot, seed=seed)
+                except ValueError as exc:
+                    err = str(exc)
+
+        if err is not None or pd is None:
+            metrics[canonical] = {"checked": True, "pass": False, "error": err or "missing_paired_delta"}
             failed.append(f"{canonical}:error")
             continue
         ci = _valid_ci95_or_none(pd.get("ci95"))
@@ -677,17 +810,24 @@ def check_raw_heldout_non_regression(
         metrics[canonical] = {
             "checked": True,
             "direction": f"{direction}_is_better",
+            "method": pd.get("method", "paired_clip_bootstrap"),
             "pass": not regressed,
             "point_delta": pt,
             "ci95": ci,
-            "n_paired": pd.get("n_paired"),
+            "n_paired": pd.get("n_paired", pd.get("n_clips")),
         }
         if regressed:
             failed.append(f"{canonical}:delta={pt} ci95={ci}")
+
+    all_checked = len(missing) == 0 and len(metrics) == 3
+    passed = (len(failed) == 0) and (all_checked if require_all_raw else True)
     return {
-        "checked": bool(metrics),
-        "pass": len(failed) == 0,
+        "checked": True,
+        "all_raw_checked": all_checked,
+        "require_all_raw": bool(require_all_raw),
+        "pass": passed,
         "metrics": metrics,
+        "missing_metrics": missing,
         "failed_metrics": failed,
     }
 
@@ -806,12 +946,14 @@ def check_heldout_non_regression(
             }
         # Lower held-out penalty is better -> regression iff 95% CI of Δ = cand - v5 lies entirely > 0
         regressed = bool(d_ci[0] > 0.0)
-        # RT-58(a): also check raw UTMOS / WER / tile non-regression when raw clip metrics are present
+        # RT-58(a) / RT-61: fail-closed raw UTMOS / pooled WER / tile non-regression
         raw_check = check_raw_heldout_non_regression(cand_heldout_clips, v5_heldout_clips, n_boot=n_boot, seed=seed)
         raw_regressed = bool(raw_check["checked"] and not raw_check["pass"])
         passed = (not regressed) and (not raw_regressed)
         if regressed:
             reason = f"paired_heldout_regression_ci_above_zero: delta={d_pt} ci95={d_ci}"
+        elif raw_regressed and raw_check.get("missing_metrics"):
+            reason = f"rt58a_raw_inputs_missing:{','.join(raw_check['missing_metrics'])}"
         elif raw_regressed:
             reason = f"rt58a_raw_heldout_regression:{','.join(raw_check['failed_metrics'])}"
         else:

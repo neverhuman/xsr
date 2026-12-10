@@ -2249,6 +2249,7 @@ def compute_bootstrap_ci_v6(
     fallback_wer: float | None = None,
     n_boot: int = BOOTSTRAP_N_BOOT,
     seed: int = BOOTSTRAP_SEED,
+    draws_out: dict[str, Any] | None = None,
 ) -> tuple[list[float] | None, list[float] | None]:
     """RT-22: Exact clip-level bootstrap (n_boot=200, fixed seed=20260601) across ALL /v3 super-loss inputs."""
     n = len(clip_res)
@@ -2366,6 +2367,9 @@ def compute_bootstrap_ci_v6(
     triu_idx = np.triu_indices(12, k=1)
     comp_draws: list[float] = []
     held_draws: list[float] = []
+    tile_draws: list[float] = []
+    utmos_draws: list[float | None] = []
+    wer_draws: list[float | None] = []
     for b in range(int(n_boot)):
         idx = boot_indices[b]
         max_clk_b = float(np.max(np.median(clk_mat[idx], axis=0)))
@@ -2498,10 +2502,25 @@ def compute_bootstrap_ci_v6(
         }
         sc_b, _ = compute_v6_super_loss(m_b)
         hl_b = compute_v6_super_loss_heldout(m_b)
+        tile_draws.append(round(float(tile_b), 4))
+        utmos_draws.append(round(float(utmos_b), 5) if utmos_b is not None else None)
+        wer_draws.append(round(float(wer_b), 4) if wer_b is not None else None)
         if sc_b is not None:
             comp_draws.append(sc_b)
         if hl_b is not None:
             held_draws.append(hl_b)
+
+    if isinstance(draws_out, dict):
+        draws_out.update({
+            "seed": int(seed),
+            "n_boot": int(n_boot),
+            "n_clips": int(n),
+            "composite_draws": [round(float(v), 6) for v in comp_draws] if len(comp_draws) == int(n_boot) else None,
+            "heldout_draws": [round(float(v), 6) for v in held_draws] if len(held_draws) == int(n_boot) else None,
+            "tile_max_hop_draws": tile_draws if len(tile_draws) == int(n_boot) else None,
+            "utmos_draws": utmos_draws if (len(utmos_draws) == int(n_boot) and all(v is not None for v in utmos_draws)) else None,
+            "wer_pooled_draws": wer_draws if (len(wer_draws) == int(n_boot) and all(v is not None for v in wer_draws)) else None,
+        })
 
     comp_ci = (
         [round(float(np.quantile(comp_draws, 0.025)), 4), round(float(np.quantile(comp_draws, 0.975)), 4)]
@@ -3124,14 +3143,17 @@ def main() -> int:
         can_boot = perc_fresh is not None or (
             same_sha_fb and base_pc_fb.get("wer_judge") == DEFAULT_WER_JUDGE and base_pc_fb.get("utmos22_mean") is not None
         )
+        clip_res_list = ev.pop("_clip_res", [])
+        boot_draws: dict[str, Any] = {}
         if can_boot:
             t_boot0 = time.perf_counter()
             comp_ci, held_ci = compute_bootstrap_ci_v6(
-                ev.pop("_clip_res", []), anchor_bank, exclude_corpus=excl_c,
+                clip_res_list, anchor_bank, exclude_corpus=excl_c,
                 mos_per_clip=perc_fresh.get("mos_per_clip") if perc_fresh else None,
                 wer_per_clip=perc_fresh.get("wer_per_clip") if perc_fresh else None,
                 fallback_utmos=(perc_fresh.get("utmos22_mean") if perc_fresh else base_pc_fb.get("utmos22_mean")),
                 fallback_wer=(perc_fresh.get("wer_pct") if perc_fresh else base_pc_fb.get("wer_pct")),
+                draws_out=boot_draws,
             )
             ev["composite_ci95"] = comp_ci
             ev["heldout_ci95"] = held_ci
@@ -3141,7 +3163,6 @@ def main() -> int:
                 flush=True,
             )
         else:
-            ev.pop("_clip_res", None)
             ev["composite_ci95"] = None
             ev["heldout_ci95"] = None
 
@@ -3151,6 +3172,54 @@ def main() -> int:
             git_sha=git_sha, measured_utc=measured_utc, host_tag=args.host_tag,
         )
         ep = engines_dir / f"{eid}.json"
+        # RT-61: Pure additive per-clip & exact system-level paired bootstrap artifact (<eid>.clips.json)
+        if clip_res_list:
+            sel_paths = list(ev.get("selected_paths") or [])
+            mos_list = list(perc_fresh.get("mos_per_clip") or []) if perc_fresh else []
+            wer_list = list(perc_fresh.get("wer_per_clip") or []) if perc_fresh else []
+            uids_canon = [Path(p).stem for p in sel_paths] if len(sel_paths) == len(clip_res_list) else [f"clip_{i:04d}" for i in range(len(clip_res_list))]
+            per_clip_rows: list[dict[str, Any]] = []
+            for idx_c, cr in enumerate(clip_res_list):
+                t_by_hop = {
+                    str(hm): round(_tile_8pc_from_clip_tiles([cr["tiles_48"][str(hm)]])[0], 2)
+                    for hm, _ in TILE_HOPS_MS
+                }
+                t_max_c = max(t_by_hop.values()) if t_by_hop else None
+                w_pair = wer_list[idx_c] if idx_c < len(wer_list) else None
+                per_clip_rows.append({
+                    "uid": uids_canon[idx_c],
+                    "dur_s": round(float(cr.get("dur_s", 0.0)), 4),
+                    "utmos": round(float(mos_list[idx_c]), 5) if (idx_c < len(mos_list) and mos_list[idx_c] is not None) else None,
+                    "wer_edits": int(w_pair[0]) if w_pair is not None else None,
+                    "wer_ref_words": int(w_pair[1]) if w_pair is not None else None,
+                    "tile_pct_by_hop": t_by_hop,
+                    "tile_max_hop_pct": t_max_c,
+                    "psht": round(float(cr["psht"]), 4) if math.isfinite(cr.get("psht", float("nan"))) else None,
+                    "midband_sharp": round(float(cr["mid_sh"]), 3) if math.isfinite(cr.get("mid_sh", float("nan"))) else None,
+                })
+            clips_payload = {
+                "schema": "xsr.v6_clips/v1",
+                "engine_id": eid,
+                "formula_version": FORMULA_VERSION,
+                "formula_version_sha256": FORMULA_VERSION_SHA256,
+                "uid_list_sha256": ev.get("uid_list_sha256"),
+                "wav_manifest_sha256": ev.get("wav_manifest_sha256"),
+                "n_clips": len(per_clip_rows),
+                "uids": uids_canon,
+                "tile_statistic_note": (
+                    "Receipt max_tile_8pc_hop_sweep_pct is a corpus-level max over hop-sweep Gram eigenvalues; "
+                    "paired_bootstrap_draws.tile_max_hop_draws reproduces that exact corpus-level statistic on every bootstrap draw, "
+                    "while per_clip[].tile_max_hop_pct records the single-clip hop-sweep max for per-clip diagnostics."
+                ),
+                "per_clip": per_clip_rows,
+                "paired_bootstrap_draws": (
+                    {**boot_draws, "uid_list_sha256": ev.get("uid_list_sha256")} if boot_draws else None
+                ),
+            }
+            clips_path = engines_dir / f"{eid}.clips.json"
+            _atomic_write_json(clips_path, clips_payload)
+            entry["provenance"]["clips_json_path"] = str(clips_path.name)
+            entry["provenance"]["clips_json_sha256"] = hashlib.sha256(clips_path.read_bytes()).hexdigest()
         _atomic_write_json(ep, entry)
         written_entries.append(entry)
         if manifest_path is not None:
