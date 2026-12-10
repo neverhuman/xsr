@@ -510,7 +510,7 @@ def test_rt7_strict_v6_only_enforcement_and_42_system_zero_overlap(tmp_path: Pat
         w = csv.DictWriter(f, fieldnames=[
             "engine_id", "display_name", "category", "rank_status", "rtfx_med",
             "v6_super_loss", "v6_super_loss_ci95_lo", "v6_super_loss_ci95_hi",
-            "utmos22_mean", "wer_pct", "n_utts", "host_device",
+            "utmos22_mean", "wer_pct", "n_utts", "host_device", "speed_host_cpu_model",
         ])
         w.writeheader()
         for r in rows:
@@ -524,6 +524,7 @@ def test_rt7_strict_v6_only_enforcement_and_42_system_zero_overlap(tmp_path: Pat
                 "utmos22_mean": "" if r["utmos"] is None else r["utmos"],
                 "wer_pct": "" if r["wer"] is None else r["wer"],
                 "n_utts": r["n_utts"], "host_device": r["host_device"],
+                "speed_host_cpu_model": "AMD Ryzen Threadripper PRO 3995WX 64-Cores" if r["category"] in ("oss_cpu", "xsr") else "",
             })
     svg_out = tmp_path / "hero_rt7.svg"
     png_out = tmp_path / "hero_dark.png"
@@ -936,3 +937,32 @@ def test_rt40_sentinel_crossfit_routing(tmp_path: Path) -> None:
         real_r = scv6.score_wavs_sentinel_common([wav_p], scv6.DEFAULT_OUT_JOBLIB, workers=1, engine_id="coqui_vits_ljs")
         assert real_r["sentinel_eval_protocol"].startswith("group5_crossfit_fold")
         assert real_r["sentinel_out_of_sample"] is True
+
+
+def test_rt62_scorer_commit_allowlist_and_clips_sidecar(tmp_path: Path):
+    """RT-62: strict validator accepts exact {1b7d49e, 9518967} allowlist, allows clips_json_* provenance, and ignores *.clips.json."""
+    schema = json.loads(vb.SCHEMA_PATH.read_text(encoding="utf-8"))
+    assert vb.ALLOWED_SCORER_COMMITS == frozenset({"1b7d49e", "9518967"})
+
+    e1 = _make_sample_entry(engine_id="coqui_vits_ljs", native_sr=22050, archive_sr=22050)
+    e1["provenance"]["git_sha"] = "1b7d49e"
+    assert vb.validate_entry(e1, "coqui_vits_ljs.json", schema, enforce_scorer_commit=True) == []
+
+    e2 = _make_sample_entry(engine_id="xsr_v6_0_0_int8", native_sr=48000, archive_sr=48000)
+    e2["provenance"]["git_sha"] = "9518967"
+    e2["provenance"]["clips_json_path"] = "xsr_v6_0_0_int8.clips.json"
+    e2["provenance"]["clips_json_sha256"] = "b" * 64
+    assert vb.validate_entry(e2, "xsr_v6_0_0_int8.json", schema, enforce_scorer_commit=True) == []
+
+    e_bad = _make_sample_entry(engine_id="bad_commit_tts", native_sr=24000, archive_sr=24000)
+    e_bad["provenance"]["git_sha"] = "deadbee"
+    errs = vb.validate_entry(e_bad, "bad_commit_tts.json", schema, enforce_scorer_commit=True)
+    assert any("RT-62" in err for err in errs)
+
+    # validate_directory skips *.clips.json sidecars cleanly
+    edir = tmp_path / "engines"
+    edir.mkdir()
+    (edir / "xsr_v6_0_0_int8.json").write_text(json.dumps(e2), encoding="utf-8")
+    (edir / "xsr_v6_0_0_int8.clips.json").write_text(json.dumps({"schema": "xsr.v6_clips/v1", "uids": []}), encoding="utf-8")
+    entries, dir_errs = vb.validate_directory(edir, vb.SCHEMA_PATH, strict=False)
+    assert dir_errs == [] and len(entries) == 1 and entries[0]["engine_id"] == "xsr_v6_0_0_int8"

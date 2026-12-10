@@ -312,6 +312,8 @@
         "wav_manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "uid_list_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "clip_manifest_path": { "type": ["string", "null"] },
+        "clips_json_path": { "type": ["string", "null"] },
+        "clips_json_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "anchor_set_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "anchor_corpus_ids": {
           "type": ["array", "null"],

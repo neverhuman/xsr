@@ -36,6 +36,10 @@ PAPER_DATA_DIR = REPO_ROOT / "docs" / "paper" / "data"
 SCHEMA_VERSION = "xsr.tts_benchmark_entry/v6"
 FORMULA_VERSION = "xsr.hpl_v6_superloss/v3"
 
+# RT-62: Exact two-commit frozen scorer allowlist (1b7d49e = original frozen /v3 scorer;
+# 9518967 = verified output-only superset emitting sidecar <engine>.clips.json with bit-identical /v3 scores)
+ALLOWED_SCORER_COMMITS: frozenset[str] = frozenset({"1b7d49e", "9518967"})
+
 # Pinned legacy formula hash permitted ONLY on unranked `v5_migrated_pending_wav_rescore` rows awaiting fleet rescore
 LEGACY_PENDING_FORMULA_HASHES: dict[str, str] = {
     "xsr.hpl_v6_superloss/v2": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
@@ -363,7 +367,13 @@ def _check_finite(obj: Any, path: str, errors: list[str]) -> None:
             _check_finite(v, f"{path}[{i}]", errors)
 
 
-def validate_entry(data: dict[str, Any], filename: str, schema: dict[str, Any]) -> list[str]:
+def validate_entry(
+    data: dict[str, Any],
+    filename: str,
+    schema: dict[str, Any],
+    *,
+    enforce_scorer_commit: bool = False,
+) -> list[str]:
     errs: list[str] = []
     _check_finite(data, filename, errs)
 
@@ -540,6 +550,13 @@ def validate_entry(data: dict[str, Any], filename: str, schema: dict[str, Any]) 
             # RT-10: Require uid_list_sha256 for waveform_measured rows
             if not SHA256_RE.match(str(prov.get("uid_list_sha256") or "")):
                 errs.append(f"{filename}: RT-10: waveform_measured entry requires 64-hex provenance.uid_list_sha256")
+            # RT-62: Exact two-commit frozen scorer allowlist when strict on canonical roster / enforced
+            if enforce_scorer_commit:
+                gsha = str(prov.get("git_sha") or "").strip()
+                if gsha not in ALLOWED_SCORER_COMMITS:
+                    errs.append(
+                        f"{filename}: RT-62: provenance.git_sha='{gsha}' not in allowed frozen scorer commits {sorted(ALLOWED_SCORER_COMMITS)}"
+                    )
             # RT-5 + RT-11: Per-speaker multi-speaker 5-95% anchors excluding Jenny + LOCO
             if not SHA256_RE.match(str(prov.get("anchor_set_sha256") or "")):
                 errs.append(f"{filename}: RT-5: waveform_measured entry requires 64-hex provenance.anchor_set_sha256")
@@ -1036,11 +1053,19 @@ def validate_directory(
     *,
     strict: bool = False,
     require_ranked_humans: bool = False,
+    require_scorer_commit: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    files = sorted(engines_dir.glob("*.json")) if engines_dir.exists() else []
+    files = (
+        sorted(p for p in engines_dir.glob("*.json") if not p.name.endswith(".clips.json"))
+        if engines_dir.exists()
+        else []
+    )
     if not files:
         return [], [f"No engine JSONs found in {engines_dir}"] if strict else []
+
+    is_canonical_dir = engines_dir.resolve() == ENGINES_DIR.resolve()
+    enforce_sc = bool(require_scorer_commit or (strict and is_canonical_dir))
 
     all_errors: list[str] = []
     entries: list[dict[str, Any]] = []
@@ -1051,7 +1076,7 @@ def validate_directory(
         except Exception as exc:
             all_errors.append(f"{fp.name}: JSON parse error: {exc}")
             continue
-        errs = validate_entry(data, fp.name, schema)
+        errs = validate_entry(data, fp.name, schema, enforce_scorer_commit=enforce_sc)
         if errs:
             all_errors.extend(errs)
             continue

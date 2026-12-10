@@ -414,14 +414,19 @@ pub struct RosterOptions<'a> {
     pub earlier_roster: Option<&'a [String]>,
 }
 
-/// `*.json` file names in `dir`, sorted. A missing directory is empty.
+/// RT-62: Exact two-commit frozen scorer allowlist (`1b7d49e` frozen /v3 + `9518967` verified output-only superset).
+pub const ALLOWED_SCORER_COMMITS: &[&str] = &["1b7d49e", "9518967"];
+
+/// `*.json` file names in `dir`, sorted (skipping RT-61 sidecar `*.clips.json`). A missing directory is empty.
 fn json_files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .map(|entries| {
             entries
                 .filter_map(Result::ok)
                 .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| n.ends_with(".json") && n.len() > ".json".len())
+                .filter(|n| {
+                    n.ends_with(".json") && !n.ends_with(".clips.json") && n.len() > ".json".len()
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -465,7 +470,25 @@ pub fn validate_directory(
         };
         return (Vec::new(), errors);
     }
-    validate_receipts(&files, schema, formula, opts)
+    let (entries, mut errors) = validate_receipts(&files, schema, formula, opts);
+    if opts.strict && engines_dir.ends_with(Path::new("benchmarks/v6/engines")) {
+        for e in &entries {
+            if e.path(&["provenance", "scoring_mode"]).as_str() == Some(MODE_MEASURED) {
+                let gsha = e
+                    .path(&["provenance", "git_sha"])
+                    .as_str()
+                    .unwrap_or("")
+                    .trim();
+                if !ALLOWED_SCORER_COMMITS.contains(&gsha) {
+                    let eid = e.at("engine_id").py_str();
+                    errors.push(format!(
+                        "{eid}.json: RT-62: provenance.git_sha='{gsha}' not in allowed frozen scorer commits ['1b7d49e', '9518967']"
+                    ));
+                }
+            }
+        }
+    }
+    (entries, errors)
 }
 
 /// Validate receipts given as `(file name, contents or read error)`, in the
