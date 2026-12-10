@@ -1105,3 +1105,29 @@ def test_real_v5_champion_archive_exports_as_track_a(scratch):
     report = ex.export_track(arch="v5", acoustic_ckpt=path, vocoder_ckpt=path, out_root=str(scratch / "exports_real"))
     assert report["preset_match"] is True
     _bundle_checks(report, name="xsr_v6_0_0_trackA_int8", graph_v6=False)
+
+
+def test_rt59_code_tree_sha_and_git_head_fallback(tmp_path: Path):
+    """RT-59 provenance: _code_tree_sha256 is deterministic and _git_head falls back to .git_head on rsynced trees."""
+    tr = _trainer()
+    sha1 = tr._code_tree_sha256(REPO_ROOT)
+    sha2 = tr._code_tree_sha256(REPO_ROOT)
+    assert len(sha1) == 64 and sha1 == sha2
+    fake_repo = tmp_path / "rsync_repo"
+    fake_repo.mkdir()
+    assert tr._git_head(fake_repo) == ""
+    (fake_repo / ".git_head").write_text("be4c6fe1234567890abcdef\n", encoding="utf-8")
+    assert tr._git_head(fake_repo) == "be4c6fe1234567890abcdef"
+
+
+def test_rt59_stage3_noise_calibration_and_audit_state_persist(scratch):
+    """RT-59: Stage 3 wires calibrate_noise(k=2, n_boot=200), persists audit_state & sentinel_auditor, and logs audit_excluded_terms."""
+    tr = _trainer()
+    src = (REPO_ROOT / "scripts" / "train_v6_acoustic_e2e_48k.py").read_text(encoding="utf-8")
+    assert "sentinel_auditor.calibrate_noise" in src
+    assert "hpl_v6.audit_state_dict()" in src
+    assert "hpl_v6.load_audit_state" in src
+    assert "sentinel_auditor.state_dict()" in src
+    assert "sentinel_auditor.load_state_dict" in src
+    assert "audit_excluded_terms" in src
+    assert tr.AUDIT_EPS_K == 2.0 and tr.AUDIT_BOOTSTRAP_N == 200 and tr.AUDIT_BOOTSTRAP_SEED == 20260601
