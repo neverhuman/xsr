@@ -1108,7 +1108,10 @@
         }
       });
 
-      selectTrack("studio_narration", "v6");
+      const params = new URLSearchParams(window.location.search);
+      const initSample = SAMPLES[params.get("sample")] ? params.get("sample") : "studio_narration";
+      const initModel = MODELS[params.get("model")] ? params.get("model") : "v6";
+      selectTrack(initSample, initModel);
     })();
   </script>
 </body>

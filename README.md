@@ -10,6 +10,33 @@
 
 ---
 
+## Listen (48 kHz Pure-Rust Karaoke Samples)
+
+Every sample below is synthesized directly on CPU in **100% pure Rust** (`xsr speak --timestamps-json`) with exact frame-aligned word timestamps derived from the acoustic duration trace (0-ULP bit-identical WAV bytes with or without `--timestamps-json`).
+
+<!-- Note: GitHub strips <audio>/<script> in README.md. Click the card below to open the live zero-dependency lossless 48 kHz HTML5 karaoke player (word-by-word highlighting, click-any-word-to-seek, and instant v6/v5 A/B toggle). To embed an inline GitHub <video> player directly in this README, drag-and-drop docs/demo/videos/studio_narration.mp4 in the GitHub web editor to obtain a user-attachments asset URL. -->
+
+[![Play XSR v6.0.0 Kestrel 48 kHz Live Karaoke Demo](docs/demo/preview_studio_narration.png)](https://neverhuman.github.io/xsr/demo/?sample=studio_narration)
+
+**[Open Live Lossless 48 kHz Interactive Karaoke Player →](https://neverhuman.github.io/xsr/demo/)** *(zero-dependency [`docs/demo/index.html`](docs/demo/index.html) · word-by-word highlighting · click any word to seek · instant v6.0.0 ↔ v5.0.0 A/B toggle)*
+
+| Sample | Transcript Excerpt | Interactive Karaoke | 60fps Karaoke Video | Lossless 48 kHz WAV | Timestamps JSON |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **01 · Studio Narration** *(11.3s)* | *"Streaming forty-eight kilohertz studio speech on a single CPU core, in one hundred percent pure Rust..."* | [▶ Play Live](https://neverhuman.github.io/xsr/demo/?sample=studio_narration) | [MP4 (545 KB)](docs/demo/videos/studio_narration.mp4) | [v6 WAV](docs/demo/samples/v6/studio_narration.wav) · [v5 WAV](docs/demo/samples/v5/studio_narration.wav) | [JSON](docs/demo/samples/v6/studio_narration.json) |
+| **02 · Semiotic & Technical** *(17.4s)* | *"In 2026, XSR v6.0.0 shipped at 57.2 MiB, drawing 0.067 joules per audio second on Apple M3 Ultra..."* | [▶ Play Live](https://neverhuman.github.io/xsr/demo/?sample=semiotic_technical) | [MP4 (808 KB)](docs/demo/videos/semiotic_technical.mp4) | [v6 WAV](docs/demo/samples/v6/semiotic_technical.wav) · [v5 WAV](docs/demo/samples/v5/semiotic_technical.wav) | [JSON](docs/demo/samples/v6/semiotic_technical.json) |
+| **03 · Expressive Dialogue** *(9.8s)* | *"Listen closely to the pause before a question: can a compact CPU model sound genuinely human..."* | [▶ Play Live](https://neverhuman.github.io/xsr/demo/?sample=expressive_dialogue) | [MP4 (480 KB)](docs/demo/videos/expressive_dialogue.mp4) | [v6 WAV](docs/demo/samples/v6/expressive_dialogue.wav) · [v5 WAV](docs/demo/samples/v5/expressive_dialogue.wav) | [JSON](docs/demo/samples/v6/expressive_dialogue.json) |
+
+Generate word-synced audio + timestamps locally in one Pure-Rust command:
+
+```bash
+cargo run --release --bin xsr -- speak \
+  --model models/xsr-v6.0.0-jenny-48k \
+  --text "Hello from pure-Rust 48 kHz XSR." \
+  --out hello.wav --timestamps-json hello.json
+```
+
+---
+
 ## Results
 
 ### Final v6.0.0 ("Kestrel") scores
