@@ -851,3 +851,49 @@ def test_w1_rt33_zero_grad_with_twin_view_onset_slope_breath_div_and_psht():
     assert torch.isfinite(l_man) and torch.isfinite(gx_m).all()
     for k in ("qw1_deadzone", "rg_sw2", "mmd", "pdc"):
         assert k in aux_man and torch.isfinite(aux_man[k])
+
+
+def test_v6_1_zero_ripple_vocoder_and_physics_priors():
+    """v6.1 zero-ripple K=4 geometry (win=1920, fft=2048, d=256, exc_stride=4) + min-phase & 2ms envelope priors."""
+    from xsr.hvo6 import fast_envelope_2ms_loss, min_phase_vocal_tract_prior
+
+    torch.manual_seed(0)
+    cfg = VOCOS_PRESETS["NSF_VOCOS_48K_V6_1"]
+    assert cfg.d_model == 256
+    assert cfg.win_samples == 1920 and cfg.fft_size == 2048 and cfg.harm_bins == 427
+    assert cfg.periodic_hann is True and cfg.sqrt_hann is False
+    assert cfg.sub_frame_gate is True and cfg.use_burst_head is True and cfg.smooth_gv_ramp is True
+    assert cfg.exc_stride == 4 and cfg.n_erb_noise == 128
+
+    voc = XsrVocos(cfg).train()
+    B, T = 2, 12
+    mel = torch.randn(B, T, 128)
+    pros = torch.zeros(B, T, 3)
+    pros[..., 1] = 1.0
+    ap = torch.full((B, T, 4), 0.2)
+    f0 = torch.full((B, T), 180.0)
+    vuv = torch.ones(B, T)
+    res = voc(mel, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv, return_result=True)
+    assert res.source_aux is not None
+    assert "m_re" in res.source_aux and "m_im" in res.source_aux
+    assert res.source_aux["m_re"].shape == (B, T, 427)
+
+    l_mp = min_phase_vocal_tract_prior(res.source_aux["m_re"], res.source_aux["m_im"], fft_size=cfg.fft_size)
+    assert torch.isfinite(l_mp) and float(l_mp.item()) >= 0.0
+    l_env = fast_envelope_2ms_loss(res.waveform, torch.randn_like(res.waveform), sr=cfg.sample_rate)
+    assert torch.isfinite(l_env) and float(l_env.item()) > 0.0
+    (l_mp + l_env).backward()
+    assert voc.head.weight.grad is not None and torch.isfinite(voc.head.weight.grad).all()
+    assert voc.sub_env_head.weight.grad is not None and torch.isfinite(voc.sub_env_head.weight.grad).all()
+
+    # Exact zero on a true minimum-phase filter & identical waveforms
+    mag = torch.linspace(0.5, 2.0, 427).view(1, 1, 427).repeat(1, 4, 1)
+    mag_full = torch.nn.functional.pad(mag, (0, 1025 - 427), value=1e-4)
+    cep = torch.fft.irfft(torch.log(mag_full), n=2048, dim=-1)
+    lifter = torch.zeros(2048); lifter[0] = 1.0; lifter[1:1024] = 2.0; lifter[1024] = 1.0
+    ph = torch.fft.rfft(cep * lifter, n=2048, dim=-1).imag[..., :427]
+    mp_exact = min_phase_vocal_tract_prior(mag * torch.cos(ph), mag * torch.sin(ph), fft_size=2048)
+    assert float(mp_exact.item()) < 1e-6
+    y_id = torch.randn(2, 4800)
+    assert float(fast_envelope_2ms_loss(y_id, y_id, sr=48000).item()) < 1e-6
+

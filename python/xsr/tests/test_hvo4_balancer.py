@@ -26,7 +26,7 @@ def _grad_norm_at(loss, anchor) -> float:
 
 def test_equal_shares_give_equal_gradient_norms_despite_1e4_scale() -> None:
     net, step = _setup()
-    bal = GradientShareBalancer({"a": 1.0, "b": 1.0}, {"a": "y", "b": "y"}, {"y": 1.0}, every=4)
+    bal = GradientShareBalancer({"a": 1.0, "b": 1.0}, {"a": "y", "b": "y"}, {"y": 1.0}, every=4, max_weight=100.0)
     opt = torch.optim.SGD(net.parameters(), lr=1e-3)
     for i in range(200):
         y, losses = step(torch.randn(8, 16))
@@ -41,7 +41,7 @@ def test_equal_shares_give_equal_gradient_norms_despite_1e4_scale() -> None:
 
 def test_shares_are_honoured() -> None:
     net, step = _setup(scale_b=37.0)
-    bal = GradientShareBalancer({"a": 3.0, "b": 1.0}, {"a": "y", "b": "y"}, {"y": 2.0}, every=1, ema=0.9)
+    bal = GradientShareBalancer({"a": 3.0, "b": 1.0}, {"a": "y", "b": "y"}, {"y": 2.0}, every=1, ema=0.9, max_weight=100.0)
     for i in range(100):
         y, losses = step(torch.randn(8, 16))
         bal.combine(losses, {"y": y}, i)

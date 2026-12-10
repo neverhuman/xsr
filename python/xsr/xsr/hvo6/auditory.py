@@ -505,6 +505,10 @@ def voiced_compressed_complex_stft_loss(
     inside the core studio loss without ever fighting stochastic >5 kHz frication phase.
     """
     yh, yr = as_fp(y_hat), as_fp(y).detach()
+    if yh.ndim == 1:
+        yh = yh.unsqueeze(0)
+    if yr.ndim == 1:
+        yr = yr.unsqueeze(0)
     n = min(yh.shape[-1], yr.shape[-1])
     yh, yr = yh[..., :n], yr[..., :n]
     total = yh.sum() * 0.0
@@ -534,10 +538,92 @@ def voiced_compressed_complex_stft_loss(
     return total / max(len(resolutions), 1)
 
 
+def min_phase_vocal_tract_prior(
+    m_re: torch.Tensor,
+    m_im: torch.Tensor,
+    *,
+    fft_size: int = 2048,
+) -> torch.Tensor:
+    """Fant (1960) cepstral minimum-phase vocal-tract prior on learned harmonic filter ``M(w)``.
+
+    Pulls the phase of ``M = m_re + j*m_im`` gently toward the exact causal minimum-phase
+    response of ``|M(w)|.detach()``, preventing unconstrained STFT phase dispersion from
+    smearing glottal closure impulses. Training-only (zero Rust inference cost, zero sentinel/PCT terms).
+    """
+    with fp32_region(m_re.device.type):
+        mr = m_re.float()
+        mi = m_im.float()
+        hb = mr.shape[-1]
+        n_bins = fft_size // 2 + 1
+        mag = torch.sqrt(mr * mr + mi * mi + 1e-8)
+        u_re = mr / mag
+        u_im = mi / mag
+
+        with torch.no_grad():
+            mag_d = mag.detach()
+            if hb < n_bins:
+                mag_full = F.pad(mag_d, (0, n_bins - hb), value=1e-4)
+            else:
+                mag_full = mag_d[..., :n_bins]
+            log_mag = torch.log(mag_full.clamp_min(1e-4))
+            cep = torch.fft.irfft(log_mag, n=fft_size, dim=-1)
+            lifter = torch.zeros(fft_size, device=mr.device, dtype=torch.float32)
+            lifter[0] = 1.0
+            lifter[1 : fft_size // 2] = 2.0
+            lifter[fft_size // 2] = 1.0
+            spec = torch.fft.rfft(cep * lifter, n=fft_size, dim=-1)
+            # Phase-only unit phasor exp(j * Im(spec)) avoids exp overflow on huge log-mag
+            ph = spec.imag[..., :hb]
+            mp_re = torch.cos(ph)
+            mp_im = torch.sin(ph)
+            w_e = mag_d.clamp(max=10.0)
+
+        cos_sim = (u_re * mp_re + u_im * mp_im).clamp(-1.0, 1.0)
+        return ((1.0 - cos_sim) * w_e).sum() / w_e.sum().clamp_min(1e-6)
+
+
+def fast_envelope_2ms_loss(
+    y_hat: torch.Tensor,
+    y: torch.Tensor,
+    *,
+    sr: int = SR,
+    preemph: float = 0.85,
+) -> torch.Tensor:
+    """Paired 2 ms-window (1 ms hop) pre-emphasized log-RMS envelope L1 + attack-slope L1 loss.
+
+    Standard high-time-resolution paired waveform reconstruction giving direct 1 ms gradient
+    to post-iSTFT `sub_env_head` (2.5 ms knots) and sparse `burst_head` without smearing plosives.
+    """
+    yh, yr = as_fp(y_hat), as_fp(y).detach()
+    if yh.ndim == 1:
+        yh = yh.unsqueeze(0)
+    if yr.ndim == 1:
+        yr = yr.unsqueeze(0)
+    n = min(yh.shape[-1], yr.shape[-1])
+    win = max(8, int(round(0.002 * sr)))
+    hop = max(4, int(round(0.001 * sr)))
+    if n < win + hop + 2:
+        return yh.sum() * 0.0
+    with fp32_region(yh.device.type):
+        yh_p = yh[..., 1:n] - preemph * yh[..., : n - 1]
+        yr_p = yr[..., 1:n] - preemph * yr[..., : n - 1]
+        p_h = F.avg_pool1d(yh_p.unsqueeze(1).pow(2), kernel_size=win, stride=hop).squeeze(1)
+        p_r = F.avg_pool1d(yr_p.unsqueeze(1).pow(2), kernel_size=win, stride=hop).squeeze(1)
+        e_h = 0.5 * torch.log(p_h + 1e-8)
+        e_r = 0.5 * torch.log(p_r + 1e-8)
+        l_lvl = (e_h - e_r).abs().mean()
+        if e_h.shape[-1] > 1:
+            l_dif = ((e_h[..., 1:] - e_h[..., :-1]) - (e_r[..., 1:] - e_r[..., :-1])).abs().mean()
+        else:
+            l_dif = l_lvl * 0.0
+        return l_lvl + 0.5 * l_dif
+
+
 __all__ = [
     "STFT_RESOLUTIONS_48K", "fft_freqs", "hz_to_erb", "erb_to_hz", "erb_filterbank", "uniform_filterbank",
     "band_power", "SharedFP32STFTCache", "spread_masker", "masking_weights", "masking_weights_bruteforce",
     "oversample", "true_peak_hinge", "estimate_aperiodicity", "aperiodicity_on_grid",
     "AperiodicityAwareERBSpectralLoss", "BandSplitSpectralDiscriminator48k", "discriminator_hinge_loss",
     "generator_hinge_loss", "feature_matching_loss", "voiced_compressed_complex_stft_loss",
+    "min_phase_vocal_tract_prior", "fast_envelope_2ms_loss",
 ]

@@ -1614,7 +1614,11 @@ impl XsrStream {
                 let b_dec = (1.0 + 9.0 * sig(sc_r[5])) * sr_khz;
                 let sigma_jit = 0.04 * sig(sc_r[6]);
                 let sigma_shim = 0.15 * sig(sc_r[7]);
-                let hf_gate_depth = 0.85 * sig(sc_r[8]);
+                let hf_gate_depth = if has_sub_gate {
+                    0.85 * ((sig(sc_r[8]) - 0.06).max(0.0) * (1.0 / 0.94))
+                } else {
+                    0.85 * sig(sc_r[8])
+                };
                 let hf_gate_phase = std::f32::consts::PI * tanh_portable(sc_r[9]);
 
                 let (f0_hz, vuv_t, ap4, ar_z, g_sil) = self

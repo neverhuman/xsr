@@ -258,8 +258,10 @@ try:
         compute_signed_overshoot,
         deadzone_huber,
         extract_utterance_features_v6,
+        fast_envelope_2ms_loss,
         load_and_verify_splits,
         load_refbank_v6,
+        min_phase_vocal_tract_prior,
         project_cone,
         sentinel_partition_sha256,
         voiced_compressed_complex_stft_loss,
@@ -1332,7 +1334,7 @@ def save_diloco_e2e_delta(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--stage", type=int, choices=[2, 3], required=True)
-    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A (v5), Track B (v6), or Track C (v6_1 short-window)")
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A (v5), Track B (v6), or Track C (v6_1 sub-frame-gated)")
     ap.add_argument("--preset", default="", help="Optional acoustic preset override")
     ap.add_argument("--vocos-preset", default="", help="Optional vocoder preset override")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
@@ -1418,6 +1420,10 @@ def main() -> None:
                     help="v6.1: cosine-anneal Stage 3 mel_pre L1 weight from 2.0 down to this floor after disc_start (<0 disables)")
     ap.add_argument("--mod-spec-weight", type=float, default=0.0,
                     help="v6.1: optional Takamichi standard-mel modulation spectrum loss weight (0=off)")
+    ap.add_argument("--min-phase-prior", type=float, default=0.0,
+                    help="v6.1: Fant cepstral minimum-phase vocal-tract prior weight on (m_re, m_im) (0=off; training-only)")
+    ap.add_argument("--env2ms-weight", type=float, default=0.0,
+                    help="v6.1: paired 2 ms pre-emphasized log-RMS envelope L1 + attack-slope weight in l_core (0=off)")
     ap.add_argument("--controller-refresh-every", type=int, default=1,
                     help="v6.1: refresh full per-family EMA grad norms every K steps; in between use 1 preweighted aux backward + exact protected cone")
     ap.add_argument("--freerun-temp", type=float, default=0.80)
@@ -2062,6 +2068,8 @@ def main() -> None:
         "slm_adv_weight": float(args.slm_adv_weight) if args.use_slm_disc else 0.0,
         "mel_l1_anneal_end": float(args.mel_l1_anneal_end),
         "mod_spec_weight": float(args.mod_spec_weight),
+        "min_phase_prior": float(args.min_phase_prior),
+        "env2ms_weight": float(args.env2ms_weight),
         "rho": {"rho0": rho_sched.rho, "floor": args.rho_floor, "target": rho_top, "ladder": rho_ladder,
                 "transfer_min": args.transfer_min},
         "gates": {"anchor_tol": args.gate_anchor_tol, "p15_target_ms": args.gate_p15_target_ms,
@@ -3094,7 +3102,18 @@ def main() -> None:
                     if res_a.source_aux is not None and "sub_env_knots" in res_a.source_aux:
                         l_core = l_core + 0.005 * (res_a.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
                     if res_a.source_aux is not None and "burst_gate" in res_a.source_aux:
-                        l_core = l_core + F.relu(res_a.source_aux["burst_gate"].mean() - 0.05) * 0.5
+                        bg_m = res_a.source_aux["burst_gate"].mean()
+                        l_core = l_core + 0.15 * bg_m + F.relu(bg_m - 0.05) * 0.5
+                    if voc_cfg.sub_frame_gate and res_a.source_aux is not None and "hf_gate_depth" in res_a.source_aux:
+                        l_core = l_core + 0.05 * res_a.source_aux["hf_gate_depth"].mean()
+                    if args.min_phase_prior > 0.0 and res_a.source_aux is not None and "m_re" in res_a.source_aux:
+                        l_core = l_core + float(args.min_phase_prior) * min_phase_vocal_tract_prior(
+                            res_a.source_aux["m_re"], res_a.source_aux["m_im"], fft_size=voc_cfg.fft_size
+                        )
+                    if args.env2ms_weight > 0.0:
+                        l_core = l_core + float(args.env2ms_weight) * fast_envelope_2ms_loss(
+                            wav_syn_a, wav_real_crop, sr=voc_cfg.sample_rate
+                        )
                     l_auditory = l_auditory + l_ms_mel + l_erb_a
                     stats["l_ms_mel"] += float(l_ms_mel.item()) / float(args.grad_accum)
                     stats["l_erb"] += float(l_erb_a.item()) / float(args.grad_accum)

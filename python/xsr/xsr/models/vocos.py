@@ -221,21 +221,22 @@ _STUDIO_48K_V6_VOCOS = dict(
     zero_dc_bin=True, fp32_weights=False,
 )
 
-# Source-True v6.1.0 Vocoder (Near-Human Authenticity Closure at the SAME Speed):
-# - Short 20 ms exact-COLA periodic Hann synthesis window (win=960, hop=480, fft=1024 -> 513 bins, 2x faster FFT!)
-# - harm_bins=214 (~10.0 kHz at 1024-pt FFT -> -43% head MACs!) + 128 smooth ERB bands + live AR(1) jit/shim
+# Source-True v6.1.0 Vocoder (Near-Human Authenticity Closure at Faster-than-v6.0 Speed):
+# - 40 ms K=4 exact-COLA periodic Hann synthesis window (win=1920, hop=480, fft=2048 -> 0 dB 100 Hz OLA ripple!)
+#   (K=2 win=960 creates a +10-12 dB Jensen 100 Hz log-power scallop on time-varying speech g_bins!)
+# - d_model=256 + exc_stride=4 (faster than v6.0.0 on 3995WX & M3U) + harm_bins=427 + 128 smooth ERB + live AR(1) jit/shim
 # - Post-iSTFT 4-subframe (2.5 ms) continuous amplitude gate (`sub_env_head`) + sparse 16-tap `burst_head`
-#   so plosive closures duck to <-60 dB and onset rise time drops from 5.35 ms -> ~1.5-2.0 ms!
+#   so plosive closures duck to <-60 dB and onset rise time drops from 5.35 ms -> ~1.5-2.3 ms without 100 Hz ripple!
 _STUDIO_48K_V6_1_VOCOS = dict(
     sample_rate=V2_48K.sample_rate, hop_samples=V2_48K.hop_samples,
-    win_samples=960, fft_size=1024,
-    n_bins=513, n_mels=V2_48K.n_mels,
-    periodic_hann=True, sqrt_hann=True, smooth_gv_ramp=True, soft_cubic_head=True,
+    win_samples=V2_48K.analysis_window, fft_size=V2_48K.fft_size,
+    n_bins=V2_48K.fft_size // 2 + 1, n_mels=V2_48K.n_mels,
+    periodic_hann=True, sqrt_hann=False, smooth_gv_ramp=True, soft_cubic_head=True,
     prosody_conditioning=True, ap_conditioning=True,
     use_hns=True, hns_harmonics=48,
     hns_spectral_residual=False, three_comp_v3=False, four_comp_v4=False,
     source_true_v5=True, source_true_v6=True, no_quiet_smooth=True,
-    harm_bins=214, n_erb_noise=128,
+    harm_bins=427, n_erb_noise=128,
     lookahead_blocks=2, exc_stride=4,
     zero_dc_bin=True, fp32_weights=False,
     sub_frame_gate=True, use_burst_head=True,
@@ -487,7 +488,7 @@ class XsrVocos(nn.Module):
             self.source_ctrl_head.bias.data[6] = -4.0
             self.source_ctrl_head.bias.data[7] = -4.0
             if self.source_true_v6:
-                self.source_ctrl_head.bias.data[8] = -3.0  # hf_gate_depth starts near 0 (~0.04)
+                self.source_ctrl_head.bias.data[8] = -2.70 if self.sub_frame_gate else -3.0  # live grad above 0.06 deadzone on v6.1
                 self.source_ctrl_head.bias.data[9] = 0.0   # hf_gate_phase starts at 0 rad
             if self.sub_frame_gate:
                 if cfg.hop_samples % 4 != 0:
@@ -709,7 +710,10 @@ class XsrVocos(nn.Module):
                 b_dec = (1.0 + 9.0 * torch.sigmoid(sc[..., 5])) * (float(self.cfg.sample_rate) / 1000.0)
                 sigma_jit = 0.04 * torch.sigmoid(sc[..., 6])
                 sigma_shim = 0.15 * torch.sigmoid(sc[..., 7])
-                hf_gate_depth = 0.85 * torch.sigmoid(sc[..., 8])
+                if self.sub_frame_gate:
+                    hf_gate_depth = 0.85 * (F.relu(torch.sigmoid(sc[..., 8]) - 0.06) * (1.0 / 0.94))
+                else:
+                    hf_gate_depth = 0.85 * torch.sigmoid(sc[..., 8])
                 hf_gate_phase = 3.14159265 * torch.tanh(sc[..., 9])
 
                 # Live AR(1) cycle jitter/shimmer harmonic carrier (wires channels [6..7] with full grads!)
@@ -778,6 +782,8 @@ class XsrVocos(nn.Module):
                     "re": re,
                     "im": im,
                     "Z_pred": torch.complex(re, im).transpose(1, 2),
+                    "m_re": m_re,
+                    "m_im": m_im,
                     "harm_re": harm_re,
                     "harm_im": harm_im,
                     "noise_re": noise_re,
@@ -873,6 +879,8 @@ class XsrVocos(nn.Module):
                     "re": re,
                     "im": im,
                     "Z_pred": torch.complex(re, im).transpose(1, 2),
+                    "m_re": m_re,
+                    "m_im": m_im,
                     "harm_re": harm_re,
                     "harm_im": harm_im,
                     "noise_re": noise_re,
