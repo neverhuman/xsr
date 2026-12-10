@@ -79,7 +79,8 @@ if grep -q "??" <(pdftotext paper.pdf -); then
   echo "FAIL: unresolved placeholder '??' found in compiled PDF" >&2
   exit 1
 fi
-if ! pdftotext -f 1 -l 1 paper.pdf - | grep -q "Figure 1"; then
+PAGE1_TXT="$(pdftotext -f 1 -l 1 paper.pdf -)"
+if ! grep -q "Figure 1" <<<"${PAGE1_TXT}"; then
   echo "FAIL: Figure 1 caption missing on page 1" >&2
   exit 1
 fi

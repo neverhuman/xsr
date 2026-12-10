@@ -34,7 +34,7 @@ Ranked `/v3` rows at the freeze scorers `1b7d49e` / `9518967` (proven byte-equal
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
 | Piper en_US-amy-medium (VITS, 22.05 kHz) | 0.0588 | [0.0552, 0.0983] | 0.0036 | 4.4428 | 3.549 | 22.43 | 9.524× · 3995WX |
 | Piper VITS lessac-medium (ONNX) | 0.0862 | [0.0761, 0.116] | 0.0146 | 4.3182 | 3.39 | 34.07 | 18.36× · Apple M4 Max |
-| Real Human Jenny Studio L0 (48 kHz) | 0.0891 | [0.0749, 0.1389] | 0.0011 | 4.3718 | 3.515 | 18.05 | — |
+| Real Human Jenny Studio L0 (48 kHz)† | 0.0891 | [0.0749, 0.1389] | 0.0011 | 4.3718 | 3.515 | 18.05 | — |
 | Spark-TTS 0.5B (BiCodec, 16 kHz) | 0.1075 | [0.0798, 0.1379] | 0.016 | 4.3152 | 2.807 | 23.71 | — |
 | Real Human HiFi-TTS test-clean (44.1 kHz) | 0.1152 | [0.0919, 0.1557] | 0.1299 | 4.0679 | 1.6 | 19.46 | — |
 | Coqui VITS-LJSpeech (22.05 kHz) | 0.1204 | [0.1162, 0.1414] | 0 | 4.372 | 3.178 | 21.15 | 1.525× · 3995WX |
@@ -66,6 +66,8 @@ Ranked `/v3` rows at the freeze scorers `1b7d49e` / `9518967` (proven byte-equal
 | Pivo 1.4M (ONNX, 16 kHz) | 0.7888 | [0.7536, 0.8133] | 0.3693 | 4.3215 | 2.383 | 64.05 | 39.58× · Apple M4 Max |
 | eSpeak NG 1.52 (formant, 22.05 kHz) | 1.0029 | [0.9725, 1.0429] | 1.2544 | 1.9559 | 5.561 | 27.09 | — |
 | MeloTTS VITS2 (Sherpa-ONNX, 44.1 kHz) | 1.3479 | [1.2431, 1.4604] | 3.0692 | 2.9221 | 36.229 | 30.64 | 1.083× · 3995WX |
+
+> † *Human narrator Jenny (48 kHz) is scored on 153 in-domain recordings (`jenny_test153_48k`) with different sentences from the 100-sentence `dev_clean100_cased` benchmark — reference only, not ranked against systems on the same text. Her Whisper WER (3.515%) sits at the 3.5% hinge, showing the ASR judge floor for this voice lies at the knee.*
 
 ### Measured today
 
