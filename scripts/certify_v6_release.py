@@ -39,7 +39,9 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -58,6 +60,8 @@ from eval_v6_gate import (
 REPORT_SCHEMA = "xsr.certify_v6_release/v1"
 TRACK_A_ENGINE_ID = "xsr_v6_0_0_trackA_int8"
 TRACK_B_ENGINE_ID = "xsr_v6_0_0_int8"
+PAIRED_BOOTSTRAP_N_BOOT = 200
+PAIRED_BOOTSTRAP_SEED = 20260601
 PARITY_TEXT_DEFAULT = V5_COMPLEX_SUITE[0][1] + "\n\n" + V5_COMPLEX_SUITE[4][1]
 
 # Forbidden dynamic runtime libraries for the Pure-Rust zero-dependency contract
@@ -483,6 +487,122 @@ def extract_track_energy_j(
     return {"joules_per_audio_s": None, "energy_mj_per_audio_sec": None, "source": None}
 
 
+def _align_paired_clip_records(
+    clips_a: dict[str, Any] | list[dict[str, Any]],
+    clips_b: dict[str, Any] | list[dict[str, Any]],
+) -> tuple[list[str], list[Any], list[Any]]:
+    """Align two per-clip mappings/lists by exact `uid`, failing closed on mismatch or <2 clips."""
+    def _to_map(obj: dict[str, Any] | list[dict[str, Any]], label: str) -> dict[str, Any]:
+        if isinstance(obj, dict):
+            return {str(k): v for k, v in obj.items()}
+        if isinstance(obj, list):
+            out: dict[str, Any] = {}
+            for idx, item in enumerate(obj):
+                if not isinstance(item, dict) or not item.get("uid"):
+                    raise ValueError(f"Fail-closed (RT-57): {label}[{idx}] missing 'uid'")
+                uid = str(item["uid"])
+                if uid in out:
+                    raise ValueError(f"Fail-closed (RT-57): duplicate uid {uid!r} in {label}")
+                out[uid] = item
+            return out
+        raise ValueError(f"Fail-closed (RT-57): unsupported clip container for {label}")
+
+    map_a = _to_map(clips_a, "clips_a")
+    map_b = _to_map(clips_b, "clips_b")
+    keys_a = set(map_a.keys())
+    keys_b = set(map_b.keys())
+    if keys_a != keys_b:
+        only_a = sorted(keys_a - keys_b)[:5]
+        only_b = sorted(keys_b - keys_a)[:5]
+        raise ValueError(
+            f"Fail-closed (RT-57): paired clip UID mismatch (only_a={only_a}, only_b={only_b})"
+        )
+    uids = sorted(keys_a)
+    if len(uids) < 2:
+        raise ValueError(f"Fail-closed (RT-57): paired bootstrap requires >= 2 aligned clips, got {len(uids)}")
+    return uids, [map_a[u] for u in uids], [map_b[u] for u in uids]
+
+
+def _extract_scalar_clip_val(item: Any, score_key: str) -> float:
+    val = item.get(score_key) if isinstance(item, dict) else item
+    f = _finite_float_or_none(val)
+    if f is None:
+        raise ValueError(f"Fail-closed (RT-57): non-finite clip score for key {score_key!r}: {val!r}")
+    return f
+
+
+def compute_paired_bootstrap_delta_ci(
+    clips_a: dict[str, Any] | list[dict[str, Any]],
+    clips_b: dict[str, Any] | list[dict[str, Any]],
+    *,
+    score_key: str = "score",
+    pooled_stat_fn: Callable[[list[Any]], float] | None = None,
+    n_boot: int = PAIRED_BOOTSTRAP_N_BOOT,
+    seed: int = PAIRED_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """RT-57 paired clip-level bootstrap CI for ``Δ = stat(clips_a) - stat(clips_b)``.
+
+    Resamples the EXACT SAME clip index draws for both systems (matching `BOOTSTRAP_N_BOOT=200`,
+    `BOOTSTRAP_SEED=20260601`). Supports either per-clip scalar scores or a pooled clip-set
+    evaluator `pooled_stat_fn` (e.g. pooled tile + MOS + WER held-out or full /v3 composite).
+    """
+    uids, aligned_a, aligned_b = _align_paired_clip_records(clips_a, clips_b)
+    n = len(uids)
+    rng = np.random.default_rng(int(seed))
+    boot_indices = rng.integers(0, n, size=(int(n_boot), n))
+
+    if pooled_stat_fn is not None:
+        sa_pt = float(pooled_stat_fn(aligned_a))
+        sb_pt = float(pooled_stat_fn(aligned_b))
+        if not (math.isfinite(sa_pt) and math.isfinite(sb_pt)):
+            raise ValueError("Fail-closed (RT-57): pooled_stat_fn returned non-finite point value")
+        point_delta = sa_pt - sb_pt
+        deltas = np.empty(int(n_boot), dtype=np.float64)
+        for b in range(int(n_boot)):
+            idxs = boot_indices[b]
+            draw_a = [aligned_a[int(i)] for i in idxs]
+            draw_b = [aligned_b[int(i)] for i in idxs]
+            da = float(pooled_stat_fn(draw_a))
+            db = float(pooled_stat_fn(draw_b))
+            if not (math.isfinite(da) and math.isfinite(db)):
+                raise ValueError(f"Fail-closed (RT-57): non-finite paired bootstrap draw {b}")
+            deltas[b] = da - db
+    else:
+        arr_a = np.asarray([_extract_scalar_clip_val(x, score_key) for x in aligned_a], dtype=np.float64)
+        arr_b = np.asarray([_extract_scalar_clip_val(x, score_key) for x in aligned_b], dtype=np.float64)
+        diff = arr_a - arr_b
+        point_delta = float(np.mean(diff))
+        deltas = np.mean(diff[boot_indices], axis=1)
+
+    lo = float(np.percentile(deltas, 2.5))
+    hi = float(np.percentile(deltas, 97.5))
+    return {
+        "paired": True,
+        "n_clips": n,
+        "n_boot": int(n_boot),
+        "seed": int(seed),
+        "point_delta": round(point_delta, 6),
+        "ci95": [round(lo, 6), round(hi, 6)],
+        "strictly_positive": bool(lo > 0.0),
+        "strictly_negative": bool(hi < 0.0),
+        "includes_zero": bool(lo <= 0.0 <= hi),
+    }
+
+
+def _load_paired_clips_json(path_str: str) -> dict[str, Any] | list[dict[str, Any]] | None:
+    if not path_str or not str(path_str).strip():
+        return None
+    p = Path(path_str)
+    if not p.is_file():
+        raise FileNotFoundError(f"Fail-closed (RT-57): paired clips JSON not found: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("clips"), (list, dict)):
+        return raw["clips"]
+    if isinstance(raw, (list, dict)):
+        return raw
+    raise ValueError(f"Fail-closed (RT-57): invalid paired clips JSON schema in {p}")
+
+
 def check_heldout_non_regression(
     cand_score: float | None,
     cand_ci95: list[float] | tuple[float, float] | None,
@@ -490,43 +610,133 @@ def check_heldout_non_regression(
     v5_ci95: list[float] | tuple[float, float] | None,
     *,
     require_ci95: bool = True,
+    require_v5_baseline: bool = True,
+    paired_delta: dict[str, Any] | None = None,
+    cand_heldout_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
+    v5_heldout_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pooled_heldout_fn: Callable[[list[Any]], float] | None = None,
+    n_boot: int = PAIRED_BOOTSTRAP_N_BOOT,
+    seed: int = PAIRED_BOOTSTRAP_SEED,
 ) -> dict[str, Any]:
-    """RT-52 / RT-13 hard gate: candidate held-out sub-score (tile + UTMOS + WER, lower is better)
-    must NOT regress worse than v5 beyond its 95% CI."""
+    """RT-52 / RT-57 hard gate: candidate held-out sub-score (tile + UTMOS + WER, lower is better)
+    must NOT regress worse than v5 on the same `model_select` clips.
+
+    Fail-closed by default when v5 baseline is missing (`require_v5_baseline=True`).
+    Prefers exact paired clip-level bootstrap CI of ``Δ = cand - v5`` (HOLD iff CI lies entirely > 0).
+    """
     cs = _finite_float_or_none(cand_score)
     cci = _valid_ci95_or_none(cand_ci95)
     vs = _finite_float_or_none(v5_score)
     vci = _valid_ci95_or_none(v5_ci95)
 
+    # Compute paired clip-level bootstrap Δ = cand - v5 when clip arrays are provided
+    pdelta = paired_delta
+    if pdelta is None and cand_heldout_clips is not None and v5_heldout_clips is not None:
+        try:
+            pdelta = compute_paired_bootstrap_delta_ci(
+                cand_heldout_clips,
+                v5_heldout_clips,
+                score_key="heldout_score",
+                pooled_stat_fn=pooled_heldout_fn,
+                n_boot=n_boot,
+                seed=seed,
+            )
+        except ValueError as exc:
+            return {
+                "checked": True,
+                "pass": False,
+                "method": "paired_clip_bootstrap_delta",
+                "reason": f"paired_bootstrap_error:{exc}",
+                "candidate_heldout_score": cs,
+                "candidate_heldout_ci95": cci,
+                "v5_heldout_score": vs,
+                "v5_heldout_ci95": vci,
+                "delta_vs_v5": None,
+                "paired_delta_ci95": None,
+            }
+
+    if isinstance(pdelta, dict):
+        d_ci = _valid_ci95_or_none(pdelta.get("ci95"))
+        d_pt = _finite_float_or_none(pdelta.get("point_delta"))
+        if d_ci is None:
+            return {
+                "checked": True,
+                "pass": False,
+                "method": "paired_clip_bootstrap_delta",
+                "reason": "missing_paired_delta_ci95_fail_closed",
+                "candidate_heldout_score": cs,
+                "candidate_heldout_ci95": cci,
+                "v5_heldout_score": vs,
+                "v5_heldout_ci95": vci,
+                "delta_vs_v5": d_pt,
+                "paired_delta_ci95": None,
+            }
+        # Lower held-out penalty is better -> regression iff 95% CI of Δ = cand - v5 lies entirely > 0
+        regressed = bool(d_ci[0] > 0.0)
+        return {
+            "checked": True,
+            "pass": not regressed,
+            "method": "paired_clip_bootstrap_delta",
+            "reason": (
+                f"paired_heldout_regression_ci_above_zero: delta={d_pt} ci95={d_ci}"
+                if regressed
+                else "paired_delta_ci95_includes_zero_or_improves"
+            ),
+            "candidate_heldout_score": round(cs, 6) if cs is not None else None,
+            "candidate_heldout_ci95": cci,
+            "v5_heldout_score": round(vs, 6) if vs is not None else None,
+            "v5_heldout_ci95": vci,
+            "delta_vs_v5": round(d_pt, 6) if d_pt is not None else None,
+            "paired_delta_ci95": d_ci,
+            "paired_bootstrap": pdelta,
+        }
+
     if vs is None and vci is None:
+        if require_v5_baseline:
+            return {
+                "checked": True,
+                "pass": False,
+                "method": "missing_baseline_fail_closed",
+                "reason": "missing_v5_heldout_baseline_fail_closed",
+                "candidate_heldout_score": cs,
+                "candidate_heldout_ci95": cci,
+                "v5_heldout_score": None,
+                "v5_heldout_ci95": None,
+                "delta_vs_v5": None,
+                "paired_delta_ci95": None,
+            }
         return {
             "checked": False,
             "pass": True,
+            "method": "skipped_explicit_no_v5_baseline",
             "reason": "v5_heldout_baseline_not_provided",
             "candidate_heldout_score": cs,
             "candidate_heldout_ci95": cci,
             "v5_heldout_score": None,
             "v5_heldout_ci95": None,
             "delta_vs_v5": None,
+            "paired_delta_ci95": None,
         }
     if cs is None:
         return {
             "checked": True,
             "pass": False,
+            "method": "unpaired_ci_fallback",
             "reason": "missing_candidate_heldout_score",
             "candidate_heldout_score": None,
             "candidate_heldout_ci95": cci,
             "v5_heldout_score": vs,
             "v5_heldout_ci95": vci,
             "delta_vs_v5": None,
+            "paired_delta_ci95": None,
         }
     delta = round(cs - vs, 6) if vs is not None else None
     if vci is not None and cci is not None:
-        # Lower held-out penalty is better; regression beyond CI iff candidate lower bound > v5 upper bound
         regressed = bool(cci[0] > vci[1])
         return {
             "checked": True,
             "pass": not regressed,
+            "method": "unpaired_ci_fallback",
             "reason": (
                 f"heldout_regression_beyond_ci: cand_ci95={cci} > v5_ci95={vci}"
                 if regressed
@@ -537,23 +747,27 @@ def check_heldout_non_regression(
             "v5_heldout_score": round(vs, 6) if vs is not None else None,
             "v5_heldout_ci95": vci,
             "delta_vs_v5": delta,
+            "paired_delta_ci95": None,
         }
     if require_ci95:
         return {
             "checked": True,
             "pass": False,
+            "method": "unpaired_ci_fallback",
             "reason": "missing_heldout_ci95_fail_closed",
             "candidate_heldout_score": round(cs, 6),
             "candidate_heldout_ci95": cci,
             "v5_heldout_score": round(vs, 6) if vs is not None else None,
             "v5_heldout_ci95": vci,
             "delta_vs_v5": delta,
+            "paired_delta_ci95": None,
         }
     if vs is not None:
         regressed = bool(cs > vs)
         return {
             "checked": True,
             "pass": not regressed,
+            "method": "point_fallback",
             "reason": (
                 f"heldout_point_regression: cand={cs:.6f} > v5={vs:.6f}"
                 if regressed
@@ -564,16 +778,19 @@ def check_heldout_non_regression(
             "v5_heldout_score": round(vs, 6),
             "v5_heldout_ci95": vci,
             "delta_vs_v5": delta,
+            "paired_delta_ci95": None,
         }
     return {
         "checked": True,
         "pass": False,
+        "method": "unpaired_ci_fallback",
         "reason": "incomplete_v5_heldout_baseline",
         "candidate_heldout_score": round(cs, 6),
         "candidate_heldout_ci95": cci,
         "v5_heldout_score": vs,
         "v5_heldout_ci95": vci,
         "delta_vs_v5": delta,
+        "paired_delta_ci95": None,
     }
 
 
@@ -631,17 +848,26 @@ def decide_release_winner(
     track_b: dict[str, Any],
     *,
     require_ci95: bool = True,
+    require_v5_baseline: bool = True,
     v5_heldout_score: float | None = None,
     v5_heldout_ci95: list[float] | tuple[float, float] | None = None,
+    track_a_heldout_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
+    track_b_heldout_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
+    v5_heldout_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pooled_heldout_fn: Callable[[list[Any]], float] | None = None,
+    track_a_composite_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
+    track_b_composite_clips: dict[str, Any] | list[dict[str, Any]] | None = None,
+    pooled_composite_fn: Callable[[list[Any]], float] | None = None,
+    paired_composite_delta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compare Track A vs Track B strictly by Jepson's Release Decision Rule on `model_select` (RT-52).
+    """Compare Track A vs Track B strictly by Jepson's Release Decision Rule on `model_select` (RT-52 / RT-57).
 
     Rule order (fail-closed):
       0. RT-52 Guard: EVERY provided track MUST have `eval_split == "model_select"` (refuses `locked_test` / `test_153`!).
       1. Pass EVERY hard gate (verify, 0-ULP parity, ldd zero-Python/ONNX/BLAS, eval_v6_gate, finite /v3,
-         and RT-52 held-out non-regression vs v5 beyond 95% CI when v5 baseline is supplied).
-      2. Lowest `v6 Super-Loss (/v3)` when 95% bootstrap CIs do NOT overlap.
-      3. Tie-break on overlapping 95% CIs by lowest measured `J / audio-s` (fail-closed if energy missing).
+         and RT-57 fail-closed held-out non-regression vs v5 on the same `model_select` clips — paired Δ CI preferred).
+      2. Lowest `v6 Super-Loss (/v3)` when paired Δ = B − A 95% CI excludes 0 (or non-overlapping CIs fallback).
+      3. Tie-break when CI includes 0 (or CIs overlap) by lowest measured `J / audio-s` (fail-closed if energy missing).
     """
     a_id = str(track_a.get("engine_id") or TRACK_A_ENGINE_ID)
     b_id = str(track_b.get("engine_id") or TRACK_B_ENGINE_ID)
@@ -653,13 +879,17 @@ def decide_release_winner(
     a_failed = list(track_a.get("failed_gates") or [])
     b_failed = list(track_b.get("failed_gates") or [])
 
-    # RT-52 held-out non-regression hard gate against v5 (tile + UTMOS + WER)
+    # RT-52 / RT-57 held-out non-regression hard gate against v5 (tile + UTMOS + WER)
     a_ho_check = check_heldout_non_regression(
         track_a.get("v3_heldout_score"),
         track_a.get("v3_heldout_ci95"),
         v5_heldout_score,
         v5_heldout_ci95,
         require_ci95=require_ci95,
+        require_v5_baseline=require_v5_baseline,
+        cand_heldout_clips=track_a_heldout_clips,
+        v5_heldout_clips=v5_heldout_clips,
+        pooled_heldout_fn=pooled_heldout_fn,
     )
     b_ho_check = check_heldout_non_regression(
         track_b.get("v3_heldout_score"),
@@ -667,6 +897,10 @@ def decide_release_winner(
         v5_heldout_score,
         v5_heldout_ci95,
         require_ci95=require_ci95,
+        require_v5_baseline=require_v5_baseline,
+        cand_heldout_clips=track_b_heldout_clips,
+        v5_heldout_clips=v5_heldout_clips,
+        pooled_heldout_fn=pooled_heldout_fn,
     )
     if a_ho_check["checked"] and not a_ho_check["pass"]:
         a_failed.append(f"rt52.heldout_non_regression_vs_v5:{a_ho_check['reason']}")
@@ -675,6 +909,20 @@ def decide_release_winner(
 
     a_ok = bool(track_a.get("hard_gates_pass")) and (not a_ho_check["checked"] or a_ho_check["pass"])
     b_ok = bool(track_b.get("hard_gates_pass")) and (not b_ho_check["checked"] or b_ho_check["pass"])
+
+    # Optional RT-57 paired A-vs-B composite delta (Δ = track_b - track_a)
+    comp_pdelta = paired_composite_delta
+    comp_pdelta_err: str | None = None
+    if comp_pdelta is None and track_a_composite_clips is not None and track_b_composite_clips is not None:
+        try:
+            comp_pdelta = compute_paired_bootstrap_delta_ci(
+                track_b_composite_clips,
+                track_a_composite_clips,
+                score_key="composite_score",
+                pooled_stat_fn=pooled_composite_fn,
+            )
+        except ValueError as exc:
+            comp_pdelta_err = str(exc)
 
     comparison = [
         {
@@ -728,6 +976,7 @@ def decide_release_winner(
             "winner_engine_id": winner_engine_id,
             "stage": stage,
             "ci_overlap": ci_overlap_val,
+            "paired_composite_delta_b_minus_a": comp_pdelta,
             "reason": reason,
             "comparison_table": comparison,
         }
@@ -793,42 +1042,91 @@ def decide_release_winner(
             reason="Fail-closed HOLD: finite v6 Super-Loss (/v3) composite_score missing on an eligible track.",
         )
 
-    ov = cis_overlap(track_a.get("v3_composite_ci95"), track_b.get("v3_composite_ci95"))
-    if ov is None and require_ci95:
+    # Stage 2 (RT-57): Prefer exact paired clip-level bootstrap Δ = B - A when available!
+    if comp_pdelta_err is not None:
         return _result(
             ship_ready=False,
             winner_track=None,
             winner_engine_id=None,
-            stage="missing_ci95_fail_closed",
+            stage="rt57_paired_composite_bootstrap_error",
             ci_overlap_val=None,
-            reason="Fail-closed HOLD (RT-22): 95% bootstrap CI (`composite_ci95`) missing on an eligible track.",
+            reason=f"Fail-closed HOLD (RT-57): paired A-vs-B composite bootstrap failed: {comp_pdelta_err}",
         )
 
-    # Stage 2: Non-overlapping 95% CIs -> strictly lowest v6 Super-Loss (/v3)
-    if ov is False:
-        if sa < sb:
+    if isinstance(comp_pdelta, dict):
+        d_ci = _valid_ci95_or_none(comp_pdelta.get("ci95"))
+        d_pt = _finite_float_or_none(comp_pdelta.get("point_delta"))
+        if d_ci is None:
+            return _result(
+                ship_ready=False,
+                winner_track=None,
+                winner_engine_id=None,
+                stage="missing_ci95_fail_closed",
+                ci_overlap_val=None,
+                reason="Fail-closed HOLD (RT-57): paired A-vs-B composite delta CI95 missing/invalid.",
+            )
+        if d_ci[1] < 0.0:
+            return _result(
+                ship_ready=True,
+                winner_track="track_b",
+                winner_engine_id=b_id,
+                stage="v3_superloss_paired_delta_ci",
+                ci_overlap_val=False,
+                reason=(
+                    f"Track B ({b_id}) wins on paired clip-level bootstrap Δ(B-A) 95% CI < 0: "
+                    f"delta={d_pt:.4f} ci95={d_ci}."
+                ),
+            )
+        if d_ci[0] > 0.0:
             return _result(
                 ship_ready=True,
                 winner_track="track_a",
                 winner_engine_id=a_id,
+                stage="v3_superloss_paired_delta_ci",
+                ci_overlap_val=False,
+                reason=(
+                    f"Track A ({a_id}) wins on paired clip-level bootstrap Δ(B-A) 95% CI > 0: "
+                    f"delta={d_pt:.4f} ci95={d_ci}."
+                ),
+            )
+        ov = True
+    else:
+        ov = cis_overlap(track_a.get("v3_composite_ci95"), track_b.get("v3_composite_ci95"))
+        if ov is None and require_ci95:
+            return _result(
+                ship_ready=False,
+                winner_track=None,
+                winner_engine_id=None,
+                stage="missing_ci95_fail_closed",
+                ci_overlap_val=None,
+                reason="Fail-closed HOLD (RT-22): 95% bootstrap CI (`composite_ci95`) missing on an eligible track.",
+            )
+
+        # Stage 2 fallback: Non-overlapping 95% CIs -> strictly lowest v6 Super-Loss (/v3)
+        if ov is False:
+            if sa < sb:
+                return _result(
+                    ship_ready=True,
+                    winner_track="track_a",
+                    winner_engine_id=a_id,
+                    stage="v3_superloss_non_overlapping_ci",
+                    ci_overlap_val=False,
+                    reason=(
+                        f"Track A ({a_id}) wins on non-overlapping /v3 Super-Loss 95% CI: "
+                        f"{sa:.4f} {track_a.get('v3_composite_ci95')} < {sb:.4f} {track_b.get('v3_composite_ci95')}."
+                    ),
+                )
+            return _result(
+                ship_ready=True,
+                winner_track="track_b",
+                winner_engine_id=b_id,
                 stage="v3_superloss_non_overlapping_ci",
                 ci_overlap_val=False,
                 reason=(
-                    f"Track A ({a_id}) wins on non-overlapping /v3 Super-Loss 95% CI: "
-                    f"{sa:.4f} {track_a.get('v3_composite_ci95')} < {sb:.4f} {track_b.get('v3_composite_ci95')}."
+                    f"Track B ({b_id}) wins on non-overlapping /v3 Super-Loss 95% CI: "
+                    f"{sb:.4f} {track_b.get('v3_composite_ci95')} < {sa:.4f} {track_a.get('v3_composite_ci95')}."
                 ),
             )
-        return _result(
-            ship_ready=True,
-            winner_track="track_b",
-            winner_engine_id=b_id,
-            stage="v3_superloss_non_overlapping_ci",
-            ci_overlap_val=False,
-            reason=(
-                f"Track B ({b_id}) wins on non-overlapping /v3 Super-Loss 95% CI: "
-                f"{sb:.4f} {track_b.get('v3_composite_ci95')} < {sa:.4f} {track_a.get('v3_composite_ci95')}."
-            ),
-        )
 
     # Stage 3: Overlapping 95% CIs (or CI not required and checked) -> tie-break by lowest measured J / audio-s
     ja = _finite_float_or_none(track_a.get("joules_per_audio_s"))
@@ -1219,12 +1517,20 @@ def main() -> int:
     ap.add_argument("--track-b-joules-per-audio-s", type=float, default=None, help="Measured J/audio-s for Track B")
     ap.add_argument("--track-b-neon-sha256", default="", help="Cross-arch aarch64 NEON 0-ULP SHA-256 for Track B")
     ap.add_argument("--track-b-avx2-sha256", default="", help="Cross-arch x86_64 AVX2 0-ULP SHA-256 for Track B")
-    # RT-52 baselines & Phase 2 one-shot locked_test report (winner ONLY)
+    # RT-52 / RT-57 baselines, paired clip manifests, & Phase 2 one-shot locked_test report (winner ONLY)
     ap.add_argument(
         "--v5-model-select-v3-receipt",
         default="",
-        help="Optional v5 /v3 receipt on model_select for RT-52 held-out non-regression hard gate (tile+UTMOS+WER vs v5 CI)",
+        help="Required (unless --allow-missing-v5-baseline) v5 /v3 receipt on model_select for RT-52/RT-57 held-out non-regression hard gate",
     )
+    ap.add_argument(
+        "--allow-missing-v5-baseline",
+        action="store_true",
+        help="Smoke-test override ONLY: allow running without --v5-model-select-v3-receipt (release mode fails closed!)",
+    )
+    ap.add_argument("--track-a-clips-json", default="", help="Optional Track A model_select per-clip scores JSON for RT-57 paired bootstrap")
+    ap.add_argument("--track-b-clips-json", default="", help="Optional Track B model_select per-clip scores JSON for RT-57 paired bootstrap")
+    ap.add_argument("--v5-model-select-clips-json", default="", help="Optional v5 model_select per-clip scores JSON for RT-57 paired bootstrap")
     ap.add_argument(
         "--run-winner-locked-test",
         action="store_true",
@@ -1268,6 +1574,9 @@ def main() -> int:
     sentinel_joblib = args.sentinel_joblib if (args.sentinel_joblib and Path(args.sentinel_joblib).is_file()) else ""
 
     v5_ms_v3 = load_v3_superloss_receipt(args.v5_model_select_v3_receipt) if args.v5_model_select_v3_receipt else None
+    a_clips = _load_paired_clips_json(args.track_a_clips_json)
+    b_clips = _load_paired_clips_json(args.track_b_clips_json)
+    v5_ms_clips = _load_paired_clips_json(args.v5_model_select_clips_json)
 
     # Phase 1 (RT-52): Track A vs Track B selection strictly on `model_select` (NEVER `locked_test`/`test_153`)
     track_a_rep = certify_single_track(
@@ -1333,8 +1642,14 @@ def main() -> int:
     decision = decide_release_winner(
         track_a_rep["candidate_summary"],
         track_b_rep["candidate_summary"],
+        require_v5_baseline=(not args.allow_missing_v5_baseline),
         v5_heldout_score=(v5_ms_v3.get("heldout_composite_score") if v5_ms_v3 else None),
         v5_heldout_ci95=(v5_ms_v3.get("heldout_ci95") if v5_ms_v3 else None),
+        track_a_heldout_clips=a_clips,
+        track_b_heldout_clips=b_clips,
+        v5_heldout_clips=v5_ms_clips,
+        track_a_composite_clips=a_clips,
+        track_b_composite_clips=b_clips,
     )
 
     selection_ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
