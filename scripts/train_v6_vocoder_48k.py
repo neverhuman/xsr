@@ -1031,6 +1031,7 @@ def main() -> None:
         "rho_gate": w1_gate.describe(),
         "rho_schedule": {"levels": list(rho_levels), "rho0": args.rho0, "transfer_min": args.transfer_min,
                          "floor": args.rho_floor},
+        "controller_refresh_every": int(args.controller_refresh_every),
         "physio_diag": {"enabled": not args.no_physio_diag and args.physio_diag_max_clips > 0,
                         "max_clips": args.physio_diag_max_clips, "timeout_s": args.physio_diag_timeout_s,
                         "diagnostic_only": True},

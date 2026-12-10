@@ -2052,6 +2052,11 @@ def main() -> None:
         "core_only_adamw": bool(args.core_only_adamw),
         "controller_gram": bool(args.controller_gram),
         "controller_gram_precision": args.controller_gram_precision if args.controller_gram else None,
+        "controller_refresh_every": int(args.controller_refresh_every),
+        "use_slm_disc": bool(args.use_slm_disc),
+        "slm_adv_weight": float(args.slm_adv_weight) if args.use_slm_disc else 0.0,
+        "mel_l1_anneal_end": float(args.mel_l1_anneal_end),
+        "mod_spec_weight": float(args.mod_spec_weight),
         "rho": {"rho0": rho_sched.rho, "floor": args.rho_floor, "target": rho_top, "ladder": rho_ladder,
                 "transfer_min": args.transfer_min},
         "gates": {"anchor_tol": args.gate_anchor_tol, "p15_target_ms": args.gate_p15_target_ms,
@@ -3350,6 +3355,7 @@ def main() -> None:
         ctrl_B = 0.0
         aux_share = 0.0
         g0_norm_pre_clip: float | None = None
+        stale_vs_fresh_cos: float | None = None
         if core_only_opt is not None:
             if args.grad_clip > 0.0:
                 g0, g0_norm_pre_clip = clip_grad_list_norm(g0, args.grad_clip)
@@ -3370,7 +3376,30 @@ def main() -> None:
             if use_fast_preweighted and "__fast_aux__" in reduced:
                 ctrl_step = controller.combine_preweighted(g0, reduced["__fast_aux__"], protected=protected)
             else:
+                # On refresh steps when --controller-refresh-every > 1, measure cosine between stale-EMA
+                # preweighted aux direction and fresh per-family direction for red-team auditability.
+                _stale_w = (
+                    controller.cached_family_weights(fam_grads.keys())
+                    if (refresh_every > 1 and fam_grads)
+                    else None
+                )
                 ctrl_step = controller.combine(g0, fam_grads, protected=protected)
+                if _stale_w is not None and ctrl_step.ok:
+                    _fd = ctrl_step.diagnostics.get("families", {})
+                    _dot = _ns2 = _nf2 = 0.0
+                    for _f, _gl in fam_grads.items():
+                        _ws = float(_stale_w.get(_f, 0.0))
+                        _df = float(_fd.get(_f, {}).get("d", 0.0))
+                        _cf = float(_fd.get(_f, {}).get("c", 0.0))
+                        _wf = (_cf / _df) if (_df > 0.0 and _cf > 0.0) else 0.0
+                        if _ws == 0.0 and _wf == 0.0:
+                            continue
+                        _n2 = sum(float((t.float() * t.float()).sum()) for t in _gl)
+                        _dot += _ws * _wf * _n2
+                        _ns2 += (_ws * _ws) * _n2
+                        _nf2 += (_wf * _wf) * _n2
+                    if _ns2 > 0.0 and _nf2 > 0.0:
+                        stale_vs_fresh_cos = float(_dot / math.sqrt(_ns2 * _nf2))
             ctrl_reason = str(ctrl_step.reason)
             cdiag = ctrl_step.diagnostics
             mc = cdiag.get("min_protected_cos")
@@ -3422,6 +3451,7 @@ def main() -> None:
                 "B": round(ctrl_B, 5),
                 "aux_share": round(aux_share, 6),
                 "min_cos": round(ctrl_min_cos, 4) if ctrl_min_cos is not None else None,
+                "stale_vs_fresh_cos": round(stale_vs_fresh_cos, 6) if stale_vs_fresh_cos is not None else None,
                 "ctrl_reason": ctrl_reason,
                 "fam_loss": {f: round(v, 5) for f, v in sorted(fam_vals.items())},
                 "fam_c": {f: round(d["c"], 5) for f, d in sorted(fam_ctrl.items())},
