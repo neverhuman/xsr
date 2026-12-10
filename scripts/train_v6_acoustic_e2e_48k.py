@@ -1947,8 +1947,13 @@ def main() -> None:
             if _is_state_dict(rck.get("disc_bs")) and _is_state_dict(rck.get("disc_tri")):
                 _load_state_checked(disc_bs, rck["disc_bs"], label="--resume[disc_bs]")
                 _load_state_checked(disc_tri, rck["disc_tri"], label="--resume[disc_tri]")
-                if args.use_slm_disc and wavlm is not None and _is_state_dict(rck.get("slm_disc")):
-                    _load_state_checked(wavlm.slm_head, rck["slm_disc"], label="--resume[slm_disc]")
+                if args.use_slm_disc and wavlm is not None:
+                    if _is_state_dict(rck.get("slm_disc")):
+                        _load_state_checked(wavlm.slm_head, rck["slm_disc"], label="--resume[slm_disc]")
+                    else:
+                        print(f"[{tag}] resume: checkpoint predates slm_disc; restarting opt_d/sched_d cleanly", flush=True)
+                        rck["opt_d"] = None
+                        rck["sched_d"] = None
             else:
                 print(f"[{tag}] resume: checkpoint predates discriminator saving; discriminators and their "
                       "optimizer restart from scratch", flush=True)
@@ -2372,11 +2377,12 @@ def main() -> None:
                         for mk, mv in rf.items():
                             acc_ref.setdefault(mk, []).append(mv)
                     else:
+                        _f0_c_dev = (1024.0 if voc_cfg.win_samples == 1920 else 0.5 * float(voc_cfg.win_samples)) / float(sr_v)
                         sm = hpl_v6.evaluate_sentinel_metrics(
-                            syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c, f0_first_center_s=1024.0 / float(sr_v),
+                            syn_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c, f0_first_center_s=_f0_c_dev,
                         )
                         sm_r = hpl_v6.evaluate_sentinel_metrics(
-                            gt_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c, f0_first_center_s=1024.0 / float(sr_v),
+                            gt_ct, gt_ct, f0_hz=f0_c, vuv=vuv_c, f0_first_center_s=_f0_c_dev,
                         )
                         for mk, mv in sm.items():
                             acc_gen.setdefault(mk, []).append(mv)
@@ -3386,20 +3392,28 @@ def main() -> None:
                 ctrl_step = controller.combine(g0, fam_grads, protected=protected)
                 if _stale_w is not None and ctrl_step.ok:
                     _fd = ctrl_step.diagnostics.get("families", {})
-                    _dot = _ns2 = _nf2 = 0.0
-                    for _f, _gl in fam_grads.items():
+                    _ws_map: dict[str, float] = {}
+                    _wf_map: dict[str, float] = {}
+                    for _f in fam_grads:
                         _ws = float(_stale_w.get(_f, 0.0))
                         _df = float(_fd.get(_f, {}).get("d", 0.0))
                         _cf = float(_fd.get(_f, {}).get("c", 0.0))
                         _wf = (_cf / _df) if (_df > 0.0 and _cf > 0.0) else 0.0
-                        if _ws == 0.0 and _wf == 0.0:
-                            continue
-                        _n2 = sum(float((t.float() * t.float()).sum()) for t in _gl)
-                        _dot += _ws * _wf * _n2
-                        _ns2 += (_ws * _ws) * _n2
-                        _nf2 += (_wf * _wf) * _n2
-                    if _ns2 > 0.0 and _nf2 > 0.0:
-                        stale_vs_fresh_cos = float(_dot / math.sqrt(_ns2 * _nf2))
+                        if _ws != 0.0 or _wf != 0.0:
+                            _ws_map[_f] = _ws
+                            _wf_map[_f] = _wf
+                    if _ws_map:
+                        _f_active = list(_ws_map.keys())
+                        _n_p = len(fam_grads[_f_active[0]])
+                        _dot = _ns2 = _nf2 = 0.0
+                        for _pi in range(_n_p):
+                            _vs = sum(_ws_map[_f] * fam_grads[_f][_pi].float() for _f in _f_active)
+                            _vf = sum(_wf_map[_f] * fam_grads[_f][_pi].float() for _f in _f_active)
+                            _dot += float((_vs * _vf).sum())
+                            _ns2 += float((_vs * _vs).sum())
+                            _nf2 += float((_vf * _vf).sum())
+                        if _ns2 > 0.0 and _nf2 > 0.0:
+                            stale_vs_fresh_cos = float(_dot / math.sqrt(_ns2 * _nf2))
             ctrl_reason = str(ctrl_step.reason)
             cdiag = ctrl_step.diagnostics
             mc = cdiag.get("min_protected_cos")
