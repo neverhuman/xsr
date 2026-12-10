@@ -3,7 +3,7 @@
 // (RT-51): a speed is only comparable with speeds from the same machine. Human recordings are listed in
 // place, unnumbered, so a reader sees where they fall. Rows still being scored are named below the table.
 
-import { FailClosedError, isHuman, isXsrV6 } from "./loader.ts";
+import { FailClosedError, isHuman, isLegacyXsr, isXsrV6 } from "./loader.ts";
 import { normalizeCpuModel, shortMachine } from "./speedhost.ts";
 import type { Leaderboard, Row } from "./types.ts";
 
@@ -48,16 +48,21 @@ export function renderReadmeTable(lb: Leaderboard): ReadmeTable {
     })
     .sort((a, b) => (a.composite as number) - (b.composite as number) || a.engineId.localeCompare(b.engineId));
   const lines: string[] = [
-    "| # | System | v6 Super-Loss ↓ (95% CI) | Held-out ↓ | UTMOS22 ↑ | WER % ↓ | Output | Speed, × real time (machine) |",
-    "| ---: | :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
+    "| # | System | v6 Super-Loss ↓ (95% CI) | Held-out ↓ | UTMOS22 ↑ | WER % ↓ | Tile % ↓ | Output | Speed, × real time (machine) |",
+    "| ---: | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
   ];
+  // A human corpus scored on a different number of clips than the systems is on different sentences (the
+  // narrator's own test set): it is marked with a dagger, which the README explains under the table (RT-66).
+  const sysClips = ranked.filter((r) => !isHuman(r)).map((r) => r.nClips);
+  const majority = sysClips.sort((a, b) => sysClips.filter((v) => v === b).length - sysClips.filter((v) => v === a).length)[0] ?? null;
   let n = 0;
   for (const r of ranked) {
     const human = isHuman(r);
     const ci = r.compositeCi as readonly [number, number];
     let name = cell(r.displayName);
-    if (human) name = `*Human recording: ${name.replace(/^Real Human\s+/i, "")}*`;
+    if (human) name = `*Human recording: ${name.replace(/^Real Human\s+/i, "")}*${majority !== null && r.nClips !== majority ? " †" : ""}`;
     else if (isXsrV6(r)) name = `**${name}**`;
+    else if (isLegacyXsr(r)) name = `${name} *(earlier XSR release; not drawn on the hero, RT-7)*`;
     const score = `${f3(r.composite as number)} (${f3(ci[0])}–${f3(ci[1])})`;
     lines.push(
       [
@@ -67,6 +72,7 @@ export function renderReadmeTable(lb: Leaderboard): ReadmeTable {
         f3(r.heldout as number),
         r.utmos === null ? "n/a" : r.utmos.toFixed(2),
         r.werPct === null ? "n/a" : r.werPct.toFixed(2),
+        r.rawTilePct === null ? "n/a" : r.rawTilePct.toFixed(2),
         kHz(r.nativeSrHz),
         human ? "n/a" : speedCell(r),
       ]
