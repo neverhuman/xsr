@@ -1061,12 +1061,16 @@ class Hvo6WaveformFamilySuite(nn.Module):
         f0_first_center_s: float = 0.0,
         ref_bank: Any = None,
     ) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
+        from .contracts import resample_mask
         from .coupling import _shift_crop_pad
 
         y_hat = wav_syn.float()
         y_ref = wav_gt.float()
         y_d2 = wav_syn_draw2.float() if wav_syn_draw2 is not None else None
         eff_f0_t0 = float(f0_first_center_s)
+        # Masks as seen by F2/F4/F6/F7.  F1 consumes the original tracks and is corrected through its first-centre
+        # offset (below); the others take the track itself, so it must follow the augmentation shift.
+        vuv_m, f0_m = vuv, f0_hz
 
         # Optional non-circular twin_view applied identically to (y_hat, y_ref[, y_d2]) during training only
         if apply_twin_view and self.training and self.use_twin_view and y_hat.shape[-1] >= 64:
@@ -1075,6 +1079,14 @@ class Hvo6WaveformFamilySuite(nn.Module):
             if y_d2 is not None:
                 y_d2 = _shift_crop_pad(y_d2, int(tv_p["shift"]), 48) * tv_p["gain"].to(y_d2.dtype)
             eff_f0_t0 = eff_f0_t0 + float(tv_p["shift"]) / float(self.sr)
+            # twin_view delays the audio by `shift` samples (positive = later); a 10 ms-hop mask frame therefore
+            # describes audio `shift / sr` seconds later.  Same convention/interpolation as F1's first-centre path.
+            if int(tv_p["shift"]) != 0:
+                _ds = float(tv_p["shift"]) / float(self.sr)
+                if vuv is not None:
+                    vuv_m = resample_mask(vuv, vuv.shape[-1], y_hat, first_center_s=_ds, dst_hop_s=0.010)
+                if f0_hz is not None:
+                    f0_m = resample_mask(f0_hz, f0_hz.shape[-1], y_hat, first_center_s=_ds, dst_hop_s=0.010)
 
         cache = self._stft_cache_cls()
 
@@ -1082,7 +1094,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
             y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv, cache=cache,
             ref_first_center_s=eff_f0_t0, update_bank=update_banks,
         )
-        l_f2, d2 = self.f2_fric(y_hat, y_ref, voicing_ref=vuv, cache=cache)
+        l_f2, d2 = self.f2_fric(y_hat, y_ref, voicing_ref=vuv_m, cache=cache)
         if y_d2 is not None:
             z1 = self._tex_emb(y_hat)
             z2 = self._tex_emb(y_d2)
@@ -1096,7 +1108,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
         l_f3 = l_f3 + self.f3_onset_slope_weight * l_os
         d3["onset_slope"] = l_os.detach()
 
-        l_f4, d4 = self.f4_tract(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv, cache=cache)
+        l_f4, d4 = self.f4_tract(y_hat, y_ref, f0_ref=f0_m, voicing_ref=vuv_m, cache=cache)
 
         ref_loc, ref_scale = self._resolve_ref_state(ref_bank, y_hat.device, y_hat.dtype)
         l_f5, d5 = self.f5_coupling(
@@ -1117,11 +1129,11 @@ class Hvo6WaveformFamilySuite(nn.Module):
         d5["swd"] = l_swd.detach()
         d5["cov"] = l_cov.detach()
 
-        l_f6, d6 = self.f6_phase(y_hat, y_ref, f0_ref=f0_hz, voicing_ref=vuv)
+        l_f6, d6 = self.f6_phase(y_hat, y_ref, f0_ref=f0_m, voicing_ref=vuv_m)
 
         with torch.no_grad():
-            resp_states = self._resp_masks(y_ref, voicing=vuv)
-        l_f7, d7 = self.f7_breath(y_hat, y_ref, states=resp_states, voicing_ref=vuv)
+            resp_states = self._resp_masks(y_ref, voicing=vuv_m)
+        l_f7, d7 = self.f7_breath(y_hat, y_ref, states=resp_states, voicing_ref=vuv_m)
         d7 = dict(d7)
         if y_hat.shape[0] >= 2:
             b_mask = resp_states["breath"]
