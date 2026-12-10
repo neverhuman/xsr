@@ -25,4 +25,4 @@ _Unmeasured v6 physiological or pinned-judge perceptual terms are never scored a
 
 | System | Category | SR | RTFx ↑ | Modelled Power (assumed W) ↓ | Modelled $/1M Chars ↓ | v6 Super-Loss ↓ | Held-out Loss ↓ | Max Clock (4–7k) ↓ | 8-PC (4–7k) ↓ | PCT Dist ↓ | PSHT 2–4k | Air 12k ↓ | UTMOS ↑ | WER ↓ | Sentinel/JPC ↑ |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Piper VITS lessac-medium (ONNX) | `oss_cpu` | 22.1k (16k arch) | 18.4x | 292.9 / 356.0 ms | 245 mW | $0.0347 | _pending_ | — | +1.27 dB | 34.1% | 0.168 | 0.311 | — | 4.32 | — | — |
+| Still Pending (fixture) | `oss_cpu` | 24k (16k arch) | 4.7x | 1255.3 / 1296.7 ms | 964 mW | $0.14 | _pending_ | — | +2.80 dB | 23.8% | 0.142 | 0.550 | — | 4.48 | 1.52% | — |

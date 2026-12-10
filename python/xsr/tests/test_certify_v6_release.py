@@ -1095,3 +1095,110 @@ def test_rt61_raw_missing_fails_closed_pooled_wer_and_system_draws():
     draws_bad_sha = {**draws_cand_tile_reg, "uid_list_sha256": "b" * 64, "paired_bootstrap_draws": {**draws_cand_tile_reg["paired_bootstrap_draws"], "uid_list_sha256": "b" * 64}}
     with pytest.raises(ValueError, match="uid_list_sha256 mismatch"):
         c_mod.compute_paired_bootstrap_delta_ci(draws_bad_sha, draws_v5, score_key="composite_score")
+
+
+def test_rt64_release_requires_ranked_humans_and_checks_selection_paths(tmp_path: Path):
+    """RT-64(a)/(b) + checkable selection_integrity: release certifier and XSR_PAPER_FINAL=1 refuse pending Jenny, and Phase-1 dev_clean100 paths fail closed."""
+    bin_path = Path("/bin/true")
+    if not bin_path.is_file():
+        pytest.skip("/bin/true unavailable on platform")
+
+    # (a) Certifier with --require-ranked-humans fails closed on a directory where real_human_jenny_l0_48k is pending
+    eng_dir = tmp_path / "engines_pending_jenny"
+    eng_dir.mkdir()
+    src_engines = REPO_ROOT / "benchmarks" / "v6" / "engines"
+    for p in sorted(src_engines.glob("*.json")):
+        if p.name.endswith(".clips.json"):
+            continue
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if p.name == "real_human_jenny_l0_48k.json":
+            data["provenance"]["scoring_mode"] = "v5_migrated_pending_wav_rescore"
+            data["v6_super_loss"]["composite_score"] = None
+            data["v6_super_loss"]["heldout_composite_score"] = None
+            data["v6_super_loss"]["term_breakdown"] = None
+            data["v6_super_loss"]["composite_ci95"] = None
+            data["v6_super_loss"]["heldout_ci95"] = None
+        (eng_dir / p.name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def _mk_rec(folder: Path, prefix: str, eid: str, sl: float, ci: list[float]):
+        folder.mkdir(parents=True, exist_ok=True)
+        v3_p = folder / f"{prefix}_v3.json"
+        v3_p.write_text(json.dumps({
+            "schema_version": "xsr.tts_benchmark_entry/v6",
+            "engine_id": eid,
+            "eval_split": "model_select",
+            "v6_super_loss": {
+                "formula_version": "xsr.hpl_v6_superloss/v3",
+                "formula_version_sha256": "b" * 64,
+                "composite_score": sl,
+                "composite_ci95": ci,
+                "heldout_composite_score": round(sl * 0.8, 4),
+                "heldout_ci95": [round(ci[0] * 0.8, 4), round(ci[1] * 0.8, 4)],
+                "term_breakdown": {"term_tile": 0.01},
+            },
+            "anti_goodhart_sentinel": {
+                "excluded_from_training_target": True,
+                "sentinel_version": "sentinel_common_v6",
+                "frozen_sentinel_p_human": 0.35,
+                "sentinel_eval_protocol": "strict_unseen_full_ensemble",
+                "sentinel_out_of_sample": True,
+            },
+            "economics": {"energy_mj_per_audio_sec": 55.0},
+        }), encoding="utf-8")
+        g_p = folder / f"{prefix}_gate.json"
+        g_p.write_text(json.dumps({"schema": "xsr.hsi/v6", "pass": True, "eval_split": "model_select", "gates": []}), encoding="utf-8")
+        return v3_p, g_p
+
+    a_v3, a_gate = _mk_rec(tmp_path / "ms", "a", "xsr_v6_0_0_trackA_int8", 0.21, [0.19, 0.23])
+    b_v3, b_gate = _mk_rec(tmp_path / "ms", "b", "xsr_v6_0_0_int8", 0.18, [0.16, 0.20])
+    v5_v3, _ = _mk_rec(tmp_path / "ms", "v5", "xsr_v5_0_0_int8", 0.35, [0.33, 0.37])
+    ph = "9" * 64
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "python" / "xsr")}
+
+    out_rt64 = tmp_path / "out_rt64"
+    p_rt64 = subprocess.run([
+        sys.executable, str(REPO_ROOT / "scripts" / "certify_v6_release.py"),
+        "--xsr-bin", str(bin_path), "--out-dir", str(out_rt64),
+        "--skip-live-binary-checks", "--require-ranked-humans",
+        "--benchmarks-engines-dir", str(eng_dir),
+        "--track-a-v3-receipt", str(a_v3), "--track-a-gate-receipt", str(a_gate),
+        "--track-a-avx2-sha256", ph, "--track-a-neon-sha256", ph,
+        "--track-b-v3-receipt", str(b_v3), "--track-b-gate-receipt", str(b_gate),
+        "--track-b-avx2-sha256", ph, "--track-b-neon-sha256", ph,
+        "--v5-model-select-v3-receipt", str(v5_v3), "--allow-unpaired-smoke",
+    ], env=env, capture_output=True, text=True)
+    assert p_rt64.returncode == 1
+    sel_rt64 = json.loads((out_rt64 / "selection_decision.json").read_text(encoding="utf-8"))
+    assert sel_rt64["decision"]["ship_ready"] is False
+    assert sel_rt64["decision"]["stage"] == "rt64_unranked_human_fail_closed"
+    assert sel_rt64["rt64_ranked_humans_check"]["pass"] is False
+
+    # (b) Checkable selection_integrity: feeding a dev_clean100 path into Phase-1 Track B fails closed!
+    bad_b_v3, bad_b_gate = _mk_rec(tmp_path / "dev_clean100_cased", "b", "xsr_v6_0_0_int8", 0.18, [0.16, 0.20])
+    out_leak = tmp_path / "out_leak"
+    p_leak = subprocess.run([
+        sys.executable, str(REPO_ROOT / "scripts" / "certify_v6_release.py"),
+        "--xsr-bin", str(bin_path), "--out-dir", str(out_leak),
+        "--skip-live-binary-checks",
+        "--track-a-v3-receipt", str(a_v3), "--track-a-gate-receipt", str(a_gate),
+        "--track-a-avx2-sha256", ph, "--track-a-neon-sha256", ph,
+        "--track-b-v3-receipt", str(bad_b_v3), "--track-b-gate-receipt", str(bad_b_gate),
+        "--track-b-avx2-sha256", ph, "--track-b-neon-sha256", ph,
+        "--v5-model-select-v3-receipt", str(v5_v3), "--allow-unpaired-smoke",
+    ], env=env, capture_output=True, text=True)
+    assert p_leak.returncode == 1
+    sel_leak = json.loads((out_leak / "selection_decision.json").read_text(encoding="utf-8"))
+    assert sel_leak["decision"]["ship_ready"] is False
+    assert sel_leak["decision"]["stage"] == "rt52_selection_leakage_fail_closed"
+    assert sel_leak["selection_integrity"]["dev_clean100_and_test_153_consulted"] is True
+    assert sel_leak["selection_integrity"]["leakage_violations"]
+
+    # (c) RT-64(b): docs/paper/build.sh enforces --strict --require-ranked-humans under XSR_PAPER_FINAL=1
+    build_sh = (REPO_ROOT / "docs" / "paper" / "build.sh").read_text(encoding="utf-8")
+    assert "--strict --require-ranked-humans" in build_sh
+    v_fail = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "benchmarks" / "v6" / "validate_benchmarks.py"), "--engines-dir", str(eng_dir), "--strict", "--require-ranked-humans", "--check"],
+        capture_output=True,
+        text=True,
+    )
+    assert v_fail.returncode != 0, "validate_benchmarks --strict --require-ranked-humans must fail while Jenny is pending"

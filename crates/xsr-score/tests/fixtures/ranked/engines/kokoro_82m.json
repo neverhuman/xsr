@@ -96,8 +96,10 @@
   },
   "anti_goodhart_sentinel": {
     "excluded_from_training_target": true,
-    "sentinel_version": null,
+    "sentinel_version": "sentinel_common_v6",
     "frozen_sentinel_p_human": null,
+    "sentinel_eval_protocol": "group5_crossfit_fold2_held_out",
+    "sentinel_out_of_sample": true,
     "jpc_frozen_p_human_mean": null,
     "jpc_frozen_p_human_median": null
   },
@@ -107,28 +109,28 @@
     "utmos22_p10": 4.4556,
     "utmos22_max": 4.5214,
     "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
-    "utmos_judge_version": "tarepan/SpeechMOS:v1.2.0",
+    "utmos_judge_version": "torch==2.10.0+cu128;tarepan/SpeechMOS:v1.2.0",
     "wer_pct": 1.52,
     "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     "wer_judge_version": "1.2.1"
   },
   "provenance": {
-    "measured_utc": "2026-12-09T21:42:02Z",
-    "git_sha": "0131003",
+    "measured_utc": "2026-12-09T23:57:33Z",
+    "git_sha": "1b7d49e",
     "host_os_arch": "Linux/x86_64",
-    "host_tag": "xbabe3",
+    "host_tag": "xbabe0",
     "scoring_mode": "waveform_measured",
-    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_m4max_cased/kokoro_82m/dev_clean100_cased",
+    "source_receipt_path": "/dev/shm/xsr_v6_eval/half_a_stage/kokoro_82m",
     "wav_manifest_sha256": "29d9ce8b8a5a7aa3a1e89baa96c178e618f802cccb98732dc88f093fe92cb553",
     "uid_list_sha256": "3cfc50cfe5544ee94de2dab6942ba2b17d19e66e1db1e985ea637f1cec9a9a80",
-    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/kokoro_82m.sha256.tsv",
+    "clip_manifest_path": "/dev/shm/xsr_v6_eval/out_half_a/clip_manifests/kokoro_82m.sha256.tsv",
     "anchor_set_sha256": "8b430faf547e1d2fbc6861e56e799d2df1182a277fa52521c0ce317fa03cec0b",
     "anchor_corpus_ids": [
       "hifitts",
       "librittsr"
     ],
     "n_anchor_speakers": 40,
-    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (594.6s) on host 'xbabe3' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
+    "notes": "Ranked waveform_measured on 100 clips (594.6s) on host 'xbabe0' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
   },
   "economics": {
     "economics_method": "modelled_assumed_platform_tdp_w",

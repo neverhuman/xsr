@@ -96,38 +96,40 @@
   },
   "anti_goodhart_sentinel": {
     "excluded_from_training_target": true,
-    "sentinel_version": null,
+    "sentinel_version": "sentinel_common_v6",
     "frozen_sentinel_p_human": null,
+    "sentinel_eval_protocol": "loco_fold_holdout_librittsr",
+    "sentinel_out_of_sample": true,
     "jpc_frozen_p_human_mean": null,
     "jpc_frozen_p_human_median": null
   },
   "perceptual": {
     "utmos22_mean": 4.28,
-    "utmos22_median": null,
-    "utmos22_p10": null,
-    "utmos22_max": null,
+    "utmos22_median": 4.3078,
+    "utmos22_p10": 3.9888,
+    "utmos22_max": 4.4969,
     "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
-    "utmos_judge_version": null,
+    "utmos_judge_version": "torch==2.10.0+cu128;tarepan/SpeechMOS:v1.2.0",
     "wer_pct": 3.9,
     "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     "wer_judge_version": "1.2.1"
   },
   "provenance": {
-    "measured_utc": "2026-12-09T21:42:02Z",
-    "git_sha": "0131003",
+    "measured_utc": "2026-12-10T00:19:02Z",
+    "git_sha": "1b7d49e",
     "host_os_arch": "Linux/x86_64",
-    "host_tag": "xbabe3",
+    "host_tag": "xbabe0",
     "scoring_mode": "waveform_measured",
-    "source_receipt_path": "/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/real_human_librittsr_24k",
+    "source_receipt_path": "/dev/shm/xsr_v6_eval/half_a_stage/real_human_librittsr_24k",
     "wav_manifest_sha256": "7c5682f54ef07ad799ad7840a43176654e5e19cd3c1a049cb5104806661f6f59",
     "uid_list_sha256": "4327d532a15c88383fc2b2a1e6dfaa68db63187ead33ae92781ef5c0f6aac378",
-    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/real_human_librittsr_24k.sha256.tsv",
+    "clip_manifest_path": "/dev/shm/xsr_v6_eval/out_half_a/clip_manifests/real_human_librittsr_24k.sha256.tsv",
     "anchor_set_sha256": "985c3aca00000000000000000000000000000000000000000000000000004e88",
     "anchor_corpus_ids": [
       "hifitts"
     ],
     "n_anchor_speakers": 3,
-    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (632.7s) on host 'xbabe3' (q05-q95 anchors: hifitts, 3 spk, Jenny excluded)."
+    "notes": "Ranked waveform_measured on 100 clips (632.7s) on host 'xbabe0' (q05-q95 anchors: hifitts, 3 spk, Jenny excluded)."
   },
   "economics": null
 }
