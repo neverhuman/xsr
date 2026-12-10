@@ -606,13 +606,22 @@ def test_certify_v6_release_cli_smoke_emits_report_json(tmp_path: Path):
     if not bin_path.is_file():
         pytest.skip("/bin/true unavailable on platform")
 
-    def _write_receipts(prefix: str, engine_id: str, sl: float, ci: list[float], energy_mj: float, gate_pass: bool = True):
+    def _write_receipts(
+        prefix: str,
+        engine_id: str,
+        sl: float,
+        ci: list[float],
+        energy_mj: float,
+        gate_pass: bool = True,
+        eval_split: str = "model_select",
+    ):
         v3_p = tmp_path / f"{prefix}_v3.json"
         v3_p.write_text(
             json.dumps(
                 {
                     "schema_version": "xsr.tts_benchmark_entry/v6",
                     "engine_id": engine_id,
+                    "eval_split": eval_split,
                     "v6_super_loss": {
                         "formula_version": "xsr.hpl_v6_superloss/v3",
                         "formula_version_sha256": "b" * 64,
@@ -640,6 +649,7 @@ def test_certify_v6_release_cli_smoke_emits_report_json(tmp_path: Path):
                 {
                     "schema": "xsr.hsi/v6",
                     "pass": gate_pass,
+                    "eval_split": eval_split,
                     "gates": [{"gate": "rust.xsr_verify", "status": "PASS" if gate_pass else "FAIL"}],
                 }
             ),
@@ -649,6 +659,13 @@ def test_certify_v6_release_cli_smoke_emits_report_json(tmp_path: Path):
 
     a_v3, a_gate = _write_receipts("a", "xsr_v6_0_0_trackA_int8", 0.210, [0.195, 0.225], 54.0, gate_pass=True)
     b_v3, b_gate = _write_receipts("b", "xsr_v6_0_0_int8", 0.205, [0.190, 0.220], 68.0, gate_pass=True)
+    v5_ms_v3, _ = _write_receipts("v5_ms", "xsr_v5_0_0_int8", 0.320, [0.305, 0.335], 58.0, gate_pass=True)
+    win_lt_v3, win_lt_gate = _write_receipts(
+        "win_lt", "xsr_v6_0_0_trackA_int8", 0.212, [0.198, 0.226], 54.0, gate_pass=True, eval_split="locked_test"
+    )
+    v5_lt_v3, _ = _write_receipts(
+        "v5_lt", "xsr_v5_0_0_int8", 0.321, [0.307, 0.335], 58.0, gate_pass=True, eval_split="locked_test"
+    )
     parity_hash = "9" * 64
     out_dir = tmp_path / "cert_out"
 
@@ -669,6 +686,10 @@ def test_certify_v6_release_cli_smoke_emits_report_json(tmp_path: Path):
             "--track-b-gate-receipt", str(b_gate),
             "--track-b-avx2-sha256", parity_hash,
             "--track-b-neon-sha256", parity_hash,
+            "--v5-model-select-v3-receipt", str(v5_ms_v3),
+            "--winner-locked-test-gate-receipt", str(win_lt_gate),
+            "--winner-locked-test-v3-receipt", str(win_lt_v3),
+            "--v5-locked-test-v3-receipt", str(v5_lt_v3),
             "--require-4way-cross-arch",
         ],
         env=env,
@@ -683,6 +704,155 @@ def test_certify_v6_release_cli_smoke_emits_report_json(tmp_path: Path):
     assert rep["xsr_bin"]["ldd_audit"]["pass"] is True
     assert rep["rt23_vnni_status"]["rt23_id"] == "RT-23"
     assert rep["decision"]["ship_ready"] is True
+    assert rep["decision"]["selection_eval_split"] == "model_select"
     # Overlapping CIs ([0.195,0.225] vs [0.190,0.220]) -> Track A wins on lower 0.054 vs 0.068 J/audio-s!
     assert rep["decision"]["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
     assert rep["decision"]["stage"] == "ci_overlap_tiebreak_lowest_joules_per_audio_s"
+    # RT-52 order of operations provenance: selection receipt sha & timestamp precede one-shot locked_test
+    ooo = rep["order_of_operations"]
+    assert ooo["selection_receipt_sha256"] and len(ooo["selection_receipt_sha256"]) == 64
+    assert ooo["selection_precedes_locked_test"] is True
+    assert ooo["locked_test_evaluated_winner_only"] is True
+    assert rep["winner_locked_test_report"]["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
+    assert rep["winner_locked_test_report"]["delta_vs_v5"]["composite_delta"] < 0.0
+
+    # RT-52 negative CLI test: feeding locked_test receipts into Track A/B selection MUST fail closed (rc=1)!
+    bad_a_v3, bad_a_gate = _write_receipts(
+        "bad_a", "xsr_v6_0_0_trackA_int8", 0.210, [0.195, 0.225], 54.0, gate_pass=True, eval_split="locked_test"
+    )
+    bad_out = tmp_path / "cert_out_bad"
+    proc_bad = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "certify_v6_release.py"),
+            "--xsr-bin", str(bin_path),
+            "--out-dir", str(bad_out),
+            "--skip-live-binary-checks",
+            "--track-a-v3-receipt", str(bad_a_v3),
+            "--track-a-gate-receipt", str(bad_a_gate),
+            "--track-a-avx2-sha256", parity_hash,
+            "--track-a-neon-sha256", parity_hash,
+            "--track-b-v3-receipt", str(b_v3),
+            "--track-b-gate-receipt", str(b_gate),
+            "--track-b-avx2-sha256", parity_hash,
+            "--track-b-neon-sha256", parity_hash,
+            "--require-4way-cross-arch",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc_bad.returncode == 1
+    bad_rep = json.loads((bad_out / "certify_v6_release_report.json").read_text(encoding="utf-8"))
+    assert bad_rep["decision"]["ship_ready"] is False
+    assert bad_rep["decision"]["stage"] == "rt52_invalid_eval_split_fail_closed"
+
+
+def test_rt52_load_v6_eval_splits_model_select_disjoint_from_locked_test(tmp_path: Path):
+    """RT-52: `load_v6_eval_splits_rows(..., subset='model_select')` loads model_select UIDs disjoint from test_153."""
+    g_mod = _load_script("scripts/eval_v6_gate.py", "eval_v6_gate_test_rt52_splits")
+    train_uids = [f"jenny_train_{i:04d}" for i in range(10)]
+    ms_uids = [f"jenny_ms_{i:04d}" for i in range(6)]
+    cdev_uids = [f"jenny_cdev_{i:04d}" for i in range(4)]
+    test_uids = [f"jenny_test_{i:04d}" for i in range(5)]
+
+    payload = {
+        "schema": "xsr.splits/v6",
+        "splits": {
+            "train": train_uids,
+            "model_select": ms_uids,
+            "controller_dev": cdev_uids,
+            "locked_test": test_uids,
+        },
+        "locked_test_subsets": {"test_153_uids": test_uids},
+        "excluded_cross_split_text_duplicates": [],
+    }
+    sha = compute_manifest_sha256(payload)
+    payload["manifest_sha256"] = sha
+    sp_path = tmp_path / "splits_v6.json"
+    sp_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / "manifest_test.jsonl").write_text(
+        "\n".join(json.dumps({"uid": u, "text": f"t {u}"}) for u in test_uids) + "\n",
+        encoding="utf-8",
+    )
+    (cache_dir / "manifest_dev.jsonl").write_text(
+        "\n".join(json.dumps({"uid": u, "text": f"d {u}"}) for u in [*ms_uids, *cdev_uids]) + "\n",
+        encoding="utf-8",
+    )
+
+    ms_rows, dev_rows, audit = g_mod.load_v6_eval_splits_rows(
+        cache_dir, splits_json=sp_path, splits_sha256=sha, subset="model_select", max_test=118
+    )
+    assert [r["uid"] for r in ms_rows] == ms_uids
+    assert set(r["uid"] for r in ms_rows).isdisjoint(set(test_uids))
+    assert audit["eval_split"] == "model_select"
+    assert audit["disjoint_from_locked_test"] is True
+    assert audit["test_153_selected"] == 0
+    assert len(dev_rows) == len(ms_uids) + len(cdev_uids)
+
+    # Unsupported subset fails closed
+    with pytest.raises(ValueError, match="unsupported eval subset"):
+        g_mod.load_v6_eval_splits_rows(cache_dir, splits_json=sp_path, splits_sha256=sha, subset="train")
+
+
+def test_rt52_decide_release_winner_refuses_non_model_select_and_heldout_regression():
+    """RT-52: `decide_release_winner` refuses non-`model_select` inputs AND rejects held-out regression vs v5."""
+    c_mod = _load_script("scripts/certify_v6_release.py", "certify_v6_test_rt52_dec")
+
+    def _cand(track_id, eid, *, split="model_select", sl=0.20, ci=(0.18, 0.22), ho=0.14, ho_ci=(0.13, 0.15), j=0.060):
+        return c_mod.build_track_candidate_summary(
+            track_id=track_id,
+            engine_id=eid,
+            hard_gates_pass=True,
+            v3_composite_score=sl,
+            v3_composite_ci95=list(ci),
+            v3_heldout_score=ho,
+            v3_heldout_ci95=list(ho_ci) if ho_ci is not None else None,
+            eval_split=split,
+            sentinel_p_human=0.35,
+            joules_per_audio_s=j,
+        )
+
+    # 1. Refuses locked_test, test_153, empty, or None eval_split
+    for bad_split in ("locked_test", "test_153", "", None):
+        res = c_mod.decide_release_winner(
+            _cand("track_a", "xsr_v6_0_0_trackA_int8", split=bad_split),
+            _cand("track_b", "xsr_v6_0_0_int8", split="model_select"),
+        )
+        assert res["ship_ready"] is False
+        assert res["stage"] == "rt52_invalid_eval_split_fail_closed"
+
+    # 2. Held-out regression beyond v5 95% CI fails hard gate even if composite won!
+    # v5 held-out CI = [0.12, 0.15]; Track B composite=0.14 (wins!) but held-out CI=[0.17, 0.20] > 0.15!
+    res_ho = c_mod.decide_release_winner(
+        _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.22, ci=(0.20, 0.24), ho=0.135, ho_ci=(0.120, 0.150)),
+        _cand("track_b", "xsr_v6_0_0_int8", sl=0.14, ci=(0.12, 0.16), ho=0.185, ho_ci=(0.170, 0.200)),
+        v5_heldout_score=0.135,
+        v5_heldout_ci95=[0.120, 0.150],
+    )
+    assert res_ho["ship_ready"] is True
+    assert res_ho["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
+    assert res_ho["stage"] == "sole_hard_gate_pass"
+
+    # 3. Both regress held-out vs v5 -> fail-closed HOLD!
+    res_both_bad = c_mod.decide_release_winner(
+        _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.15, ci=(0.13, 0.17), ho=0.19, ho_ci=(0.17, 0.21)),
+        _cand("track_b", "xsr_v6_0_0_int8", sl=0.14, ci=(0.12, 0.16), ho=0.18, ho_ci=(0.16, 0.20)),
+        v5_heldout_score=0.135,
+        v5_heldout_ci95=[0.120, 0.150],
+    )
+    assert res_both_bad["ship_ready"] is False
+    assert res_both_bad["stage"] == "hard_gate_rejection"
+
+    # 4. Missing held-out CI when v5 baseline supplied -> fail-closed!
+    res_no_ci = c_mod.decide_release_winner(
+        _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.15, ci=(0.13, 0.17), ho=0.13, ho_ci=None),
+        _cand("track_b", "xsr_v6_0_0_int8", sl=0.14, ci=(0.12, 0.16), ho=0.13, ho_ci=None),
+        v5_heldout_score=0.135,
+        v5_heldout_ci95=[0.120, 0.150],
+    )
+    assert res_no_ci["ship_ready"] is False
+    assert res_no_ci["stage"] == "hard_gate_rejection"
