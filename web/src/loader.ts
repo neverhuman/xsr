@@ -44,6 +44,11 @@ function numOrNull(o: Json, k: string, path: string): number | null {
   return v;
 }
 
+function strOrNull(o: Json, k: string): string | null {
+  const v = o[k];
+  return typeof v === "string" && v !== "" ? v : null;
+}
+
 function interval(o: Json, k: string, path: string): Interval | null {
   const v = o[k];
   if (v === undefined || v === null) return null;
@@ -187,6 +192,10 @@ function parseRow(raw: unknown, idx: number): Row {
     heldoutCi,
     terms,
     rtfx,
+    speedHostCpuModel: strOrNull(perf, "speed_host_cpu_model"),
+    speedProtocol: strOrNull(perf, "speed_protocol"),
+    gitSha: strOrNull(prov, "git_sha"),
+    nClips: numOrNull(af, "n_utts", `${p}.audio_format`),
     computeTtfaMs: numOrNull(perf, "compute_ttfa_ms", `${p}.performance`),
     audibleTtfaMs: numOrNull(perf, "audible_ttfa_ms", `${p}.performance`),
     leadSilenceMs: numOrNull(perf, "lead_silence_ms_med", `${p}.performance`),

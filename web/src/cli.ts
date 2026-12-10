@@ -1,4 +1,9 @@
 // Usage: node src/cli.ts build [--input FILE] [--out DIR] [--only hero,energy,...] [--pdf] [--png-dir DIR] [--png-width N] [--page FILE | --page-only]
+//        node src/cli.ts build --readme [--input FILE] [--preview] [--speed-host MODEL] [--readme-root DIR]
+//   --readme writes exactly the release hero files under <root> (default: the repo):
+//     docs/images/xsr_v6_hero_superloss_vs_speed_{dark,light}.{svg,png}   (PNG 2400 px wide)
+//     docs/paper/figures/v6_hero_superloss_speed.pdf                      (light theme, vector)
+//   --preview draws the pre-release hero (only when no ranked xsr_v6 row exists); --speed-host picks the CPU axis machine.
 // Fails closed (exit 2) before writing anything if any rule is violated.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,8 +30,39 @@ function rsvg(args: readonly string[]): void {
   }
 }
 
+function readmeBuild(argv: readonly string[]): void {
+  const input = resolve(arg("input", argv) ?? `${repo}/benchmarks/v6/summary/leaderboard_v6_superloss.json`);
+  const root = resolve(arg("readme-root", argv) ?? repo);
+  const lb = parseLeaderboard(readFileSync(input, "utf8"));
+  if (lb.synthetic && !relative(`${repo}/docs`, `${root}/docs`).startsWith("..") && root === repo) {
+    throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write into docs/. Pass --readme-root elsewhere.");
+  }
+  const speedHost = arg("speed-host", argv);
+  const built = buildFigures(lb, ["hero"], ["dark", "light"], { preview: argv.includes("--preview"), ...(speedHost !== undefined ? { speedHost } : {}) });
+  for (const f of built.figures) {
+    if (f.unplaced.length > 0) throw new FailClosedError("labels", `${f.stem}: could not place labels for ${f.unplaced.join(", ")}`);
+  }
+  const imgDir = `${root}/docs/images`;
+  const figDir = `${root}/docs/paper/figures`;
+  mkdirSync(imgDir, { recursive: true });
+  mkdirSync(figDir, { recursive: true });
+  for (const f of built.figures) {
+    const stem = `${imgDir}/xsr_v6_hero_superloss_vs_speed_${f.theme}`;
+    writeFileSync(`${stem}.svg`, f.svg);
+    rsvg(["-f", "png", "-w", arg("png-width", argv) ?? "2400", "-o", `${stem}.png`, `${stem}.svg`]);
+    console.log(`wrote ${stem}.svg and .png`);
+    if (f.theme === "light") {
+      rsvg(["-f", "pdf", "-o", `${figDir}/v6_hero_superloss_speed.pdf`, `${stem}.svg`]);
+      console.log(`wrote ${figDir}/v6_hero_superloss_speed.pdf`);
+    }
+  }
+}
+
 function main(argv: readonly string[]): void {
   if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only]");
+  if (argv.includes("--readme")) return readmeBuild(argv);
+  const preview = argv.includes("--preview");
+  if (preview && !argv.includes("--only")) throw new FailClosedError("usage", "--preview draws the hero only: pass --only hero (and --page-only is not allowed)");
   const input = resolve(arg("input", argv) ?? `${repo}/benchmarks/v6/summary/leaderboard_v6_superloss.json`);
   const out = resolve(arg("out", argv) ?? `${repo}/docs/plots/v6`);
   const pagePath = resolve(arg("page", argv) ?? `${repo}/docs/leaderboard/index.html`);
@@ -41,16 +77,18 @@ function main(argv: readonly string[]): void {
   }
   // Build everything in memory first: all-or-nothing.
   const themes = (arg("themes", argv)?.split(",") ?? ["light", "dark"]) as ThemeName[];
-  const built = pageOnly ? null : buildFigures(lb, only, themes);
+  const speedHost = arg("speed-host", argv);
+  const built = pageOnly ? null : buildFigures(lb, only, themes, { preview, ...(speedHost !== undefined ? { speedHost } : {}) });
+  if (preview && pageOnly) throw new FailClosedError("usage", "--preview never writes the leaderboard page");
 
   // Inline copies of the hero in the page (no namespace attribute: it would be a network-looking string).
   let hero: { light: string; dark: string } | null = null;
-  if (built) {
+  if (built && !preview) {
     const inline = buildFigures(lb, ["hero"], ["light", "dark"]).figures;
     const pick = (th: string): string => (inline.find((f) => f.theme === th) as { svg: string }).svg;
     hero = { light: toInlineSvg(pick("light")), dark: toInlineSvg(pick("dark")) };
   }
-  const page = renderLeaderboardPage(lb, { hero });
+  const page = preview ? "" : renderLeaderboardPage(lb, { hero });
 
   if (built) {
     for (const f of built.figures) {
@@ -70,9 +108,11 @@ function main(argv: readonly string[]): void {
     if (built.droppedLegacy.length > 0) console.log(`note: kept off figures (legacy XSR): ${built.droppedLegacy.join(", ")}`);
     console.log(`wrote ${built.figures.length} figures to ${out}`);
   }
-  mkdirSync(dirname(pagePath), { recursive: true });
-  writeFileSync(pagePath, page);
-  console.log(`wrote ${pagePath}`);
+  if (!preview) {
+    mkdirSync(dirname(pagePath), { recursive: true });
+    writeFileSync(pagePath, page);
+    console.log(`wrote ${pagePath}`);
+  }
 }
 
 try {

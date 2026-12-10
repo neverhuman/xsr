@@ -1,4 +1,4 @@
-import { requireHero, selectFigureRows } from "../loader.ts";
+import { FailClosedError, isHuman, isXsrV6, requireHero, selectFigureRows } from "../loader.ts";
 import type { Leaderboard } from "../types.ts";
 import { THEMES } from "../theme.ts";
 import type { ThemeName } from "../theme.ts";
@@ -19,15 +19,33 @@ export interface BuiltFigure extends Figure {
 }
 
 /** Build every requested figure in both themes. Throws FailClosedError before anything is returned. */
-export function buildFigures(lb: Leaderboard, which: readonly FigureKey[] = ALL_FIGURES, themes: readonly ThemeName[] = ["light", "dark"]): { figures: BuiltFigure[]; droppedLegacy: string[] } {
+export interface BuildOptions {
+  /** Pre-release hero preview: allowed only without a ranked xsr_v6 row, and only for the hero. */
+  preview?: boolean;
+  speedHost?: string;
+}
+
+export function buildFigures(lb: Leaderboard, which: readonly FigureKey[] = ALL_FIGURES, themes: readonly ThemeName[] = ["light", "dark"], opts: BuildOptions = {}): { figures: BuiltFigure[]; droppedLegacy: string[] } {
   const sel = selectFigureRows(lb);
   // Every release figure is a hero/paper figure: refuse up front without a ranked xsr_v6_* row.
-  requireHero(sel.ranked);
+  if (opts.preview) {
+    if (sel.ranked.some(isXsrV6)) {
+      throw new FailClosedError("preview-with-v6", "--preview refused: a ranked xsr_v6_* row exists, so the real figure must be drawn (no stale preview badge on a scored release).");
+    }
+    const other = which.filter((k) => k !== "hero");
+    if (other.length > 0) throw new FailClosedError("preview-hero-only", `--preview applies to the hero only; remove ${other.join(", ")}`);
+  } else requireHero(sel.ranked);
+  const meta = {
+    formulaVersion: lb.formulaVersion,
+    formulaSha256: lb.formulaSha256,
+    rosterTotal: lb.rows.length,
+    pendingHumans: sel.pending.filter(isHuman).length,
+  };
   const out: BuiltFigure[] = [];
   const fns = { hero: heroFigure, energy: energyFigure, breakdown: breakdownFigure, heldout: heldoutFigure, first_audio: firstAudioFigure };
   for (const key of which) {
     for (const tn of themes) {
-      const f = fns[key]({ rows: sel.ranked, theme: THEMES[tn], synthetic: lb.synthetic });
+      const f = fns[key]({ rows: sel.ranked, theme: THEMES[tn], synthetic: lb.synthetic, meta, preview: opts.preview === true, ...(opts.speedHost !== undefined ? { speedHost: opts.speedHost } : {}) });
       out.push({ ...f, theme: tn, stem: `v6_${f.name}_${tn}` });
     }
   }

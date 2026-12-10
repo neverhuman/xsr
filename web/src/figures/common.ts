@@ -4,11 +4,26 @@ import type { Theme } from "../theme.ts";
 import { linearTicks } from "../scale.ts";
 import type { Tick } from "../chart.ts";
 
+/** Roster-level facts the hero prints; supplied by buildFigures. */
+export interface HeroMeta {
+  formulaVersion: string;
+  formulaSha256: string;
+  /** Every entry of the compiled leaderboard (ranked, pending, legacy). */
+  rosterTotal: number;
+  /** Pending human corpora (named in the footer, never drawn). */
+  pendingHumans: number;
+}
+
 export interface FigureInput {
   /** Ranked rows only, legacy XSR already removed by selectFigureRows. */
   rows: readonly Row[];
   theme: Theme;
   synthetic: boolean;
+  /** Hero only: draw the labelled pre-release preview (no ranked xsr_v6 row allowed). */
+  preview?: boolean;
+  /** Hero only: CPU model for the speed axis when no xsr_v6 row fixes it. */
+  speedHost?: string;
+  meta?: HeroMeta;
 }
 
 export interface Figure {
