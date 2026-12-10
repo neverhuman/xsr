@@ -4,6 +4,8 @@
 //     docs/images/xsr_v6_hero_superloss_vs_speed_{dark,light}.{svg,png}   (PNG 2400 px wide)
 //     docs/paper/figures/v6_hero_superloss_speed.pdf                      (light theme, vector)
 //   --preview draws the pre-release hero (only when no ranked xsr_v6 row exists); --speed-host picks the CPU axis machine.
+//        node src/cli.ts readme-table [--input FILE] [--readme FILE] [--check]
+//   rewrites the ranked leaderboard between the V6_LEADERBOARD markers in README.md; --check only verifies it is current.
 // Fails closed (exit 2) before writing anything if any rule is violated.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -15,6 +17,7 @@ import type { BuildOptions, FigureKey } from "./figures/index.ts";
 import type { ThemeName } from "./theme.ts";
 import { renderLeaderboardPage } from "./page.ts";
 import { toInlineSvg } from "./chart.ts";
+import { renderReadmeTable, spliceReadme } from "./readme.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -78,8 +81,28 @@ function readmeBuild(argv: readonly string[]): void {
   }
 }
 
+function readmeTable(argv: readonly string[]): void {
+  const input = resolve(arg("input", argv) ?? `${repo}/benchmarks/v6/summary/leaderboard_v6_superloss.json`);
+  const readmePath = resolve(arg("readme", argv) ?? `${repo}/README.md`);
+  const lb = parseLeaderboard(readFileSync(input, "utf8"));
+  if (lb.synthetic && readmePath === resolve(`${repo}/README.md`)) {
+    throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write the repository README. Pass --readme elsewhere.");
+  }
+  const table = renderReadmeTable(lb);
+  const before = readFileSync(readmePath, "utf8");
+  const after = spliceReadme(before, table.markdown);
+  if (argv.includes("--check")) {
+    if (after !== before) throw new FailClosedError("readme-stale", `${readmePath}: leaderboard table is not current; run node src/cli.ts readme-table`);
+    console.log(`${readmePath}: leaderboard table is current (${table.ranked} ranked systems, ${table.humans} human rows)`);
+    return;
+  }
+  writeFileSync(readmePath, after);
+  console.log(`wrote ${table.ranked} ranked systems and ${table.humans} human rows to ${readmePath}; ${table.pending.length} rows still being scored`);
+}
+
 function main(argv: readonly string[]): void {
-  if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only]");
+  if (argv[0] === "readme-table") return readmeTable(argv);
+  if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only] | readme-table [--input F] [--readme F] [--check]");
   if (argv.includes("--readme")) return readmeBuild(argv);
   const preview = argv.includes("--preview");
   if (preview && !argv.includes("--only")) throw new FailClosedError("usage", "--preview draws the hero only: pass --only hero (and --page-only is not allowed)");

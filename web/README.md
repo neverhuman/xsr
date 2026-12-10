@@ -31,6 +31,19 @@ looking at a figure whose required labels do not fit; never use it for a release
 Output is deterministic: no timestamps, no randomness, coordinates rounded to 2 decimals, fonts
 given as a generic stack (`Helvetica Neue, Helvetica, Arial, Liberation Sans, Nimbus Sans, sans-serif`).
 
+## README leaderboard table
+
+```
+node src/cli.ts readme-table [--input FILE] [--readme FILE] [--check]
+```
+
+Rewrites the block between `<!-- V6_LEADERBOARD:BEGIN … -->` and `<!-- V6_LEADERBOARD:END -->` in the
+repository `README.md` from the compiled leaderboard: every ranked row sorted by composite, human
+corpora listed in place and unnumbered, XSR v6 rows in bold, raw UTMOS and WER beside the held-out
+sub-score (RT-58), and each speed with the machine it was measured on (RT-51). Rows still being
+scored are named under the table. `--check` exits 2 when the README table is stale. A synthetic
+fixture is refused as input for the repository README. Tests: `tests/readme.test.ts`.
+
 ## Fail-closed rules (each has a test in `tests/loader.test.ts` / `tests/cli.test.ts`)
 
 1. `formula_version` must be `xsr.hpl_v6_superloss/v3` and `formula_version_sha256` must be
