@@ -14,6 +14,7 @@ Fixes relative to the v6 reference implementation:
 """
 from __future__ import annotations
 
+import logging
 import math
 from typing import Dict, Optional, Sequence, Tuple
 
@@ -36,6 +37,8 @@ from .contracts import (
     smooth_abs,
     wmean,
 )
+
+_LOG = logging.getLogger(__name__)
 
 STOCH_RES = (1920, 2048, 480)      # 40 ms window, 10 ms hop, centred
 CURV_RES = (960, 1024, 240)
@@ -204,9 +207,42 @@ class FricationAirLoss(nn.Module):
 # --------------------------------------------------------------------------------------------------
 # Two-draw texture kernel
 # --------------------------------------------------------------------------------------------------
-def stochastic_texture_embedding(x: torch.Tensor, mask: Optional[torch.Tensor] = None, cache=None) -> torch.Tensor:
-    """Texture embedding ``[B, 2*44 + 6]``: masked mean / std over time of the level-normalised
-    500 Hz profile (dB) plus the six air features."""
+_N_PROFILE_BANDS = 44             # full_band_profile: 2-24 kHz in 500 Hz bands
+
+
+def sentinel_air_keys() -> Tuple[str, ...]:
+    """Air-feature keys that ``SENTINEL_PARTITION_V6`` holds out of F2 (single source of truth).
+
+    ``F2/air/<key>`` sentinel entries -> ``<key>``.  Resolved lazily (``production_loss`` imports
+    this module)."""
+    from .production_loss import sentinel_terms
+    pre = "air/"
+    return tuple(t[len(pre):] for t in sentinel_terms("F2") if t.startswith(pre))
+
+
+def texture_embedding_air_keys(exclude_air: Optional[Sequence[str]] = None) -> Tuple[str, ...]:
+    """Air features kept in the texture embedding, in ``AIR_SCALES`` order.
+
+    ``exclude_air=None`` excludes the partition's F2 air sentinels (RT-45)."""
+    ex = frozenset(sentinel_air_keys() if exclude_air is None else exclude_air)
+    unknown = ex - set(AIR_SCALES)
+    if unknown:
+        raise KeyError(f"unknown air features to exclude: {sorted(unknown)}")
+    return tuple(k for k in AIR_SCALES if k not in ex)
+
+
+def texture_embedding_dim(exclude_air: Optional[Sequence[str]] = None) -> int:
+    return 2 * _N_PROFILE_BANDS + len(texture_embedding_air_keys(exclude_air))
+
+
+def stochastic_texture_embedding(x: torch.Tensor, mask: Optional[torch.Tensor] = None, cache=None,
+                                 exclude_air: Optional[Sequence[str]] = None) -> torch.Tensor:
+    """Texture embedding ``[B, 2*44 + n_air]``: masked mean / std over time of the level-normalised
+    500 Hz profile (dB) plus the air features that are *not* sentinels.
+
+    RT-45: the sentinel air features (``air_slope_db_oct``, ``scint`` in the pinned partition) are
+    left out of the embedding entirely (92-D), because the two-draw kernel loss back-propagates
+    through it and a detached column would still be a trained-on measurement."""
     x = as_fp(x)
     P = _power(x, cache=cache)
     Bp, _ = full_band_profile(P)
@@ -216,7 +252,8 @@ def stochastic_texture_embedding(x: torch.Tensor, mask: Optional[torch.Tensor] =
     mu = wmean(L, None if m is None else m[:, None])
     var = wmean((L - mu[..., None]) ** 2, None if m is None else m[:, None])
     af = air_features(P, m)
-    return torch.cat([mu, torch.sqrt(var + 1e-6), torch.stack([af[k] / AIR_SCALES[k] for k in AIR_SCALES], -1)], -1)
+    keys = texture_embedding_air_keys(exclude_air)
+    return torch.cat([mu, torch.sqrt(var + 1e-6), torch.stack([af[k] / AIR_SCALES[k] for k in keys], -1)], -1)
 
 
 class TargetAnchoredTwoDrawKernelLoss(nn.Module):
@@ -230,13 +267,37 @@ class TargetAnchoredTwoDrawKernelLoss(nn.Module):
     family = "F2"
 
     def __init__(self, dim: Optional[int] = None, multipliers: Sequence[float] = (0.5, 1.0, 2.0, 4.0),
-                 freeze_on_first: bool = True) -> None:
+                 freeze_on_first: bool = True, legacy_dim: Optional[int] = None,
+                 legacy_drop: Sequence[int] = ()) -> None:
         super().__init__()
         self.multipliers = tuple(float(m) for m in multipliers)
         self.freeze_on_first = bool(freeze_on_first)
+        # Checkpoints written when the embedding still had ``legacy_dim`` columns (RT-45: 94 -> 92):
+        # ``legacy_drop`` are the removed column indices of that layout.
+        self.legacy_dim = None if legacy_dim is None else int(legacy_dim)
+        self.legacy_drop = tuple(int(i) for i in legacy_drop)
         self.register_buffer("ref_scale", torch.ones(dim or 1))
         self.register_buffer("ref_bandwidth", torch.ones(()))
         self.register_buffer("frozen", torch.zeros((), dtype=torch.bool))
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
+                              error_msgs):
+        key = prefix + "ref_scale"
+        sc = state_dict.get(key)
+        if (self.legacy_dim is not None and self.legacy_drop and sc is not None and sc.dim() == 1
+                and sc.shape[0] == self.legacy_dim and self.ref_scale.shape[0] == self.legacy_dim - len(self.legacy_drop)):
+            keep = [i for i in range(self.legacy_dim) if i not in set(self.legacy_drop)]
+            state_dict[key] = sc[keep].clone()
+            # The frozen bandwidth is the median pairwise distance in the *old* whitened space and is no
+            # longer valid for the reduced embedding: unfreeze so it is re-estimated from the first batch.
+            if prefix + "frozen" in state_dict:
+                state_dict[prefix + "frozen"] = torch.zeros_like(state_dict[prefix + "frozen"])
+            _LOG.warning(
+                "two-draw kernel: legacy %d-D checkpoint (pre RT-45) -> dropped sentinel columns %s; ref_scale "
+                "truncated to %d-D, frozen bandwidth discarded and will be re-frozen on the first batch",
+                self.legacy_dim, list(self.legacy_drop), len(keep))
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys,
+                                      error_msgs)
 
     @torch.no_grad()
     def freeze(self, z_ref_bank: torch.Tensor) -> None:
@@ -399,7 +460,8 @@ class SpeedInvarianceRateLoss(nn.Module):
 
 __all__ = [
     "STOCH_RES", "CONTEXTS", "frame_level_db", "frication_contexts", "full_band_profile", "air_features",
-    "AIR_SCALES", "FricationAirLoss", "stochastic_texture_embedding", "TargetAnchoredTwoDrawKernelLoss",
+    "AIR_SCALES", "FricationAirLoss", "stochastic_texture_embedding", "sentinel_air_keys",
+    "texture_embedding_air_keys", "texture_embedding_dim", "TargetAnchoredTwoDrawKernelLoss",
     "cyclic_clock_score", "envelope_prominence_db", "spectral_curvature_db", "MaskedCyclicClockExcessLoss",
     "SpeedInvarianceRateLoss",
 ]

@@ -27,6 +27,7 @@ Route D piece must carry both draws.  Violations raise ``PairingError``.
 from __future__ import annotations
 
 import enum
+import functools
 import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -316,6 +317,13 @@ SENTINEL_PARTITION_V6: dict[str, dict[str, tuple[str, ...]]] = {
         "sentinel": ("F8/prominence", "F8/curvature"),
     },
 }
+
+
+def sentinel_terms(family: str) -> tuple[str, ...]:
+    """Sentinel sub-terms of ``family`` from the pinned partition, family prefix stripped
+    (``F2`` -> ``("profile/diffuse", "air/air_slope_db_oct", "air/scint")``)."""
+    pre = f"{family}/"
+    return tuple(t[len(pre):] for t in SENTINEL_PARTITION_V6[family]["sentinel"])
 
 
 #: Single-utterance human reference feature specification across all 8 hvo6 families (F1..F8).
@@ -788,8 +796,11 @@ class Hvo6WaveformFamilySuite(nn.Module):
         from .stochastic import (
             FricationAirLoss,
             MaskedCyclicClockExcessLoss,
+            AIR_SCALES,
             TargetAnchoredTwoDrawKernelLoss,
+            sentinel_air_keys,
             stochastic_texture_embedding,
+            texture_embedding_dim,
         )
         from .tract import VocalTractLoss
 
@@ -804,7 +815,10 @@ class Hvo6WaveformFamilySuite(nn.Module):
         self.last_support_counts: dict[str, int] = {f: 1 for f in NOMINAL_FAMILY_SHARES}
 
         self._stft_cache_cls = SharedFP32STFTCache
-        self._tex_emb = stochastic_texture_embedding
+        # RT-45: the two-draw texture embedding drops the F2 air sentinels (derived from the partition),
+        # so the kernel loss cannot train on them.  Without the split nothing is held out (full 94-D).
+        _tex_exclude = sentinel_air_keys() if self.enforce_sentinel_split else ()
+        self._tex_emb = functools.partial(stochastic_texture_embedding, exclude_air=_tex_exclude)
         self._state_tracks = physiological_state_tracks
         self._onset_slope_loss = onset_slope_loss
         self._twin_view = twin_view
@@ -821,7 +835,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
                 },
                 use_cycle=True, mvf_hz=12_000.0, cycle_w1_blend=0.70,
             )
-            self.f2_fric = FricationAirLoss(exclude_terms=("profile/diffuse", "air/air_slope_db_oct", "air/scint"))
+            self.f2_fric = FricationAirLoss(exclude_terms=sentinel_terms("F2"))
             self.f3_events = PerEventConsonantTransportLoss(w_transport=1.0, w_energy=0.5, w_lag=0.0, w_microjerk=0.5)
             self.f4_tract = VocalTractLoss(
                 weights={"envelope": 1.0, "delta": 1.0, "delta2": 0.0, "velo": 1.0, "subglottal": 0.0},
@@ -843,7 +857,11 @@ class Hvo6WaveformFamilySuite(nn.Module):
             self.f7_breath = BreathAndRespiratoryLoss()
             self.f8_clock = MaskedCyclicClockExcessLoss()
 
-        self.f2_two_draw = TargetAnchoredTwoDrawKernelLoss(dim=94)
+        _legacy_dim = texture_embedding_dim(())          # 94: pre-RT-45 layout, 88 profile + 6 air
+        _legacy_drop = tuple(88 + list(AIR_SCALES).index(k) for k in _tex_exclude)
+        self.f2_two_draw = TargetAnchoredTwoDrawKernelLoss(
+            dim=texture_embedding_dim(_tex_exclude), legacy_dim=_legacy_dim, legacy_drop=_legacy_drop,
+        )
         self.f3_onset_slope_weight = 0.35
         self.f7_breath_div = BatchBreathDiversityLoss(target=0.85, scale=0.02)
         self.f7_breath_div_weight = 0.25
@@ -1197,7 +1215,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
 __all__ = [
     "HPL_VERSION", "Route", "PairingType", "ROUTE_PAIRINGS", "CORE_GROUPS", "PROTECTED_GROUPS", "PairingError",
     "LossPiece", "ProductionLossOutput", "HplV6ProductionLoss",
-    "SENTINEL_PARTITION_V6", "UTTERANCE_FEATURE_SPEC_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
+    "SENTINEL_PARTITION_V6", "sentinel_terms", "UTTERANCE_FEATURE_SPEC_V6", "sentinel_partition_sha256", "compute_signed_overshoot",
     "compute_sentinel_active_correlations", "extract_utterance_features_v6", "load_refbank_v6",
     "Hvo6WaveformFamilySuite",
 ]
