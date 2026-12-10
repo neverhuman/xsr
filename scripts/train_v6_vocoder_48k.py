@@ -30,6 +30,93 @@ import time
 from pathlib import Path
 from typing import Any
 
+# ----------------------------------------------------------------------------------------------------------
+# Benchmark-aligned physiology DIAGNOSTICS (log-only, RT-45 item 7).  Runs in a child process so that importing the
+# frozen benchmark scorer (it edits os.environ / sys.path and pulls scipy+soxr) can never touch training, and a
+# timeout can never stall it.  The result is only ever written to the refresh log: it must not feed rho, trust,
+# early stopping or checkpoint selection (red-team ruling; enforced structurally, see tests).
+# ----------------------------------------------------------------------------------------------------------
+PHYSIO_DIAG_KEY = "benchmark_physiology_diag"
+PHYSIO_DIAG_SCORER = Path(__file__).resolve().parent / "eval_v6_competitor_superloss.py"
+PHYSIO_DIAG_ANCHORS = Path("/mnt/xbabe3-external/xsr/v6_studio/refbank/human_ref_profiles_v6.json")
+
+
+def _physio_diag_worker_main() -> None:
+    """``python train_v6_vocoder_48k.py --physio-diag-worker '<json>'`` -> one ``PHYSIO_DIAG_JSON {...}`` line."""
+    import importlib.util
+    import math as _m
+
+    a = json.loads(sys.argv[2])
+    out: dict[str, Any] = {"status": "unavailable"}
+    try:
+        spec = importlib.util.spec_from_file_location("eval_v6_competitor_superloss", a["scorer"])
+        sc = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = sc
+        spec.loader.exec_module(sc)  # type: ignore[union-attr]
+        import numpy as _np
+        bank = sc.load_pinned_anchor_bank(Path(a["anchors"]))
+        res = [r for r in (sc._analyze_clip_v6_worker(p) for p in a["paths"]) if r is not None]
+        if not res:
+            raise RuntimeError("no clip could be analysed")
+        med = lambda xs: float(_np.median(xs)) if len(xs) else None  # noqa: E731
+        # Mirrors the aggregation of sc.evaluate_engine_audio_v6 for exactly the fields the five inputs need.
+        prof = sc._aggregate_fric_tract([r["fric_tract"] for r in res])
+        tl = [r["t_act"] for r in res if len(r["t_act"]) > 0]
+        if tl:
+            X = _np.concatenate(tl)
+            Xs = (X - X.mean(0, keepdims=True)) / (X.std(0, keepdims=True) + 1e-8)
+            prof["pct_c0_triu"] = [round(float(v), 5) for v in _np.clip(Xs.T @ Xs / max(len(Xs), 1), -1, 1)[_np.triu_indices(12, k=1)]]
+        else:
+            prof["pct_c0_triu"] = [0.0] * 66
+        tp = [r["t_prev"] for r in res if len(r["t_prev"]) > 0]
+        tn = [r["t_next"] for r in res if len(r["t_next"]) > 0]
+        if tp and tn:
+            Xp, Xn = _np.concatenate(tp), _np.concatenate(tn)
+            Xps = (Xp - Xp.mean(0, keepdims=True)) / (Xp.std(0, keepdims=True) + 1e-8)
+            Xns = (Xn - Xn.mean(0, keepdims=True)) / (Xn.std(0, keepdims=True) + 1e-8)
+            prof["pct_c1_flat"] = [round(float(v), 5) for v in _np.clip(Xps.T @ Xns / max(len(Xps), 1), -1, 1).ravel()]
+        else:
+            prof["pct_c1_flat"] = [0.0] * 144
+        lk = [r["lpr_lk"] for r in res if len(r["lpr_lk"]) > 0]
+        cr = [r["lpr_cr"] for r in res if len(r["lpr_cr"]) > 0]
+        if lk and cr:
+            la, ca = _np.concatenate(lk), _np.concatenate(cr)
+            prof["lpr_vec"] = [round(float(_np.median(la)), 4), round(float(_np.quantile(la, .75) - _np.quantile(la, .25)), 4),
+                               round(float(_np.quantile(la, .90)), 4), round(float(_np.median(ca)), 4)]
+        else:
+            prof["lpr_vec"] = [0.0] * 4
+        for key, rk in (("lpc_phase_var", "lpr_pvar"), ("glottal_asym", "lpr_asym")):
+            v = [r[rk] for r in res if len(r[rk]) > 0]
+            prof[key] = round(float(_np.median(_np.concatenate(v))), 4) if v else None
+        for key in ("cycle_jitter_pct", "cycle_shimmer_db"):
+            v = [r[key] for r in res if _m.isfinite(r[key])]
+            prof[key] = round(float(_np.median(v)), 4) if v else None
+        prof["pct_bandpass_slow_fast"] = sc._pct_bandpass_vec_from_velocities(
+            [r["bp_vs"] for r in res if len(r["bp_vs"]) > 0], [r["bp_vf"] for r in res if len(r["bp_vf"]) > 0])
+        r20 = [r["onset_r20"] for r in res if len(r["onset_r20"]) > 0]
+        pre = [r["onset_pre"] for r in res if len(r["onset_pre"]) > 0]
+        mod = [r["mod_gt_12_5hz"] for r in res if _m.isfinite(r["mod_gt_12_5hz"])]
+        d = sc.compute_human_distances_v3(prof, bank)
+        out = {
+            "status": "ok",
+            "n_clips": len(res),
+            "onset_rise20_ms": med(_np.concatenate(r20)) if r20 else None,
+            "onset_pre_echo_db": med(_np.concatenate(pre)) if pre else None,
+            "pct_bandpass_dist": d["pct_bandpass_dist"],
+            "mod_gt_12_5hz_share": float(_np.clip(_np.median(mod), 0.0, 1.0)) if mod else None,
+            "glottal_micro_dist": d["glottal_micro_dist"],
+            "anchor_set_sha256": d["anchor_set_sha256"],
+        }
+    except BaseException as exc:  # noqa: BLE001 - includes SystemExit from the fail-closed anchor loader
+        out = {"status": "unavailable", "reason": f"{type(exc).__name__}: {str(exc)[:300]}"}
+    print("PHYSIO_DIAG_JSON " + json.dumps(out), flush=True)
+
+
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--physio-diag-worker":
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    _physio_diag_worker_main()
+    raise SystemExit(0)
+
 # Enable seamless MPS fallback before importing torch kernels on Apple Silicon workers
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
@@ -78,6 +165,12 @@ try:
         project_cone,
         sentinel_partition_sha256,
         voiced_compressed_complex_stft_loss,
+    )
+    from xsr.hvo6.production_loss import (
+        closure_floor_diag,
+        canonical_sha256,
+        effective_audit_partition,
+        effective_loss_partition,
     )
     from xsr.hvo6.controller import (
         GradientAccumulator,
@@ -416,6 +509,134 @@ def _select_device(requested: str = "auto") -> tuple[torch.device, torch.dtype]:
     return torch.device("cpu"), torch.float32
 
 
+def run_physiology_diagnostics(
+    wav_paths: list[Path], *, max_clips: int, timeout_s: float,
+    scorer: Path | None = None, anchors: Path | None = None,
+) -> dict[str, Any]:
+    """The five release-benchmark physiology inputs on generated clips.  NEVER raises, never blocks past the
+    timeout; any problem becomes ``{"status": "unavailable", "reason": ...}``.  Return value is log-only."""
+    import subprocess
+    scorer = PHYSIO_DIAG_SCORER if scorer is None else scorer
+    anchors = PHYSIO_DIAG_ANCHORS if anchors is None else anchors
+    t0 = time.time()
+    try:
+        if max_clips <= 0:
+            return {"status": "unavailable", "reason": "disabled (max_clips<=0)", "diagnostic_only": True}
+        if not Path(scorer).is_file():
+            return {"status": "unavailable", "reason": f"scorer missing: {scorer}", "diagnostic_only": True}
+        if not Path(anchors).is_file():
+            return {"status": "unavailable", "reason": f"anchor bank missing: {anchors}", "diagnostic_only": True}
+        paths = [str(p) for p in sorted(wav_paths)[:max_clips]]
+        if not paths:
+            return {"status": "unavailable", "reason": "no clips", "diagnostic_only": True}
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+        cp = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--physio-diag-worker",
+             json.dumps({"scorer": str(scorer), "anchors": str(anchors), "paths": paths})],
+            capture_output=True, text=True, timeout=float(timeout_s), env=env, preexec_fn=lambda: os.nice(10),
+        )
+        line = next((ln for ln in cp.stdout.splitlines() if ln.startswith("PHYSIO_DIAG_JSON ")), None)
+        if line is None:
+            tail = (cp.stderr or cp.stdout or "").strip().splitlines()[-1:] or [""]
+            return {"status": "unavailable", "reason": f"worker rc={cp.returncode}: {tail[0][:200]}", "diagnostic_only": True}
+        out = json.loads(line[len("PHYSIO_DIAG_JSON "):])
+    except subprocess.TimeoutExpired:
+        out = {"status": "unavailable", "reason": f"timeout after {timeout_s}s"}
+    except BaseException as exc:  # noqa: BLE001 - diagnostics must never take training down
+        out = {"status": "unavailable", "reason": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    out["diagnostic_only"] = True
+    out["wall_s"] = round(time.time() - t0, 2)
+    return out
+
+
+class W1Gate:
+    """Dev-W1 (2 ms envelope transport, ms) leg of the rho gate.
+
+    ``relative`` (default): passes unless the value regressed beyond ``rel_tol``/``abs_tol`` of the run's own first
+    finite refresh (same spirit as ``anchor_ok``).  ``absolute``: the legacy ``value <= abs_threshold`` test."""
+
+    MODES = ("relative", "absolute")
+
+    def __init__(self, mode: str = "relative", rel_tol: float = 0.05, abs_tol: float = 0.25, abs_threshold: float = 6.0):
+        if mode not in self.MODES:
+            raise ValueError(f"w1 gate mode must be one of {self.MODES}")
+        self.mode, self.rel_tol, self.abs_tol, self.abs_threshold = mode, float(rel_tol), float(abs_tol), float(abs_threshold)
+        self.baseline: float | None = None
+        self.baseline_step: int | None = None
+
+    def check(self, value: float, step: int) -> bool:
+        finite = math.isfinite(value)
+        if self.baseline is None and finite:
+            self.baseline, self.baseline_step = float(value), int(step)
+        if self.mode == "absolute":
+            return finite and value <= self.abs_threshold
+        return finite and (self.baseline is None or value <= self.baseline * (1.0 + self.rel_tol) + self.abs_tol)
+
+    def describe(self) -> dict[str, Any]:
+        return {"mode": self.mode, "rel_tol": self.rel_tol, "abs_tol": self.abs_tol, "abs_threshold": self.abs_threshold,
+                "baseline_dev_w1_2ms": self.baseline, "baseline_step": self.baseline_step}
+
+    def state_dict(self) -> dict[str, Any]:
+        return self.describe()
+
+    def load_state_dict(self, st: dict[str, Any]) -> None:
+        """Restore the baseline only (the mode/tolerances come from this run's CLI and are logged as such)."""
+        b = st.get("baseline_dev_w1_2ms")
+        self.baseline = None if b is None else float(b)
+        self.baseline_step = st.get("baseline_step")
+
+
+def refresh_decision(*, rho_sched: Any, w1_gate: W1Gate, step: int, dev_w1_2ms: float, anchor_ok: bool,
+                     t_agg: float | None, audits_present: bool) -> dict[str, Any]:
+    """The rho gate of one refresh.  Deliberately takes NO diagnostics argument (RT-45 item 7)."""
+    rho_before = float(rho_sched.rho)
+    w1_ok = w1_gate.check(float(dev_w1_2ms), step)
+    if audits_present and t_agg is not None:
+        # RhoSchedule.evaluate keeps its legacy argument name; the Wasserstein test is passed through it.
+        rho_sched.evaluate(wer_ok=w1_ok, anchor_ok=anchor_ok, transfer_ratio=t_agg)
+    return {"w1_2ms_gate_ok": bool(w1_ok), "w1_gate": w1_gate.describe(), "dev_w1_2ms": float(dev_w1_2ms),
+            "anchor_ok": bool(anchor_ok), "transfer_ratio": t_agg, "transfer_min": float(rho_sched.transfer_min),
+            "rho_floor": float(rho_sched.floor), "rho_before": rho_before, "rho_after": float(rho_sched.rho),
+            "evaluated": bool(audits_present and t_agg is not None)}
+
+
+def _num(x: Any, nd: int = 6) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(v, nd) if math.isfinite(v) else None
+
+
+def _fam_ctrl_record(diag: dict[str, Any]) -> dict[str, dict[str, float | None]]:
+    """Per-family ``{norm, c, h_norm, h_share}`` from ``ControllerStep.diagnostics['families']`` (no controller change)."""
+    fams = diag.get("families") or {}
+    tot = sum(float(v.get("h_norm", 0.0)) for v in fams.values()) or 0.0
+    return {
+        f: {"norm": _num(v.get("norm")), "c": _num(v.get("c")), "h_norm": _num(v.get("h_norm")),
+            "h_share": _num(float(v.get("h_norm", 0.0)) / tot) if tot > 0 else 0.0}
+        for f, v in fams.items()
+    }
+
+
+def _closure_floor_summary(gen: list[dict[str, float]], ref: list[dict[str, float]]) -> dict[str, Any]:
+    """Log-only (RT-46): detected-closure floor level (dB rel. clip RMS, median over clips) and onset counts."""
+    def side(rows):
+        fl = [r["floor_db_rel_rms"] for r in rows if math.isfinite(r["floor_db_rel_rms"])]
+        return {"floor_db_rel_rms_median": _num(np.median(fl), 3) if fl else None,
+                "n_onsets_total": int(sum(r["n_onsets"] for r in rows)), "n_clips_with_closure": len(fl), "n_clips": len(rows)}
+    g, r = side(gen), side(ref)
+    dfl = (None if g["floor_db_rel_rms_median"] is None or r["floor_db_rel_rms_median"] is None
+           else round(g["floor_db_rel_rms_median"] - r["floor_db_rel_rms_median"], 3))
+    return {"generated": g, "reference": r, "floor_diff_db": dfl, "n_onsets_diff": g["n_onsets_total"] - r["n_onsets_total"],
+            "diagnostic_only": True}
+
+
+def _write_refresh_log(path: Path, rec: dict[str, Any]) -> None:
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, default=str) + "\n")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cache-dir", required=True)
@@ -437,6 +658,25 @@ def main() -> None:
     ap.add_argument("--two-draw-every", type=int, default=4, help="Run isolated two-draw diversity every N steps (0=off)")
     ap.add_argument("--rho0", type=float, default=0.05, help="Initial earned auxiliary budget rho(0)")
     ap.add_argument("--rho-levels", default="0.0,0.05,0.10,0.15", help="Earned RhoSchedule ladder")
+    ap.add_argument("--transfer-min", type=float, default=0.50, help="RhoSchedule: minimum sentinel transfer ratio T to step rho up")
+    ap.add_argument("--rho-floor", type=float, default=0.02, help="RhoSchedule: floor of the halving rule")
+    ap.add_argument("--rho-gate-mode", default="relative", choices=list(W1Gate.MODES),
+                    help="dev-W1 leg of the rho gate: 'relative' = no regression beyond tolerance vs this run's own first "
+                         "refresh (default, changed from the legacy absolute test); 'absolute' = dev_w1_2ms <= --rho-gate-abs-threshold")
+    ap.add_argument("--rho-gate-rel-tol", type=float, default=0.05, help="relative mode: allowed relative regression vs baseline")
+    ap.add_argument("--rho-gate-abs-tol", type=float, default=0.25, help="relative mode: additional allowed regression (ms)")
+    ap.add_argument("--rho-gate-abs-threshold", type=float, default=6.0, help="absolute mode: dev_w1_2ms threshold (ms)")
+    ap.add_argument("--w-pct", type=float, default=0.0,
+                    help="F5/pct weight (default 0 = pct stays a sentinel). >0 moves F5/pct to active in the effective "
+                         "partition (hash changes); refused if F5 would be left without a sentinel term")
+    ap.add_argument("--closure-floor-weight", type=float, default=None,
+                    help="RT-46 F3/closure_floor weight inside F3. Default None = tied to the F3/onset_slope weight (0.35), "
+                         "i.e. on whenever onset_slope is on; 0 disables the term")
+    ap.add_argument("--closure-floor-margin-db", type=float, default=3.0,
+                    help="generated closure level may exceed the reference's by this many dB before the guard acts")
+    ap.add_argument("--no-physio-diag", action="store_true", help="disable the log-only benchmark physiology diagnostics at refresh")
+    ap.add_argument("--physio-diag-max-clips", type=int, default=6, help="cap on dev clips for the diagnostics (0 = off)")
+    ap.add_argument("--physio-diag-timeout-s", type=float, default=600.0)
     ap.add_argument("--eval-every", type=int, default=1_500)
     ap.add_argument("--save-every", type=int, default=1_500)
     ap.add_argument("--workers", type=int, default=4)
@@ -464,6 +704,8 @@ def main() -> None:
     ap.add_argument("--no-preload", action="store_true")
     args = ap.parse_args()
 
+    if args.w_pct < 0.0:
+        raise ValueError("--w-pct must be >= 0")
     if not HAS_HVO6:
         raise ImportError(
             f"xsr.hvo6 package is required to run train_v6_vocoder_48k.py (merge Lanes 1 & 2 first): {_HVO6_IMPORT_ERR}"
@@ -579,23 +821,51 @@ def main() -> None:
     ms_mel = MultiScaleMelLoss(V2_48K).to(device)
     erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=cfg.sample_rate).to(device)
     lvl4_loss = LivingVoiceVocoderLossV4(sr=cfg.sample_rate, hop=cfg.hop_samples, win=cfg.win_samples).to(device)
-    hpl_v6 = Hvo6WaveformFamilySuite(sr=cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True).to(device)
+    hpl_v6 = Hvo6WaveformFamilySuite(
+        sr=cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True, w_pct=args.w_pct,
+        closure_floor_weight=args.closure_floor_weight, closure_floor_margin_db=args.closure_floor_margin_db,
+    ).to(device)   # raises if --w-pct>0 would leave F5 without a sentinel
 
     refbank_v6 = None
+    audit_info: dict[str, Any] = {}
     if args.refbank_v6:
         refbank_v6 = load_refbank_v6(args.refbank_v6)
         hpl_v6.set_reference_bank(refbank_v6)
-        sentinel_auditor = AntiGoodhartSentinelAuditor.from_bank(refbank_v6)
+        # The bank's stored partition (stratified hash split) is NOT what the loss trains.  Reconcile at load time
+        # (the bank file is immutable): classify every bank feature by the loss partition via an explicit mapping.
+        _audit = effective_audit_partition(refbank_v6.feature_ids, refbank_v6.families, hpl_v6.partition)
+        audit_info = {
+            "refbank_partition_sha256": canonical_sha256(dict(refbank_v6.partition)),
+            "audit_partition_sha256": canonical_sha256(_audit["partition"]),
+            "audit_classes": _audit["classes"],
+            "audit_partition": _audit["partition"],
+            "bank_sentinel_but_loss_trained": sorted(
+                f for f in refbank_v6.sentinel_feature_ids() if _audit["classes"][f] == "active"
+            ),
+            "undriven_features": sorted(f for f, c in _audit["classes"].items() if c == "undriven"),
+        }
+        sentinel_auditor = AntiGoodhartSentinelAuditor(
+            {f: {"active": v["active"], "sentinel": v["sentinel"]} for f, v in _audit["partition"].items()},
+            noise_floor={fid: float(refbank_v6.noise_floor[i]) for i, fid in enumerate(refbank_v6.feature_ids)},
+        )
+        _n_cls = {c: sum(1 for x in _audit["classes"].values() if x == c) for c in ("active", "sentinel", "undriven")}
         print(
             f"[Stage1-v6] Loaded ReferenceBankV6 ({args.refbank_v6}): n_samples={refbank_v6.n_samples}, "
-            f"n_features={len(refbank_v6.feature_ids)}, active={len(refbank_v6.active_feature_ids())}, "
-            f"sentinel={len(refbank_v6.sentinel_feature_ids())}",
+            f"n_features={len(refbank_v6.feature_ids)}; bank-stored partition active={len(refbank_v6.active_feature_ids())}/"
+            f"sentinel={len(refbank_v6.sentinel_feature_ids())} (sha256={audit_info['refbank_partition_sha256'][:16]}...) -> "
+            f"EFFECTIVE audit partition (from the loss) active={_n_cls['active']}/sentinel={_n_cls['sentinel']}/"
+            f"undriven={_n_cls['undriven']} (sha256={audit_info['audit_partition_sha256'][:16]}...)",
+            flush=True,
+        )
+        print(
+            f"[Stage1-v6] bank-sentinel but trained by the loss (moved to active in the audit): "
+            f"{audit_info['bank_sentinel_but_loss_trained']}; undriven by any F1..F8 term: {audit_info['undriven_features']}",
             flush=True,
         )
     else:
-        sentinel_auditor = AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6)
+        sentinel_auditor = AntiGoodhartSentinelAuditor(hpl_v6.partition)
     print(
-        f"[Stage1-v6] RT-33 Active/Frozen-Sentinel split ENABLED (partition_sha256={hpl_v6.partition_sha256[:16]}...)",
+        f"[Stage1-v6] RT-33 Active/Frozen-Sentinel split ENABLED (loss partition_sha256={hpl_v6.partition_sha256[:16]}...)",
         flush=True,
     )
 
@@ -610,7 +880,8 @@ def main() -> None:
     # FullParameterBudgetController + earned RhoSchedule over all generator params (F1..F8 nominal shares)
     gen_params = [p for p in voc.parameters() if p.requires_grad]
     rho_levels = tuple(float(x) for x in args.rho_levels.split(",") if x.strip())
-    rho_sched = RhoSchedule(levels=rho_levels, transfer_min=0.50, floor=0.02, rho0=args.rho0)
+    rho_sched = RhoSchedule(levels=rho_levels, transfer_min=args.transfer_min, floor=args.rho_floor, rho0=args.rho0)
+    w1_gate = W1Gate(args.rho_gate_mode, args.rho_gate_rel_tol, args.rho_gate_abs_tol, args.rho_gate_abs_threshold)
     fam_shares = dict(NOMINAL_FAMILY_SHARES)
     controller = FullParameterBudgetController(
         gen_params, shares=fam_shares, rho=rho_sched,
@@ -672,6 +943,8 @@ def main() -> None:
                 obj.load_state_dict(ck[k])
         if "controller" in ck:
             controller.load_state_dict(ck["controller"])
+        if isinstance(ck.get("rho_gate"), dict):
+            w1_gate.load_state_dict(ck["rho_gate"])     # baseline survives a resume
         if "swa" in ck and isinstance(ck["swa"], dict):
             voc_swa_sd = ck["swa"]
             swa_count = int(ck.get("swa_count", 1))
@@ -706,6 +979,18 @@ def main() -> None:
         "warmstart_v5_path": args.warmstart_v5,
         "warmstart_v5_sha256": _ws_sha,
         "sentinel_partition_sha256": hpl_v6.partition_sha256,
+        "refbank_v6": str(args.refbank_v6),
+        "w_pct": args.w_pct,
+        "closure_floor": {"weight": hpl_v6.f3_closure_floor_weight, "margin_db": hpl_v6.f3_closure_floor_margin_db},
+        "rho_gate": w1_gate.describe(),
+        "rho_schedule": {"levels": list(rho_levels), "rho0": args.rho0, "transfer_min": args.transfer_min,
+                         "floor": args.rho_floor},
+        "physio_diag": {"enabled": not args.no_physio_diag and args.physio_diag_max_clips > 0,
+                        "max_clips": args.physio_diag_max_clips, "timeout_s": args.physio_diag_timeout_s,
+                        "diagnostic_only": True},
+        "audit_partition_source": "loss_partition" if refbank_v6 is None else "bank_features_mapped_to_loss_partition",
+        **{k: audit_info[k] for k in ("refbank_partition_sha256", "audit_partition_sha256", "bank_sentinel_but_loss_trained",
+                                      "undriven_features") if k in audit_info},
     }
     (out_dir / "run_config.json").write_text(json.dumps(run_cfg_payload, indent=2) + "\n", encoding="utf-8")
     print(
@@ -812,6 +1097,8 @@ def main() -> None:
     t0 = time.time()
     anchor_baseline_l1: float | None = None
     log_f = open(out_dir / f"train_vocoder_v6_{args.arch}.jsonl", "a", encoding="utf-8")
+    last_wlm: float | None = None       # WavLM runs on even steps, the record is written on odd ones: keep the last value
+    last_wlm_step: int | None = None
 
     while step < args.steps:
         use_disc = step >= args.disc_start
@@ -932,6 +1219,9 @@ def main() -> None:
                 acc_erb += float(l_erb.item()) / float(args.grad_accum)
                 acc_hpl += float(l_hpl_log) / float(args.grad_accum)
 
+        if use_wavlm and (step % 2 == 0):
+            last_wlm, last_wlm_step = acc_wlm, step + 1       # step index +1 == the "step" field of the record
+
         # 4. Update detached step factors (support v_f, need s_f) + Controller combine/apply (or CoreOnlyAdamW)
         step_support = {
             f: support_from_count(hpl_v6.last_support_counts.get(f, 0), 1)
@@ -948,6 +1238,8 @@ def main() -> None:
             opt_d.step()
             sched_d.step()
 
+        ctrl_diag: dict[str, Any] = {}
+        ctrl_total_norm: float | None = None
         if core_only_opt is not None:
             core_only_opt.lr = args.lr * _lr_mult(step)
             co_info = core_only_opt.step(g0, fam_grads, protected=protected)
@@ -959,6 +1251,9 @@ def main() -> None:
             ctrl_ok = bool(ctrl_step.ok)
             ctrl_reason = str(ctrl_step.reason)
             ctrl_min_cos = float(ctrl_step.diagnostics.get("min_protected_cos", 0.0))
+            ctrl_diag = ctrl_step.diagnostics
+            if step % 50 == 49 or step == 0:     # only when this step's record is written (cheap, off the hot path)
+                ctrl_total_norm = float(math.sqrt(sum(float((g.double() ** 2).sum()) for g in ctrl_step.total)))
             if controller.apply(ctrl_step):
                 torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
                 opt_g.step()
@@ -992,13 +1287,22 @@ def main() -> None:
                 "l_hpl": round(acc_hpl, 4),
                 "d_loss": round(acc_d, 4),
                 "g_adv": round(acc_adv, 4),
-                "wlm": round(acc_wlm, 4),
+                "wlm": None if last_wlm is None else round(last_wlm, 4),   # last computed value (even steps only)
+                "wlm_step": last_wlm_step,
                 "rho": round(controller.rho, 4),
                 "ctrl_ok": ctrl_ok,
                 "ctrl_reason": ctrl_reason,
                 "min_cos": round(ctrl_min_cos, 4),
                 "nan_drops": dict(hpl_v6.nonfinite_drops),
                 "sps": round(sps, 2),
+                # per-family controller view: gradient norm, budget coefficient c_f, step contribution ||h_f||, and
+                # the share of the auxiliary step it makes up -> shows whether every active family gets gradient
+                "fam_with_grad": sorted(fam_grads),
+                "fam_ctrl": _fam_ctrl_record(ctrl_diag),
+                "h_norm": _num(ctrl_diag.get("h_norm")),
+                "g0_norm": _num(ctrl_diag.get("g0_norm")),
+                "step_norm": _num(ctrl_total_norm),
+                "partition_sha256": hpl_v6.partition_sha256[:16],
             }
             if args.controller_gram:
                 rec["ctrl_gram"] = {"calls": controller.gram_stats["calls"], "fallbacks": controller.gram_stats["fallbacks"],
@@ -1030,6 +1334,7 @@ def main() -> None:
                 "sched_g": sched_g.state_dict(),
                 "sched_d": sched_d.state_dict(),
                 "controller": controller.state_dict(),
+                "rho_gate": w1_gate.state_dict(),
             }
             torch.save(ck, out_dir / "vocos_v6_latest.pt")
             if step % (args.save_every * 2) == 0 or step == args.steps:
@@ -1069,6 +1374,8 @@ def main() -> None:
                     if cdev_rows:
                         was_tr = voc_ema.training
                         voc_ema.eval()
+                        _cf_gen: list[dict[str, float]] = []      # log-only closure-floor diagnostics
+                        _cf_ref: list[dict[str, float]] = []
                         acc_gen: dict[str, list[float]] = {}
                         acc_ref: dict[str, list[float]] = {}
                         cdev_mel_l1s: list[float] = []
@@ -1091,6 +1398,8 @@ def main() -> None:
                                 Sc = min(len(gt_c), res_c.waveform.shape[-1])
                                 gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
                                 syn_ct = res_c.waveform[:, :Sc].float()
+                                _cf_gen.append(closure_floor_diag(syn_ct))
+                                _cf_ref.append(closure_floor_diag(gt_ct))
                                 cdev_mel_l1s.append(float(ms_mel(syn_ct, gt_ct).item()))
                                 if refbank_v6 is not None:
                                     gf = extract_utterance_features_v6(syn_ct, sr=cfg.sample_rate)
@@ -1123,7 +1432,6 @@ def main() -> None:
                             and math.isfinite(ev["dev_wav_l1"])
                             and (anchor_baseline_l1 is None or cur_anchor_l1 <= anchor_baseline_l1 * 1.05 + 0.05)
                         )
-                        wer_ok = math.isfinite(ev["dev_w1_2ms"]) and (ev["dev_w1_2ms"] <= 6.0)
 
                         if refbank_v6 is not None:
                             z_offsets: dict[str, float] = {}
@@ -1133,26 +1441,28 @@ def main() -> None:
                                     med_g = float(np.median(vals))
                                     z_offsets[fid] = float(refbank_v6.robust_z(np.array([med_g]), [fid])[0])
                             audits = sentinel_auditor.record_refresh(z_offsets, step=step)
-                            # Update per-family calibrated dead-zone need s_f from controller_dev deficits
+                            # Update per-family calibrated dead-zone need s_f from controller_dev deficits of the
+                            # features the LOSS trains (effective audit partition, not the bank's stored one)
                             for fam_k in fam_shares:
-                                act_ids = refbank_v6.active_feature_ids(fam_k)
+                                act_ids = audit_info["audit_partition"].get(fam_k, {}).get("active", [])
                                 zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
                                 if zs:
-                                    family_need[fam_k] = need_from_deficit(
-                                        float(np.mean(zs)), refbank_v6.family_noise_floor(fam_k), width=1.0,
-                                    )
-                            n_act = len(refbank_v6.active_feature_ids())
-                            n_sen = len(refbank_v6.sentinel_feature_ids())
+                                    nf = float(np.median([refbank_v6.noise_floor[refbank_v6.index(i)] for i in act_ids]))
+                                    family_need[fam_k] = need_from_deficit(float(np.mean(zs)), nf, width=1.0)
+                            n_act = sum(1 for c in audit_info["audit_classes"].values() if c == "active")
+                            n_sen = sum(1 for c in audit_info["audit_classes"].values() if c == "sentinel")
                         else:
                             mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
                             audits = sentinel_auditor.record_refresh(mean_m, step=step)
-                            n_act = sum(len(v["active"]) for v in SENTINEL_PARTITION_V6.values())
-                            n_sen = sum(len(v["sentinel"]) for v in SENTINEL_PARTITION_V6.values())
+                            n_act = sum(len(v["active"]) for v in hpl_v6.partition.values())
+                            n_sen = sum(len(v["sentinel"]) for v in hpl_v6.partition.values())
 
                         deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
-                        if audits and t_agg is not None:
-                            rho_sched.evaluate(wer_ok=wer_ok, anchor_ok=anchor_ok, transfer_ratio=t_agg)
+                        decision = refresh_decision(
+                            rho_sched=rho_sched, w1_gate=w1_gate, step=step, dev_w1_2ms=float(ev["dev_w1_2ms"]),
+                            anchor_ok=bool(anchor_ok), t_agg=t_agg, audits_present=bool(audits),
+                        )
                         _corr = compute_sentinel_active_correlations(acc_gen, sentinel_auditor.partition)
                         signed_ov = compute_signed_overshoot(acc_gen, acc_ref, sentinel_auditor.partition)
                         receipt = {
@@ -1161,6 +1471,10 @@ def main() -> None:
                             "evidence_split": "controller_dev",
                             "splits_manifest_sha256": splits_payload["manifest_sha256"],
                             "partition_sha256": hpl_v6.partition_sha256,
+                            "audit_partition_source": "loss_partition" if refbank_v6 is None else "bank_features_mapped_to_loss_partition",
+                            "refbank_partition_sha256": audit_info.get("refbank_partition_sha256"),
+                            "audit_partition_sha256": audit_info.get("audit_partition_sha256", hpl_v6.partition_sha256),
+                            "n_undriven": len(audit_info.get("undriven_features", [])),
                             "refbank_v6": str(args.refbank_v6),
                             "n_utts": len(cdev_rows),
                             "n_active": n_act,
@@ -1170,7 +1484,13 @@ def main() -> None:
                             "transfer_ratio_min": t_agg,
                             "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
                             "anchor_ok": bool(anchor_ok),
-                            "wer_ok": bool(wer_ok),
+                            # NOTE: this is the 2 ms Wasserstein gate (formerly mislabelled "wer_ok")
+                            "w1_2ms_gate_ok": decision["w1_2ms_gate_ok"],
+                            "rho_gate": decision["w1_gate"],
+                            "dev_w1_2ms": decision["dev_w1_2ms"],
+                            "transfer_min": decision["transfer_min"],
+                            "rho_floor": decision["rho_floor"],
+                            "rho_before": decision["rho_before"],
                             "rho_after": controller.rho,
                             "family_need": {k: round(v, 4) for k, v in family_need.items()},
                             "trust_deltas": deltas,
@@ -1187,6 +1507,23 @@ def main() -> None:
                             } for f, a in audits.items()},
                         }
                         (out_dir / "sentinel_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+                        # ---- LOG-ONLY diagnostics: computed strictly after the gate/rho/trust decisions above, and
+                        # ---- their result goes to _write_refresh_log ONLY (never to rho, trust, stopping, selection).
+                        _diag_result = (
+                            {"status": "unavailable", "reason": "disabled by flag", "diagnostic_only": True}
+                            if (args.no_physio_diag or args.physio_diag_max_clips <= 0)
+                            else run_physiology_diagnostics(
+                                sorted((out_dir / f"dev_step{step}").glob("*.wav")),
+                                max_clips=args.physio_diag_max_clips, timeout_s=args.physio_diag_timeout_s,
+                            )
+                        )
+                        _closure_diag = _closure_floor_summary(_cf_gen, _cf_ref)
+                        _write_refresh_log(out_dir / "refresh_log.jsonl", {
+                            "closure_floor_diag": _closure_diag,
+                            "step": step, "decision": decision, "dev_metrics": ev, "partition_sha256": hpl_v6.partition_sha256,
+                            "transfer_ratio": t_agg, "anchor_mel_l1": receipt["anchor_mel_l1"],
+                            PHYSIO_DIAG_KEY: _diag_result,
+                        })
                         print(
                             f"  >>> [SENTINEL controller_dev step {step}] T={t_agg} anchor_l1={cur_anchor_l1:.4f} "
                             f"(ok={anchor_ok}) rho={controller.rho:.3f} drops={sum(hpl_v6.nonfinite_drops.values())}",
