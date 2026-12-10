@@ -1,0 +1,51 @@
+% Figure: XSR v6.0.0 inference chain (top) and the training-only hvo6 control loop (bottom).
+% Structural labels only: no model score and no bundle size appears here, so the figure is identical in
+% preview and final builds.
+\begin{tikzpicture}[
+  font=\sffamily\scriptsize,
+  node distance=4.0mm and 3.8mm,
+  box/.style={
+    rectangle, rounded corners=2pt, draw=#1, fill=#1!10, line width=0.7pt,
+    minimum height=10.2mm, text width=21.2mm, align=center, inner sep=2.0pt, text=ink
+  },
+  trbox/.style={
+    rectangle, rounded corners=2pt, draw=slate, fill=surface, line width=0.55pt,
+    minimum height=9.4mm, text width=21.2mm, align=center, inner sep=1.8pt, text=sub
+  },
+  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, line width=0.75pt, color=ink},
+  darr/.style={-{Stealth[length=2.0mm,width=1.4mm]}, line width=0.55pt, color=slate, densely dashed},
+  lbl/.style={font=\sffamily\fontsize{6.3}{7.5}\selectfont, color=sub}
+]
+
+% Top row: XSR v6.0.0 inference (pure Rust, INT8 trunks + FP32 heads)
+\node[box=blue] (x1) {\textbf{xsr-text}\\96-Token TextPlan\\[-1pt]{\tiny lexicon + neural OOV G2P}};
+\node[box=blue, right=of x1] (x2) {\textbf{Clause \& Flows}\\Duration + Prosody\\[-1pt]{\tiny learned rate exponents}};
+\node[box=accent, right=of x2] (x3) {\textbf{Acoustic Trunk}\\Multirate Conformer\\[-1pt]{\tiny 25$\leftrightarrow$12.5\,Hz INT8}};
+\node[box=teal, right=of x3] (x4) {\textbf{UpStem + Flow}\\25$\to$100\,Hz Mel\\[-1pt]{\tiny 2-step shortcut refiner}};
+\node[box=teal, right=of x4] (x5) {\textbf{NSF-Vocos v6}\\Source + Noise + iSTFT\\[-1pt]{\tiny jitter/shimmer, HF gate}};
+
+\draw[arr] (x1) -- (x2);
+\draw[arr] (x2) -- (x3);
+\draw[arr] (x3) -- (x4);
+\draw[arr] (x4) -- (x5);
+
+\node[lbl, anchor=east, text=accentdark] at ([xshift=-2.2mm]x1.west) {\textbf{Inference}};
+
+% Bottom row: training-only control loop (right -> left)
+\node[trbox, below=11.5mm of x5] (t5) {\textbf{48\,kHz $\hat{y}$ vs.\ $y$}\\Routes A--D\\[-1pt]{\tiny aligned, free-run, stream, 2-draw}};
+\node[trbox, left=of t5] (t4) {\textbf{\texttt{hvo6} Families}\\F1 \dots{} F8\\[-1pt]{\tiny 31 active, 14 sentinel}};
+\node[trbox, left=of t4] (t3) {\textbf{Budget Controller}\\$c_f{=}q_f\alpha_f r_f v_f s_f$\\[-1pt]{\tiny cone projection, cap $\rho B\lVert g_0\rVert$}};
+\node[trbox, left=of t3] (t2) {\textbf{Core-Only AdamW}\\Moments from $g_0$\\[-1pt]{\tiny auxiliary step is stateless}};
+\node[trbox, left=of t2] (t1) {\textbf{Sentinel Audit}\\\texttt{controller\_dev}\\[-1pt]{\tiny transfer $T_f$ sets trust, $\rho$}};
+
+\draw[darr] (x5.south) -- (t5.north);
+\draw[darr] (t5) -- (t4);
+\draw[darr] (t4) -- (t3);
+\draw[darr] (t3) -- (t2);
+% The audit feeds the controller's trust and budget (not the optimizer), so route it under AdamW.
+\draw[darr, rounded corners=2pt] (t1.south) -- ++(0,-3.2mm) -| (t3.south);
+\draw[darr] (t2.north) -- node[right=1.2pt, lbl, fill=white, inner sep=1.0pt] {weight update} (x2.south);
+
+\node[lbl, anchor=east, text=slate] at ([xshift=-2.2mm]t1.west) {\textbf{Training only}};
+
+\end{tikzpicture}

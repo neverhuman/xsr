@@ -1,176 +1,210 @@
-# XSR v5.0.0 — Source-True Living Speech (Pure-Rust 48 kHz Studio TTS)
+# XSR v6.0.0 — Physiological-True Living Speech (Pure-Rust 48 kHz TTS)
 
-**Exact Architectural Reverse of [JSR / Isosyll](https://github.com/neverhuman/jsr) ASR — Continuous-Time Stochastic 48 kHz Vocoding (`v5 Super-Loss = 0.130`, `JPC-Frozen = 0.992`), `72.0×` Real-Time, `9.78 ms` TTFA, `76 mW` & `$0.0088 / 1M chars` on One CPU Core**
+XSR is a streaming text-to-speech system that runs 48 kHz studio speech on one CPU core in pure Rust. Version 6 adds a training objective that follows the speech-production chain (`hvo6`), a benchmark calibrated on held-out human speakers (`v6 Super-Loss`), and a vocoder whose voice source varies from cycle to cycle.
 
-> **Technical White Paper:** [**`docs/xsr-whitepaper.pdf`**](docs/xsr-whitepaper.pdf) (15 pages, vector DOPE v3) — *XSR v5.0: Source-True Living Speech at 48 kHz in Pure Rust at 72.0× Real Time* (Source-True Continuous-Time Stochastic Vocoding, `v5 Super-Loss` Forensics, ARMv8.6 `i8mm` SIMD, Critic-Matched Heterogeneous DiLoCo + Pure Convex SWA, and a 30-System Open-Source + Real Human Benchmark). See also [**`CHANGELOG.md`**](CHANGELOG.md), [**`benchmarks/v5/summary/leaderboard_v5_superloss.md`**](benchmarks/v5/summary/leaderboard_v5_superloss.md), and [**GitHub Release `v5.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
+> **Status: v6.0.0 is in final training. This README reports no final v6.0.0 quality score.**
+> Every value that depends on the trained v6.0.0 checkpoints or on the `/v3` fleet rescore reads **pending** below and carries the source token `<!-- V6_FINAL_NUMBERS_PENDING -->`. The numbers that are printed are measured and each names its source. The latest released weights are [`v5.0.0`](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
 
-**XSR v5.0.0** delivers **source-true lossless 48 kHz studio female speech** (**Jenny — native uncompressed 48 kHz PCM, MFA 3.4.5 aligned**) in **100% Pure Rust** with **zero Python, PyTorch, ONNX Runtime, or external BLAS dependencies** at inference time — running **`+28.4%` faster than `v4.0.0`** (`+47.6%` faster than original `v4.0.0`) at **`72.0×` real-time (`9.78 ms` compute TTFA, `1.39%` active core duty, `76 mW` continuous 1× RT power, `916 hours` on a 70 Wh battery, `$0.0088 / 1M chars`)** on a single Apple M3 Ultra core via our new **ARMv8.6 `i8mm` (`SMMLA`)** kernel, while shrinking bundle size by **`-5.0 MiB`** (`57.25 MiB` total!), producing **4-way 0-ULP SHA-256 bit-identical 48 kHz WAVs** (`1555d035995fa12a...`) across x86-64 AVX2, scalar, ARM64 NEON/`i8mm`, and `--stdin`, and cutting **`v5 Super-Loss` by `92.5%` (`1.733 → 0.130`)**!
+![XSR v6.0.0: v6 Super-Loss (lower is closer to human speech) against one-core CPU speed, with the held-out sub-score](docs/images/xsr_v6_hero_superloss_vs_speed.png)
 
-Verified `.safetensors` weights for our flagship 48 kHz studio narrator (**Jenny**, **`57.25 MiB`** total: `46.61 MiB` Mixed-Precision INT8 acoustic + `5.30 MiB` Source-True Hybrid Trunk-INT8 vocoder + `5.12 MiB` `199,908`-entry audited lexicon + `213 KiB` Neural Conv+BiGRU CTC OOV G2P) are committed directly under [`models/xsr-v5.0.0-jenny-48k/`](models/xsr-v5.0.0-jenny-48k/) and published on [**GitHub Release `v5.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v5.0.0) alongside 100% backward-compatible [`models/xsr-v4.0.0-jenny-48k/`](models/xsr-v4.0.0-jenny-48k/), [`models/xsr-v3.0.0-jenny-48k/`](models/xsr-v3.0.0-jenny-48k/), and [`models/xsr-v2.0.0-cori-48k/`](models/xsr-v2.0.0-cori-48k/).
+<!-- V6_FINAL_NUMBERS_PENDING: hero figure. It is generated from the ranked /v3 leaderboard and is added to docs/images/ when the census locks; only XSR v6.0.0 is drawn, never an earlier XSR release (RT-7). -->
+*The hero figure is generated from the final leaderboard and appears here when the census locks.*
+
+**White paper:** source in [`docs/paper/`](docs/paper/); build a preview with `./docs/paper/build.sh`. The committed [`docs/xsr-whitepaper.pdf`](docs/xsr-whitepaper.pdf) is still the v5.0.0 report and is replaced when the v6.0.0 numbers are final.
 
 ---
 
-## Try XSR v5.0.0 Locally (3 Commands)
+## Results
+
+### Final v6.0.0 scores (pending)
+
+| Metric | XSR v6.0.0 | Human narrator, 48 kHz |
+| :--- | ---: | ---: |
+| `v6 Super-Loss`, composite (lower is closer to human) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
+| Held-out sub-score (tile + UTMOS + WER) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
+| UTMOS22 | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
+| WER, Whisper-large-v3-turbo | pending <!-- V6_FINAL_NUMBERS_PENDING --> | pending <!-- V6_FINAL_NUMBERS_PENDING --> |
+| Speed, one Apple M3 Ultra core (released bundle) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
+| Compute TTFA / audible TTFA | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
+| Measured energy, J per audio second | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
+| Bundle size | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
+
+At the benchmark freeze commit (`1b7d49e`) the census holds 31 receipts and none is ranked under `/v3` yet. The leaderboard is compiled to [`benchmarks/v6/summary/`](benchmarks/v6/summary/) as rows are rescored.
+
+### Measured today
+
+| What | Value | Source and caveat |
+| :--- | :--- | :--- |
+| v6 graph speed, one Apple M3 Ultra core | **74.8× real time**, 9.09 ms compute TTFA | Measured on a v6-graph test bundle, not the release weights. The v5.0.0 bundle in the same build: 74.4×. |
+| v6 graph speed, one core of AMD Ryzen Threadripper PRO 3995WX (Zen 2) | 18.8× real time (v5.0.0: 17.6×) | Measured while the machine's other cores were busy. A like-for-like ratio, not a quiet-core figure. |
+| Bit-exactness | SHA-256-identical 48 kHz output on AVX2, NEON, scalar, and streaming | Verified on the shipped v5.0.0 bundle and on a v6-graph test bundle. The released v6.0.0 bundle is re-verified at release. |
+| Benchmark judge statistics | see [the sentinel table](#an-independent-classifier-and-its-limits) | From the classifier's training receipt. |
+| Architecture pilot | see [below](#pilot-one-objective-two-vocoder-graphs) | Single seed per arm; not a proof. |
+
+---
+
+## What is new in v6
+
+**A training objective with an audit built in (`hvo6`).** Eight differentiable loss families follow the path from the glottis to the lips: F1 glottal source, F2 frication and air, F3 stop-release transients, F4 vocal tract, F5 coupled dynamics across those stages, F6 phase, F7 breath, F8 residual frame-clock excess. Of 45 sub-terms, 31 are trained and 14 are *sentinels* with weight exactly zero. Sentinels are measured on a held-out controller set. A family's share of each update shrinks when its trained terms improve and its sentinels do not, and the total auxiliary step is capped at 15% of the core gradient norm and projected so that it cannot oppose the reconstruction loss. The objective is training-only and adds nothing to inference.
+
+**A benchmark calibrated on held-out speakers (`v6 Super-Loss`, formula `xsr.hpl_v6_superloss/v3`).** Eleven terms in three pillars. The nine signal-level terms are zero inside quantile ranges of 40 human speakers who are not the training voice. A missing measurement leaves a system unranked instead of scoring zero. Details and limits are [below](#the-v6-super-loss-benchmark).
+
+**A source that varies from cycle to cycle.** The v6 vocoder (5.65 M parameters; v5: 3.91 M) adds cycle-level jitter and shimmer to its harmonic oscillator, gates 4–16 kHz noise once per pitch period, and replaces the v5 noise-band layout, whose stacked 12 kHz edges produced a spectral ridge, with 128 smoothly spaced bands. The acoustic model learns how each class of pause shrinks with speaking rate and draws a separate timbre for each breath.
+
+**The same bit-exact runtime.** The v6 graph runs through the existing pure-Rust engine with exact integer kernels on every instruction set.
+
+---
+
+## Pure-Rust SafeTensors architecture
+
+```text
+Text (batch, --stdin, or incremental UTF-8 stream)
+  -> xsr-text      semiotic normalizer (currencies, dates, units, IDs, heteronyms) + 199,908-entry lexicon + neural OOV G2P
+  -> TextEnc       causal chunked RoPE Conformer -> clause encoder -> clause-plan flow
+  -> Flows         duration flow with learned per-class rate exponents (--speed) + prosody flow + breath-timbre latent
+  -> Acoustic      multirate (25 <-> 12.5 Hz) RoPE Conformer -> anti-checkerboard upsampling stem -> 2-step flow refiner (128-bin mel)
+  -> Vocoder v6    NSF_VOCOS_48K_V6: ConvNeXt trunk -> harmonic source with AR(1) jitter/shimmer
+                   + pitch-synchronous 4-16 kHz noise gate + 128-band noise envelope + analytic stop bursts
+  -> iSTFT + DSP   2048-point inverse FFT (480-sample hop) -> 68 Hz high-pass -> -16 LUFS gain -> true-peak limiter -> TPDF dither
+  -> 48 kHz PCM16  SHA-256-identical on x86-64 AVX2, AArch64 NEON, scalar, and streaming
+```
+
+- **Inference is Rust only.** Six crates (`xsr-core`, `xsr-kernels`, `xsr-audio`, `xsr-text`, `xsr-engine`, `xsr-cli`) load `.safetensors` weights through the reader in [`crates/xsr-core/src/safetensors.rs`](crates/xsr-core/src/safetensors.rs). There is no Python, PyTorch, ONNX Runtime, or BLAS in the process. The numeric crates use no third-party numeric library; the library's external dependencies are `serde`, `serde_json`, `sha2`, and `thiserror`, and the CLI adds a terminal UI and a ring buffer.
+- **Python is training only.** [`python/xsr/`](python/xsr/) holds the PyTorch models, the `hvo6` losses ([`python/xsr/xsr/hvo6/`](python/xsr/xsr/hvo6/)), and the exporter that writes the weights Rust reads.
+- **Bundles are verified.** A bundle is a directory with a manifest of SHA-256 digests (`xsr.bundle/v6`); `xsr verify` checks it before loading, and bundles of every earlier schema still load.
+- **Quantization.** Acoustic and vocoder trunks run in per-channel INT8 with exact integer accumulation; audible output heads stay in FP32.
+
+---
+
+## The `v6 Super-Loss` benchmark
+
+All terms are computed on a copy resampled to at most 16 kHz, and the clock, tiling, and frication terms use the 4–7 kHz band, so a 16 kHz engine is not penalized for content it cannot have and a 48 kHz engine gets no credit for it. Lower is closer to human speech.
+
+| Pillar | Weight | Terms |
+| :--- | :---: | :--- |
+| Clock and tiling hygiene | 0.24 | frication tile capture (0.10), envelope clock (0.08), cyclic clock (0.06) |
+| Speech-production physiology | 0.48 | glottal micro-structure (0.10), stop-release onset sharpness (0.08), coupled dynamics (0.10), 2–4 kHz harmonic periodicity (0.06), 2–4 kHz cepstral sharpness (0.06), frication and air modulation (0.08) |
+| Perceptual judges | 0.28 | UTMOS22-strong (0.14), Whisper-large-v3-turbo WER (0.14) |
+
+- **Calibration.** The zero-loss region of each signal term is a quantile range over 40 speakers (37 LibriTTS-R `dev-clean`, 3 HiFi-TTS). The training narrator is not among them. The weights, the scales of several terms, and the two perceptual anchors (UTMOS 4.35, WER 3.5%) are constants we chose; all are in the hashed formula specification (SHA-256 prefix `2265d628c72a`).
+- **Missing means unranked.** The formula has 13 required inputs. If one is missing, the row gets no score.
+- **Pinned judges.** `faster-whisper` 1.2.1 with `large-v3-turbo` at a fixed revision, and `UTMOS22-strong` at a fixed release. The scorer refuses to start on other resampler or numeric library versions.
+- **Intervals.** Every ranked row carries a clip-level 95% bootstrap interval for the composite and for the held-out sub-score.
+
+Full definition: [`benchmarks/v6/README.md`](benchmarks/v6/README.md) and the white paper. Validate and recompile with `python3 benchmarks/v6/validate_benchmarks.py --strict`.
+
+### Which benchmark terms the objective trains
+
+The objective and the benchmark come from the same forensic findings, so the composite is partly in-sample for XSR v6.0.0 and for no other system. This table matches [`benchmarks/v6/README.md`](benchmarks/v6/README.md) (`enforce_sentinel_split=True`, sentinel weight `0.0`), with the two "indirectly pressured" labels our red team required.
+
+| `v6 Super-Loss` term | Pillar | Weight | In held-out sub-score? | Trained by `hvo6`? | `hvo6` family: trained vs sentinel (`w = 0.0`) |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `term_tile` (4–7 kHz 8-PC tile capture) | Clock/Tile | `0.10` | **Yes** (26.3%) | **No** | None. Non-differentiable principal-component test. |
+| `term_env_clock` (4–7 kHz 1 ms envelope prominence) | Clock/Tile | `0.08` | No | No (sentinel) | `F8/prominence` is a sentinel. Kept out of the held-out sub-score because F8 trains the neighboring clock score. |
+| `term_cyc_clock` (4–7 kHz cyclic clock) | Clock/Tile | `0.06` | No | **Yes** | `F8/clock/{240,480,960,1920}` trained. |
+| `term_glottal_micro` (LP-residual, phase variance, pulse asymmetry, jitter/shimmer) | Physiology | `0.10` | No | Partly | Trained: `F1/lpc_phase_var`, `F1/glottal_asym`, `F1/cycle`. Sentinel: `F1/kurtosis`, `F1/cpp`. |
+| `term_onset_sharp` (burst rise time, pre-echo) | Physiology | `0.08` | No | **Yes** | Trained: `F3/onset_slope`, `F3/transport_ms`, `F3/vot_microjerk`. Sentinel: `F3/lag`. |
+| `term_pct_bandpass` (slow/fast coupled dynamics) | Physiology | `0.10` | No | Partly | Sentinel: `F5/pct`, `F5/cov`. Trained: `F5/lagged`, `F5/swd`. |
+| `term_psht` (2–4 kHz harmonic periodicity) | Physiology | `0.06` | No | **Yes** | Trained: `F1/psht`, `F1/harmonic`. |
+| `term_midband_sharp` (2–4 kHz cepstral sharpness) | Physiology | `0.06` | No | **Yes** | Trained: `F4/envelope`, `F4/delta`, `F4/velo`. Sentinel: `F4/delta2`, `F4/subglottal`. |
+| `term_frication_air_mod` (4–7 kHz frication, modulation share) | Physiology | `0.08` | No | Partly (see note) | Trained: `F2/profile/{s,sh,breath}`, `F2/air/comod`. Sentinel: `F2/profile/diffuse`, `F2/air/air_slope_db_oct`, `F2/air/scint`. |
+| `term_utmos` (UTMOS22-strong) | Perceptual | `0.14` | **Yes** (36.8%) | No; **indirectly pressured** | The core loss matches features of a frozen WavLM-base+, a self-supervised model of the same kind the judge is built on. |
+| `term_wer` (Whisper-large-v3-turbo) | Perceptual | `0.14` | **Yes** (36.8%) | No; **indirectly pressured** | A CTC loss through an in-house recognizer trained on LibriSpeech only; it shares no weights or training data with Whisper. |
+| `anti_goodhart_sentinel` (`sentinel_common_v6`) | Audit | `0.00` | Separate column | No | Excluded from training and from the composite. |
+
+Note on F2: at the freeze commit, two F2 sentinels (`air_slope_db_oct`, `scint`) received gradient through the two-draw texture embedding. F2 transfer ratios from runs with that embedding are not valid evidence; closing the leak is a release requirement.
+
+**Held-out sub-score.** Because of the overlap above, every composite is published with a sub-score made only of the three terms no training loss computes:
+
+```text
+heldout = (0.10 * term_tile + 0.14 * term_utmos + 0.14 * term_wer) / 0.38      # raw weight 0.38, renormalized to 1.00
+```
+
+Two of those three are indirectly pressured, as the table says; only the tile term is untouched by any loss. A claim that v6 beats v5 on MOS additionally needs a second judge that is not built on self-supervised features, agreeing in sign.
+
+### An independent classifier and its limits
+
+`sentinel_common_v6.joblib` is a human-versus-TTS classifier on 30 common-band features. It never enters training or the composite, and it was trained with no clip of the XSR narrator and no clip of any XSR release. Each score is out of sample: an engine in its training set is scored by the fold model that held that engine out, and a human clip by the model that held out its whole corpus.
+
+| Statistic (from the training receipt) | Value |
+| :--- | ---: |
+| Training clips: human / TTS | 907 / 1,150 |
+| Grouped 5-fold out-of-fold AUC | `0.8365` |
+| Leave-one-corpus-out (LOCO) out-of-fold AUC | `0.6690` |
+| LOCO mean fold accuracy (`loco_mean_fold_acc`) | `0.5826` |
+| LOCO mean P(human) on the held-out **human** corpus (`loco_mean_human_p`) | `0.3817` |
+| Unseen recordings of the narrator, mean P(human) | `0.381` |
+| Unseen XSR v5.0.0, mean P(human) | `0.076` |
+
+Read these as limits. With a whole human corpus held out, the classifier barely separates human from synthetic clips, and real human recordings average 0.38, below one half. Its output is not a probability that a clip is human. It can show that an engine sits far from the human rows; it cannot certify one that sits near them.
+
+### Latency, energy, cost, and hardware
+
+- **Two latencies, always both.** `compute_ttfa_ms` is the time until the first audio buffer returns. `audible_ttfa_ms = compute_ttfa_ms + lead_silence_ms_med` adds the median leading silence found by the same −40 dBFS onset detector on every engine. For v5.0.0 these were 9.78 ms and 61.1 ms; earlier XSR reports gave only the first.
+- **Measured energy and modelled cost are different quantities.** Measured energy is joules per audio second (`J / audio-s`) read from hardware counters during synthesis: the per-core energy MSR on the AMD host, and `proc_pid_rusage` on macOS. The power and `$ / 1M chars` columns of the census are a *model*: an assumed platform draw (10 W per x86-64 server core, 5.5 W per M3 performance core, 4.5 W per M4 performance core, 28 W for an Apple GPU, 190–210 W for a discrete GPU) divided by measured speed, and on-demand list prices (`c7g.large` $0.0363/h, `c7i.large` $0.0445/h, `g5.xlarge` $1.006/h) at 950 characters per minute. The model assumes one stream occupying the whole instance and is left blank for engines slower than 0.1× real time.
+- **Hardware labels.** The x86-64 reference is an **AMD Ryzen Threadripper PRO 3995WX (Zen 2)**; the ARM reference is an Apple M3 Ultra. CPU engines run in one process on one core with all thread pools set to one thread. A speed measured on a busy machine is labeled as such. Speeds are compared only between engines measured on the same machine: at the freeze commit the one-core receipts come from three CPU models (the 3995WX, the M3 Ultra, and an Apple M4 Max), so the hero's speed axis is drawn from one machine and XSR's speed is not quoted next to a competitor's from another.
+- **Bit-exactness and what is not covered.** Four paths produce SHA-256-identical audio: `AVX2 == NEON == Scalar == Streaming`. An AVX-512 VNNI kernel exists but is off unless `XSR_ENABLE_VNNI=1` is set, has never been executed on our hardware (the Zen 2 hosts have no AVX-512), and is not part of the parity claim.
+
+### Pilot: one objective, two vocoder graphs
+
+Two vocoder runs started from the same v5.0.0 weights and trained with the `hvo6` objective for 1,500 steps: one on the unchanged v5 graph, one on the v6 graph.
+
+| At step 1,500, 24 controller-set utterances | v5 graph | v6 graph |
+| :--- | ---: | ---: |
+| Dev mel-L1 | 0.1121 | 0.1121 |
+| Consonant transport W1 | 18.31 ms | **15.93 ms** |
+| 12 kHz ridge measure | −4.18 dB | −4.33 dB |
+| Minimum sentinel transfer ratio over families | −0.825 | **+0.122** |
+| Families below the 0.3 trust threshold | 5 of 5 measured | 4 of 6 measured |
+| Passes the 0.50 gate that lets the auxiliary budget grow | no | no |
+
+This is one seed per arm. The arms also differ in back-end (CUDA and MPS), parameter count (+44.5% for v6), starting point (the mapped v6 network is worse than v5 at step 0 and partly just recovers), and sentinel partition, and both ran before the F2 sentinel leak was closed. Both audits also took their trained/sentinel labels from the reference bank, and a later code review (open at the time of writing) found those labels inconsistent with what the loss trains: with corrected labels only F1, F2, and F6 keep an audit sentinel, so five of the eight families have none and the transfer ratios above may not survive a re-run. Neither passed the gate. The result is consistent with the reason the v6 graph was built and does not establish it; a matched multi-seed comparison with a capacity control is required before that claim is made.
+
+### Erratum to the v5.0.0 benchmark
+
+The SpeechT5 row published with v5.0.0 (UTMOS22 2.85, WER 9.16%, v5 composite 0.857) is wrong. When the speaker-embedding dataset failed to load, the v5 evaluation script substituted a seeded random vector without reporting it, so that row measured SpeechT5 driven by a random speaker embedding. In v6 the script stops if the embedding is unavailable and uses a pinned x-vector of CMU ARCTIC speaker `slt` (`speaker_xvec_sha256 = 765a81443360e3b508a020f32792900332fc067b885c1f9773efc25346fec049`). The v6 row is a new measurement. Earlier XSR releases and the v5 leaderboard are otherwise history: see [`CHANGELOG.md`](CHANGELOG.md) and [`benchmarks/v5/`](benchmarks/v5/).
+
+---
+
+## Try it
+
+v6.0.0 weights are not published yet <!-- V6_FINAL_NUMBERS_PENDING: replace the bundle path below with models/xsr-v6.0.0-jenny-48k and add the checksum table when the bundle ships -->. The engine on `main` already runs the released v5.0.0 bundle:
 
 ```bash
 git clone https://github.com/neverhuman/xsr && cd xsr
 cargo build --release -p xsr-cli
-./target/release/xsr stream --model models/xsr-v5.0.0-jenny-48k --voice jenny --seed 42 \
-  --text "Welcome to XSR version 5.0.0 — source-true living studio speech at 72 times real time on one CPU core!" \
-  -o xsr_v5.wav
-```
-
-- **Verify SafeTensor Integrity:** `./target/release/xsr verify --model models/xsr-v5.0.0-jenny-48k`
-- **Rate-Aware Elastic Speed & Seed Variety:** `--speed 0.80..1.50 --seed 42 --prosody-temp 0.80` (`speak` & `stream`, `--stdin == --text` 0-ULP bit-exact!)
-- **4-Generation Backward Compatibility:** `xsr` loads and verifies `xsr.bundle/v5`, `v4`, `v3`, `v2`, and `v1` seamlessly.
-
----
-
-## SafeTensors Model Weights, Checksums & Direct Download
-
-All `.safetensors` weights are committed directly on `main` under [`models/xsr-v5.0.0-jenny-48k/`](models/xsr-v5.0.0-jenny-48k/) and attached to [**GitHub Release `v5.0.0`**](https://github.com/neverhuman/xsr/releases/tag/v5.0.0) both individually and as a single archive (`xsr-v5.0.0-jenny-48k.tar.gz`) with `SHA256SUMS.txt`:
-
-| File | Precision / Format | Size | SHA-256 (`MANIFEST.json`) |
-| :--- | :--- | ---: | :--- |
-| [`acoustic.int8.safetensors`](models/xsr-v5.0.0-jenny-48k/acoustic.int8.safetensors) | Mixed-Precision Per-Row INT8 (`41.70M` params) | `46.61 MiB` (`48,878,179 B`) | `072d114ea7d06b95...9206fc` |
-| [`vocos.int8.safetensors`](models/xsr-v5.0.0-jenny-48k/vocos.int8.safetensors) | Source-True Hybrid Trunk-INT8 + FP32 Heads (`3.91M` params) | `5.30 MiB` (`5,556,733 B`) | `d8bd6e90f1c1abef...0ffd45` |
-| [`oov_g2p.safetensors`](models/xsr-v5.0.0-jenny-48k/oov_g2p.safetensors) | FP32 Conv+BiGRU CTC Neural OOV G2P (`75K` params) | `213 KiB` (`217,814 B`) | `dd8cab3f781858ff...c5db0c` |
-| [`lexicon.tsv`](models/xsr-v5.0.0-jenny-48k/lexicon.tsv) | UTF-8 Audited ARPAbet Lexicon (`199,908` entries) | `5.12 MiB` (`5,367,611 B`) | `4adc19cd93cc784a...2335c65` |
-| [`arch.json`](models/xsr-v5.0.0-jenny-48k/arch.json) / [`provenance.json`](models/xsr-v5.0.0-jenny-48k/provenance.json) / [`MANIFEST.json`](models/xsr-v5.0.0-jenny-48k/MANIFEST.json) | `xsr.bundle/v5` Config, Provenance & Integrity Manifest | `6.8 KiB` | Verified by `xsr verify` |
-| [`hsi_v5_receipt.json`](models/xsr-v5.0.0-jenny-48k/hsi_v5_receipt.json) | Pinned `xsr.hsi/v5` Fail-Closed Empirical Evaluation Receipt | `7.2 KiB` | Shipped Pure-Rust INT8 receipt |
-
-```bash
-# Optional: download the standalone SafeTensors model bundle directly from GitHub Release v5.0.0
-gh release download v5.0.0 -R neverhuman/xsr -p "xsr-v5.0.0-jenny-48k.tar.gz" -p "SHA256SUMS.txt"
-sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf xsr-v5.0.0-jenny-48k.tar.gz
-```
-
----
-
-## 30-System Open-Source + Real Human Benchmark: `v5 Super-Loss`, Speed, Power & Cloud Cost
-
-We benchmarked **28 open-weight TTS engines** (across 1-core CPU and GPU) alongside **2 real human studio corpora** (**Studio Jenny 48 kHz** and **LibriTTS-R 24 kHz**) on identical `dev_clean100_cased` prompts under a strict, machine-validated JSON schema ([`benchmarks/v5/schema/tts_benchmark_entry.v5.schema.json`](benchmarks/v5/schema/tts_benchmark_entry.v5.schema.json), `30/30` PASS `--strict`).
-
-Our blind hop-agnostic **`v5 Super-Loss`** (`xsr.hpl_v5_superloss/v1`) exposes the **High-MOS Vocoder Clock Paradox**: engines scoring `UTMOS22 4.15–4.46` routinely hide `+6 to +14 dB` hop-rate envelope clocks and `65–82%` frame-clocked frication tiling artifacts that a held-out acoustic classifier flags immediately.
-
-![XSR v5: v5 Super-Loss (human authenticity, lower is more human) vs speed in x real-time, 30-system benchmark](docs/plots/v5/v5_hero_superloss_speed.png)
-
-![v5 Super-Loss Forensic Anatomy Across 19 Systems](docs/plots/v5/v5_superloss_breakdown.png)
-
-![TTS Inference Economics: Continuous 1x RT Power & Cloud $/1M Character Cost](docs/plots/v5/v5_power_cost_economics.png)
-
-### Key Highlights from the 30-System Leaderboard ([Full Table](benchmarks/v5/summary/leaderboard_v5_superloss.md))
-
-| System | Category | SR | RTFx ↑ | True TTFA ↓ | Power (`1× RT`) ↓ | `70 Wh` Batt ↑ | Cloud `$/1M ch` ↓ | **`v5 Super-Loss` ↓** | Max Clock ↓ | Max 8-PC ↓ | UTMOS22 ↑ | WER ↓ | `JPC-Frozen` ↑ |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Real Human Jenny Studio L0** | `real_human` | `48 kHz` | — | — | — | — | — | **`0.017`** | `+1.54 dB` | `18.8%` | `4.36` | `3.67%` | `0.983` |
-| **Real Human LibriTTS-R** | `real_human` | `24 kHz` | — | — | — | — | — | **`0.066`** | `+1.84 dB` | `16.8%` | `4.27` | `2.39%` | — |
-| Coqui VITS-LJSpeech | `oss_cpu` | `22.1 kHz` | `1.5×` | `4,186 ms` | `6.56 W` | `11 h` | `$0.51` | `0.031` | `+1.33 dB` | `16.7%` | `4.37` | `4.03%` | — |
-| Piper `en_US-amy-medium` | `oss_cpu` | `22.1 kHz` | `9.5×` | `748 ms` | `1.05 W` | `67 h` | `$0.0820` | `0.104` | `+2.37 dB` | `18.8%` | `4.45` | `4.03%` | — |
-| **XSR v5.0.0 (Pure-Rust INT8)** | **`xsr`** | **`48 kHz`** | **`72.0×`** | **`9.8 ms`** | **`76 mW`** | **`916 h`** | **`$0.0088`** | **`0.130`** | **`+1.78 dB`** | **`19.6%`** | `3.92` | **`3.55%`** | **`0.992`** |
-| Parler-TTS Mini v1 | `oss_cpu` | `44.1 kHz` | `<0.1×` | `398.5 s` | `1,111 W` | `0 h` | `$86.74` | `0.152` | `+2.49 dB` | `19.6%` | `4.11` | `6.93%` | `0.930` |
-| Kokoro-82M (INT8 ONNX CPU) | `oss_cpu` | `16 kHz` | `4.7×` | `1,290 ms` | `964 mW` | `73 h` | `$0.14` | `0.161` | `+2.42 dB` | `21.0%` | `4.48` | `1.80%` | — |
-| Matcha-TTS + Vocos | `oss_cpu` | `22.1 kHz` | `12.5×` | `555 ms` | `801 mW` | `87 h` | `$0.0625` | `0.178` | `+1.91 dB` | `16.3%` | `3.73` | `3.97%` | — |
-| Piper VITS `lessac-medium` | `oss_cpu` | `16 kHz` | `18.4×` | `356 ms` | `245 mW` | `286 h` | `$0.0347` | `0.237` | `+1.70 dB` | `31.4%` | `4.32` | `2.75%` | — |
-| Kokoro-82M (RTX 4090 GPU) | `oss_gpu` | `16 kHz` | `67.1×` | `426 ms` | `2.83 W` | — | `$0.26` | `0.414` | `+4.20 dB` | `27.4%` | `4.51` | `1.85%` | — |
-| Qwen3-TTS 0.6B (MLX Metal) | `oss_gpu` | `16 kHz` | `4.4×` | `511 ms` | `6.35 W` | `11 h` | `$2.59` | `0.449` | `+3.04 dB` | `35.6%` | `4.24` | `2.59%` | — |
-| Silero TTS v3 (`48 kHz`) | `oss_cpu` | `48 kHz` | `2.9×` | `1,911 ms` | `3.41 W` | `20 h` | `$0.27` | `0.457` | `+1.56 dB` | `39.5%` | `3.59` | `4.45%` | `0.086` |
-| XSR v3.0.0 (Pure-Rust INT8) | `xsr` | `48 kHz` | `45.1×` | `9.9 ms` | `122 mW` | `574 h` | `$0.0141` | `0.475` | `+7.11 dB` | `22.5%` | `4.03` | `5.35%` | `0.553` |
-| F5-TTS v1 Base (CPU) | `oss_cpu` | `24 kHz` | `<0.1×` | `945.0 s` | `1,667 W` | `0 h` | `$130.12` | `0.558` | `+6.27 dB` | `23.6%` | `4.34` | `6.62%` | — |
-| Kyutai Pocket-TTS (100M) | `oss_cpu` | `24 kHz` | `1.6×` | `2,982 ms` | `6.24 W` | `11 h` | `$0.49` | `0.629` | `+9.57 dB` | `27.4%` | `4.39` | `3.32%` | — |
-| Phonon-31M (ONNX) | `oss_cpu` | `16 kHz` | `35.9×` | `155 ms` | `126 mW` | `558 h` | `$0.0178` | `0.672` | `+7.83 dB` | `32.3%` | `4.43` | `2.48%` | — |
-| Nano-Edge v23 (ONNX) | `oss_cpu` | `16 kHz` | `226.4×` | `350 ms` | `20 mW` | `3,522 h` | `$0.0028` | `0.709` | `+9.53 dB` | `23.2%` | `4.46` | `1.64%` | — |
-| Supertone Supertonic 3 | `oss_cpu` | `16 kHz` | `3.2×` | `2,584 ms` | `1.41 W` | `50 h` | `$0.20` | `0.739` | `+10.09 dB` | `21.1%` | `4.44` | `1.64%` | — |
-| XSR v4.0.0 (Pure-Rust INT8) | `xsr` | `48 kHz` | `56.1×` | `11.9 ms` | `98 mW` | `714 h` | `$0.0114` | `1.733` | `+13.72 dB` | `81.6%` | `4.15` | `5.03%` | `0.013` |
-| Pivo 1.4M (ONNX) | `oss_cpu` | `16 kHz` | `39.6×` | `62 ms` | `114 mW` | `616 h` | `$0.0161` | `1.747` | `+12.53 dB` | `65.6%` | `4.32` | `1.27%` | — |
-
-- **#1 Full-Band 48 kHz Studio TTS** and **#1 Streaming / Real-Time (`≥ 10× RT`) TTS** on `v5 Super-Loss` (`0.130`).
-- **#1 Highest Anti-Goodhart `JPC-Frozen P(human)`** across all 28 TTS engines (**`0.992`** mean / **`0.997`** median — exceeding real Human Jenny OOF `0.983` and **`79.3×` higher** than `v4.0.0`!).
-- **Orders-of-Magnitude Economics:** **`$0.0088 / 1M chars`** (`$0.15 / 1,000 audio-hrs`) is **`1,705×` cheaper than OpenAI TTS API (`$15/1M`)** and **`18,750×–34,090×` cheaper than ElevenLabs (`$165–$300/1M`)**, running for **`916 hours` (`38.2 days`)** of continuous 48 kHz studio speech on a single `70 Wh` laptop battery!
-
----
-
-## Longitudinal Progression (`v1.1.0 → v2.0.0 → v3.0.0 → v4.0.0 → v5.0.0 → Human L0`)
-
-![XSR Longitudinal Progression v1.1 to v5.0.0 to Human L0 (version-history chart)](docs/plots/v5/v5_longitudinal_progression.png)
-
-![Heterogeneous DiLoCo & Pure Convex SWA Convergence Ledger](docs/plots/v5/v5_diloco_convergence.png)
-
-| Metric (Shipped Pure-Rust INT8) | `v2.0.0` (`48k`) | `v3.0.0` (`48k`) | `v4.0.0` (`48k`) | **`v5.0.0` Shipped (`48k`)** | Human `L0` (Jenny `48k`) |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| **`v5 Super-Loss` (`dev_clean100_cased` ↓)** | — | `0.475` | `1.733` | **`0.130`** *(`-92.5%` / `13.4×` vs v4!)* | `0.017` |
-| **Sealed `JPC-Frozen P(human)` (`clean100` / `test-153` ↑)** | — | `0.553` / — | `0.013` / `0.021` | **`0.992` / `0.979`** *(`79.3×` vs v4, beats L0!)* | `0.983` / `0.972` |
-| **10 ms 8-PC Tile Capture (`4–8k / 8–12k` ↓)** | — | `22.5%` / — | `81.6%` / `87.1%` | **`15.9%` / `20.9%`** *(matches Human L0!)* | `15.6%` / `22.9%` |
-| **Cyclic Clock Score `S` (`4–8k / 8–12k` ↓)** | — | — | `0.0655` / `0.0983` | **`0.0055` / `0.0091`** *(beats Human L0!)* | `0.0075` / `0.0089` |
-| **200 Hz Envelope Clock (`4–8k / 8–12k` ↓)** | — | `+7.11 dB` | `+13.72` / `+8.5 dB` | **`+0.78` / `+0.43 dB`** *(sub-1 dB!)* | `+1.54 dB` |
-| **Cross-Seed 4–12 kHz Stochasticity `cos²` (↓)** | — | — | `0.9996` | **`0.0203`** *(`49.3×` less deterministic!)* | `~0.01` |
-| **Pause 480-Sample Grid Coherence (dB ↓)** | — | `6.31 dB` | `6.01 dB` | **`0.00 dB`** *(zero frame grid!)* | `0.00 dB` |
-| **Held-Out `UTMOS22` (`test-153` / `dev-20` / `clean100` ↑)** | `3.09` | `4.08` / `4.19` / `4.03` | `4.14` / `4.23` / `4.15` | **`3.99` / `3.99` / `3.92`** *(zero clock gaming)* | `4.37` / `4.35` / `4.36` |
-| **Hybrid INT8 Quantization Tax (FP32→INT8 MOS ↓)** | — | `+0.056` | `-0.0057` | **`-0.0051`** *(INT8 beats FP32!)* | `0.000` |
-| **`Whisper-v3-turbo` WER (`clean100` / `test-153` ↓)** | `2.67%` | `5.35%` / `3.56%` | `5.03%` / `3.52%` | **`3.55%`** / `4.14%` *(`-1.48 pp` on `clean100`!)* | `3.67%` / `0.88%` |
-| **Semiotic Parity (`semiotic_1000` & `semiotic_v4`)** | — | `500/500` | `1,000/1,000` | **`1,000/1,000` & `1,099/1,099`** *(15 heteronyms)* | — |
-| **Apple M3 Ultra 1-Core Speed / TTFA (↑ / ↓)** | `44.2×` / `8.4 ms` | `45.1×` / `9.9 ms` | `56.1×` / `11.9 ms` | **`72.0× RT` / `9.78 ms`** *(`+28.4%` vs v4!)* | — |
-| **Bundle Size / Power (`1× RT`) / Cloud `$/1M ch`** | `63.3 MB` / `128 mW` | `72.4 MB` / `122 mW` | `62.3 MB` / `98 mW` | **`57.25 MiB` / `76 mW` / `$0.0088`** | — |
-| **4-Way Cross-ISA Parity (`AVX2=Scalar=NEON=stdin`)** | `0-ULP` | `0-ULP` | `0-ULP` | **`0-ULP SHA-256`** (`1555d035995fa12a...`) | — |
-
----
-
-## Pure-Rust v5.0.0 Dual-Streaming Architecture
-
-```text
-Text (batch, --stdin, or UTF-8 safe incremental stream: currencies, dates, units, IDs, 15 POS heteronyms)
-  → [xsr-text v5]    1,000/1,000 + 1,099/1,099 Semiotic Normalizer + 199,908-Entry Lexicon + 213 KiB Neural OOV G2P
-  → [TextEnc+Clause] Causal Elastic-Chunk RoPE Conformer (INT8 i8mm/AVX2) → BidirClauseEncoder → 9-dim ClausePlanFlow
-  → [Elastic Flows]  Rate-Aware Elastic TokenDurationFlow (--speed 0.65..1.85) + 28-dim PackProsodyFlow (0.40× micro temp)
-  → [Acoustic]       Multirate (25 ↔ 12.5 Hz) RoPE Conformer (ARMv8.6 i8mm / AVX2) → Anti-Checkerboard CausalUpsamplingStem
-  → [FlowRefiner]    2-Step Anchored Shortcut + 7-dim Acoustic FiLM FlowMelRefiner (128-bin 48 kHz Mel, σ=0.08)
-  → [Source-True v5] NSF_VOCOS_48K_V5 (3.91M, 5.30 MiB Hybrid Trunk-INT8 + FP32 Head/Exc/Burst/Glottal/SourceCtrl)
-                     Continuous-Time Stochastic Frication + Analytic Unit-RMS Sub-Frame Bursts + Zero Quiet Smoothing
-  → [iSTFT + DSP]    2048-pt 0-ULP IRFFT (1920w/480h COLA) → 68 Hz HPF → +2.20 dB (-16.0 LUFS) → 4× -1.5 dBTP Limiter → TPDF
-  → 48 kHz PCM16     4-Way 0-ULP SHA-256 Bit-Identical across x86-64 AVX2, Scalar, ARM64 NEON/i8mm & --stdin
-```
-
-> **Strict Runtime Boundary — Pure-Rust SafeTensors Inference Only (Python Training-Only):**
-> - **All inference (`crates/`):** 100% Pure Rust (`xsr speak`, `xsr stream`, `xsr tui`, `xsr bench`, `xsr verify`, `xsr prepare-int8`) loading `.safetensors` bundles directly via our zero-unsafe Rust parser ([`crates/xsr-core/src/safetensors.rs`](crates/xsr-core/src/safetensors.rs)). Zero Python, PyTorch, ONNX Runtime, or C/C++ FFI at runtime.
-> - **Deep learning training only (`python/xsr/`):** Strictly for PyTorch training, differentiable training-only losses (`hvo4`/`hvo5`), QAT, and exporting `.safetensors` weights (`python3 -m xsr.export`) consumed by Rust.
-
----
-
-## Developer & Verification Commands
-
-```bash
-# Run full Pure-Rust test suite (31/31 tests, 0 warnings)
-cargo test --workspace
-
-# Verify v5.0.0 and 4-generation backward-compatible SafeTensor bundles
 ./target/release/xsr verify --model models/xsr-v5.0.0-jenny-48k
-./target/release/xsr verify --model models/xsr-v4.0.0-jenny-48k
-./target/release/xsr verify --model models/xsr-v3.0.0-jenny-48k
-./target/release/xsr verify --model models/xsr-v2.0.0-cori-48k
-
-# Run exact Python <-> Rust Semiotic & Heteronym Parity Suites (1,000/1,000 & 1,099/1,099)
-PYTHONPATH=python/xsr python3 scripts/eval_semiotic_1000.py --lexicon models/xsr-v5.0.0-jenny-48k/lexicon.tsv
-PYTHONPATH=python/xsr python3 scripts/eval_semiotic_v4.py --lexicon models/xsr-v5.0.0-jenny-48k/lexicon.tsv
-
-# Validate all 30 benchmark JSONs & recompile leaderboard + LaTeX tables
-python3 benchmarks/v5/validate_benchmarks.py --strict
-
-# Benchmark 1-core throughput & compute TTFA
-RAYON_NUM_THREADS=1 ./target/release/xsr bench --model models/xsr-v5.0.0-jenny-48k --prec int8 --iters 15 --json
-
-# Rebuild DOPE v3 Technical White Paper (docs/xsr-whitepaper.pdf)
-./docs/paper/build.sh
+./target/release/xsr stream --model models/xsr-v5.0.0-jenny-48k --voice jenny --seed 42 \
+  --text "Streaming forty-eight kilohertz speech on one CPU core, in pure Rust." -o xsr.wav
 ```
 
----
+- `--speed 0.80..1.50`, `--seed`, and `--prosody-temp` control rate and variation; `--stdin` produces the same bytes as `--text`.
+- `xsr bench --model <bundle> --prec int8 --iters 15 --json` with `RAYON_NUM_THREADS=1` measures one-core throughput and compute TTFA.
+
+## Developer commands
+
+```bash
+cargo test --workspace                                   # Rust unit and parity tests
+python3 benchmarks/v6/validate_benchmarks.py --strict    # validate receipts, recompile leaderboard and LaTeX tables
+cargo run -p xsr-score -- validate --strict --check      # Rust cross-check of the same validator (the Python scorer stays the scorer of record)
+./docs/paper/build.sh                                    # white paper: preview build while numbers are pending
+XSR_PAPER_FINAL=1 ./docs/paper/build.sh                  # release build: fails if any pending marker remains
+```
+
+## Limitations
+
+- No listening test has been run. All quality numbers come from signal measures, a MOS predictor, or a recognizer.
+- We designed the benchmark and trained against losses that resemble most of its signal terms. Read the held-out sub-score, and the raw UTMOS and WER columns, before the composite.
+- 37 of the 40 anchor speakers come from LibriTTS-R, a corpus whose audio was processed by a speech-restoration model.
+- The onset-sharpness term depends on the noise floor in stop closures; a rise time should be read with that floor.
+- One English narrator, read speech. No voice cloning and no other languages.
 
 ## Citation
 
 ```bibtex
-@misc{taylor2026xsrv5,
+@misc{taylor2026xsrv6,
   author       = {Taylor, Jepson and Butler, Ricky Ray and Morrow, Jordan and Alexander, Alton and Hildebrandt, Jordan and Jirongo, Besterlyne},
-  title        = {{XSR v5.0}: Source-True Living Speech at 48\,{kHz} in Pure Rust at 72.0$\times$ Real Time},
+  title        = {{XSR v6.0}: Physiological-True Living Speech at 48\,{kHz} in Pure Rust},
   year         = {2026},
   howpublished = {NEVERHUMAN Research Technical Report, \url{https://github.com/neverhuman/xsr}}
 }

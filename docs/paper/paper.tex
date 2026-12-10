@@ -1,24 +1,43 @@
-% XSR v5.0.0 Technical Report — NEVERHUMAN DOPE v3 house style.
-% Main file: docs/paper/paper.tex -> docs/xsr-whitepaper.pdf (committed).
-% Every empirical result comes from SHA-256-pinned receipts (models/xsr-v5.0.0-jenny-48k/hsi_v5_receipt.json,
-% benchmarks/v5/summary/leaderboard_v5_superloss.json, tests/semiotic_1000.json, and docs/paper/data/metrics.tex).
+% XSR v6.0.0 Technical Report — NEVERHUMAN DOPE v3 house style.
+% Main file: docs/paper/paper.tex -> docs/xsr-whitepaper.pdf (built by docs/paper/build.sh).
+%
+% Two build states, one source:
+%   * PREVIEW (today): data/v6_superloss_macros.tex, data/v6_superloss_table.tex, data/v6_economics_table.tex and
+%     figures/{v6_hero_superloss_speed,fig2_v6_physiology_breakdown,fig3_v6_energy_economics,
+%     fig4_v6_ablation_and_sentinel}.pdf are absent. Every number that depends on the final trained v6.0.0
+%     checkpoints or on the /v3 fleet rescore prints as a visible "[v6 pending]" marker and every missing
+%     figure/table prints a framed placeholder. Nothing is invented.
+%   * FINAL: benchmarks/v6/validate_benchmarks.py --strict writes the three data files, the plot lane writes the
+%     four figures, and `XSR_PAPER_FINAL=1 ./docs/paper/build.sh` refuses to build if any marker survives.
+%
+% Numbers that are typed directly in the sections are measured facts with a named source (scorer constants at
+% 1b7d49e, sentinel_common_v6_receipt.json, the two Stage-1B pilot sentinel receipts, PR #17 engine runs).
 \documentclass[10pt,letterpaper,twocolumn]{article}
 \pdfminorversion=7
 \input{house.tex}
+\usepackage{adjustbox}
 \renewcommand{\arraystretch}{1.07}
 
 % ---------------------------------------------------------------- placeholders & metrics
 \definecolor{phred}{RGB}{200,0,0}
 \newcommand{\PH}[1]{\textcolor{phred}{\textbf{??}}}
-\IfFileExists{data/metrics.tex}{\input{data/metrics.tex}}{}
-\IfFileExists{data/v5_superloss_macros.tex}{\input{data/v5_superloss_macros.tex}}{}
-\IfFileExists{sections/fallbacks.tex}{\input{sections/fallbacks.tex}}{}
+\InputIfFileExists{data/metrics.tex}{}{}
+\newif\ifVSixFinal
+\InputIfFileExists{data/v6_superloss_macros.tex}{\VSixFinaltrue}{\VSixFinalfalse}
+\input{sections/v6_macros.tex}
+\InputIfFileExists{sections/fallbacks.tex}{}{}
+
+% v6.0.0 title (data/metrics.tex is generated and still carries the v5 title; override here, do not edit it by hand).
+\providecommand{\PaperTitle}{}
+\providecommand{\PaperDescriptor}{}
+\renewcommand{\PaperTitle}{XSR v6.0: Physiological-True Living Speech at 48 kHz in Pure Rust}
+\renewcommand{\PaperDescriptor}{An Eight-Family Differentiable Speech-Production Objective, a Sample-Rate-Fair Benchmark Calibrated on Held-Out Human Speakers, and an Architecture Pilot}
 
 \hypersetup{
   pdftitle={\PaperTitle},
   pdfauthor={Jepson Taylor, Ricky Ray Butler, Jordan Morrow, Alton Alexander, Jordan Hildebrandt, and Besterlyne Jirongo},
-  pdfsubject={XSR v5.0.0: Source-True Living Speech at 48 kHz in Pure Rust via Continuous-Time Stochastic Vocoding, v5 Super-Loss Forensics, ARMv8.6 i8mm SIMD, and a 30-System Open-Source Benchmark},
-  pdfkeywords={text-to-speech, 48 kHz studio TTS, streaming TTS, source-true vocoder, v5 Super-Loss, ARMv8.6 i8mm, Pure Convex SWA, DiLoCo, bit-exact inference, Rust, Conformer, Vocos, CPU}
+  pdfsubject={XSR v6.0.0: an eight-family differentiable speech-production training objective with a zero-gradient sentinel partition, the sample-rate-fair v6 Super-Loss benchmark (xsr.hpl_v6_superloss/v3) calibrated on 40 held-out human speakers, and a bit-exact pure-Rust 48 kHz inference engine},
+  pdfkeywords={text-to-speech, 48 kHz studio TTS, streaming TTS, speech production, glottal source, Goodhart's law, held-out evaluation, benchmark, bit-exact inference, Rust, Conformer, Vocos, CPU}
 }
 
 % Notation helpers
@@ -32,6 +51,12 @@
 \Crefname{section}{Section}{Sections}
 \crefname{table}{Table}{Tables}
 \crefname{figure}{Figure}{Figures}
+% The architecture drawing is a separate float type, so that the numbered Figures are exactly the four
+% generated plots: Figure 1 hero, Figure 2 per-term breakdown, Figure 3 energy and cost, Figure 4 audit.
+\newfloat{diagram}{t}{lod}
+\floatname{diagram}{Diagram}
+\crefname{diagram}{Diagram}{Diagrams}
+\Crefname{diagram}{Diagram}{Diagrams}
 
 \begin{document}
 
@@ -41,7 +66,7 @@
 \begin{center}
 {\bfseries\fontsize{18.2}{21.8}\selectfont\color{ink}\PaperTitle\par}
 \vspace{4pt}
-{\fontsize{12.0}{14.6}\selectfont\color{ink}\PaperDescriptor\par}
+{\fontsize{11.4}{14.0}\selectfont\color{ink}\PaperDescriptor\par}
 \vspace{10pt}
 {\fontsize{10.4}{13.6}\selectfont\color{ink}Jepson Taylor\textsuperscript{$\ast$}\hspace{2em}Ricky Ray Butler\textsuperscript{$\ast$}\par
 Jordan Morrow\hspace{1.6em}Alton Alexander\hspace{1.6em}Jordan Hildebrandt\hspace{1.6em}Besterlyne Jirongo\par}
@@ -58,6 +83,7 @@ Jordan Morrow\hspace{1.6em}Alton Alexander\hspace{1.6em}Jordan Hildebrandt\hspac
 \input{sections/abstract.tex}
 \end{minipage}
 \end{center}
+\VSixPreviewNotice
 \vspace{4pt}
 \input{sections/fig1.tex}
 
@@ -65,8 +91,9 @@ Jordan Morrow\hspace{1.6em}Alton Alexander\hspace{1.6em}Jordan Hildebrandt\hspac
 \input{sections/intro.tex}
 \input{sections/related.tex}
 \input{sections/model.tex}
-\input{sections/engine.tex}
+\input{sections/objective.tex}
 \input{sections/training.tex}
+\input{sections/engine.tex}
 \input{sections/protocol.tex}
 \input{sections/results.tex}
 \input{sections/limitations.tex}

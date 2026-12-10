@@ -1,0 +1,130 @@
+% XSR v6.0.0 macro layer: pending markers, fallbacks for the auto-generated leaderboard macros, and guarded
+% figure/table inputs.  Loaded by paper.tex right after the optional data/v6_superloss_macros.tex.
+%
+% Contract with benchmarks/v6/validate_benchmarks.py (prefix VSix; `_macro_name`):
+%   engine_id parts are Capitalised and digits map 0..9 -> A..J, so
+%     xsr_v6_0_0_int8          -> \VSixXsrVGAAIntI<Field>          (Track B, v6 graph: release candidate)
+%     xsr_v6_0_0_tracka_int8   -> \VSixXsrVGAATrackaIntI<Field>    (Track A, frozen v5 graph + v6 objective)
+%     real_human_jenny_l0_48k  -> \VSixRealHumanJennyLAEIk<Field>
+%     real_human_librittsr_24k -> \VSixRealHumanLibrittsrCEk<Field>
+%     real_human_hifitts_44k   -> \VSixRealHumanHifittsEEk<Field>
+%   If an engine id changes, change the five stems below and nothing else.
+%
+% Rule: a macro that is not yet defined prints \Pend, never a number and never a bare question-mark placeholder
+% (python/xsr/tests/test_paper_integrity.py rejects that string anywhere under sections/).
+
+% ---- pending marker ------------------------------------------------------------
+% One unbreakable, greppable token.  build.sh greps the PDF text for it when XSR_PAPER_FINAL=1.
+\newcommand{\Pend}{\mbox{\textcolor{sub}{\itshape[v6 pending]}}}
+
+% ---- roster-level macros -------------------------------------------------------
+\providecommand{\VSixBenchCount}{\Pend}
+\providecommand{\VSixRankedCount}{\Pend}
+\providecommand{\VSixPendingCount}{\Pend}
+\providecommand{\VSixHumanCount}{\Pend}
+\providecommand{\VSixMeasuredCount}{\Pend}
+% Pinned constant (first 12 hex digits of FORMULA_VERSION_SHA256 at scorer_commit 1b7d49e); the generated
+% file redefines the same value.
+\providecommand{\VSixFormulaShaShort}{2265d628c72a}
+
+% ---- hvo6 sentinel partition ---------------------------------------------------
+% SENTINEL_PARTITION_V6 in python/xsr/xsr/hvo6/production_loss.py at 1b7d49e (hash recomputed from the code).
+% The partition is versioned by its hash.  If the released model trains under a later partition, change these
+% four values and \cref{tab:families} together; nothing else in the paper depends on the counts.
+\providecommand{\HvoTermCount}{45}
+\providecommand{\HvoActiveCount}{31}
+\providecommand{\HvoSentinelCount}{14}
+\providecommand{\HvoPartitionShaShort}{0c4897bb7f19}
+
+% ---- per-engine fallbacks ------------------------------------------------------
+\makeatletter
+\newcommand{\VSixProvide}[1]{%
+  \@for\VSix@sfx:=SuperLoss,HeldoutLoss,MaxClockDb,TileEightPc,PctDist,GlottalMicroDist,OnsetRiseMs,%
+PshtMid,AirRidgeDb,FrozenSentinel,Utmos,WerPct,Rtfx,PowerMw,CostOneM\do{%
+    \expandafter\providecommand\csname #1\VSix@sfx\endcsname{\Pend}}}
+\makeatother
+\newcommand{\VSixStemB}{VSixXsrVGAAIntI}
+\newcommand{\VSixStemA}{VSixXsrVGAATrackaIntI}
+\newcommand{\VSixStemJenny}{VSixRealHumanJennyLAEIk}
+\newcommand{\VSixStemLibri}{VSixRealHumanLibrittsrCEk}
+\newcommand{\VSixStemHifi}{VSixRealHumanHifittsEEk}
+\VSixProvide{VSixXsrVGAAIntI}
+\VSixProvide{VSixXsrVGAATrackaIntI}
+\VSixProvide{VSixRealHumanJennyLAEIk}
+\VSixProvide{VSixRealHumanLibrittsrCEk}
+\VSixProvide{VSixRealHumanHifittsEEk}
+
+% Readable accessors: \XsrSix{SuperLoss}, \XsrSixA{HeldoutLoss}, \HumJenny{Utmos}, ...
+\newcommand{\XsrSix}[1]{\csname\VSixStemB#1\endcsname}
+\newcommand{\XsrSixA}[1]{\csname\VSixStemA#1\endcsname}
+\newcommand{\HumJenny}[1]{\csname\VSixStemJenny#1\endcsname}
+\newcommand{\HumLibri}[1]{\csname\VSixStemLibri#1\endcsname}
+\newcommand{\HumHifi}[1]{\csname\VSixStemHifi#1\endcsname}
+
+% ---- speed / latency / energy of the shipped v6.0.0 bundle ----------------------
+% Not emitted by the validator.  They are written to data/v6_engine_macros.tex by the speed/energy harness
+% once the trained bundle exists; until then they print \Pend.
+\InputIfFileExists{data/v6_engine_macros.tex}{}{}
+\providecommand{\VSixEngineBundleMiB}{\Pend}
+\providecommand{\VSixEngineRtfxMThree}{\Pend}       % x real time, 1 core, Apple M3 Ultra
+\providecommand{\VSixEngineRtfxZenTwo}{\Pend}       % x real time, 1 quiet core, Threadripper PRO 3995WX
+\providecommand{\VSixEngineComputeTtfaMs}{\Pend}    % compute_ttfa_ms
+\providecommand{\VSixEngineLeadSilenceMs}{\Pend}    % lead_silence_ms_med (-40 dBFS onset detector)
+\providecommand{\VSixEngineAudibleTtfaMs}{\Pend}    % audible_ttfa_ms = compute + lead silence
+\providecommand{\VSixEngineJoulePerAudioSecMThree}{\Pend}  % measured J / audio-s (proc_pid_rusage)
+\providecommand{\VSixEngineJoulePerAudioSecZenTwo}{\Pend}  % measured J / audio-s (per-core energy MSR)
+\providecommand{\VSixEngineParityShaShort}{\Pend}   % 4-way 0-ULP WAV sha256 prefix of the shipped bundle
+% Onset-term companions required by the red team (RT-46): a rise time is quoted only with these beside it.
+\providecommand{\VSixOnsetCount}{\Pend}                % detected stop releases behind the v6.0.0 rise time
+\providecommand{\VSixOnsetClosureFloorDb}{\Pend}       % v6.0.0 median closure floor, dB re clip RMS
+\providecommand{\VSixOnsetClosureFloorHumanDb}{\Pend}  % same measure on the narrator's locked-test recordings
+
+% ---- generated artifact paths (one place to rename) ------------------------------
+% Written by the benchmark validator (tables) and by the figure lane (PDFs).  Paths are relative to docs/paper/.
+\newcommand{\VSixPathTable}{data/v6_superloss_table.tex}
+\newcommand{\VSixPathEcon}{data/v6_economics_table.tex}
+\newcommand{\VSixPathFigHero}{figures/v6_hero_superloss_speed.pdf}
+\newcommand{\VSixPathFigPhys}{figures/fig2_v6_physiology_breakdown.pdf}
+\newcommand{\VSixPathFigEnergy}{figures/fig3_v6_energy_economics.pdf}
+\newcommand{\VSixPathFigAudit}{figures/fig4_v6_ablation_and_sentinel.pdf}
+
+% ---- guarded figures and tables ------------------------------------------------
+% \VSixFig[width]{file}{what}: include the figure when the figure lane has written it, else a framed placeholder.
+% A generated figure is also capped in height (\VSixFigMaxH, aspect ratio kept), so an unexpectedly tall plot
+% cannot push Figure 1 off the first page or overflow a float page.
+% The file argument may be a path macro; it is expanded once so the placeholder prints the real path.
+\newcommand{\VSixFigMaxH}{0.40\textheight}
+\makeatletter
+\newcommand{\VSixFig}[3][\textwidth]{%
+  \edef\VSix@path{#2}%
+  \IfFileExists{\VSix@path}{\includegraphics[width=#1,height=\VSixFigMaxH,keepaspectratio]{\VSix@path}}{%
+    \setlength{\fboxsep}{6pt}%
+    \fcolorbox{hair}{surface}{\parbox[c][0.20\textwidth][c]{\dimexpr#1-12pt-2\fboxrule\relax}{%
+      \centering\sffamily\small\color{sub}%
+      \textbf{Figure pending.}\ #3\par\vspace{3pt}%
+      {\scriptsize\texttt{\expandafter\detokenize\expandafter{\VSix@path}}}\par\vspace{2pt}\Pend}}}}
+
+% \VSixTable{file}{what}: input an auto-generated tabular when present (scaled down only if wider than the
+% text block), else a framed placeholder.
+\newcommand{\VSixTable}[2]{%
+  \edef\VSix@path{#1}%
+  \IfFileExists{\VSix@path}{\begin{adjustbox}{max width=\textwidth}\input{\VSix@path}\end{adjustbox}}{%
+    \setlength{\fboxsep}{6pt}%
+    \fcolorbox{hair}{surface}{\parbox[c][0.10\textwidth][c]{\dimexpr0.92\textwidth-12pt-2\fboxrule\relax}{%
+      \centering\sffamily\small\color{sub}%
+      \textbf{Table pending.}\ #2\par\vspace{3pt}%
+      {\scriptsize\texttt{\expandafter\detokenize\expandafter{\VSix@path}}}\par\vspace{2pt}\Pend}}}}
+\makeatother
+
+% ---- preview notice (page 1) ---------------------------------------------------
+\newcommand{\VSixPreviewNotice}{%
+  \ifVSixFinal\else
+  \begin{center}
+  \setlength{\fboxsep}{5pt}%
+  \fcolorbox{accent}{accenttint}{\parbox{0.88\textwidth}{\sffamily\fontsize{8.0}{10.2}\selectfont\color{ink}%
+    \textbf{Preview build: no final v6.0.0 model score is reported in this document.}
+    The trained v6.0.0 checkpoints and the \texttt{/v3} fleet rescore have not locked. Every value marked
+    \Pend{} is filled from the auto-generated leaderboard files at release; the methods, the benchmark
+    constants, the instrument statistics, and the pilot measurements printed as numbers are final and sourced.}}
+  \end{center}
+  \fi}

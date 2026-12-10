@@ -1,13 +1,38 @@
-\section{Limitations, Failure Modes, and v6.0 Roadmap}
+\section{Limitations}
 \label{sec:limitations}
 
-An honest engineering report documents not only where \xsr{}~v5.0.0 sets a new Pareto frontier, but also the exact gaps remaining relative to lossless human studio speech and larger multilingual Speech-LLMs:
+\runin{No Listening Test}
+Every quality number in this report comes from a signal measure, a learned MOS predictor, or a speech recognizer. None comes from listeners. The title's claim is about measurable properties of speech production, and a controlled listening test remains the missing check on it.
 
-\runin{1. \texttt{UTMOS22} Headroom Under Stochastic Non-Clocked Vocoding}
-While shipped Pure-Rust INT8 \xsr{}~v5.0.0 slashes \texttt{v5 Super-Loss} by 92.5\% ($1.733\to 0.130$), boosts sealed \texttt{JPC-frozen} $P(\text{human})$ $79.3\times$ ($0.013\to 0.992$), and matches its own ground-truth-mel copy-synthesis ceiling ($3.985$ E2E vs.\ $3.973$ copy-synth on \texttt{dev-20}), its 16\,kHz neural \texttt{UTMOS22} ($3.985$ \texttt{test-153} / $3.992$ \texttt{dev-20} / $3.924$ \texttt{dev\_clean100\_cased} / $3.805$ \texttt{multi-30}) sits $0.16\text{--}0.24$\,MOS below clock-heavy \xsr{}~v4.0.0 ($4.142$ / $4.231$) and $0.37$\,MOS below human Jenny $L_0$ ($4.365$). Because copy-synthesis already matches E2E, this headroom resides inside the 3.91\,M-parameter \texttt{NSF\_VOCOS\_48K\_V5} 2--4\,kHz formant-shaping capacity rather than the acoustic model or INT8 quantization ($-0.0051$\,MOS tax). Scaling mid-band ERB resolution and adding lightweight phase-coherent harmonic refinement in \texttt{v6.0} will close this final 16\,kHz MOS gap without reintroducing 10\,ms frame clocks.
+\runin{The Benchmark Is Ours}
+We designed the composite, chose its weights, its scales, and its two perceptual anchors, and trained a model against losses that resemble most of its signal terms (\cref{tab:trained_on}). The held-out sub-score answers part of that concern, but it has only three terms, two of them are indirectly pressured by training, and only the tile term is untouched. Readers who distrust the composite should read the held-out sub-score; readers who distrust both should read the raw MOS and WER columns, which other leaderboards also report.
 
-\runin{2. Lookahead Latency in Paired Consonant Transport \& Colloquial Lyrics WER}
-On paired 80-clip copy-synthesis vs.\ Jenny $L_0$, \texttt{NSF\_VOCOS\_48K\_V5} matches consonant band energy within \textbf{0.817\,dB}, while raw 2\,ms $W_1$ transport reads $24.3$\,ms primarily due to the vocoder's constant 2-frame ($17.3$\,ms measured) lookahead lag. On standard prose (\texttt{dev\_clean100\_cased}), \xsr{}~v5.0.0 improves \texttt{Whisper-v3-turbo} WER by $-1.48$\,pp over \texttt{v4.0.0} ($5.03\%\to\mathbf{3.55\%}$, beating human Jenny $3.67\%$); on lyric-heavy Jenny \texttt{test-153} (containing informal contractions such as \emph{dyin'}, \emph{'em}), raw WER reads $4.14\%$, and on \texttt{tech\_suite} raw WER reads $16.88\%$ because Whisper converts spoken semiotic expansions back into symbols (\texttt{48 kHz}, \texttt{v5.0.0}) differing orthographically from verbalized references.
+\runin{The Anchors Are Narrow, and Most Are Restored Audio}
+The human ranges come from 40 speakers of read English. Thirty-seven are from LibriTTS-R, whose recordings were passed through a neural speech-restoration model before release. Those anchors are human performances, but their fine signal structure was re-synthesized, and some quantiles in \cref{tab:terms} may describe that restoration model as much as the human voice. The three HiFi-TTS speakers and our narrator's locked-test recordings were not restored; agreement between those rows and the LibriTTS-R row in \cref{tab:v6_summary} is the available check. Conversational, emotional, and non-English speech are outside the calibration.
 
-\runin{3. Single-Speaker English Studio Scope (Roadmap to \texttt{v6.0})}
-Our flagship \nolinkurl{models/xsr-v5.0.0-jenny-48k} release ships a single lossless 48\,kHz English studio narrator (Jenny), alongside backward-compatible \texttt{v4}, \texttt{v3}, \texttt{v2} (Cori), and \texttt{v1} (2,338-speaker 16\,kHz) bundles. Extending our Source-True continuous-time vocoder and ARMv8.6 \texttt{i8mm} pure-Rust runtime to \textbf{multi-speaker studio voice libraries}, \textbf{compact zero-shot speaker-reference conditioning}, and \textbf{multilingual semiotic frontends} while preserving $72\times$ RT 1-core speed and 0-ULP determinism is the focus of \xsr{}~v6.0.
+\runin{The Onset Term Depends on the Closure Floor}
+As \cref{sec:census} describes, faint noise in stop closures can shorten the measured rise time without sharpening any release. The \texttt{/v3} formula is frozen, so the correction (a fixed reference floor and an invariance test) belongs to the next formula version. Until then a rise time should be read with its closure floor.
+
+\runin{The Audit Is Internal Evidence}
+The transfer ratio compares features that we chose to train with features that we chose to hold out. Some pairs are strongly correlated (\cref{sec:objective}), the partition was not pre-registered outside this project, one sentinel leak was found by internal review only after two runs had used it, and the same review found that five of the eight families have no audit sentinel that a trained term does not drive. A good transfer ratio shows that a family did not overfit its own trained terms. It does not show that listeners hear an improvement.
+
+\runin{The Architecture Claim Is Open}
+The pilot of \cref{sec:pilot} has one seed per arm and eight listed confounds. We have not shown that the v6 source design, as distinct from added capacity, is what improves transfer.
+
+\runin{The Sentinel Classifier Is Weak Across Corpora}
+With a whole human corpus held out, \texttt{sentinel\_common\_v6} separates human from synthetic clips with AUC 0.67 and gives human recordings a mean score of 0.38 (\cref{tab:sentinel}). It can flag an engine that is far from the human rows. It cannot certify one that is near them.
+
+\runin{Pause Scaling Is a Design Rule}
+The exponents and floors of \cref{eq:pauselaw} are specified values. They were not fitted to recordings of speakers reading the same text at several rates, and we have no rate-varied human reference for the narrator.
+
+\runin{Energy and Cost}
+Measured energy covers the CPU cores the process ran on, read from one counter per platform, and excludes the rest of the machine. The census power and cost columns are a model with assumed watts and list prices. Neither is a wall-socket measurement, and the two should not be compared with each other.
+
+\runin{Hardware Coverage}
+Bit-exactness is verified on AVX2, on NEON with the \texttt{i8mm} kernel of the M3~Ultra, on scalar code, and in streaming. The AVX-512 VNNI kernel has not run. Our x86-64 speeds are from one CPU model, a Zen~2 workstation part, and a figure marked as measured under load is a lower bound for that machine and not a specification.
+
+\runin{Scope}
+\xsr{}~v6.0.0 is one English narrator reading text. It does not clone voices, switch languages, or produce conversational speech, and the frontend's normalizer covers English only.
+
+\runin{Conditions on the Final Numbers}
+\ifVSixFinal The census values of the released model are published under the following conditions, and the release notes state each:\else The values marked \Pend{} are released only if the following hold, and the release notes state each:\fi{} the F2 sentinel leak is closed and the zero-gradient test covers the whole forward pass; the audit's trained and sentinel labels are derived from the loss partition; the released model's training receipt names its partition hash; every CPU speed drawn on one axis of \cref{fig:v6_hero} was measured on one machine; any statement that v6 exceeds v5 in MOS is confirmed in sign by a second judge that is not built on self-supervised features; the recognizer behind the CTC term has a published data manifest; and x86-64 speed is re-measured on a quiet core.
