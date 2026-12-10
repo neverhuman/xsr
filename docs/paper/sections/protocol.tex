@@ -1,21 +1,127 @@
-\section{Standardized Evaluation, \texttt{v5 Super-Loss} \& Economics Protocol}
+\section{Benchmark Protocol: \texttt{v6 Super-Loss}}
 \label{sec:protocol}
 
-Published TTS numbers frequently conflate raw first-byte arrival with audible onset, run on unpinned multi-core CPUs or unnamed GPUs, and rely solely on neural MOS predictors that are blind to vocoder frame-clock artifacts~\cite{hfaudio2026leaderboard}. \xsr{}~v5.0.0 enforces four strict, machine-validated evaluation controls.
+Our v5 composite rewarded one property, the absence of frame-rate clocks, and that turned out to be too little. It had no intelligibility term, real human recordings exceeded some of its hand-set floors, and it ranked first a 22\,kHz system whose vocoder simply has no overlap-add stage. Formula \texttt{xsr.hpl\_v6\_superloss/v3} replaces it. This section defines the formula, states what the training objective of \cref{sec:objective} shares with it, and describes the instruments reported beside it.
 
-\runin{1. Standardized 30-System Benchmark Schema (\texttt{xsr.tts\_benchmark\_entry/v5})}
-Every comparator in our 30-system benchmark (28 open-weight CPU/GPU engines + 2 real human reference corpora: Studio Jenny 48\,kHz and LibriTTS-R 24\,kHz) is persisted as a strict JSON schema file in \nolinkurl{benchmarks/v5/engines/*.json}, validated by \texttt{benchmarks/v5/validate\_benchmarks.py --strict}, and auto-compiled into reproducible CSV/Markdown/LaTeX tables. All models are evaluated on identical sentence-cased \texttt{dev\_clean100\_cased} prompts (100 utterances) with deterministic WAV manifest SHA-256 checksums.
+\runin{One Band for Every Engine}
+Engines in the census produce audio at 16 to 48\,kHz. Every term of the composite is computed on a copy resampled to at most 16\,kHz with one pinned resampler, and the clock, tiling, and frication terms use the 4--7\,kHz band that every such copy contains. A 16\,kHz system is not penalized for content it cannot have, and a 48\,kHz system gets no credit for it. Full-band measures (the 12\,kHz air ridge and 8--16\,kHz statistics) are reported as separate columns for engines whose native rate allows them and never enter the composite.
 
-\runin{2. Blind Hop-Agnostic \texttt{v5 Super-Loss} (\texttt{xsr.hpl\_v5\_superloss/v1})}
-Because different TTS architectures employ different vocoder hop sizes (e.g., 10\,ms, 10.67\,ms, 11.6\,ms, 12.5\,ms, 16\,ms, 20\,ms), a fair cross-engine physics loss must operate \emph{blind to hop size} over the common $4$--$8$\,kHz band accessible to every $\ge 16$\,kHz system. Our composite \texttt{v5 Super-Loss} (lower is closer to human speech; human Jenny $L_0{=}0.017$, human LibriTTS-R $=0.066$) combines six interpretable terms:
-\begin{align}
-  \mathcal{L}_{\text{v5}} &= 0.25\,t_{\text{tile}} + 0.25\,t_{\text{env}} + 0.15\,t_{\text{clk}} \nonumber\\
-  &\quad + 0.12\,t_{\text{fric}} + 0.08\,t_{\text{tract}} + 0.15\,t_{\text{utmos}},
-\end{align}
-where $t_{\text{tile}} = \max(0, (\text{8-PC}_{\max} - 17.5)/25.0)$ sweeps 8-PC frication capture across candidate hops, $t_{\text{env}} = \max(0, (\text{Env}_{\max} - 1.5)/4.0)$ measures peak 1\,ms envelope clock prominence across $60$--$250$\,Hz, $t_{\text{clk}} = \max(0, (S_{\max} - 0.016)/0.030)$ measures peak cyclic clock score $S$, $t_{\text{fric}}$ and $t_{\text{tract}}$ measure excess ERB frication shape and vocal-tract tilt distance outside the human reference range, and $t_{\text{utmos}} = \max(0, (4.35 - \text{UTMOS22})/0.80)$ anchors perceptual naturalness.
+\runin{Formula}
+The score is a weighted sum of eleven non-negative terms, $\mathcal{L}_{\text{v6}} = \sum_i w_i\,t_i$ with $\sum_i w_i = 1$ (\cref{tab:terms}); lower is closer to human speech, and a system inside every human range scores 0. The terms form three pillars: clock and tiling hygiene ($0.24$), speech-production physiology ($0.48$), and two perceptual judges ($0.28$).
 
-\runin{3. Anti-Goodhart Sealed \texttt{JPC-Frozen} Auditor \& \texttt{XSR-HSI v5} Gate}
-To guard against optimizing for any single proxy loss, we train a sealed 30\% hold-out binary acoustic forensics classifier (\texttt{jpc\_frozen\_v5.joblib}, never differentiated through during training) over full-band 48\,kHz features and score every studio release via \texttt{scripts/eval\_v5\_gate.py} across held-out \texttt{test-153}, \texttt{dev-20} (2 seeds for cross-seed $\cos^2$), \texttt{multi-30}, neutral \texttt{Whisper-large-v3-turbo}~\cite{radford2023whisper} WER, \texttt{UTMOS22}~\cite{saeki2022utmos}, \texttt{semiotic\_1000} (1,000 cases), and \texttt{semiotic\_v4} (1,099 cases).
+\begin{table*}[t]
+\centering
+\caption{\ct{The eleven terms of \texttt{xsr.hpl\_v6\_superloss/v3}.} ``Zero-loss region'' is where the term is exactly 0. For the nine signal terms it is a quantile range of the 40 anchor speakers; for the two judges it is a fixed anchor. $[x]_+ = \max(0, x)$. Formula specification SHA-256 prefix \texttt{\VSixFormulaShaShort}.}
+\label{tab:terms}
+\scriptsize
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xc>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}p{0.23\textwidth}@{}}
+\toprule
+Term & Measured on the $\le$16\,kHz copy & $w$ & Zero-loss region & Loss outside it \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Clock and tiling hygiene (0.24)}} \\
+Tile & variance captured by 8 principal components of 4--7\,kHz frication tiles, maximum over candidate hop sizes & 0.10 & $\le 36.98\%$ (P90) & $[\text{tile}-36.98]_+/20$ \\
+Envelope clock & peak prominence of the 1\,ms envelope spectrum, 60--250\,Hz & 0.08 & $\le 2.123$\,dB (P90) & $[\text{env}-2.123]_+/3.0$ \\
+Cyclic clock & cyclic clock score $S$, maximum over hop sizes & 0.06 & $\le 0.03207$ (P90) & $[S-0.03207]_+/0.028$ \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Speech-production physiology (0.48)}} \\
+Glottal micro-structure & LP-residual shape vector; residual phase variance; pulse asymmetry; cycle jitter and shimmer & 0.10 & P05--P95 of anchors, per feature & $0.40\,d_{\text{LP}} + 0.60\,\overline{d}_{\text{cycle}}$ \\
+Onset sharpness & stop-release 20\,dB rise time and 8\,ms pre-echo, 1.5--7\,kHz & 0.08 & rise $\le 2.50$\,ms, pre-echo $\le 1.14$\,dB (P90) & $0.60\,[\text{rise}-2.50]_+/0.97 + 0.40\,[\text{pre}-1.14]_+/1.61$ \\
+Coupled dynamics & slow (2--9\,Hz) and fast (9--28\,Hz) band-pass coupling of 12 state tracks, 156 values & 0.10 & P05--P95 of anchors, per value & whitened norm of the excess \\
+Harmonic periodicity & pitch-synchronous periodicity, 2--4\,kHz & 0.06 & $[0.193,\ 0.492]$ (P10--P90) & distance to the band $/\,0.178$ \\
+Mid-band sharpness & cepstral sharpness, 2--4\,kHz & 0.06 & $\ge 3.58$\,dB (P10) & $[3.58-m]_+/0.865$ \\
+Frication and air & 4--7\,kHz ERB frication shape; share of envelope modulation above 12.5\,Hz & 0.08 & P05--P95 of anchors; share in $[0.088,\ 0.140]$ & $0.55\,d_{\text{fric}} + 0.45\,d_{\text{mod}}/0.052$ \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Perceptual judges (0.28)}} \\
+MOS & \texttt{UTMOS22-strong} mean & 0.14 & $\ge 4.35$ (fixed) & $[4.35-U]_+/0.80$ \\
+WER & Whisper-large-v3-turbo word error rate & 0.14 & $\le 3.5\%$ (fixed) & $[\text{WER}-3.5]_+/5.0$ \\
+\bottomrule
+\end{tabularx}
+\end{table*}
 
-\runin{4. Single-Core Hardware Pinning, 1\x{} RT Energy \& Cloud Economics}
-Every CPU comparator runs pinned strictly to \textbf{one CPU core} (\texttt{RAYON/OMP/OPENBLAS/MKL/ORT\_NUM\_THREADS=1}). From measured median \texttt{RTFx} and active silicon power $P_{\text{active}}$ ($5.5$\,W Apple~M3~Ultra P-core, $4.5$\,W M4~Max P-core, $10.0$\,W server x86 core, $28$\,W Metal GPU, $190$\,W RTX~4090, $220$\,W RTX~3090), we compute deterministic continuous $1\times$ RT active power $P_{1\times} = P_{\text{active}} / \text{RTFx}$ (mW~$=$~mJ/audio-s), 70\,Wh battery hours ($70{,}000 / P_{1\times}$), and self-hosted on-demand cloud cost (\$/1M characters at $950$\,chars/min $= 17.54$\,audio-hours/1M chars on AWS \texttt{c7g.medium} / \texttt{c7i.medium} / \texttt{g6.xlarge}) alongside 4-way 0-ULP SHA-256 verification.
+\runin{Calibration on Held-Out Speakers}
+The anchor bank holds per-speaker profiles of 40 speakers: 37 from the \texttt{dev-clean} portion of LibriTTS-R and 3 from HiFi-TTS, with 10 to 64 clips each. Our training narrator is not among them. The zero-loss region of every signal term is an empirical quantile range over those speakers; for example, 4 of the 40 exceed each of the three clock floors. What is \emph{not} calibrated should be stated as plainly: the eleven weights, the two perceptual anchors, and the scales of the three clock terms and of some distance terms are constants that we chose. All of them are part of the formula specification, whose SHA-256 every ranked receipt must match.
+
+\runin{Three Rules That Keep Rows Honest}
+\emph{Missing means unranked.} The formula has 13 required inputs. If any is missing or not finite, the row has no score and is listed as pending; a missing term is never scored as zero. \emph{Pinned judges.} WER uses \texttt{faster-whisper} 1.2.1 with \texttt{large-v3-turbo}~\cite{radford2023whisper} at a fixed model revision, and MOS uses \texttt{UTMOS22-strong}~\cite{saeki2022utmos} at a fixed release; the scorer refuses to start if its resampler or numeric library versions differ from the pins. \emph{Every clip, with intervals.} All systems read the same 100 sentence-cased prompts with no subsampling, and each ranked row carries a clip-level 95\% bootstrap interval (200 resamples, fixed seed) for the composite and for the held-out sub-score.
+
+\runin{What the Objective Shares with the Benchmark}
+The training objective and the benchmark were designed by the same people from the same forensic findings. Of the nine signal terms, only the tile term has no counterpart in the objective. \Cref{tab:trained_on} gives the correspondence term by term. Three things follow from it.
+
+First, the composite is partly in-sample for \xsr{}~v6.0.0 and for no other system in the census. A lead on the composite alone would not show that \xsr{} sounds more human than a competitor.
+
+Second, we therefore report a \textbf{held-out sub-score} built only from the three terms that no training loss computes:
+\begin{equation}
+  \mathcal{L}_{\text{held-out}} \;=\; \frac{0.10\,t_{\text{tile}} + 0.14\,t_{\text{MOS}} + 0.14\,t_{\text{WER}}}{0.38}.
+  \label{eq:heldout}
+\end{equation}
+It appears beside the composite wherever the composite appears.
+
+Third, ``no training loss computes it'' is weaker than ``training cannot move it.'' Feature matching in \texttt{WavLM} can raise a MOS predictor built on similar features, and the CTC term trains intelligibility directly, through a different recognizer. Both judges are independent of training in the sense that neither is differentiated through, but any claim that v6 improves on v5 in MOS must also hold under a second judge that is not built on self-supervised features, with the same sign. Only the tile term is untouched by any loss.
+
+\begin{table*}[t]
+\centering
+\caption{\ct{Which benchmark terms the \texttt{hvo6} objective trains.} ``Sentinel'' sub-terms have weight exactly zero in training (\cref{sec:objective}). A term is in the held-out sub-score only if no training loss computes the quantity. $^\dagger$At the benchmark freeze, two F2 sentinels received gradient through the two-draw embedding (\cref{sec:objective}); the row applies as written once they are removed from it.}
+\label{tab:trained_on}
+\scriptsize
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabularx}{\textwidth}{@{}llcc>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Benchmark term & Pillar & $w$ & Held-out? & Trained by \texttt{hvo6}? & Corresponding \texttt{hvo6} sub-terms \\
+\midrule
+\rowcolor{accenttint}Tile & Clock & 0.10 & \textbf{yes} & \textbf{no} & none; non-differentiable principal-component test \\
+Envelope clock & Clock & 0.08 & no & no (sentinel) & F8 envelope prominence is a sentinel; excluded from held-out because F8 trains the neighboring clock score \\
+Cyclic clock & Clock & 0.06 & no & \textbf{yes} & F8 clock score at four periods \\
+Glottal micro-structure & Physiology & 0.10 & no & partly & trained: F1 phase variance, pulse asymmetry, jitter and shimmer; sentinel: F1 kurtosis, cepstral peak prominence \\
+Onset sharpness & Physiology & 0.08 & no & \textbf{yes} & trained: F3 onset slope, transport, micro-jerk; sentinel: F3 lag \\
+Coupled dynamics & Physiology & 0.10 & no & partly & sentinel: F5 PCT, covariance; trained: F5 lagged moments, sliced $W_2$ \\
+Harmonic periodicity & Physiology & 0.06 & no & \textbf{yes} & F1 PSHT, sub-band harmonicity \\
+Mid-band sharpness & Physiology & 0.06 & no & \textbf{yes} & trained: F4 envelope, first difference, nasal port; sentinel: F4 second difference, subglottal \\
+Frication and air & Physiology & 0.08 & no & partly$^\dagger$ & trained: F2 \texttt{S}, \texttt{SH}, breath profiles, co-modulation; sentinel: F2 diffuse profile, 8--16\,kHz slope, scintillation \\
+\rowcolor{accenttint}MOS & Perceptual & 0.14 & \textbf{yes} & no; indirectly pressured & \texttt{WavLM-base+} feature matching in the core loss (self-supervised features, as in the judge) \\
+\rowcolor{accenttint}WER & Perceptual & 0.14 & \textbf{yes} & no; indirectly pressured & CTC through an in-house recognizer that shares no weights or training data with the judge \\
+Common-band sentinel & Audit & 0 & separate column & no & excluded from training and from the composite \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\runin{Human Rows}
+Three human corpora are scored like engines: the 153 locked-test recordings of our narrator at 48\,kHz, LibriTTS-R at 24\,kHz, and HiFi-TTS at 44.1\,kHz. Our narrator is absent from the anchors, so that row is out of sample. The other two are not fully so. For the three distance terms (glottal, coupled dynamics, frication) each is scored leave-one-corpus-out, against anchors that exclude its own corpus. The fixed quantile thresholds of the other six signal terms were computed once over all 40 speakers, which include these corpora, so the LibriTTS-R and HiFi-TTS rows are optimistic on those terms.
+
+\runin{An Independent Classifier, and How Far to Trust It}
+\texttt{sentinel\_common\_v6} is a classifier that never enters training or the composite. It is an equal-weight ensemble of a gradient-boosted tree model and a calibrated logistic regression over 30 features of the common band, trained to separate 907 human clips (43 speakers of LibriTTS-R and HiFi-TTS) from 1,150 clips of 23 open TTS engines. No clip of our narrator and no clip of any \xsr{} release is in its training set. Every score we report from it is out of sample: an engine in the training set is scored by the fold model that held it out, and a human clip by the model that held out its whole corpus.
+
+Its statistics limit what it can support (\cref{tab:sentinel}). Grouped five-fold AUC is 0.84, but when a whole human corpus is held out AUC falls to 0.67 and accuracy to 0.58. A held-out human corpus receives a mean $P(\text{human})$ of 0.38, and unseen recordings of our narrator 0.38. A human recording thus scores below one half on average, so the output is not a probability that a clip is human, and part of what the classifier learned is corpus identity. We use it for one purpose: an engine whose score sits far below the human rows has a common-band signature that the classifier separates from human speech (v5.0.0 scored 0.08). A score near the human rows is weak evidence, and no claim in this report rests on it.
+
+\begin{table}[t]
+\centering
+\caption{\ct{Instrument statistics of \texttt{sentinel\_common\_v6}}, from its training receipt. LOCO holds out one human corpus at a time. These bound every sentinel value in \cref{sec:results}.}
+\label{tab:sentinel}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}Xr@{}}
+\toprule
+Statistic & Value \\
+\midrule
+Training clips, human / TTS & 907 / 1,150 \\
+Human speakers / TTS engines & 43 / 23 \\
+Grouped 5-fold out-of-fold AUC & 0.8365 \\
+LOCO out-of-fold AUC (two folds: 0.695, 0.640) & 0.6690 \\
+LOCO mean fold accuracy & 0.5826 \\
+LOCO mean $P(\text{human})$ on held-out human corpus & 0.3817 \\
+LOCO mean $P(\text{human})$ on TTS clips (two folds) & 0.260, 0.270 \\
+Unseen narrator recordings ($n{=}30$), mean $P(\text{human})$ & 0.381 \\
+Unseen \xsr{}~v5.0.0 ($n{=}30$), mean $P(\text{human})$ & 0.076 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\runin{Speed and Latency}
+CPU engines run in one process pinned to one core, with every thread pool set to one thread. Each receipt names the CPU model and the protocol and, where it was recorded, the load from other processes during the run. A speed measured on a busy machine is marked as such and is not compared with one measured on a quiet machine. Our x86-64 reference is an AMD Ryzen Threadripper PRO~3995WX (Zen~2) and our ARM reference an Apple M3~Ultra. Each receipt carries both compute and audible time-to-first-audio (\cref{sec:engine}), the second measured with the same onset detector for every engine. GPU engines are listed separately and never placed on the one-core axis.
+
+\runin{Measured Energy and Modelled Cost Are Different Quantities}
+We report two kinds of efficiency number and keep them apart.
+
+\emph{Measured energy} is joules per second of audio produced, read from hardware counters while the engine synthesizes: the per-core energy model-specific register on the Zen~2 host, and per-process energy from \texttt{proc\_pid\_rusage} on macOS. It covers the cores the process ran on and excludes memory, storage, and power-supply losses.
+
+\emph{Modelled power and cost}, in every row of the census economics table, are not measurements. Power is an assumed platform draw divided by measured speed: 10\,W for one x86-64 server core, 5.5\,W for an M3 performance core, 4.5\,W for an M4 performance core, 28\,W for an Apple GPU, and 190 to 210\,W for a discrete GPU. Cost is the on-demand hourly price of one cloud instance (\$0.0363 for \texttt{c7g.large}, \$0.0445 for \texttt{c7i.large}, \$1.006 for \texttt{g5.xlarge}) times the audio duration of one million characters at 950 characters per minute (17.5\,hours), divided by speed. The model assumes one stream fully occupying the instance, ignores idle time, and is left blank for any engine slower than one tenth of real time. It ranks engines by speed per assumed watt; it does not predict a bill.

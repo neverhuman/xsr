@@ -1,0 +1,83 @@
+\section{The \texttt{hvo6} Objective: Eight Families and an Audit}
+\label{sec:objective}
+
+\texttt{hvo6} is a set of auxiliary training losses. Each family compares the generated waveform $\hat y$ with a reference $y$ on the features of one stage of speech production, and each is exactly zero, with zero gradient, when $\hat y = y$. The families do not replace the reconstruction loss. They receive a bounded share of every parameter update, and the share a family receives depends on evidence that it is improving things it was \emph{not} trained on. This section describes the families (\cref{tab:families}), the partition into trained and audit-only terms, the controller that mixes gradients, and the losses on the acoustic model's plan. Nothing here runs at inference.
+
+\runin{Core Loss}
+The vocoder's core loss is a multi-resolution mel loss (weight 10), an ERB-band aperiodicity loss (4), a voiced compressed complex-STFT loss (0.5), the source and psychoacoustic losses carried over from v5 (0.5), two adversarial critics with feature matching, and paired feature matching in a frozen \texttt{WavLM-base+}~\cite{chen2022wavlm} (4). Its gradient is $g_0$. The last term matters for evaluation: it does not optimize a MOS predictor, but \texttt{UTMOS22} is built on self-supervised features of the same kind, so we label the benchmark's MOS term as indirectly pressured (\cref{tab:trained_on}).
+
+\begin{table*}[t]
+\centering
+\caption{\ct{The eight \texttt{hvo6} families.} $q_f$ is the nominal share of the auxiliary budget (sum 1.00, each capped at 0.22). Trained sub-terms carry gradient. Sentinel sub-terms have weight exactly zero and are measured only on the held-out controller set. Partition \texttt{\HvoPartitionShaShort} (SHA-256 prefix): \HvoActiveCount{} trained, \HvoSentinelCount{} sentinel.}
+\label{tab:families}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}p{0.17\textwidth}c>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.25\textwidth}@{}}
+\toprule
+ & Production stage & $q_f$ & Trained sub-terms & Zero-weight sentinels \\
+\midrule
+F1 & Glottal source: pitch, voicing, cycle regularity & 0.16 & log-$F_0$ posterior; sub-band harmonicity; jitter and shimmer statistics; LP-residual flatness, phase variance, and pulse asymmetry; pitch-synchronous harmonic transform (PSHT) & cepstral peak prominence; LP-residual kurtosis \\
+F2 & Frication and air: aperiodic texture by phone context & 0.16 & 2--24\,kHz profile in \texttt{S}, \texttt{SH}, and breath contexts; air-band ratio, 12\,kHz edge ridge, spectral roughness, band co-modulation; two-draw texture kernel & diffuse-frication profile; 8--16\,kHz slope; scintillation \\
+F3 & Transients: stop release and event timing & 0.14 & per-event 2\,ms $W_1$ transport; event-energy guard; voice-onset micro-jerk; onset slope and pre-echo & release-to-voicing lag \\
+F4 & Vocal tract: envelope, transitions, nasal port & 0.14 & pitch-aware cepstral envelope; its first difference; velopharyngeal port flux & second difference; subglottal resonance dispersion \\
+F5 & Coupled dynamics across stages & 0.12 & lagged cross-moments of a 12-track state; sliced $W_2$ on 24-D utterance summaries & slow/fast coupling tensor (PCT); shrinkage covariance \\
+F6 & Phase, where phase is defined & 0.10 & phase-advance phasors along time (instantaneous frequency) & phase-advance phasors along frequency (group delay) \\
+F7 & Breath, pauses, room tone & 0.10 & per-state ERB shape; per-state level; breath diversity across a batch & respiratory effort and its coupling to $F_0$ and tilt \\
+F8 & Residual frame-clock excess & 0.08 & cyclic clock score at 240-, 480-, 960-, and 1920-sample periods & 1\,ms envelope prominence; log-spectral curvature \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\runin{F1: A Source Measured Cycle by Cycle}
+Earlier \xsr{} source losses compared frame-level spectra, which cannot see whether successive glottal cycles differ the way real ones do. The pitch-synchronous harmonic transform (PSHT) resamples every voiced pitch cycle to a fixed length, using cycle positions from a detached $F_0$ track so that gradients flow to the waveform and not to the pitch estimate, and takes complex harmonics per cycle. Four statistics are matched between $\hat y$ and $y$: the circular variance of relative harmonic phase across cycles (harmonics 2--8), the odd-to-even harmonic energy ratio (harmonics 1--10), the lag-1 autocorrelation of cycle-to-cycle period deviation, and how tightly the 2--16\,kHz envelope is locked to the glottal pulse. Pitch itself is never an $\arg\max$: a harmonic-comb log-$F_0$ posterior over 60--600\,Hz is matched by a bounded Jensen--Shannon divergence plus a CDF distance.
+
+\runin{F2 and F8: Noise That Is Noise}
+F2 compares time-pooled 500\,Hz spectral profiles from 2 to 24\,kHz inside reference-labelled \texttt{S}, \texttt{SH}, and breath regions, and six air-band features, among them the level of 11.6--12.2\,kHz against its flanks, which is the ridge the v5 forensics found. A two-draw term synthesizes the same input with two noise seeds and applies a target-anchored kernel loss $k(z_1,z_2)-k(z_1,z_r)-k(z_2,z_r)$ on texture embeddings, so two renderings must differ from each other as much as each differs from the recording. F8 is one-sided and restricted to unvoiced frames: it penalizes only the \emph{excess} of frame-rate periodicity over the reference.
+
+\runin{F3: When Energy Arrives}
+For every stop release in the reference, F3 compares the 0.25\,ms energy envelope of a short window around the release as a distribution over time, separately above 1.5\,kHz (the burst) and below 800\,Hz (voicing), using a smoothed 1-D Wasserstein distance in milliseconds. One event cannot pay for another. The onset-slope term, new in v6, matches the slope of the fast log envelope where the reference attacks and penalizes energy that arrives before the attack. The benchmark's onset term measures the same property by a different procedure, and an onset loss can be satisfied cheaply by raising the noise floor in closures instead of sharpening the release; \cref{sec:census} and \cref{sec:limitations} say how we guard against that.
+
+\runin{F4--F7: Tract, Coupling, Phase, Breath}
+F4 matches a cepstral envelope whose lifter cut follows the reference pitch period, so harmonics do not leak into the envelope, and weights its dynamics by the reference's own transition strength. In nasal contexts it also matches the 200--450\,Hz murmur against the depth of the 850--1250\,Hz anti-formant. F5 extracts a 12-track state at 200\,Hz (energy, $F_0$, three spectral centroids, tilt, high-band ratio, flatness, nasal ratio, 1--4\,kHz periodicity, H1--H2, and 4--8\,kHz pulse locking) and matches how the tracks move \emph{together}, because a model can match every marginal and still be off the joint distribution. F6 compares phase only on sample-aligned, voiced, loud harmonic bins, with unit phasors in place of wrapped angles; on noise it is exactly zero. F7 pools spectral shape and level per respiratory state (closure, aspiration, breath, weak ending, room tone), normalized so that a $-60$\,dBFS event weighs as much as speech, and a batch term penalizes breaths that correlate with each other more than the reference's do.
+
+\runin{Matching Distributions, Not Clips}
+Free-running synthesis has no sample-aligned target, so its losses are distributional. They act on a 24-dimensional utterance summary (means and standard deviations of the 12 state tracks) and combine four terms with weights 0.50, 0.30, 0.50, and 0.15. \emph{(i)~A dead-zoned marginal match} (\texttt{CDM~v2} in the code): each generated value is sent to the human quantile at its own rank, using 65 stored quantiles per feature,
+\begin{equation}
+  \ell_f \;=\; H\!\Big(\max\!\big(0,\ \tfrac{|x_f - Q_f(u_f)|}{\sigma_f} - 2\delta_f\big)\Big),
+  \label{eq:cdm}
+\end{equation}
+where $u_f$ is the rank of $x_f$ in the batch and a memory bank, $\sigma_f$ a robust scale, $H$ a Huber function, and $\delta_f$ the split-half noise floor of the human data. Inside $2\delta_f$ the loss and its gradient are zero: the model is not pushed to be more human than two halves of the human data agree with each other. \emph{(ii)~A rank-Gaussian sliced Wasserstein-2 coupling}: each feature is mapped through the frozen human CDF to a standard normal, and the 24-dimensional cloud is compared with the human one along 128 random directions against a FIFO bank of 1,024 summaries. Marginals are already matched by (i), so this term sees only the dependence between features. \emph{(iii)}~A whitened multi-bandwidth MMD conditioned on utterance, and \emph{(iv)}~a second-take term that matches the variance between two renderings of one text.
+
+\runin{The Sentinel Partition}
+Every family has at least one sub-term that is never trained. The partition assigns \HvoActiveCount{} of \HvoTermCount{} sub-terms to training and \HvoSentinelCount{} to audit; its SHA-256 is logged with every run and receipt. Sentinel weights are set to exactly zero inside each loss, and a unit test asserts zero gradient on each family's loss path. Sentinels are still \emph{measured} at every refresh on \texttt{controller\_dev}, 119 utterances disjoint from training, model selection, and the locked test set.
+
+For each feature the audit records a signed robust offset from the human reference bank, $z = (\mathrm{median}_{\text{gen}} - \mathrm{median}_{\text{human}})/\mathrm{MAD}_{\text{human}}$, and a distance $d = \max(|z| - \delta, 0)$. For a family $f$, let $\Delta_{\text{act}}$ and $\Delta_{\text{sen}}$ be the reductions in mean distance of its trained and sentinel features since the first refresh. The \emph{transfer ratio} is
+\begin{equation}
+  T_f \;=\; \Delta_{\text{sen}} \,/\, \Delta_{\text{act}} \qquad (\Delta_{\text{act}} > 0).
+  \label{eq:transfer}
+\end{equation}
+$T_f \approx 1$ means the held-out features improved as much as the trained ones. $T_f \le 0$ means the trained features improved while the held-out ones did not: the pattern expected when a loss is being satisfied without the underlying mechanism improving. A family with $T_f < 0.3$, or with more than a quarter of its features pushed through the human range and out the other side, loses 0.05 of trust. Trust never rises because an alarm is absent.
+
+\runin{Budgeted, Projected Gradient Mixing}
+Each family $f$ has a coefficient $c_f = q_f\,\alpha_f\,r_f\,v_f\,s_f$, all factors in $[0,1]$: nominal share, trust, reliability, valid batch support, and need (zero when the family's deficit is inside the human noise floor). With $B=\sum_f c_f \le 1$ and a global budget $\rho$, the raw auxiliary direction is
+\begin{equation}
+  h \;=\; \rho\,\lVert g_0\rVert \sum_f c_f\, \frac{g_f}{d_f}, \qquad d_f = \max\!\big(\lVert g_f\rVert,\ \mathrm{EMA}_f,\ d_{\min}\big).
+  \label{eq:alloc}
+\end{equation}
+Three rules follow. \emph{No renormalization}: when a family is disabled or has no support in a batch, its share goes unused; the survivors do not inherit it. \emph{Cone projection}: $h$ is projected, in 64-bit arithmetic, onto the intersection of half-spaces $\{h : \langle n_j, h\rangle \ge 0\}$ for up to three protected gradients $n_j$ (the core gradient, the auditory mel and ERB gradient, and in joint training the content gradient), so the auxiliary step cannot increase any protected loss to first order. \emph{Radial ceiling}: $\lVert h^\star\rVert \le \rho\,B\,\lVert g_0\rVert$. Any non-finite gradient, failed projection, or failed final check returns the core step alone.
+
+The update uses a modified AdamW. Its first and second moments are updated from the core gradient only, so auxiliary gradients cannot rescale the optimizer's memory. The auxiliary direction is preconditioned by the same second moment, budgeted relative to the core update's norm, projected, and applied as a stateless step.
+
+\runin{Earning the Budget}
+$\rho$ follows a schedule $0 \to 0.05 \to 0.10 \to 0.15$. It moves up one level only when three checks pass on \texttt{controller\_dev} together: word error rate within tolerance, the core anchor not regressed, and the minimum transfer ratio over families at least $0.50$. Any failure halves it, down to a floor of 0.02. The auxiliary families can therefore never contribute more than 15\% of the core gradient norm, and they reach that only while their sentinels keep improving.
+
+\runin{What the Audit Does Not Establish}
+The audit has three limits that we know of. \emph{Correlated sentinels}: a sentinel that is strongly correlated with a trained term of its own family is weak evidence of transfer. Across the controller-set clips of the v6-graph pilot run, four sentinel--trained pairs had per-clip $|r|>0.6$ (F1 kurtosis with pulse asymmetry, 0.79; F3 lag with transport, 0.74; F4 second with first difference, 0.89; F5 PCT with lagged moments, 0.74). \emph{A leak found during the pilot}: the F2 two-draw term back-propagates through a texture embedding that includes two F2 sentinel features (8--16\,kHz slope and scintillation), which the per-family test did not exercise. $T_{\text{F2}}$ from any run with that embedding is not valid evidence, and both pilot runs of \cref{sec:pilot} have it. Removing the two features from the embedding, and a zero-gradient test over the whole forward pass, are release requirements (\cref{sec:limitations}). \emph{Scope}: transfer within a family says nothing about listeners. The benchmark of \cref{sec:protocol} and its held-out sub-score are the external check.
+
+\runin{Plan-Side Losses: How Pauses Scale with Speed}
+Pause and breath structure is decided by the acoustic model's duration plan, not by the waveform, so its losses are not among the eight families. The design rule is that a pause shrinks more slowly than the speech around it as the rate rises, and that sentence and paragraph breaks keep a minimum duration. For a boundary pause of duration $d_1$ at normal rate, the target at speed $s$ is
+\begin{equation}
+  d^\star(s) \;=\; \max\!\big(d_1\, s^{-\gamma},\ \min(d_{\text{floor}},\, d_1)\big),
+  \label{eq:pauselaw}
+\end{equation}
+with $(\gamma, d_{\text{floor}})$ equal to $(0.8,\ 0)$ for commas, $(0.5,\ 120\,\text{ms})$ for semicolons and colons, $(0.5,\ 200\,\text{ms})$ for sentence ends, and $(0.4,\ 400\,\text{ms})$ for paragraph breaks. The loss is a dead-zoned Huber on $(\log \hat d - \log d^\star)/0.25$, trained at speeds 1.0, 1.25, 1.5, and 1.75. These exponents are starting values from the design specification, not fits to a rate-varied corpus; we list that as a limitation. Three further plan-side terms keep the pause hierarchy monotonic (comma shorter than clause, clause shorter than sentence, sentence shorter than paragraph), contrast terminal $F_0$ by punctuation, and plan breath duration.

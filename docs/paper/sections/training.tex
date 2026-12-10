@@ -1,23 +1,42 @@
-\section{Training Recipe: \texttt{HPL-v5}, Critic-Matched E2E \& Pure Convex SWA}
+\section{Training}
 \label{sec:training}
 
-\xsr{}~v5.0.0 is trained on native uncompressed 48\,kHz Studio \textbf{Jenny} PCM aligned with MFA~3.4.5~\cite{mcauliffe2017mfa} (\textbf{19,738} training utterances, with \textbf{304 evaluation/panel UIDs strictly excluded} from all training splits, reference banks, and breath pools, paired with a 1,200-clip real Jenny breath/room-tone bank).
-
-\runin{Training-Only \texttt{HPL-v5} / \texttt{HVO-4} Forensic Loss Suite}
-Building on \texttt{LivingVoiceLoss v4}'s psychoacoustic, glottal-phase, \texttt{JsrWaveformCriticV4}, frozen \texttt{WavLM}~\cite{chen2022wavlm}, and \texttt{TriDiscriminatorV4} backbone, \xsr{}~v5.0.0 introduces five differentiable, strictly training-only waveform-physics losses (\texttt{xsr.hvo5}, adding \textbf{0 FLOPs and 0 bytes} at Rust inference):
-\begin{enumerate}
-  \item \textbf{Multi-Hop 8-PC Frication Tile Loss:} Penalizes top-8 principal-component variance capture across 10\,ms fricative tiles in $4$--$8$, $8$--$12$, and $12$--$16$\,kHz whenever capture exceeds the human Jenny split-half dead zone ($\approx 15.8\%$).
-  \item \textbf{Cyclic Clock Score $S$ \& 100/200/300\,Hz Envelope Prominence:} Directly suppresses residual 1\,ms envelope periodicity at hop harmonics ($60$--$300$\,Hz) and cyclic lag correlations across $4$--$12$\,kHz.
-  \item \textbf{2\,ms Smooth 1D Wasserstein-1 Consonant Temporal Transport:} Aligns sub-frame fricative and plosive energy distributions at 2\,ms resolution without forcing sample-exact deterministic phase.
-  \item \textbf{2-Draw Cross-Seed Diversity (\texttt{two\_draw}):} Evaluates paired independent noise seeds on identical mel/prosody inputs and penalizes squared high-band waveform cosine $\cos^2_{4\text{--}12\text{kHz}} > 0.05$, directly enforcing true stochasticity (driving $\cos^2$ from $0.9996\to\mathbf{0.0203}$).
-  \item \textbf{ERB Frication Shape \& Vocal-Tract Tilt (\texttt{RefBank}):} Matches unvoiced ERB spectral shape and voiced high-band vocal-tract tilt against a strictly \texttt{train\_only} human Jenny reference bank (82 statistics, SHA-256 verified).
-\end{enumerate}
-
-\runin{4-Stage Heterogeneous DiLoCo Curriculum \& Key Stabilization Findings}
-We trained across heterogeneous workers---Apple~M3~Ultra MPS (\texttt{xbabe4}) and NVIDIA RTX~4090 (\texttt{xbabe1})---through four tightly audited stages (\cref{fig:v5_diloco}):
+\runin{Data and the Four Split Roles}
+\xsr{}~v6.0.0 is a single-speaker model trained on the native 48\,kHz studio recordings of one English narrator (Jenny), aligned with the Montreal Forced Aligner~\cite{mcauliffe2017mfa}. A hashed manifest gives every utterance exactly one of four roles, and each role is allowed to influence exactly one kind of decision:
 \begin{itemize}
-  \item \textbf{Stage 1B (Source-True Vocoder, 3-Round DiLoCo):} Converged \texttt{NSF\_VOCOS\_48K\_V5} to \texttt{s1b\_r3\_anchor.pt}, driving 8-PC capture to $14.7\%/21.6\%/23.7\%$, pause grid coherence to \textbf{0.00\,dB}, and sealed \texttt{JPC-frozen} $P(\text{human})$ to \textbf{0.985}.
-  \item \textbf{Stage 2 (Rate-Aware Elastic Acoustic, 2-Round DiLoCo):} Trained \texttt{XSR\_V5\_48K\_STUDIO} with elastic speaking-rate augmentation to \texttt{s2\_r2\_anchor.pt}, verifying strictly monotonic pause hierarchy ($83.7 < 219.4 < 419.6$\,ms across comma, clause, and paragraph boundaries).
-  \item \textbf{Stage 3 (4-Route Joint E2E, 4-Round DiLoCo + Pure Convex SWA):} Jointly optimized acoustic + vocoder across four routes (aligned, free-running, 33\% GT-mel vocoder mix, and 2-draw stochasticity). Three empirical discoveries unlocked convergence: (i)~calibrating \texttt{GradientShareBalancer} (\texttt{max\_weight=6.0}) eliminated step-200 adversarial cliffs; (ii)~matching critic learning rate to $\eta_D = 1.1\max(\eta_{\text{ac}}, \eta_{\text{voc}})$ with PCGrad-anchored waveform clarity ($3.0\mathcal{L}_{\text{ms-mel}} + 1.8\mathcal{L}_{\text{WavLM}}$) stabilized critic loss at $D \in [5.8, 6.5]$ and prevented late-round drift; and (iii)~\textbf{Pure Convex SWA} ($\eta_{\text{out}}{=}1.0, \mu{=}0.0$) outperformed Outer Nesterov~\cite{douillard2023diloco} by \textbf{$+0.116$\,MOS} ($3.999$ vs.\ $3.883$) because Nesterov overshoots moving GAN+Flow equilibria. Our 4-point Pure Convex SWA champion (\texttt{s3\_r4\_swa4pt.pt}) lifted free-running E2E \texttt{UTMOS22} by $+0.53$\,MOS from Stage~3 Step~0 ($3.48\to 4.02$ on \texttt{spread-20}).
-  \item \textbf{Stage 4 Ablation (SmoothQuant LN$\to$Linear Folding + Hybrid QAT):} We folded 61 acoustic + 8 vocoder LayerNorm$\to$Linear pairs ($\alpha{=}0.5$) and ran 600 steps of mixed-precision QAT across both nodes. Head-to-head Pure-Rust INT8 evaluation on \texttt{test-153} showed that \texttt{s3\_r4\_swa4pt.pt} already exhibits \textbf{$-0.0051$\,MOS INT8 quantization tax} (INT8 beats FP32) thanks to our FP32-protected head allowlist and per-row centered \texttt{PackedI8}, while outperforming the best Stage~4 QAT checkpoint (\texttt{xb4\_step300}) by \textbf{$+0.089$\,MOS} ($3.985$ vs.\ $3.897$) and \textbf{40.6\% lower \texttt{v5 Super-Loss}} ($0.077$ vs.\ $0.129$). We therefore ship \texttt{s3\_r4\_swa4pt.pt} as the strict Pareto champion.
+  \item \texttt{train} (19,782 utterances; 18,622 remain after the minimum-length filter): gradients, and the human reference bank of quantiles, robust scales, and split-half noise floors that the losses of \cref{sec:objective} compare against.
+  \item \texttt{controller\_dev} (119): the sentinel audit, trust, and the budget $\rho$. Nothing else.
+  \item \texttt{model\_select} (118): checkpoint selection, by a criterion fixed before training.
+  \item \texttt{locked\_test} (457, of which 153 form the human reference set of the benchmark): final reporting only.
 \end{itemize}
+The reference-bank builder reads only the \texttt{train} role and fails if any utterance of another role, or a text duplicate of one, appears in its input. Trust updates are rejected by the controller unless their evidence is tagged \texttt{controller\_dev}.
+
+\runin{Warm Start}
+Both networks start from the v5.0.0 release checkpoint. The acoustic model inherits 596 of 600 tensors. The vocoder is mapped into the v6 graph as described in \cref{sec:model}; the mapped network is worse than v5 at step~0 and recovers during Stage~1B.
+
+\runin{Three Stages}
+\emph{Stage~1B} trains the vocoder alone on ground-truth mel frames, with the core loss, the eight waveform families on aligned pairs, and the two-draw term. \emph{Stage~2} trains the acoustic model on mel targets, without the vocoder, and adds the plan-side losses, sampling a speaking rate from $\{1.0, 1.25, 1.5, 1.75\}$ with probabilities $(0.45, 0.20, 0.25, 0.10)$. \emph{Stage~3} trains both jointly on four routes through the system:
+\begin{itemize}
+  \item \textbf{A, aligned.} Teacher-forced durations; sample-aligned waveform families.
+  \item \textbf{B, free-running.} The model's own durations and prosody at 1.0\x{} and at a faster rate; only the distributional losses of \cref{eq:cdm} apply, plus a CTC intelligibility term.
+  \item \textbf{C, streaming.} Chunked synthesis at 4, 8, and 16 frames must agree with unchunked synthesis, on multi-sentence crops.
+  \item \textbf{D, two draws.} Two noise seeds on one input, for the texture-diversity term.
+\end{itemize}
+Each stage runs on two workers with different seeds and back-ends (an NVIDIA RTX~4090 under CUDA and an Apple M3~Ultra under MPS) whose weights are averaged between rounds in the manner of DiLoCo~\cite{douillard2023diloco}. Stages~2 and~3 also average their late checkpoints~\cite{wortsman2022soup}.
+
+\runin{The CTC Term and Its Recognizer}
+Route~B back-propagates a CTC loss (weight 1.5) through an in-house Conformer-CTC recognizer and protects its gradient in the cone projection. According to its training manifest, that recognizer was trained on the LibriSpeech~\cite{panayotov2015librispeech} training partitions only: it contains no Whisper weights, was not distilled from Whisper, and saw no audio or text of our narrator and none of the benchmark's \texttt{dev-clean} prompts. Whisper therefore remains an independent judge, but intelligibility \emph{is} a training target, so \cref{tab:trained_on} labels the benchmark's WER term as indirectly pressured.
+
+\runin{What Training May Not See}
+The benchmark of \cref{sec:protocol} is computed during training for logging only. Its terms never feed $\rho$, trust, early stopping, or checkpoint selection, and none of its 40 anchor speakers is our narrator.
+
+\runin{A Gate We Set Wrong}
+In the first Stage~1B runs, the slot that the schedule reserves for an intelligibility check held a threshold on consonant-transport distance instead: at most 6.0\,ms on \texttt{controller\_dev}. At the first evaluation of the two pilot runs that distance was 22 and 35\,ms, so the check could not pass. In both runs $\rho$ began at 0.05, was halved to 0.025 at the step-1,000 audit, and reached the 0.02 floor at step 1,500. The pilot of \cref{sec:pilot} therefore never had more than a 5\% auxiliary budget and could not have earned more, whatever its sentinels did. This is a gate on the trainer and not on the benchmark. The correction refers the check to the run's own first refresh, and the release notes state which gate the released model trained under.
+
+\ifVSixFinal
+\runin{Release Checkpoint}
+Step counts, seeds, the split and partition hashes, and the SHA-256 of every checkpoint that contributed to the released weights are recorded in the training receipt shipped with the model bundle.
+\else
+\runin{Status of This Preview}
+Stage~1B was in progress and Stages~2 and~3 had not started when this preview was built. Step counts, seeds, and checkpoint hashes of the released model will be taken from its training receipt; none are stated here.
+\fi
