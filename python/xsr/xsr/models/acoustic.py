@@ -968,8 +968,10 @@ class FlowMelRefiner(nn.Module):
         mask: torch.Tensor,
         film_cond: torch.Tensor | None = None,
         shortcut_weight: float = 0.25,
+        rollout_distill_weight: float = 0.0,
+        teacher_steps: int = 8,
     ) -> torch.Tensor:
-        """OT-CFM velocity MSE + v4 Shortcut Self-Consistency Distillation (0 extra Rust steps!)."""
+        """OT-CFM velocity MSE + Shortcut Self-Consistency + Optional 8-Step->2-Step Rollout Distillation."""
         B = mel_coarse.shape[0]
         cond_h = self.cond_proj(h_up)
         eps = torch.randn_like(mel_coarse) if self.stochastic_sigma > 0.0 else torch.zeros_like(mel_coarse)
@@ -985,6 +987,7 @@ class FlowMelRefiner(nn.Module):
         v_tgt = (x1 - x0).float()
         l_cfm = ((v_pred - v_tgt).square() * mm).sum() / denom
 
+        total = l_cfm
         if self.use_shortcut and shortcut_weight > 0.0:
             # Dyadic Shortcut Self-Consistency anchored directly to dt=0.0 (Frans et al.):
             # Half batch bootstraps dt=0.25 from dt=0.0 (2 steps of 0.125); half bootstraps dt=0.50 from dt=0.25!
@@ -1001,8 +1004,44 @@ class FlowMelRefiner(nn.Module):
                 v_sc_tgt = (0.5 * (v1 + v2)).float()
             v_2d = self.predict_velocity(x_sc, t_sc, cond_h, dt_val=dt_tgt, film_cond=film_cond).float()
             l_sc = ((v_2d - v_sc_tgt).square() * mm).sum() / denom
-            return l_cfm + float(shortcut_weight) * l_sc
-        return l_cfm
+            total = total + float(shortcut_weight) * l_sc
+
+        if self.use_shortcut and rollout_distill_weight > 0.0:
+            # v6.1: Direct 8-step ODE Teacher -> 2-step Student rollout + temporal velocity distillation (0% Rust cost!)
+            # Matches the exact 2-step inference trajectory against an 8-step teacher & GT mel dynamics (2-28 Hz).
+            n_t = max(4, int(teacher_steps))
+            dt_t = 1.0 / float(n_t)
+            with torch.no_grad():
+                m_tea = x0.clone()
+                for s_i in range(n_t):
+                    tv = m_tea.new_full((B, 1, 1), float(s_i) * dt_t)
+                    m_tea = m_tea + dt_t * self.predict_velocity(
+                        m_tea, tv, cond_h, dt_val=dt0, film_cond=film_cond
+                    )
+                m_tea_f = m_tea.float()
+            n_s = max(1, int(self.flow_steps))
+            dt_s = 1.0 / float(n_s)
+            dt_sf = x0.new_full((B, 1, 1), dt_s)
+            m_stu = x0
+            for s_i in range(n_s):
+                tv = m_stu.new_full((B, 1, 1), float(s_i) * dt_s)
+                m_stu = m_stu + dt_s * self.predict_velocity(
+                    m_stu, tv, cond_h, dt_val=dt_sf, film_cond=film_cond
+                )
+            m_stu_f = m_stu.float()
+            l_ep = ((m_stu_f - m_tea_f).abs() * mm).sum() / denom
+            if m_stu_f.shape[1] >= 2:
+                mm1 = mm[:, 1:] * mm[:, :-1]
+                denom1 = mm1.sum().clamp(min=1.0) * self.n_mels
+                d1_s = m_stu_f[:, 1:] - m_stu_f[:, :-1]
+                d1_t = m_tea_f[:, 1:] - m_tea_f[:, :-1]
+                d1_g = x1[:, 1:].float() - x1[:, :-1].float()
+                l_vel = (0.5 * ((d1_s - d1_t).abs() * mm1).sum() + 0.5 * ((d1_s - d1_g).abs() * mm1).sum()) / denom1
+            else:
+                l_vel = l_ep.new_zeros(())
+            total = total + float(rollout_distill_weight) * (l_ep + 1.5 * l_vel)
+
+        return total
 
     def forward(
         self,

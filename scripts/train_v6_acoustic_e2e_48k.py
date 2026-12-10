@@ -337,6 +337,7 @@ def auditor_partition_fingerprint(auditor: Any) -> str | None:
 ARCH_PRESETS = {
     "v5": ("XSR_V5_48K_STUDIO", "NSF_VOCOS_48K_V5"),
     "v6": ("XSR_V6_48K_STUDIO", "NSF_VOCOS_48K_V6"),
+    "v6_1": ("XSR_V5_48K_STUDIO", "NSF_VOCOS_48K_V6_1"),
 }
 
 
@@ -1326,7 +1327,7 @@ def save_diloco_e2e_delta(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--stage", type=int, choices=[2, 3], required=True)
-    ap.add_argument("--arch", default="v6", choices=["v5", "v6"], help="Track A (v5) or Track B (v6)")
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A (v5), Track B (v6), or Track C (v6_1 short-window)")
     ap.add_argument("--preset", default="", help="Optional acoustic preset override")
     ap.add_argument("--vocos-preset", default="", help="Optional vocoder preset override")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
@@ -1384,7 +1385,9 @@ def main() -> None:
     ap.add_argument("--rho-floor", type=float, default=0.02, help="Lowest rho a failed gate can halve down to")
     ap.add_argument("--rho-target", type=float, default=0.0, help="Highest rho the schedule may earn (0 = top of --rho-levels); equal to --rho-floor pins rho")
     ap.add_argument("--transfer-min", type=float, default=0.50, help="Sentinel transfer ratio T required for a rho step up")
-    ap.add_argument("--w-pct", type=float, default=None, help="F5 PCT sub-term weight (unset = hvo6 default). Refused while F5/pct is a frozen sentinel")
+    ap.add_argument("--w-pct", type=float, default=None, help="F5 PCT sub-term weight (unset = hvo6 default). Moves F5/pct into active partition cleanly when > 0")
+    ap.add_argument("--flow-rollout-distill", type=float, default=0.0,
+                    help="v6.1: weight on 8-step ODE teacher -> 2-step student rollout + temporal mel-velocity distillation (0=off)")
     ap.add_argument("--gate-anchor-tol", type=float, default=0.05, help="Allowed relative rise of controller_dev copy-synth mel L1 over step 0")
     ap.add_argument("--gate-p15-target-ms", type=float, default=140.0, help="1.5x sentence-pause median that always passes the pause gate")
     ap.add_argument("--gate-p15-tol", type=float, default=0.10, help="Allowed relative shrink of the 1.5x pause median versus step 0")
@@ -1652,8 +1655,11 @@ def main() -> None:
             del dck
         ms_mel_loss = MultiScaleMelLoss(V2_48K).to(device)
         erb_ap_loss = AperiodicityAwareERBSpectralLoss(sr=voc_cfg.sample_rate).to(device)
-        lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=voc_cfg.win_samples).to(device)
-        hpl_v6 = Hvo6WaveformFamilySuite(sr=voc_cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True).to(device)
+        lvl4_voc = LivingVoiceVocoderLossV4(sr=voc_cfg.sample_rate, hop=voc_cfg.hop_samples, win=V2_48K.analysis_window).to(device)
+        hpl_v6 = Hvo6WaveformFamilySuite(
+            sr=voc_cfg.sample_rate, enforce_sentinel_split=True, use_twin_view=True,
+            w_pct=float(args.w_pct or 0.0),
+        ).to(device)
         speed_inv_loss = SpeedInvarianceRateLoss().to(device)
         if not args.no_wavlm:
             wavlm = FrozenWavLMCritic(model_name=args.wavlm_model).to(device)
@@ -2301,6 +2307,9 @@ def main() -> None:
                         ap_c = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
                     res_c = voc_ema(mel_c, prosody=pros_c, ap_4band=ap_c, f0_hz=f0_c, vuv=vuv_c, seed=0x5853_5236, return_result=True)
                     gt_c, _ = sf.read(wp, dtype="float32")
+                    _woff_c = max(0, (V2_48K.analysis_window - voc_cfg.win_samples) // 2)
+                    if _woff_c > 0 and len(gt_c) > _woff_c:
+                        gt_c = gt_c[_woff_c:]
                     Sc = min(len(gt_c), res_c.waveform.shape[-1])
                     gt_ct = torch.from_numpy(gt_c[:Sc]).unsqueeze(0).to(device)
                     syn_ct = res_c.waveform[:, :Sc].float()
@@ -2830,6 +2839,7 @@ def main() -> None:
                     out_a["mel_pre_norm"][:, :T_a], mel_gt_norm[:, :T_a], out_a["h_up"][:, :T_a], m_a,
                     film_cond=out_a.get("film_cond")[:, :T_a] if out_a.get("film_cond") is not None else None,
                     shortcut_weight=1.0,
+                    rollout_distill_weight=float(args.flow_rollout_distill),
                 )
                 l_art, _ = art_loss(out_a["mel_post_norm"][:, :T_a].float(), mel_gt_norm[:, :T_a].float(), mask=m_a)
 
@@ -2912,7 +2922,8 @@ def main() -> None:
 
                 if args.stage == 3 and voc is not None and wav_gt is not None and disc_bs is not None and disc_tri is not None:
                     cf_a = max(32, (min(128, int(mel_lens.min().item()), T_a) // 4) * 4)
-                    n_s = (cf_a - 1) * 480 + 1920
+                    wav_off_a = max(0, (V2_48K.analysis_window - voc_cfg.win_samples) // 2)
+                    n_s = (cf_a - 1) * voc_cfg.hop_samples + voc_cfg.win_samples
                     mc_l, vp_l, va_l, f0_l, vuv_l, wr_l = [], [], [], [], [], []
                     use_gt_mel = (step % 3 == 0)
                     for b in range(B):
@@ -2929,7 +2940,8 @@ def main() -> None:
                             va_l.append(out_a["vocoder_ap"][b, s0:e0])
                         f0_l.append(f0_hz[b, s0:e0])
                         vuv_l.append(vuv[b, s0:e0])
-                        wr = wav_gt[b, s0 * 480 : s0 * 480 + n_s]
+                        w_start = s0 * voc_cfg.hop_samples + wav_off_a
+                        wr = wav_gt[b, w_start : w_start + n_s]
                         if wr.shape[-1] < n_s:
                             wr = F.pad(wr, (0, n_s - wr.shape[-1]))
                         wr_l.append(wr)
@@ -2971,16 +2983,21 @@ def main() -> None:
                         v4_aux=res_a.source_aux, anchor=res_a.anchor, update_dual=(step >= 500 and micro == 0),
                     )
                     l_core = l_core + 4.0 * l_ms_mel + 2.5 * l_erb_a + 0.3 * l_cplx_a + 0.5 * l_lvl4_a
+                    if res_a.source_aux is not None and "sub_env_knots" in res_a.source_aux:
+                        l_core = l_core + 0.005 * (res_a.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
+                    if res_a.source_aux is not None and "burst_gate" in res_a.source_aux:
+                        l_core = l_core + F.relu(res_a.source_aux["burst_gate"].mean() - 0.05) * 0.5
                     l_auditory = l_auditory + l_ms_mel + l_erb_a
                     stats["l_ms_mel"] += float(l_ms_mel.item()) / float(args.grad_accum)
                     stats["l_erb"] += float(l_erb_a.item()) / float(args.grad_accum)
 
                     # HPL-v6 F1..F8 active-only families (RT-33 sentinel split + RT-35 NaN auto-disable + live speed physics)
+                    _f0_c_a = (1024.0 if voc_cfg.win_samples == 1920 else 0.5 * float(voc_cfg.win_samples)) / float(voc_cfg.sample_rate)
                     hpl_fams, _ = hpl_v6(
                         wav_syn_a, wav_real_crop, f0_hz=f0_a, vuv=vuv_a, wav_syn_draw2=wav_d2,
                         speed=1.0 / max(float(dur_scale_a), 0.25),
                         controller=controller,
-                        f0_first_center_s=1024.0 / float(voc_cfg.sample_rate),
+                        f0_first_center_s=_f0_c_a,
                         ref_bank=refbank_v6,
                     )
                     for fk, fv in hpl_fams.items():
