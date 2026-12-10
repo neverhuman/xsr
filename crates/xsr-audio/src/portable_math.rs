@@ -1176,7 +1176,7 @@ pub fn rfft_real_f32_n2<const M: usize>(
     out_im: &mut [f32],
 ) {
     debug_assert!(tw_n_re.len() >= M && tw_n_im.len() >= M);
-    debug_assert!(out_re.len() >= M + 1 && out_im.len() >= M + 1);
+    debug_assert!(out_re.len() > M && out_im.len() > M);
     fft_in_place_f32_portable_with_bitrev::<M>(
         x_even_odd_re,
         x_even_odd_im,
@@ -1288,7 +1288,7 @@ pub fn irfft_real_f32_n2<const M: usize>(
     z_re: &mut [f32; M],
     z_im: &mut [f32; M],
 ) {
-    debug_assert!(spec_re.len() >= M + 1 && spec_im.len() >= M + 1);
+    debug_assert!(spec_re.len() > M && spec_im.len() > M);
     debug_assert!(tw_n_re.len() >= M && tw_n_im.len() >= M);
     // Pack conjugated Z[k] so forward FFT_M(conj(Z)) = M * conj(z), yielding even = Re/M, odd = -Im/M!
     let x0 = spec_re[0];
@@ -1552,8 +1552,8 @@ mod tests {
         for i in -200..200 {
             let x = [
                 (i as f64) * 0.137,
-                (i as f64) * 0.785_398_163_397_448_3, // multiples of pi/4 (halfway rounding!)
-                (i as f64) * 1.570_796_326_794_896_6,
+                (i as f64) * std::f64::consts::FRAC_PI_4, // multiples of pi/4 (halfway rounding!)
+                (i as f64) * std::f64::consts::FRAC_PI_2,
                 (i as f64) * 0.031_415_926_5 + 10.0,
             ];
             let (sv, cv) = sin_cos_portable_x4(x);

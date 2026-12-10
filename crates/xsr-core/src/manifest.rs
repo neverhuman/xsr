@@ -578,10 +578,10 @@ pub fn verify_manifest(dir: &Path) -> Result<BundleManifest, XsrError> {
             }
         }
         let voc_exact = format!("vocos.{}.safetensors", manifest.precision);
-        if !manifest.files.contains_key(&voc_exact)
-            && !(manifest.precision == "int8"
-                && manifest.files.contains_key("vocos.fp32.safetensors"))
-        {
+        let has_vocoder = manifest.files.contains_key(&voc_exact)
+            || (manifest.precision == "int8"
+                && manifest.files.contains_key("vocos.fp32.safetensors"));
+        if !has_vocoder {
             return Err(XsrError::Format(format!("manifest lacks {voc_exact}")));
         }
         if dir.join("lexicon.tsv").exists() && !manifest.files.contains_key("lexicon.tsv") {

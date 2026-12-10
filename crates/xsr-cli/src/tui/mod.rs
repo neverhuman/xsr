@@ -1741,7 +1741,10 @@ mod tests {
         let b2 = std::fs::read(&latest_wav).expect("read latest wav");
         assert_eq!(&b1[..4], b"RIFF");
         assert_eq!(&b1[8..12], b"WAVE");
-        assert_eq!(u32::from_le_bytes(b1[24..28].try_into().unwrap()), 24_000);
+        assert_eq!(
+            u32::from_le_bytes(b1[24..28].try_into().expect("4-byte slice")),
+            24_000
+        );
         assert_eq!(
             b1, b2,
             "xsr_latest.wav must match numbered wav byte-for-byte"

@@ -376,6 +376,7 @@ impl TruePeakLimiter4x {
         use std::arch::x86_64::*;
         unsafe {
             let mut acc = _mm_mul_ps(_mm_loadu_ps(phases_t[11].as_ptr()), _mm_set1_ps(x));
+            #[allow(clippy::needless_range_loop)] // indexes phases_t and hist11 in lockstep
             for t in 0..11 {
                 let h = _mm_set1_ps(*hist11.get_unchecked(t));
                 let p = _mm_mul_ps(_mm_loadu_ps(phases_t[t].as_ptr()), h);

@@ -88,6 +88,7 @@ pub(crate) fn relu2_quantize_row(x: &mut [f32], out_q: &mut [i8], qmax: f32) -> 
     unsafe { relu2_quantize_row_avx2(x, out_q, qmax) }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn quantize_rows(
     x: &[f32],
     rows: usize,
@@ -164,6 +165,7 @@ pub(crate) fn layer_norm_silu_quantize_rows(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn silu_quantize_rows(
     x: &mut [f32],
     rows: usize,
@@ -178,6 +180,7 @@ pub(crate) fn silu_quantize_rows(
     unsafe { silu_quantize_rows_avx2(x, rows, k, kp, out_q, sa, ca, qmax) }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn relu2_quantize_rows(
     x: &mut [f32],
     rows: usize,
@@ -192,6 +195,7 @@ pub(crate) fn relu2_quantize_rows(
     unsafe { relu2_quantize_rows_avx2(x, rows, k, kp, out_q, sa, ca, qmax) }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2,fma")]
 fn quantize_rows_avx2(
     x: &[f32],
@@ -309,6 +313,7 @@ fn layer_norm_silu_quantize_rows_avx2(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2,fma")]
 fn silu_quantize_rows_avx2(
     x: &mut [f32],
@@ -329,6 +334,7 @@ fn silu_quantize_rows_avx2(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2,fma")]
 fn relu2_quantize_rows_avx2(
     x: &mut [f32],
@@ -349,6 +355,7 @@ fn relu2_quantize_rows_avx2(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn quantize_from_range_avx2(
@@ -925,8 +932,12 @@ fn tile_i8_vnni<const M: usize>(
             let a4 = unsafe { std::ptr::read_unaligned(ap.add(m * kp + 4 * g).cast::<i32>()) };
             let av = _mm256_set1_epi32(a4);
             let aa = _mm256_abs_epi8(av);
-            acc_m[0] = _mm256_dpbusd_epi32(acc_m[0], aa, _mm256_sign_epi8(w0, av));
-            acc_m[1] = _mm256_dpbusd_epi32(acc_m[1], aa, _mm256_sign_epi8(w1, av));
+            #[allow(clippy::incompatible_msrv)]
+            // needs rustc >= 1.89; workspace rust-version (1.85) is stale, toolchain is pinned to 1.95
+            {
+                acc_m[0] = _mm256_dpbusd_epi32(acc_m[0], aa, _mm256_sign_epi8(w0, av));
+                acc_m[1] = _mm256_dpbusd_epi32(acc_m[1], aa, _mm256_sign_epi8(w1, av));
+            }
         }
     }
     // SAFETY: sw, wsum, bias have >= 16 floats.

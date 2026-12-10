@@ -681,7 +681,7 @@ fn try_consume_ampm(chars: &[char], i: usize, out: &mut Vec<String>) -> usize {
     }
     if k + 1 < n && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P') {
         let ap = chars[k].to_ascii_uppercase();
-        if chars[k + 1].to_ascii_uppercase() == 'M'
+        if chars[k + 1].eq_ignore_ascii_case(&'M')
             && (k + 2 == n || !chars[k + 2].is_ascii_alphabetic())
         {
             out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
@@ -689,7 +689,7 @@ fn try_consume_ampm(chars: &[char], i: usize, out: &mut Vec<String>) -> usize {
         }
         if k + 2 < n
             && chars[k + 1] == '.'
-            && chars[k + 2].to_ascii_uppercase() == 'M'
+            && chars[k + 2].eq_ignore_ascii_case(&'M')
             && (k + 3 == n || !chars[k + 3].is_ascii_alphabetic())
         {
             out.push(if ap == 'A' { "A_M" } else { "P_M" }.to_string());
@@ -758,7 +758,7 @@ fn try_consume_unit(
         {
             out.push(if plural { "DEGREES" } else { "DEGREE" }.to_string());
             out.push(
-                if chars[j].to_ascii_uppercase() == 'C' {
+                if chars[j].eq_ignore_ascii_case(&'C') {
                     "CELSIUS"
                 } else {
                     "FAHRENHEIT"
@@ -791,8 +791,7 @@ fn try_consume_unit(
         // Attributive/prenominal unit singularization (with determiner or before plural head noun)
         let next_w = peek_next_alpha_word(chars, j);
         let attributive = next_w.as_deref().is_some_and(|w| {
-            !is_predicative_stopword(w)
-                && !(w.len() > 4 && w.ends_with("LY"))
+            !(is_predicative_stopword(w) || (w.len() > 4 && w.ends_with("LY")))
                 && (preceded_by_det
                     || (w.len() >= 4
                         && w.ends_with('S')
@@ -1321,7 +1320,7 @@ fn normalize_with_mode_ex(
                 } else if raw_word.chars().all(|ch| ch.is_ascii_uppercase())
                     && chars[i + 1].is_ascii_uppercase()
                 {
-                    let mut letters = vec![word.chars().next().unwrap()];
+                    let mut letters = vec![word.chars().next().expect("raw_word.len() == 1")];
                     while i + 1 < n
                         && chars[i] == '.'
                         && chars[i + 1].is_ascii_uppercase()
@@ -1587,10 +1586,10 @@ fn normalize_with_mode_ex(
                         }
                         let has_ampm = k + 1 < n
                             && matches!(chars[k].to_ascii_uppercase(), 'A' | 'P')
-                            && (chars[k + 1].to_ascii_uppercase() == 'M'
+                            && (chars[k + 1].eq_ignore_ascii_case(&'M')
                                 || (k + 2 < n
                                     && chars[k + 1] == '.'
-                                    && chars[k + 2].to_ascii_uppercase() == 'M'));
+                                    && chars[k + 2].eq_ignore_ascii_case(&'M')));
                         if !has_ampm {
                             out.push("O'CLOCK".to_string());
                         }
@@ -3953,12 +3952,10 @@ impl LexiconG2P {
                 )
             );
             // Allow paragraph break to upgrade a preceding period!
-            if id == B_PARAGRAPH_ID
-                && matches!(*last, Some(SP_LONG_ID | QUESTION_ID | EXCLAMATION_ID))
+            if (id == B_PARAGRAPH_ID
+                && matches!(*last, Some(SP_LONG_ID | QUESTION_ID | EXCLAMATION_ID)))
+                || !is_prev_pause
             {
-                out.push(id);
-                *last = Some(id);
-            } else if !is_prev_pause {
                 out.push(id);
                 *last = Some(id);
             }
@@ -4353,7 +4350,7 @@ mod tests {
             let mut buf = IncrementalTextBuffer::new();
             let mut got = Vec::new();
             for ch in tricky.as_bytes().chunks(step) {
-                got.extend(buf.push(std::str::from_utf8(ch).unwrap(), &g2p));
+                got.extend(buf.push(std::str::from_utf8(ch).expect("ascii"), &g2p));
             }
             got.extend(buf.finish(&g2p));
             assert_eq!(got, expected, "v3 streaming split mismatch at step={step}");
@@ -4432,18 +4429,24 @@ mod tests {
         lex.insert(
             "API".into(),
             vec![
-                sym_id("AE1").unwrap(),
-                sym_id("P").unwrap(),
-                sym_id("IY0").unwrap(),
+                sym_id("AE1").expect("known symbol"),
+                sym_id("P").expect("known symbol"),
+                sym_id("IY0").expect("known symbol"),
             ],
         );
         lex.insert(
             "AS".into(),
-            vec![sym_id("EH1").unwrap(), sym_id("Z").unwrap()],
+            vec![
+                sym_id("EH1").expect("known symbol"),
+                sym_id("Z").expect("known symbol"),
+            ],
         );
         lex.insert(
             "AM".into(),
-            vec![sym_id("AE1").unwrap(), sym_id("M").unwrap()],
+            vec![
+                sym_id("AE1").expect("known symbol"),
+                sym_id("M").expect("known symbol"),
+            ],
         );
         let g2p = LexiconG2P {
             lex,
@@ -4453,16 +4456,16 @@ mod tests {
             breath_rate: 1.0,
             oov_model: None,
         };
-        let api_ids = g2p.lookup_with_morphology("API").unwrap();
+        let api_ids = g2p.lookup_with_morphology("API").expect("lexicon hit");
         let api_syms: Vec<&str> = api_ids.iter().map(|&i| SYMBOLS[i]).collect();
         assert_eq!(api_syms, vec!["EY1", "P", "IY1", "AY1"]);
-        let as_ids = g2p.lookup_with_morphology("AS").unwrap();
+        let as_ids = g2p.lookup_with_morphology("AS").expect("lexicon hit");
         let as_syms: Vec<&str> = as_ids.iter().map(|&i| SYMBOLS[i]).collect();
         assert_eq!(as_syms, vec!["AE1", "Z"]);
-        let wav_ids = g2p.lookup_with_morphology("WAV").unwrap();
+        let wav_ids = g2p.lookup_with_morphology("WAV").expect("lexicon hit");
         let wav_syms: Vec<&str> = wav_ids.iter().map(|&i| SYMBOLS[i]).collect();
         assert_eq!(wav_syms, vec!["W", "EY1", "V"]);
-        let arch_ids = g2p.lookup_with_morphology("ARCHIVED").unwrap();
+        let arch_ids = g2p.lookup_with_morphology("ARCHIVED").expect("lexicon hit");
         let arch_syms: Vec<&str> = arch_ids.iter().map(|&i| SYMBOLS[i]).collect();
         assert_eq!(arch_syms, vec!["AA1", "R", "K", "AY2", "V", "D"]);
 
@@ -4545,7 +4548,7 @@ mod tests {
         let syms = |txt: &str| -> Vec<&'static str> {
             g2p.encode(txt, false)
                 .into_iter()
-                .filter(|&id| id >= 6 && id < VOCAB_SIZE)
+                .filter(|&id| (6..VOCAB_SIZE).contains(&id))
                 .map(|id| SYMBOLS[id])
                 .collect()
         };

@@ -477,8 +477,12 @@ fn run_v4_burst_frame(
     for i in 0..16 {
         fir[i] = tanh_portable(bp19[3 + i]) * 0.15;
     }
+    #[allow(clippy::needless_range_loop)]
+    // index also used for offset math / parallel slices; iterator form is less clear
     for n in 0..hop {
         let mut shaped = 0.0f32;
+        #[allow(clippy::needless_range_loop)]
+        // index also used for offset math / parallel slices; iterator form is less clear
         for tap in 0..16 {
             // Matches F.pad(exc_noise_raw, (15, 0)).unfold(-1, 16, 1): index (n + tap - 15)
             let idx = n + tap;
@@ -1538,6 +1542,8 @@ impl XsrStream {
                 let spec_row = &self.ws.spec[t * spec_stride..(t + 1) * spec_stride];
                 self.v3_pending_specs_flat.extend_from_slice(spec_row);
                 let g_raw = &spec_row[4 * hb..4 * hb + n_erb];
+                #[allow(clippy::needless_range_loop)]
+                // index also used for offset math / parallel slices; iterator form is less clear
                 for e in 0..n_erb {
                     let x = g_raw[e] - 2.0;
                     let sp = if x > 20.0 {
@@ -1796,6 +1802,8 @@ impl XsrStream {
         // v4 Strictly Clause-Block-Diagonal Bidirectional Context Encoder (matches Python 1:1!)
         if let Some(bce) = &m.bidir_clause_enc {
             let mut c_start = 0usize;
+            #[allow(clippy::needless_range_loop)]
+            // index also used for offset math / parallel slices; iterator form is less clear
             for i in 1..u {
                 if (PT_DECL_ID..=PT_UNK_ID).contains(&phones[i]) {
                     run_bidir_clause_enc(
@@ -1902,6 +1910,8 @@ impl XsrStream {
                             *v = next_flow_gaussian(&mut self.flow_rng_breath) * self.prosody_temp;
                         }
                         let row = &mut ht[i * d_txt..(i + 1) * d_txt];
+                        #[allow(clippy::needless_range_loop)]
+                        // index also used for offset math / parallel slices; iterator form is less clear
                         for c in 0..d_txt {
                             let mut acc = 0.0f32;
                             let w_off = c * bdim;
@@ -2788,6 +2798,8 @@ impl XsrStream {
             .take(valid_100)
             .enumerate()
         {
+            #[allow(clippy::needless_range_loop)]
+            // index also used for offset math / parallel slices; iterator form is less clear
             for b in 0..n_mels {
                 row[b] =
                     (self.ws.mel_raw[t * n_mels + b] - m.vocos.cmvn_mean[b]) * m.vocos.cmvn_istd[b];
@@ -2823,7 +2835,7 @@ impl XsrStream {
                     // is synthesized post-head from `source_ctrl_head[6..7]` using `v6_hns_synth`.
                     if exc_stride > 1 {
                         let off_h = t * exc_dim;
-                        let _ = hns.push_frame_v6_harmonics_strided(
+                        hns.push_frame_v6_harmonics_strided(
                             f0_hz,
                             vuv_t,
                             &ap4,
