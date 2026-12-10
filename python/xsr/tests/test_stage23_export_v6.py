@@ -512,7 +512,7 @@ def stage3_v6(scratch, synth, inits, refbank, stage2_v6) -> dict:
         "--init-acoustic", stage2_v6["out"] / "e2e_stage2_v6_latest.pt",
         "--init-vocoder", inits["vocos_v6"], "--init-disc", inits["vocos_v6"],
         "--refbank-v6", refbank, "--jsr-ckpt", jsr_ckpt, "--jsr-spm", jsr_spm,
-        "--qat", "--qat-vocos", "--smoothquant-fold", "--smoothquant-calib-batches", 2,
+        "--qat", "--qat-vocos", "--smoothquant-fold", "--unsafe-allow-train-smoothquant-fold", "--smoothquant-calib-batches", 2,
         "--steps", 1, "--batch-size", 2, "--grad-accum", 2, "--disc-start", 0, "--route-d-every", 1,
         "--swa-start", 1, "--swa-every", 1, "--sentinel-every", 1, "--save-every", 1, "--log-every", 1,
         "--physio-clips", 2, "--rho-floor", 0.02, "--rho-target", 0.10,

@@ -36,9 +36,10 @@ import random
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
-from collections import defaultdict
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
@@ -714,6 +715,191 @@ class GroupLrCoreOnlyAdamW:
         self.inner.t = int(state["t"])
 
 
+def clip_grad_list_norm(
+    grads: list[torch.Tensor | None],
+    max_norm: float,
+    eps: float = 1e-6,
+) -> tuple[list[torch.Tensor | None], float]:
+    """Clip a list of parameter gradients by global L2 norm (pure functional mirror of clip_grad_norm_)."""
+    norms_sq: list[torch.Tensor] = []
+    for g in grads:
+        if g is not None:
+            gf = g.detach().float()
+            norms_sq.append(torch.sum(gf * gf))
+    if not norms_sq:
+        return list(grads), 0.0
+    total_norm = float(torch.sqrt(torch.stack(norms_sq).sum()).item())
+    if max_norm <= 0.0 or not math.isfinite(total_norm) or total_norm <= max_norm:
+        return list(grads), total_norm
+    scale = float(max_norm) / (total_norm + eps)
+    clipped = [(g * scale if g is not None else None) for g in grads]
+    return clipped, total_norm
+
+
+def compute_lr_mult(
+    step: int,
+    *,
+    schedule_steps: int,
+    warmup_steps: int,
+    min_mult: float = 0.05,
+) -> float:
+    """Linear warmup over `warmup_steps`, then cosine decay to `min_mult` over `schedule_steps`."""
+    total = max(1, int(schedule_steps))
+    warm = max(1, min(int(warmup_steps), total))
+    st = max(0, int(step))
+    if st < warm:
+        return float(st + 1) / float(warm)
+    prog = min(1.0, float(st - warm) / float(max(1, total - warm)))
+    return float(min_mult) + (1.0 - float(min_mult)) * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+
+@torch.no_grad()
+def sync_ema_buffers(ema_mod: nn.Module, src_mod: nn.Module) -> int:
+    """Copy non-parameter buffers (e.g. CMVN / QAT running stats) from `src_mod` into `ema_mod`."""
+    n = 0
+    for be, b in zip(ema_mod.buffers(), src_mod.buffers(), strict=True):
+        be.copy_(b)
+        n += 1
+    return n
+
+
+class CoreLossSpikeGuard:
+    """Skip optimizer steps when `l_core > mult * median(history)` and request rollback after
+    `max_consecutive` consecutive spikes."""
+
+    def __init__(
+        self,
+        *,
+        mult: float = 3.0,
+        window: int = 25,
+        warmup: int = 10,
+        max_consecutive: int = 3,
+    ) -> None:
+        self.mult = float(mult)
+        self.window = max(3, int(window))
+        self.warmup = max(1, int(warmup))
+        self.max_consecutive = max(1, int(max_consecutive))
+        self.history: deque[float] = deque(maxlen=self.window)
+        self.consecutive_spikes: int = 0
+        self.total_spikes: int = 0
+        self.total_rollbacks: int = 0
+
+    def check(self, l_core: float) -> dict[str, Any]:
+        val = float(l_core)
+        med = float(np.median(list(self.history))) if self.history else None
+        is_nonfinite = not math.isfinite(val)
+        is_spike = is_nonfinite or (
+            self.mult > 0.0
+            and len(self.history) >= self.warmup
+            and med is not None
+            and med > 0.0
+            and val > self.mult * med
+        )
+        if is_spike:
+            self.consecutive_spikes += 1
+            self.total_spikes += 1
+            rollback = self.consecutive_spikes >= self.max_consecutive
+            ratio = (val / med) if (med is not None and med > 0.0 and math.isfinite(val)) else float("inf")
+            return {
+                "spike": True,
+                "skip_step": True,
+                "rollback": rollback,
+                "reason": "nonfinite_l_core" if is_nonfinite else "l_core_gt_mult_median",
+                "l_core": val if math.isfinite(val) else None,
+                "median": med,
+                "ratio": ratio if math.isfinite(ratio) else None,
+                "consecutive": self.consecutive_spikes,
+                "total_spikes": self.total_spikes,
+            }
+        self.history.append(val)
+        self.consecutive_spikes = 0
+        return {
+            "spike": False,
+            "skip_step": False,
+            "rollback": False,
+            "reason": "ok",
+            "l_core": val,
+            "median": med,
+            "ratio": (val / med) if (med is not None and med > 0.0) else None,
+            "consecutive": 0,
+            "total_spikes": self.total_spikes,
+        }
+
+    def note_rollback(self) -> None:
+        self.consecutive_spikes = 0
+        self.total_rollbacks += 1
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "mult": self.mult,
+            "window": self.window,
+            "warmup": self.warmup,
+            "max_consecutive": self.max_consecutive,
+            "history": list(self.history),
+            "consecutive_spikes": self.consecutive_spikes,
+            "total_spikes": self.total_spikes,
+            "total_rollbacks": self.total_rollbacks,
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        self.history = deque(
+            [float(x) for x in state.get("history", []) if math.isfinite(float(x))],
+            maxlen=self.window,
+        )
+        self.consecutive_spikes = int(state.get("consecutive_spikes", 0))
+        self.total_spikes = int(state.get("total_spikes", 0))
+        self.total_rollbacks = int(state.get("total_rollbacks", 0))
+
+
+def check_cdev_perceptual_non_regression(
+    utmos: float | None,
+    wer_pct: float | None,
+    *,
+    base_utmos: float | None,
+    base_wer_pct: float | None,
+    max_utmos_drop: float = 0.15,
+    max_wer_rise_pp: float = 2.5,
+) -> dict[str, Any]:
+    """Fail-closed in-run controller_dev UTMOS/WER non-regression predicate versus step 0."""
+    if (
+        utmos is None or wer_pct is None or base_utmos is None or base_wer_pct is None
+        or not (math.isfinite(utmos) and math.isfinite(wer_pct) and math.isfinite(base_utmos) and math.isfinite(base_wer_pct))
+    ):
+        return {
+            "ok": False,
+            "utmos_ok": False,
+            "wer_ok": False,
+            "reason": "missing_or_nonfinite_metric",
+            "utmos": utmos,
+            "base_utmos": base_utmos,
+            "utmos_delta": None,
+            "wer_pct": wer_pct,
+            "base_wer_pct": base_wer_pct,
+            "wer_delta_pp": None,
+        }
+    utmos_delta = float(utmos) - float(base_utmos)
+    wer_delta = float(wer_pct) - float(base_wer_pct)
+    utmos_ok = utmos_delta >= -float(max_utmos_drop)
+    wer_ok = wer_delta <= float(max_wer_rise_pp)
+    reasons: list[str] = []
+    if not utmos_ok:
+        reasons.append(f"utmos_dropped_{abs(utmos_delta):.4f}_gt_{max_utmos_drop:.4f}")
+    if not wer_ok:
+        reasons.append(f"wer_rose_{wer_delta:.2f}pp_gt_{max_wer_rise_pp:.2f}pp")
+    return {
+        "ok": bool(utmos_ok and wer_ok),
+        "utmos_ok": bool(utmos_ok),
+        "wer_ok": bool(wer_ok),
+        "reason": "ok" if (utmos_ok and wer_ok) else ";".join(reasons),
+        "utmos": round(float(utmos), 4),
+        "base_utmos": round(float(base_utmos), 4),
+        "utmos_delta": round(utmos_delta, 4),
+        "wer_pct": round(float(wer_pct), 3),
+        "base_wer_pct": round(float(base_wer_pct), 3),
+        "wer_delta_pp": round(wer_delta, 3),
+    }
+
+
 def _call_disc(disc: nn.Module, wav_real: torch.Tensor, wav_fake: torch.Tensor, *, no_grad_real: bool = False):
     if BandSplitSpectralDiscriminator48k is not None and isinstance(disc, BandSplitSpectralDiscriminator48k):
         if no_grad_real:
@@ -1132,10 +1318,21 @@ def main() -> None:
     ap.add_argument("--jsr-ckpt", default="")
     ap.add_argument("--jsr-spm", default="")
     ap.add_argument("--steps", type=int, default=40_000)
+    ap.add_argument("--schedule-steps", type=int, default=0,
+                    help="Total LR cosine schedule horizon (0 = --steps; persisted across --resume so resume keeps the original schedule)")
+    ap.add_argument("--warmup-steps", type=int, default=0,
+                    help="Linear LR warmup steps (0 = min(1500, max(1, schedule_steps // 10)); persisted across --resume)")
     ap.add_argument("--batch-size", type=int, default=6)
     ap.add_argument("--grad-accum", type=int, default=2)
     ap.add_argument("--lr", type=float, default=1.5e-4)
     ap.add_argument("--voc-lr", type=float, default=4.0e-5)
+    ap.add_argument("--adam-beta1", type=float, default=0.9, help="AdamW / CoreOnlyAdamW beta1 (default 0.9)")
+    ap.add_argument("--adam-beta2", type=float, default=0.999, help="AdamW / CoreOnlyAdamW beta2 (default 0.999)")
+    ap.add_argument("--grad-clip", type=float, default=1.0, help="Global L2 grad norm clip on BOTH CoreOnlyAdamW and AdamW paths (<=0 disables)")
+    ap.add_argument("--spike-mult", type=float, default=3.0, help="Skip optimizer step if l_core > spike_mult * running median (<=0 disables)")
+    ap.add_argument("--spike-window", type=int, default=25, help="Rolling median window size for CoreLossSpikeGuard")
+    ap.add_argument("--spike-warmup", type=int, default=10, help="Minimum healthy steps before CoreLossSpikeGuard activates")
+    ap.add_argument("--spike-max-consecutive", type=int, default=3, help="Roll back to last_good checkpoint after this many consecutive spikes")
     ap.add_argument("--disc-start", type=int, default=1_500)
     ap.add_argument("--multi-sentence-prob", type=float, default=0.55)
     ap.add_argument("--max-frames", type=int, default=2000)
@@ -1165,13 +1362,24 @@ def main() -> None:
     ap.add_argument("--freerun-temp", type=float, default=0.80)
     ap.add_argument("--qat", action="store_true", help="Enable Rust-exact Mixed-Precision INT8 QAT on acoustic")
     ap.add_argument("--qat-vocos", action="store_true", help="Enable Rust-exact Trunk-INT8 QAT on vocoder")
-    ap.add_argument("--smoothquant-fold", action="store_true")
+    ap.add_argument("--smoothquant-fold", action="store_true",
+                    help="Disabled during training (fold at export only, or start from an already-folded lineage)")
+    ap.add_argument("--unsafe-allow-train-smoothquant-fold", action="store_true",
+                    help="Legacy escape hatch ONLY for synthetic unit tests: permit SmoothQuant folding at training start")
     ap.add_argument("--smoothquant-alpha", type=float, default=0.5)
     ap.add_argument("--smoothquant-calib-batches", type=int, default=16)
     ap.add_argument("--swa-start", type=int, default=0, help="Step to begin Pure Convex SWA averaging (0=off)")
     ap.add_argument("--swa-every", type=int, default=500)
     ap.add_argument("--sentinel-every", type=int, default=500, help="Periodic controller_dev sentinel refresh cadence in Stage 3")
+    ap.add_argument("--cdev-perceptual-every", type=int, default=0,
+                    help="In-run controller_dev UTMOS22 + Whisper WER non-regression check cadence (0=off; e.g. 100 in Round 2)")
+    ap.add_argument("--cdev-perceptual-clips", type=int, default=20, help="Number of aligned controller_dev clips for in-run UTMOS/WER check")
+    ap.add_argument("--cdev-utmos-drop-tol", type=float, default=0.15, help="Max allowed controller_dev UTMOS drop vs step 0")
+    ap.add_argument("--cdev-wer-rise-tol-pp", type=float, default=2.5, help="Max allowed controller_dev Whisper WER rise (pp) vs step 0")
+    ap.add_argument("--cdev-perceptual-stop", action="store_true",
+                    help="Stop training cleanly without overwriting latest/last_good if in-run controller_dev UTMOS/WER regresses vs step 0")
     ap.add_argument("--save-every", type=int, default=2_000)
+    ap.add_argument("--save-steps", default="", help="Optional comma-separated explicit step numbers to archive (e.g. 500,750,1000)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--seed", type=int, default=20260608)
     ap.add_argument("--no-preload", action="store_true")
@@ -1431,6 +1639,12 @@ def main() -> None:
                 f"fail-closed: --smoothquant-fold with a mix of folded and unfolded init checkpoints ({init_folded}); "
                 "fold both from unfolded checkpoints, or start both from folded ones."
             )
+        elif not args.unsafe_allow_train_smoothquant_fold:
+            raise RuntimeError(
+                "fail-closed: --smoothquant-fold during training is disabled (rescaling LN->Linear weights before AdamW "
+                "destabilizes warm-started fine-tuning). Fold at export time only, or start from an already-folded lineage "
+                "(pass --unsafe-allow-train-smoothquant-fold only for legacy synthetic tests)."
+            )
         else:
             smoothquant_info.update(calibrate_and_apply_smoothquant(
                 ac, voc, dl, device,
@@ -1540,17 +1754,18 @@ def main() -> None:
         print(f"[{tag}] F5 PCT weight set to {args.w_pct} via {w_pct_via}", flush=True)
     partition_sha = hpl_v6.partition_sha256 if hpl_v6 is not None else sentinel_partition_sha256()
 
+    adam_betas = (float(args.adam_beta1), float(args.adam_beta2))
     core_only_opt: GroupLrCoreOnlyAdamW | None = None
     if args.core_only_adamw:
         # One multiplier per tensor so the vocoder keeps --voc-lr (the wrapped controller has a
         # single lr and used to step the vocoder at the acoustic rate).
         voc_scale = float(args.voc_lr) / float(args.lr) if args.lr > 0 else 1.0
         core_only_opt = GroupLrCoreOnlyAdamW(
-            CoreOnlyAdamWController(gen_params, controller, lr=args.lr, betas=(0.8, 0.98), weight_decay=1e-4),
+            CoreOnlyAdamWController(gen_params, controller, lr=args.lr, betas=adam_betas, weight_decay=1e-4),
             [1.0] * len(ac_params) + [voc_scale] * len(voc_params),
         )
         print(f"[{tag}] Enabled CoreOnlyAdamWController (core-only Adam moments; lr={args.lr}, "
-              f"vocoder lr scale={voc_scale:.4f})", flush=True)
+              f"betas={adam_betas}, grad_clip={args.grad_clip}, vocoder lr scale={voc_scale:.4f})", flush=True)
 
     sentinel_auditor = None
     audit_info: dict[str, Any] = {}
@@ -1576,7 +1791,7 @@ def main() -> None:
     g_groups: list[dict[str, Any]] = [{"params": ac_params, "lr": args.lr}]
     if voc_params:
         g_groups.append({"params": voc_params, "lr": args.voc_lr})
-    opt_g = torch.optim.AdamW(g_groups, betas=(0.8, 0.98), weight_decay=1e-4)
+    opt_g = torch.optim.AdamW(g_groups, betas=adam_betas, weight_decay=1e-4)
 
     d_params: list[torch.nn.Parameter] = []
     if disc_bs is not None:
@@ -1589,18 +1804,42 @@ def main() -> None:
         else None
     )
 
+    _init_sched_steps = int(args.schedule_steps) if int(args.schedule_steps) > 0 else int(args.steps)
+    _init_warm_steps = (
+        int(args.warmup_steps)
+        if int(args.warmup_steps) > 0
+        else min(1500, max(1, _init_sched_steps // 10))
+    )
+    lr_sched_cfg: dict[str, int] = {
+        "schedule_steps": max(1, _init_sched_steps),
+        "warmup_steps": max(1, _init_warm_steps),
+    }
+
     def _lr_mult(st: int) -> float:
-        warm = min(1500, max(1, args.steps // 10))
-        if st < warm:
-            return float(st + 1) / float(warm)
-        prog = min(1.0, (st - warm) / max(1, args.steps - warm))
-        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * prog))
+        return compute_lr_mult(
+            st,
+            schedule_steps=lr_sched_cfg["schedule_steps"],
+            warmup_steps=lr_sched_cfg["warmup_steps"],
+        )
 
     sched_g = torch.optim.lr_scheduler.LambdaLR(opt_g, _lr_mult)
     sched_d = torch.optim.lr_scheduler.LambdaLR(opt_d, _lr_mult) if opt_d is not None else None
 
+    spike_guard = CoreLossSpikeGuard(
+        mult=args.spike_mult,
+        window=args.spike_window,
+        warmup=args.spike_warmup,
+        max_consecutive=args.spike_max_consecutive,
+    )
+    explicit_save_steps: set[int] = {
+        int(tok.strip()) for tok in str(args.save_steps).split(",") if tok.strip()
+    }
+
     # Step-0 controller_dev baselines the gates are measured against (persisted in checkpoints).
-    gate_base: dict[str, float | None] = {"anchor_l1": None, "p15_ms": None, "ctc": None, "step": None}
+    gate_base: dict[str, float | None] = {
+        "anchor_l1": None, "p15_ms": None, "ctc": None, "step": None,
+        "cdev_utmos": None, "cdev_wer_pct": None,
+    }
     # Loss modules whose own state must survive a resume (the physics dual multipliers).  The
     # hvo6 suite is left out on purpose: its reference buffers come from --refbank-v6 and its
     # rolling banks refill within a few steps.
@@ -1668,6 +1907,14 @@ def main() -> None:
             hpl_v6.load_audit_state(rck["audit_state"])
         for lname, lmod in stateful_losses.items():
             _load_loss_state(lmod, (rck.get("loss_state") or {}).get(lname))
+        if isinstance(rck.get("lr_schedule"), dict):
+            if int(args.schedule_steps) <= 0 and rck["lr_schedule"].get("schedule_steps"):
+                lr_sched_cfg["schedule_steps"] = max(1, int(rck["lr_schedule"]["schedule_steps"]))
+            if int(args.warmup_steps) <= 0 and rck["lr_schedule"].get("warmup_steps"):
+                lr_sched_cfg["warmup_steps"] = max(1, int(rck["lr_schedule"]["warmup_steps"]))
+            print(f"[{tag}] resume: restored original LR schedule {lr_sched_cfg}", flush=True)
+        if isinstance(rck.get("spike_guard"), dict):
+            spike_guard.load_state_dict(rck["spike_guard"])
         smoothquant_folded = bool(rck.get("smoothquant_folded", smoothquant_folded))
         start_step = int(rck.get("step", 0))
         sampler.epoch = (start_step * args.grad_accum) // max(len(sampler), 1)
@@ -1701,8 +1948,20 @@ def main() -> None:
         "batch_size": args.batch_size,
         "grad_accum": args.grad_accum,
         "steps": args.steps,
+        "lr_schedule": dict(lr_sched_cfg),
         "lr": args.lr,
         "voc_lr": args.voc_lr,
+        "adam_betas": list(adam_betas),
+        "grad_clip": float(args.grad_clip),
+        "spike_guard": {"mult": args.spike_mult, "window": args.spike_window, "warmup": args.spike_warmup, "max_consecutive": args.spike_max_consecutive},
+        "cdev_perceptual": {
+            "every": int(args.cdev_perceptual_every),
+            "clips": int(args.cdev_perceptual_clips),
+            "utmos_drop_tol": float(args.cdev_utmos_drop_tol),
+            "wer_rise_tol_pp": float(args.cdev_wer_rise_tol_pp),
+            "stop_on_regression": bool(args.cdev_perceptual_stop),
+        },
+        "save_steps": sorted(explicit_save_steps),
         "core_only_adamw": bool(args.core_only_adamw),
         "controller_gram": bool(args.controller_gram),
         "controller_gram_precision": args.controller_gram_precision if args.controller_gram else None,
@@ -1736,8 +1995,10 @@ def main() -> None:
     step = start_step
     log_f = open(out_dir / f"train_stage{args.stage}_v6_{args.arch}.jsonl", "a", encoding="utf-8")
 
-    # ------------------------------------------------------------------ checkpoint save
-    def _save_checkpoint(cur_step: int) -> None:
+    # ------------------------------------------------------------------ checkpoint save & rollback
+    last_good_path = out_dir / f"e2e_stage{args.stage}_v6_last_good.pt"
+
+    def _build_checkpoint_dict(cur_step: int) -> dict[str, Any]:
         ck: dict[str, Any] = {
             "schema": "xsr.ckpt.e2e/v6",
             "step": cur_step,
@@ -1753,6 +2014,8 @@ def main() -> None:
             "smoothquant_folded": bool(smoothquant_folded),
             "partition_sha256": partition_sha,
             "actual_train_uid_sha256": _e2e_uids_sha,
+            "lr_schedule": dict(lr_sched_cfg),
+            "spike_guard": spike_guard.state_dict(),
             "acoustic": ac.state_dict(),
             "ema": ac_ema.state_dict(),
             "swa": ac_swa_sd,
@@ -1780,9 +2043,42 @@ def main() -> None:
         if disc_bs is not None and disc_tri is not None:
             ck["disc_bs"] = disc_bs.state_dict()
             ck["disc_tri"] = disc_tri.state_dict()
+        return ck
+
+    def _save_last_good(cur_step: int) -> None:
+        _atomic_torch_save(_build_checkpoint_dict(cur_step), last_good_path)
+
+    def _restore_last_good(cur_step: int) -> int:
+        if not last_good_path.is_file():
+            raise RuntimeError(f"fail-closed: spike rollback requested at step {cur_step} but {last_good_path} does not exist")
+        rck = torch.load(last_good_path, map_location="cpu", weights_only=False)
+        _load_state_checked(ac, rck["acoustic"], label="rollback[acoustic]")
+        _load_state_checked(ac_ema, rck.get("ema") or rck["acoustic"], label="rollback[ema]")
+        if voc is not None and voc_ema is not None:
+            _load_state_checked(voc, rck["vocoder"], label="rollback[vocoder]")
+            _load_state_checked(voc_ema, rck.get("vocoder_ema") or rck["vocoder"], label="rollback[vocoder_ema]")
+        if disc_bs is not None and disc_tri is not None and _is_state_dict(rck.get("disc_bs")) and _is_state_dict(rck.get("disc_tri")):
+            _load_state_checked(disc_bs, rck["disc_bs"], label="rollback[disc_bs]")
+            _load_state_checked(disc_tri, rck["disc_tri"], label="rollback[disc_tri]")
+        if "controller" in rck:
+            controller.load_state_dict(rck["controller"])
+        for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
+            if k in rck and obj is not None and rck[k] is not None:
+                obj.load_state_dict(rck[k])
+        if core_only_opt is not None and rck.get("core_only_adamw") is not None:
+            core_only_opt.load_state_dict(rck["core_only_adamw"])
+        restored_step = int(rck.get("step", cur_step))
+        spike_guard.note_rollback()
+        del rck
+        return restored_step
+
+    def _save_checkpoint(cur_step: int, *, mark_good: bool = True) -> None:
+        ck = _build_checkpoint_dict(cur_step)
         latest = out_dir / latest_name
         _atomic_torch_save(ck, latest)
-        if cur_step % (args.save_every * 2) == 0 or cur_step == args.steps:
+        if mark_good:
+            _atomic_torch_save(ck, last_good_path)
+        if (cur_step in explicit_save_steps) or (cur_step % (args.save_every * 2) == 0) or (cur_step == args.steps):
             _atomic_torch_save(ck, out_dir / f"e2e_stage{args.stage}_v6_step{cur_step}.pt")
         if ac_anchor_sd is not None:
             save_diloco_e2e_delta(
@@ -2187,7 +2483,6 @@ def main() -> None:
             "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
             "freerun_15x_n_pauses": len(cdev_p15_ms),
             "freerun_15x_pause_median_ms": round(p15_med_ms, 1) if p15_med_ms is not None else None,
-            "freerun_15x_n_pauses": len(cdev_p15_ms),
             "freerun_1x_ctc_mean": round(ctc_mean, 4) if ctc_mean is not None else None,
             "freerun_1x_ctc_n": len(cdev_ctc_losses),
             "freerun_n_aligned_clips": n_fr_aligned,
@@ -2244,11 +2539,92 @@ def main() -> None:
             _spawn_physio(cur_step, physio_sets, physio_dir, baseline=baseline)
         return receipt
 
+    # ------------------------------------------------------------------ in-run controller_dev UTMOS/WER non-regression
+    cdev_perceptual_enabled = (
+        args.stage == 3
+        and voc_ema is not None
+        and int(args.cdev_perceptual_every) > 0
+        and len(cdev_rows) > 0
+    )
+
+    def _run_cdev_perceptual_check(cur_step: int, *, baseline: bool) -> dict[str, Any]:
+        from eval_v5_gate import score_utmos22, score_whisper_wer
+        eval_dev = "cuda" if device.type == "cuda" else "cpu"
+        was_tr_a, was_tr_v = ac_ema.training, voc_ema.training  # type: ignore[union-attr]
+        ac_ema.eval()
+        voc_ema.eval()  # type: ignore[union-attr]
+        n_want = max(1, int(args.cdev_perceptual_clips))
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"cdev_perc_s{cur_step}_") as td_s:
+                td = Path(td_s)
+                items: list[tuple[str, str, Path]] = []
+                with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
+                    for r in cdev_rows:
+                        if len(items) >= n_want:
+                            break
+                        ent = align_map.get(r["uid"])
+                        p_seq = ent.get("phone_ids") if isinstance(ent, dict) else None
+                        txt = str(r.get("text", "")).strip()
+                        if not p_seq or len(p_seq) < 4 or not txt:
+                            continue
+                        pt = torch.tensor([p_seq], dtype=torch.long, device=device)
+                        pl = torch.tensor([len(p_seq)], dtype=torch.long, device=device)
+                        sp_t = torch.zeros(1, dtype=torch.long, device=device)
+                        of = ac_ema(pt, pl, sp_t, durs_100=None, use_pred_prosody=True, prosody_temp=0.78, seed=1000)
+                        cf = of["mel_raw"].shape[1]
+                        vp = of["vocoder_prosody"][:, :cf]
+                        va = of["vocoder_ap"][:, :cf]
+                        f0 = torch.exp((vp[..., 0].float() * ac_ema.wh_lf0_std + ac_ema.wh_lf0_mean).clamp(4.1, 6.4))
+                        vuv_p = vp[..., 1].float().clamp(0.0, 1.0)
+                        w = voc_ema(  # type: ignore[misc]
+                            of["mel_raw"][:, :cf], prosody=vp, ap_4band=va,
+                            f0_hz=f0, vuv=vuv_p, seed=1000, return_result=True,
+                        ).waveform.float()
+                        wp = td / f"{r['uid']}.wav"
+                        sf.write(str(wp), w[0].detach().cpu().numpy(), int(voc_cfg.sample_rate))
+                        items.append((r["uid"], txt, wp))
+                if not items:
+                    utmos_val, wer_val = None, None
+                else:
+                    utmos_val = float(np.mean(score_utmos22([p for _, _, p in items], device=eval_dev)))
+                    wer_val, _ = score_whisper_wer(items, device=eval_dev)
+                    wer_val = float(wer_val)
+        finally:
+            if was_tr_a:
+                ac_ema.train()
+            if was_tr_v:
+                voc_ema.train()  # type: ignore[union-attr]
+        if baseline or gate_base["cdev_utmos"] is None or gate_base["cdev_wer_pct"] is None:
+            gate_base["cdev_utmos"] = round(utmos_val, 4) if utmos_val is not None else None
+            gate_base["cdev_wer_pct"] = round(wer_val, 3) if wer_val is not None else None
+        verdict = check_cdev_perceptual_non_regression(
+            utmos_val, wer_val,
+            base_utmos=gate_base["cdev_utmos"],
+            base_wer_pct=gate_base["cdev_wer_pct"],
+            max_utmos_drop=args.cdev_utmos_drop_tol,
+            max_wer_rise_pp=args.cdev_wer_rise_tol_pp,
+        )
+        ev = {"step": cur_step, "event": "cdev_perceptual_check", "baseline": bool(baseline), "n_clips": len(items), **verdict}
+        log_f.write(json.dumps(ev) + "\n")
+        log_f.flush()
+        print(
+            f"  >>> [CDEV PERCEPTUAL step {cur_step}{' BASELINE' if baseline else ''}] "
+            f"n={len(items)} UTMOS={verdict['utmos']} (base {verdict['base_utmos']}, d={verdict['utmos_delta']}) "
+            f"WER={verdict['wer_pct']}% (base {verdict['base_wer_pct']}%, d={verdict['wer_delta_pp']}pp) "
+            f"ok={verdict['ok']} [{verdict['reason']}]",
+            flush=True,
+        )
+        return ev
+
     # Step-0 baseline: the same code path every later refresh takes, run once before any update.
     # A failure here is fatal on purpose - it is far cheaper to find out now than at the first
     # periodic refresh, and without a baseline the gates have nothing to be calibrated against.
     if refresh_enabled and step < args.steps and gate_base["anchor_l1"] is None:
         _controller_dev_refresh(step, baseline=True)
+    if cdev_perceptual_enabled and step < args.steps and gate_base["cdev_utmos"] is None:
+        _run_cdev_perceptual_check(step, baseline=True)
+    if step < args.steps and not last_good_path.is_file():
+        _save_last_good(step)
 
     t0 = time.time()
     stream_chunks = [4, 8, 16]
@@ -2636,6 +3012,37 @@ def main() -> None:
                 grad_acc.end_microbatch()
                 stats["l_core"] += float(l_core.item()) / float(args.grad_accum)
 
+        # Spike guard: check l_core BEFORE any optimizer or EMA update.
+        spike_dec = spike_guard.check(stats["l_core"])
+        if spike_dec["skip_step"]:
+            opt_g.zero_grad(set_to_none=True)
+            if opt_d is not None:
+                opt_d.zero_grad(set_to_none=True)
+            log_f.write(json.dumps({"step": step, "event": "core_loss_spike", **spike_dec}) + "\n")
+            log_f.flush()
+            print(
+                f"  [SPIKE GUARD step {step}] skipped update: l_core={spike_dec['l_core']} "
+                f"median={spike_dec['median']} ratio={spike_dec['ratio']} "
+                f"consecutive={spike_dec['consecutive']}/{spike_guard.max_consecutive} [{spike_dec['reason']}]",
+                flush=True,
+            )
+            if spike_dec["rollback"]:
+                rb_step = _restore_last_good(step)
+                log_f.write(json.dumps({
+                    "step": step, "event": "spike_rollback", "restored_step": rb_step,
+                    "total_rollbacks": spike_guard.total_rollbacks,
+                }) + "\n")
+                log_f.flush()
+                print(
+                    f"  [SPIKE ROLLBACK] {spike_guard.max_consecutive} consecutive spikes at step {step}; "
+                    f"rolled back to {last_good_path} (step {rb_step}, total_rollbacks={spike_guard.total_rollbacks})",
+                    flush=True,
+                )
+                step = rb_step
+                if spike_guard.total_rollbacks >= 5:
+                    raise RuntimeError(f"fail-closed: exceeded 5 spike rollbacks (last at step {step}); aborting unstable run")
+            continue
+
         # Update detached step factors (support v_f, need s_f) + Controller combine/apply (or CoreOnlyAdamW)
         if hpl_v6 is not None:
             step_support = {
@@ -2653,7 +3060,8 @@ def main() -> None:
         fam_grads = {k: v for k, v in reduced.items() if k in fam_shares}
 
         if use_disc and opt_d is not None and sched_d is not None:
-            torch.nn.utils.clip_grad_norm_(d_params, 2.0)
+            if args.grad_clip > 0.0:
+                torch.nn.utils.clip_grad_norm_(d_params, args.grad_clip)
             opt_d.step()
             sched_d.step()
 
@@ -2663,7 +3071,15 @@ def main() -> None:
         ctrl_min_cos: float | None = None
         ctrl_B = 0.0
         aux_share = 0.0
+        g0_norm_pre_clip: float | None = None
         if core_only_opt is not None:
+            if args.grad_clip > 0.0:
+                g0, g0_norm_pre_clip = clip_grad_list_norm(g0, args.grad_clip)
+                protected = {
+                    k: (g0 if k == "core" else clip_grad_list_norm(v, args.grad_clip)[0])
+                    for k, v in protected.items()
+                }
+                fam_grads = {k: clip_grad_list_norm(v, args.grad_clip)[0] for k, v in fam_grads.items()}
             core_only_opt.lr = args.lr * _lr_mult(step)
             co_info = core_only_opt.step(g0, fam_grads, protected=protected)
             ctrl_reason = str(co_info.get("reason") if co_info.get("skipped") else co_info.get("cone_reason", "core_only_ok"))
@@ -2685,18 +3101,21 @@ def main() -> None:
                 fam_ctrl[f] = {"c": float(fd["c"]), "g_norm": float(fd["norm"]),
                                "share": (float(fd["h_norm"]) / g0n) if g0n > 0.0 else 0.0}
             if controller.apply(ctrl_step):
-                torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
+                if args.grad_clip > 0.0:
+                    g0_norm_pre_clip = float(torch.nn.utils.clip_grad_norm_(gen_params, args.grad_clip))
                 opt_g.step()
                 sched_g.step()
 
-        # EMA + Pure Convex SWA updates
+        # EMA + buffer sync + Pure Convex SWA updates
         with torch.no_grad():
             ema_d = 0.995 if step < 2000 else 0.999
             for pe, p in zip(ac_ema.parameters(), ac.parameters()):
                 pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
+            sync_ema_buffers(ac_ema, ac)
             if voc is not None and voc_ema is not None:
                 for pe, p in zip(voc_ema.parameters(), voc.parameters()):
                     pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
+                sync_ema_buffers(voc_ema, voc)
             if args.swa_start > 0 and (step + 1) >= args.swa_start and ((step + 1) % args.swa_every == 0):
                 swa_count += 1
                 ac_swa_sd = _update_convex_swa(ac_swa_sd, ac.state_dict(), swa_count)
@@ -2761,7 +3180,21 @@ def main() -> None:
                 }) + "\n")
                 log_f.flush()
 
-        if step % args.save_every == 0 or step == args.steps:
+        if cdev_perceptual_enabled and (step % int(args.cdev_perceptual_every) == 0 or step == args.steps):
+            perc_ev = _run_cdev_perceptual_check(step, baseline=False)
+            if perc_ev["ok"]:
+                _save_last_good(step)
+            elif args.cdev_perceptual_stop:
+                stop_receipt = out_dir / "cdev_perceptual_stop.json"
+                stop_receipt.write_text(json.dumps(perc_ev, indent=2) + "\n", encoding="utf-8")
+                print(
+                    f"  [CDEV PERCEPTUAL STOP] Regression detected at step {step} ({perc_ev['reason']}); "
+                    f"stopping cleanly without overwriting latest/last_good -> {stop_receipt}",
+                    flush=True,
+                )
+                break
+
+        if (step in explicit_save_steps) or (step % args.save_every == 0) or (step == args.steps):
             _save_checkpoint(step)
 
     _poll_physio(block=True)
