@@ -1,5 +1,5 @@
 import { assertFigureRows, isHuman, isXsrV6 } from "../loader.ts";
-import type { Row } from "../types.ts";
+import type { ClipsBootstrapDraws, Row } from "../types.ts";
 import type { Theme } from "../theme.ts";
 import { linearTicks } from "../scale.ts";
 import type { Tick } from "../chart.ts";
@@ -27,8 +27,14 @@ export interface FigureInput {
   speedHost?: string;
   /** Hero only (RT-60 m2): certified release row id from selection_decision.json. */
   selectedEngineId?: string | null;
+  /** Hero only (RT-60 m2): require explicit selection_decision.json before any headline claim. */
+  requireSelectionDecision?: boolean;
+  /** Hero only (RT-60 m2): explicit interim/non-release engine ids excluded from headline claims. */
+  interimIds?: ReadonlySet<string> | null;
   /** Hero only (RT-60 m1/B2): paired clip-level bootstrap delta CIs vs best rival. */
   pairedClaim?: PairedClaimEvidence | null;
+  /** Hero only (RT-60 m1/B2): loaded `<engine>.clips.json` draws keyed by engine_id. */
+  clipsByEngine?: ReadonlyMap<string, ClipsBootstrapDraws> | null;
   meta?: HeroMeta;
 }
 

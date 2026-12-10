@@ -1,5 +1,6 @@
 import { FailClosedError, isHuman, isXsrV6, requireHero, selectFigureRows } from "../loader.ts";
-import type { Leaderboard } from "../types.ts";
+import type { ClipsBootstrapDraws, Leaderboard } from "../types.ts";
+import type { PairedClaimEvidence } from "./claim.ts";
 import { THEMES } from "../theme.ts";
 import type { ThemeName } from "../theme.ts";
 import { breakdownFigure } from "./breakdown.ts";
@@ -23,6 +24,11 @@ export interface BuildOptions {
   /** Pre-release hero preview: allowed only without a ranked xsr_v6 row, and only for the hero. */
   preview?: boolean;
   speedHost?: string;
+  selectedEngineId?: string | null;
+  requireSelectionDecision?: boolean;
+  interimIds?: ReadonlySet<string> | null;
+  pairedClaim?: PairedClaimEvidence | null;
+  clipsByEngine?: ReadonlyMap<string, ClipsBootstrapDraws> | null;
 }
 
 export function buildFigures(lb: Leaderboard, which: readonly FigureKey[] = ALL_FIGURES, themes: readonly ThemeName[] = ["light", "dark"], opts: BuildOptions = {}): { figures: BuiltFigure[]; droppedLegacy: string[] } {
@@ -45,7 +51,19 @@ export function buildFigures(lb: Leaderboard, which: readonly FigureKey[] = ALL_
   const fns = { hero: heroFigure, energy: energyFigure, breakdown: breakdownFigure, heldout: heldoutFigure, first_audio: firstAudioFigure };
   for (const key of which) {
     for (const tn of themes) {
-      const f = fns[key]({ rows: sel.ranked, theme: THEMES[tn], synthetic: lb.synthetic, meta, preview: opts.preview === true, ...(opts.speedHost !== undefined ? { speedHost: opts.speedHost } : {}) });
+      const f = fns[key]({
+        rows: sel.ranked,
+        theme: THEMES[tn],
+        synthetic: lb.synthetic,
+        meta,
+        preview: opts.preview === true,
+        ...(opts.speedHost !== undefined ? { speedHost: opts.speedHost } : {}),
+        ...(opts.selectedEngineId !== undefined ? { selectedEngineId: opts.selectedEngineId } : {}),
+        ...(opts.requireSelectionDecision !== undefined ? { requireSelectionDecision: opts.requireSelectionDecision } : {}),
+        ...(opts.interimIds !== undefined ? { interimIds: opts.interimIds } : {}),
+        ...(opts.pairedClaim !== undefined ? { pairedClaim: opts.pairedClaim } : {}),
+        ...(opts.clipsByEngine !== undefined ? { clipsByEngine: opts.clipsByEngine } : {}),
+      });
       out.push({ ...f, theme: tn, stem: `v6_${f.name}_${tn}` });
     }
   }

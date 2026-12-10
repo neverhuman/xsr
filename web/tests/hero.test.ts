@@ -3,11 +3,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { computeClaim, NEUTRAL_TITLE } from "../src/figures/claim.ts";
+import { computeClaim, computePairedFromDraws, NEUTRAL_TITLE } from "../src/figures/claim.ts";
 import { buildFigures } from "../src/figures/index.ts";
 import type { BuiltFigure } from "../src/figures/index.ts";
 import { clipSummary, wrapNames } from "../src/figures/hero.ts";
-import { FailClosedError, parseLeaderboard } from "../src/loader.ts";
+import { FailClosedError, parseClipsDraws, parseLeaderboard, parseSelectionDecision } from "../src/loader.ts";
 import { normalizeCpuModel, pickSpeedAxis, shortMachine } from "../src/speedhost.ts";
 import type { Row } from "../src/types.ts";
 import { textWidth } from "../src/util.ts";
@@ -187,18 +187,20 @@ function mk(
   c: number,
   lo: number,
   hi: number,
-  extra: Partial<Pick<Row, "utmos" | "werPct" | "terms">> = {},
+  extra: Partial<Pick<Row, "utmos" | "werPct" | "rawTilePct" | "interim" | "category" | "terms">> = {},
 ): Row {
   return {
     ...(load("leaderboard_ranked13").rows.find((x) => x.engineId === "kokoro_82m") as Row),
     engineId: id,
     displayName: id,
-    category: id.startsWith("xsr") ? "xsr" : "oss_cpu",
+    category: extra.category ?? (id.startsWith("xsr") ? "xsr" : "oss_cpu"),
     rtfx,
     composite: c,
     compositeCi: [lo, hi],
-    utmos: extra.utmos ?? 4.35,
-    werPct: extra.werPct ?? 2.5,
+    utmos: extra.utmos !== undefined ? extra.utmos : 4.35,
+    werPct: extra.werPct !== undefined ? extra.werPct : 2.5,
+    rawTilePct: extra.rawTilePct !== undefined ? extra.rawTilePct : 25.0,
+    interim: extra.interim ?? false,
     ...(extra.terms !== undefined ? { terms: extra.terms } : {}),
   };
 }
@@ -270,6 +272,71 @@ test("claim (RT-60): fixed K=1, raw held-out non-regression, paired delta CI, ce
   );
   assert.equal(pairedSep.kind, "lowest");
   assert.equal(pairedSep.rawCheckMode, "paired_clips");
+
+  // RT-60 B2 (redteam 05:20Z #1): raw tile check MUST compare rawTilePct (NOT hinged term_tile==0 below 36.98%!)
+  const rawTileWorse = computeClaim([
+    mk("xsr_v6_x", 50, 0.08, 0.07, 0.09, { utmos: 4.42, werPct: 2.0, rawTilePct: 31.0 }),
+    mk("a", 10, 0.3, 0.28, 0.32, { utmos: 4.35, werPct: 2.5, rawTilePct: 20.6 }),
+    mk("b", 20, 0.4, 0.38, 0.42, { utmos: 4.30, werPct: 2.5, rawTilePct: 28.0 }),
+  ]);
+  assert.deepEqual([rawTileWorse.kind, rawTileWorse.title, rawTileWorse.rawCheckMode], ["none", NEUTRAL_TITLE, "point_fallback"]);
+
+  // RT-60 B2 (redteam 05:20Z #2): missing raw UTMOS, WER, or rawTilePct MUST fail closed (rawCheckMode="missing")
+  const missingTile = computeClaim([
+    mk("xsr_v6_x", 50, 0.08, 0.07, 0.09, { rawTilePct: null }),
+    ...field,
+  ]);
+  assert.deepEqual([missingTile.kind, missingTile.title, missingTile.rawCheckMode], ["none", NEUTRAL_TITLE, "missing"]);
+  const missingUtmos = computeClaim([
+    mk("xsr_v6_x", 50, 0.08, 0.07, 0.09, { utmos: null }),
+    ...field,
+  ]);
+  assert.deepEqual([missingUtmos.kind, missingUtmos.title, missingUtmos.rawCheckMode], ["none", NEUTRAL_TITLE, "missing"]);
+
+  // RT-60 B2/m1 (redteam 05:20Z #3): parseSelectionDecision + parseClipsDraws + clipsByEngine wired end-to-end
+  const selId = parseSelectionDecision(JSON.stringify({ decision: { ship_ready: true, winner_engine_id: "xsr_v6_0_0_int8" } }));
+  assert.equal(selId, "xsr_v6_0_0_int8");
+  assert.throws(() => parseSelectionDecision(JSON.stringify({ ship_ready: false, winner_engine_id: "xsr_v6_0_0_int8" })));
+  const mkDraws = (engineId: string, uidSha: string, comp: number, utm: number, wer: number, tile: number) =>
+    parseClipsDraws({
+      schema: "xsr.v6_clips/v1",
+      engine_id: engineId,
+      uid_list_sha256: uidSha,
+      paired_bootstrap_draws: {
+        seed: 20260601,
+        n_boot: 20,
+        uid_list_sha256: uidSha,
+        composite_draws: Array.from({ length: 20 }, (_, i) => comp + i * 0.0001),
+        utmos_draws: Array.from({ length: 20 }, (_, i) => utm + i * 0.0001),
+        wer_pooled_draws: Array.from({ length: 20 }, (_, i) => wer + i * 0.0001),
+        tile_max_hop_draws: Array.from({ length: 20 }, (_, i) => tile + i * 0.0001),
+      },
+    });
+  const dX = mkDraws("xsr_v6_0_0_int8", "sha_match", 0.10, 4.42, 2.0, 22.0);
+  const dR = mkDraws("a", "sha_match", 0.11, 4.35, 2.5, 25.0);
+  const dBad = mkDraws("a", "sha_mismatch", 0.11, 4.35, 2.5, 25.0);
+  assert.ok(dX && dR && dBad);
+  assert.equal(computePairedFromDraws(dX, dBad), null, "mismatched uid_list_sha256 must refuse paired computation");
+  const clipsMap = new Map([["xsr_v6_0_0_int8", dX], ["a", dR]]);
+  const fromClips = computeClaim(
+    [mk("xsr_v6_0_0_int8", 50, 0.10, 0.08, 0.12), mk("a", 10, 0.11, 0.09, 0.13), mk("b", 20, 0.4, 0.38, 0.42)],
+    { selectedEngineId: selId, requireSelectionDecision: true, clipsByEngine: clipsMap },
+  );
+  assert.equal(fromClips.kind, "lowest");
+  assert.equal(fromClips.rawCheckMode, "paired_clips");
+
+  // RT-60 m2 (redteam 05:20Z #4): arbitrary non-regex interim id (e.g. xsr_v6_s2ckpt) fails closed
+  // under requireSelectionDecision (CLI default), explicit interim flag, or interimIds set!
+  const s2NoDecision = computeClaim([mk("xsr_v6_s2ckpt", 50, 0.08, 0.07, 0.09), ...field], {
+    requireSelectionDecision: true,
+  });
+  assert.deepEqual([s2NoDecision.kind, s2NoDecision.title], ["none", NEUTRAL_TITLE]);
+  const s2ExplicitFlag = computeClaim([mk("xsr_v6_s2ckpt", 50, 0.08, 0.07, 0.09, { interim: true }), ...field]);
+  assert.deepEqual([s2ExplicitFlag.kind, s2ExplicitFlag.title], ["none", NEUTRAL_TITLE]);
+  const s2InterimSet = computeClaim([mk("xsr_v6_s2ckpt", 50, 0.08, 0.07, 0.09), ...field], {
+    interimIds: new Set(["xsr_v6_s2ckpt"]),
+  });
+  assert.deepEqual([s2InterimSet.kind, s2InterimSet.title], ["none", NEUTRAL_TITLE]);
 
   // RT-60 m2: interim / Stage 2 dress-rehearsal rows NEVER get a headline claim (even if sole xsr_v6_* row!)
   const interimOnly = computeClaim([mk("xsr_v6_stage2_interim", 50, 0.08, 0.07, 0.09), ...field]);

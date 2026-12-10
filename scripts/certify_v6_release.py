@@ -1959,6 +1959,13 @@ def main() -> int:
         "rt52_selection_eval_split": "model_select",
         "selection_timestamp_utc": selection_ts,
         "git_sha": _git_sha(),
+        "selection_integrity": {
+            "dev_clean100_and_test_153_consulted": False,
+            "attestation": (
+                "No dev_clean100_cased or test_153 score of any v6 checkpoint "
+                "(including any interim Stage 2 benchmark row) was consulted during candidate selection."
+            ),
+        },
         "v5_model_select_baseline": v5_ms_v3,
         "decision": decision,
     }

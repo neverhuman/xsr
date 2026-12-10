@@ -4,7 +4,9 @@
 // is internally consistent with the pinned formula. Violations throw FailClosedError; the CLI turns
 // that into a non-zero exit with the message printed verbatim.
 
-import type { Category, Energy, HardwareClass, Interval, Leaderboard, Row, TermId } from "./types.ts";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Category, ClipsBootstrapDraws, Energy, HardwareClass, Interval, Leaderboard, Row, TermId } from "./types.ts";
 import { TERMS, TERM_IDS } from "./types.ts";
 
 export const PINNED_FORMULA_VERSION = "xsr.hpl_v6_superloss/v3";
@@ -60,7 +62,7 @@ function interval(o: Json, k: string, path: string): Interval | null {
   return [lo, hi];
 }
 
-const CATEGORIES: readonly string[] = ["real_human", "xsr", "oss_cpu", "oss_gpu"];
+const CATEGORIES: readonly string[] = ["real_human", "xsr", "oss_cpu", "oss_gpu", "interim"];
 const HARDWARE: readonly string[] = ["ground_truth", "cpu_1core", "gpu_cuda", "gpu_metal"];
 
 /** Does `energy_method` denote a real measurement? Anything not starting with "measured" is treated as modelled. */
@@ -174,6 +176,10 @@ function parseRow(raw: unknown, idx: number): Row {
   const rtfx = numOrNull(perf, "rtfx_med", `${p}.performance`);
   if (rtfx !== null && rtfx <= 0) throw new FailClosedError("shape", `${p}.performance.rtfx_med must be > 0`);
 
+  const tab = isObj(sl["tier_a_common_band"]) ? (sl["tier_a_common_band"] as Json) : {};
+  const rawTilePct = numOrNull(tab, "max_tile_8pc_hop_sweep_pct", `${p}.v6_super_loss.tier_a_common_band`);
+  const interim = category === "interim" || e["interim"] === true || prov["interim"] === true;
+
   return {
     engineId,
     displayName: str(e, "display_name", p),
@@ -204,6 +210,8 @@ function parseRow(raw: unknown, idx: number): Row {
     economicsNote: econ && typeof econ["economics_note"] === "string" ? (econ["economics_note"] as string) : null,
     utmos: numOrNull(percep, "utmos22_mean", `${p}.perceptual`),
     werPct: numOrNull(percep, "wer_pct", `${p}.perceptual`),
+    rawTilePct,
+    interim,
   };
 }
 
@@ -307,4 +315,92 @@ export function assertFigureRows(rows: readonly Row[], figure: string): void {
       throw new FailClosedError("ranked-ci", `${figure}: ${r.engineId} has no composite or no composite_ci95`);
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// RT-60 selection_decision.json and <engine>.clips.json paired bootstrap draws
+
+function numArrayOrNull(o: Json, k: string, expectedLen: number): number[] | null {
+  const v = o[k];
+  if (v === undefined || v === null) return null;
+  if (!Array.isArray(v) || v.length !== expectedLen) return null;
+  if (!v.every((x) => typeof x === "number" && Number.isFinite(x))) return null;
+  return v as number[];
+}
+
+/**
+ * Parse a `selection_decision.json` (or `certify_v6_release_report.json`) and return the certified
+ * `winner_engine_id`. Throws FailClosedError if malformed or `ship_ready !== true`.
+ */
+export function parseSelectionDecision(input: string | unknown): string {
+  let raw: unknown = input;
+  if (typeof input === "string") {
+    try {
+      raw = JSON.parse(input);
+    } catch (err) {
+      throw new FailClosedError("selection-decision", `selection_decision is not valid JSON: ${(err as Error).message}`);
+    }
+  }
+  const top = obj(raw, "selection_decision");
+  const dec = isObj(top["decision"]) ? (top["decision"] as Json) : top;
+  if (dec["ship_ready"] !== true) {
+    throw new FailClosedError("selection-decision", `selection_decision.ship_ready is ${String(dec["ship_ready"])}, expected true`);
+  }
+  const winner = dec["winner_engine_id"];
+  if (typeof winner !== "string" || winner === "") {
+    throw new FailClosedError("selection-decision", "selection_decision.winner_engine_id must be a non-empty string");
+  }
+  return winner;
+}
+
+/** Parse a `<engine>.clips.json` (`xsr.v6_clips/v1`) paired bootstrap draws sidecar. Returns null if unusable. */
+export function parseClipsDraws(input: string | unknown, expectedEngineId?: string): ClipsBootstrapDraws | null {
+  let raw: unknown = input;
+  if (typeof input === "string") {
+    try {
+      raw = JSON.parse(input);
+    } catch {
+      return null;
+    }
+  }
+  if (!isObj(raw)) return null;
+  if (raw["schema"] !== "xsr.v6_clips/v1") return null;
+  const engineId = typeof raw["engine_id"] === "string" ? (raw["engine_id"] as string) : null;
+  if (!engineId || (expectedEngineId !== undefined && engineId !== expectedEngineId)) return null;
+  const pbd = isObj(raw["paired_bootstrap_draws"]) ? (raw["paired_bootstrap_draws"] as Json) : null;
+  if (!pbd) return null;
+  const uidListSha256 =
+    (typeof pbd["uid_list_sha256"] === "string" && pbd["uid_list_sha256"] !== ""
+      ? (pbd["uid_list_sha256"] as string)
+      : typeof raw["uid_list_sha256"] === "string" && raw["uid_list_sha256"] !== ""
+        ? (raw["uid_list_sha256"] as string)
+        : null);
+  const seed = typeof pbd["seed"] === "number" && Number.isInteger(pbd["seed"]) ? (pbd["seed"] as number) : null;
+  const nBoot = typeof pbd["n_boot"] === "number" && Number.isInteger(pbd["n_boot"]) && (pbd["n_boot"] as number) >= 20 ? (pbd["n_boot"] as number) : null;
+  if (!uidListSha256 || seed === null || nBoot === null) return null;
+  const compositeDraws = numArrayOrNull(pbd, "composite_draws", nBoot);
+  if (!compositeDraws) return null;
+  return {
+    engineId,
+    uidListSha256,
+    seed,
+    nBoot,
+    compositeDraws,
+    utmosDraws: numArrayOrNull(pbd, "utmos_draws", nBoot),
+    werPooledDraws: numArrayOrNull(pbd, "wer_pooled_draws", nBoot),
+    tileMaxHopDraws: numArrayOrNull(pbd, "tile_max_hop_draws", nBoot),
+  };
+}
+
+/** Load all valid `*.clips.json` sidecars from `dir` into an engine_id -> ClipsBootstrapDraws map. */
+export function loadClipsDir(dir: string): Map<string, ClipsBootstrapDraws> {
+  const out = new Map<string, ClipsBootstrapDraws>();
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir).sort()) {
+    if (!name.endsWith(".clips.json")) continue;
+    const expectedId = name.slice(0, -".clips.json".length);
+    const parsed = parseClipsDraws(readFileSync(join(dir, name), "utf8"), expectedId);
+    if (parsed) out.set(parsed.engineId, parsed);
+  }
+  return out;
 }
