@@ -131,7 +131,13 @@ export function heroFigure(inp: FigureInput): Figure {
   const label = (r: Row): string => labels.get(r.engineId) as string;
   const claim = preview
     ? { kind: "none" as const, k: null, title: NEUTRAL_TITLE, rival: null, nField: null, rawCheckMode: null }
-    : computeClaim(cpu, { selectedEngineId: inp.selectedEngineId ?? null, paired: inp.pairedClaim ?? null });
+    : computeClaim(cpu, {
+        selectedEngineId: inp.selectedEngineId ?? null,
+        requireSelectionDecision: inp.requireSelectionDecision ?? false,
+        interimIds: inp.interimIds ?? null,
+        paired: inp.pairedClaim ?? null,
+        clipsByEngine: inp.clipsByEngine ?? null,
+      });
   const title = claim.title;
 
   // --- geometry
@@ -331,7 +337,17 @@ export function heroFigure(inp: FigureInput): Figure {
     "Speeds are the median × real time recorded by each system's own receipt run; nothing on this figure is modelled or re-measured.",
     ...(meta && meta.pendingHumans > 0 ? [`${meta.pendingHumans} further human ${meta.pendingHumans === 1 ? "corpus is" : "corpora are"} pending scoring and not drawn.`] : []),
     ...(preview ? ["Preview: the XSR v6.0.0 result is not shown or implied anywhere on this figure."] : []),
-    ...(claim.kind !== "none" ? [`Headline claim (K = ${claim.k}×): raw UTMOS/WER/tile non-regression verified via ${claim.rawCheckMode === "paired_clips" ? "paired clips.json bootstrap draws" : "receipt point-estimate fallback"}.`] : []),
+    ...(claim.rawCheckMode !== null
+      ? [
+          `Headline claim (K = ${claim.k ?? 1}×): raw UTMOS/WER/tile non-regression check = ${claim.rawCheckMode} (${
+            claim.rawCheckMode === "paired_clips"
+              ? "paired clips.json bootstrap draws"
+              : claim.rawCheckMode === "point_fallback"
+                ? "receipt point-estimate fallback"
+                : "missing raw inputs, neutral title"
+          }).`,
+        ]
+      : []),
     ...(dropped.length > 0 ? [`${dropped.length} marker${dropped.length === 1 ? " carries" : "s carry"} no label where the plot is too dense; hover a marker for its name.`] : []),
     ...(nospeed.length > 0 ? [`No speed measurement: ${nospeed.map(label).join(", ")}.`] : []),
   ];

@@ -6,12 +6,12 @@
 //   --preview draws the pre-release hero (only when no ranked xsr_v6 row exists); --speed-host picks the CPU axis machine.
 // Fails closed (exit 2) before writing anything if any rule is violated.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FailClosedError, parseLeaderboard } from "./loader.ts";
+import { FailClosedError, loadClipsDir, parseLeaderboard, parseSelectionDecision } from "./loader.ts";
 import { ALL_FIGURES, buildFigures } from "./figures/index.ts";
-import type { FigureKey } from "./figures/index.ts";
+import type { BuildOptions, FigureKey } from "./figures/index.ts";
 import type { ThemeName } from "./theme.ts";
 import { renderLeaderboardPage } from "./page.ts";
 import { toInlineSvg } from "./chart.ts";
@@ -30,6 +30,27 @@ function rsvg(args: readonly string[]): void {
   }
 }
 
+function claimBuildOpts(argv: readonly string[], input: string): BuildOptions {
+  const speedHost = arg("speed-host", argv);
+  const selPath = arg("selection-decision", argv);
+  const selectedEngineId = selPath ? parseSelectionDecision(readFileSync(resolve(selPath), "utf8")) : null;
+  const interimArg = arg("interim-ids", argv);
+  const interimIds = interimArg ? new Set(interimArg.split(",").map((s) => s.trim()).filter(Boolean)) : null;
+  const explicitClipsDir = arg("clips-dir", argv);
+  const defaultClipsDir = resolve(dirname(input), "../engines");
+  const clipsDir = explicitClipsDir ? resolve(explicitClipsDir) : existsSync(defaultClipsDir) ? defaultClipsDir : null;
+  const clipsByEngine = clipsDir ? loadClipsDir(clipsDir) : null;
+  return {
+    preview: argv.includes("--preview"),
+    ...(speedHost !== undefined ? { speedHost } : {}),
+    selectedEngineId,
+    // RT-60 m2: CLI requires explicit --selection-decision before awarding any headline claim to an xsr_v6_* row
+    requireSelectionDecision: true,
+    ...(interimIds ? { interimIds } : {}),
+    ...(clipsByEngine && clipsByEngine.size > 0 ? { clipsByEngine } : {}),
+  };
+}
+
 function readmeBuild(argv: readonly string[]): void {
   const input = resolve(arg("input", argv) ?? `${repo}/benchmarks/v6/summary/leaderboard_v6_superloss.json`);
   const root = resolve(arg("readme-root", argv) ?? repo);
@@ -37,8 +58,7 @@ function readmeBuild(argv: readonly string[]): void {
   if (lb.synthetic && !relative(`${repo}/docs`, `${root}/docs`).startsWith("..") && root === repo) {
     throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write into docs/. Pass --readme-root elsewhere.");
   }
-  const speedHost = arg("speed-host", argv);
-  const built = buildFigures(lb, ["hero"], ["dark", "light"], { preview: argv.includes("--preview"), ...(speedHost !== undefined ? { speedHost } : {}) });
+  const built = buildFigures(lb, ["hero"], ["dark", "light"], claimBuildOpts(argv, input));
   for (const f of built.figures) {
     if (f.unplaced.length > 0) throw new FailClosedError("labels", `${f.stem}: could not place labels for ${f.unplaced.join(", ")}`);
   }
@@ -77,14 +97,14 @@ function main(argv: readonly string[]): void {
   }
   // Build everything in memory first: all-or-nothing.
   const themes = (arg("themes", argv)?.split(",") ?? ["light", "dark"]) as ThemeName[];
-  const speedHost = arg("speed-host", argv);
-  const built = pageOnly ? null : buildFigures(lb, only, themes, { preview, ...(speedHost !== undefined ? { speedHost } : {}) });
+  const bOpts = claimBuildOpts(argv, input);
+  const built = pageOnly ? null : buildFigures(lb, only, themes, bOpts);
   if (preview && pageOnly) throw new FailClosedError("usage", "--preview never writes the leaderboard page");
 
   // Inline copies of the hero in the page (no namespace attribute: it would be a network-looking string).
   let hero: { light: string; dark: string } | null = null;
   if (built && !preview) {
-    const inline = buildFigures(lb, ["hero"], ["light", "dark"]).figures;
+    const inline = buildFigures(lb, ["hero"], ["light", "dark"], bOpts).figures;
     const pick = (th: string): string => (inline.find((f) => f.theme === th) as { svg: string }).svg;
     hero = { light: toInlineSvg(pick("light")), dark: toInlineSvg(pick("dark")) };
   }

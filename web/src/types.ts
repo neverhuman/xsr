@@ -1,6 +1,6 @@
 // Shared types for the XSR v6 web tooling. Type-only module: erased by Node's type stripping.
 
-export type Category = "real_human" | "xsr" | "oss_cpu" | "oss_gpu";
+export type Category = "real_human" | "xsr" | "oss_cpu" | "oss_gpu" | "interim";
 export type HardwareClass = "ground_truth" | "cpu_1core" | "gpu_cuda" | "gpu_metal";
 
 export const TERM_IDS = [
@@ -105,6 +105,21 @@ export interface Row {
 
   utmos: number | null;
   werPct: number | null;
+  /** Raw corpus-level hop-sweep 8-PC tile energy % from `tier_a_common_band.max_tile_8pc_hop_sweep_pct` (RT-60 B2). */
+  rawTilePct: number | null;
+  /** Explicit interim/non-release marker (e.g. Stage 2 dress-rehearsal row; never eligible for headline claim). */
+  interim: boolean;
+}
+
+export interface ClipsBootstrapDraws {
+  engineId: string;
+  uidListSha256: string;
+  seed: number;
+  nBoot: number;
+  compositeDraws: readonly number[];
+  utmosDraws: readonly number[] | null;
+  werPooledDraws: readonly number[] | null;
+  tileMaxHopDraws: readonly number[] | null;
 }
 
 export interface Leaderboard {
