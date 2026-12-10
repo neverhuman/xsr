@@ -1281,6 +1281,8 @@ def main() -> None:
                         )
                         l_sub_d2 = 3.0 * l_sub_d2_c + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
                     l_core = l_core + 10.0 * l_sub_sym + 0.05 * l_sub_d2 + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
+                elif cfg.effective_stft_sub_hops > 1:
+                    l_core = l_core + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
                     bg_m = res1.source_aux["burst_gate"].mean()
                     # Ramp L1 sparsity after step 400 so burst_head learns plosive locations before pruning non-plosives

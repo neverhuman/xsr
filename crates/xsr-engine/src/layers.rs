@@ -1036,7 +1036,7 @@ impl XsrModel {
                 )?,
             });
         }
-        let head_out = vc.effective_stft_sub_hops() * vc.spec_sub_stride();
+        let head_out = vc.head_out_dim();
         let (ap_alpha, room_floor, glottal_mod_head, burst_head, source_ctrl_head, sub_env_head) =
             if vc.is_source_true_v5() {
                 let raw_ap = voc_st.f32("ap_alpha_raw", &[4])?;

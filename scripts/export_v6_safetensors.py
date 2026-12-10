@@ -336,10 +336,21 @@ def validate_arch(arch: dict[str, Any], *, bundle_schema: str = BUNDLE_SCHEMA) -
         problems.append(f"hop {hop} is not a multiple of exc_stride {exc_stride}")
     cep_orders = int(v.get("cepstral_orders", 0) or 0) if v.get("source_true_v6") else 0
     sub_hops = max(int(v.get("stft_sub_hops", 1) or 1), 1) if cep_orders > 0 else 1
+    harm_mode = str(v.get("harm_filter_mode") or "")
     if cep_orders > fft // 2:
         problems.append(f"cepstral_orders {cep_orders} exceeds fft/2 {fft // 2}")
     if hop % sub_hops != 0:
         problems.append(f"hop {hop} is not a multiple of stft_sub_hops {sub_hops}")
+    if cep_orders > 0:
+        if harm_mode not in ("hilbert_logm_v1", "cepstral_flat_v1"):
+            problems.append(
+                f"source_true_v6 with cepstral_orders={cep_orders} requires explicit harm_filter_mode "
+                f"('hilbert_logm_v1' or 'cepstral_flat_v1'), got {harm_mode!r}"
+            )
+        elif harm_mode == "hilbert_logm_v1" and (cep_orders < 2 or sub_hops not in (1, 2)):
+            problems.append(f"invalid hilbert_logm_v1 parameters cep_orders={cep_orders}, sub_hops={sub_hops}")
+    elif harm_mode not in ("", "legacy"):
+        problems.append(f"unexpected harm_filter_mode {harm_mode!r} with cepstral_orders == 0")
     geom = (int(v.get("sample_rate", 0)), hop, fft, win, int(v["n_mels"]))
     if geom not in (
         (24_000, 256, 1024, 1024, 100),
