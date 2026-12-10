@@ -13,16 +13,19 @@ Bundle contract (`xsr.bundle/v1`, mirroring JSR's SHA-256 safetensors contract):
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
 import re
 import shutil
+from typing import Any
 
 import torch
 from safetensors.torch import save_file
 
 from xsr.models.acoustic import AcousticConfig, XsrAcousticModel
+from xsr.models.conformer import ConformerConfig
 from xsr.models.vocos import VocosConfig, XsrVocos
 
 SCHEMA = "xsr.bundle/v1"
@@ -31,6 +34,126 @@ SCHEMA_V3 = "xsr.bundle/v3"
 SCHEMA_V4 = "xsr.bundle/v4"
 SCHEMA_V5 = "xsr.bundle/v5"
 SCHEMA_V6 = "xsr.bundle/v6"
+
+DEFAULT_STUDIO_VOICE_CATALOG: dict[str, Any] = {
+    "default": "jenny",
+    "voices": [{"id": "jenny", "name": "Jenny Studio", "speaker": 0}],
+}
+
+ACOUSTIC_SD_PRIORITY: tuple[str, ...] = (
+    "acoustic_swa",
+    "swa",
+    "acoustic_ema",
+    "ema",
+    "acoustic",
+    "model",
+)
+E2E_VOCODER_SD_PRIORITY: tuple[str, ...] = (
+    "vocoder_swa",
+    "vocos_swa",
+    "vocoder_ema",
+    "vocos_ema",
+    "vocoder",
+    "vocos",
+)
+VOCODER_SD_PRIORITY: tuple[str, ...] = (
+    "vocoder_swa",
+    "vocos_swa",
+    "gen_swa",
+    "swa",
+    "vocoder_ema",
+    "vocos_ema",
+    "gen_ema",
+    "ema",
+    "vocoder",
+    "vocos",
+    "gen",
+    "model",
+)
+
+
+def extract_state_dict(ck: dict[str, Any], keys: tuple[str, ...]) -> tuple[dict[str, torch.Tensor], str]:
+    """Select the highest-priority non-empty state_dict from a checkpoint (preferring SWA over EMA/raw)."""
+    for key in keys:
+        val = ck.get(key)
+        if isinstance(val, dict) and len(val) > 0:
+            return val, key
+    raise KeyError(f"None of state_dict keys {keys} found as non-empty dict (available: {sorted(ck.keys())})")
+
+
+def vocos_config_from_dict(cfg_d: dict[str, Any] | VocosConfig) -> VocosConfig:
+    """Construct ``VocosConfig`` safely from a checkpoint dict, ignoring extra metadata keys."""
+    if isinstance(cfg_d, VocosConfig):
+        return cfg_d
+    from_dict = getattr(VocosConfig, "from_dict", None)
+    if callable(from_dict):
+        return from_dict(cfg_d)
+    valid = {f.name for f in dataclasses.fields(VocosConfig)}
+    filtered = {k: v for k, v in cfg_d.items() if k in valid}
+    return VocosConfig(**filtered)
+
+
+def acoustic_config_from_dict(cfg_d: dict[str, Any] | AcousticConfig) -> AcousticConfig:
+    """Construct ``AcousticConfig`` safely from a checkpoint dict, ignoring extra metadata keys."""
+    if isinstance(cfg_d, AcousticConfig):
+        return cfg_d
+    valid_ac = {f.name for f in dataclasses.fields(AcousticConfig)}
+    valid_cf = {f.name for f in dataclasses.fields(ConformerConfig)}
+    filtered = {k: v for k, v in cfg_d.items() if k in valid_ac}
+    for sub in ("text_enc", "decoder"):
+        if isinstance(filtered.get(sub), dict):
+            filtered[sub] = {k: v for k, v in filtered[sub].items() if k in valid_cf}
+    return AcousticConfig.from_dict(filtered)
+
+
+def load_models_from_checkpoints(
+    *,
+    e2e_ckpt: str = "",
+    acoustic_ckpt: str = "",
+    vocoder_ckpt: str = "",
+) -> tuple[XsrAcousticModel, XsrVocos, dict[str, str]]:
+    """Load evaluation-mode Acoustic + Vocos models, preferring Pure Convex SWA weights when present."""
+    if e2e_ckpt:
+        ck = torch.load(e2e_ckpt, map_location="cpu", weights_only=False)
+        if "acoustic_cfg" in ck and "vocos_cfg" in ck:
+            ac_cfg_d, voc_cfg_d = ck["acoustic_cfg"], ck["vocos_cfg"]
+            ac_sd, ac_key = extract_state_dict(ck, ACOUSTIC_SD_PRIORITY)
+            voc_sd, voc_key = extract_state_dict(ck, E2E_VOCODER_SD_PRIORITY)
+        elif "cfg" in ck and "vocoder_cfg" in ck:
+            # XSR v4/v5/v6 Stage 2/3 / QAT E2E checkpoint format
+            ac_cfg_d, voc_cfg_d = ck["cfg"], ck["vocoder_cfg"]
+            ac_sd, ac_key = extract_state_dict(ck, ACOUSTIC_SD_PRIORITY)
+            voc_sd, voc_key = extract_state_dict(ck, E2E_VOCODER_SD_PRIORITY)
+        elif "cfg" in ck and isinstance(ck["cfg"], dict) and "acoustic_cfg" in ck["cfg"] and "vocos_cfg" in ck["cfg"]:
+            ac_cfg_d, voc_cfg_d = ck["cfg"]["acoustic_cfg"], ck["cfg"]["vocos_cfg"]
+            src, src_key = extract_state_dict(ck, ("swa", "ema", "model"))
+            ac_sd = {k[len("acoustic.") :]: v for k, v in src.items() if k.startswith("acoustic.")}
+            voc_sd = {k[len("vocos.") :]: v for k, v in src.items() if k.startswith("vocos.")}
+            ac_key, voc_key = f"{src_key}:acoustic.", f"{src_key}:vocos."
+        else:
+            raise ValueError(f"Unrecognized e2e checkpoint keys: {sorted(ck.keys())}")
+        ac = XsrAcousticModel(acoustic_config_from_dict(ac_cfg_d)).eval()
+        ac.load_state_dict(ac_sd)
+        if "prosody_whitening" in ck and hasattr(ac, "set_prosody_whitening"):
+            ac.set_prosody_whitening(ck["prosody_whitening"])
+        voc = XsrVocos(vocos_config_from_dict(voc_cfg_d)).eval()
+        voc.load_state_dict(voc_sd)
+        return ac, voc, {"acoustic_key": ac_key, "vocoder_key": voc_key}
+
+    if not acoustic_ckpt or not vocoder_ckpt:
+        raise ValueError("pass either --e2e-ckpt or both --acoustic-ckpt and --vocoder-ckpt")
+    ack = torch.load(acoustic_ckpt, map_location="cpu", weights_only=False)
+    vck = torch.load(vocoder_ckpt, map_location="cpu", weights_only=False)
+    ac = XsrAcousticModel(acoustic_config_from_dict(ack.get("acoustic_cfg", ack["cfg"]))).eval()
+    ac_sd, ac_key = extract_state_dict(ack, ACOUSTIC_SD_PRIORITY)
+    ac.load_state_dict(ac_sd)
+    if "prosody_whitening" in ack and hasattr(ac, "set_prosody_whitening"):
+        ac.set_prosody_whitening(ack["prosody_whitening"])
+    voc_cfg_d = vck.get("vocoder_cfg", vck.get("vocos_cfg", vck["cfg"]))
+    voc = XsrVocos(vocos_config_from_dict(voc_cfg_d)).eval()
+    voc_sd, voc_key = extract_state_dict(vck, VOCODER_SD_PRIORITY)
+    voc.load_state_dict(voc_sd)
+    return ac, voc, {"acoustic_key": ac_key, "vocoder_key": voc_key}
 
 
 def sha256_file(path: str) -> str:
@@ -116,6 +239,23 @@ def export_bundle(
             else (SCHEMA_V4 if is_v4 else (SCHEMA_V3 if is_v3 else (SCHEMA_V2 if voice_catalog is not None else SCHEMA)))
         )
     )
+    if voice_catalog is None and schema in (SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6):
+        # Rust ArchConfig::validate requires a voice_catalog on schema v2..v6 bundles.
+        from xsr.audio_profile import NATIVE_V2, V2_24K, V2_48K
+
+        cfg = vocos.cfg
+        prof = cfg.feature_profile
+        if (
+            prof in (NATIVE_V2, V2_24K, V2_48K)
+            and cfg.win_samples == prof.synthesis_window
+            and cfg.periodic_hann
+            and cfg.soft_cubic_head
+            and acoustic.cfg.num_speakers >= 1
+        ):
+            voice_catalog = {
+                "default": DEFAULT_STUDIO_VOICE_CATALOG["default"],
+                "voices": [dict(v) for v in DEFAULT_STUDIO_VOICE_CATALOG["voices"]],
+            }
     if voice_catalog is not None:
         from xsr.audio_profile import NATIVE_V2, V2_24K, V2_48K
 
@@ -159,6 +299,23 @@ def export_bundle(
             "ap_logit_mean": [float(x) for x in acoustic.wh_ap_mean.tolist()],
             "ap_logit_std": [float(x) for x in acoustic.wh_ap_std.tolist()],
         }
+    if voice_catalog is None and schema in (SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6):
+        # Rust ArchConfig::validate requires a voice_catalog on schema v2..v6 bundles.
+        from xsr.audio_profile import NATIVE_V2, V2_24K, V2_48K
+
+        cfg = vocos.cfg
+        prof = cfg.feature_profile
+        if (
+            prof in (NATIVE_V2, V2_24K, V2_48K)
+            and cfg.win_samples == prof.synthesis_window
+            and cfg.periodic_hann
+            and cfg.soft_cubic_head
+            and acoustic.cfg.num_speakers >= 1
+        ):
+            voice_catalog = {
+                "default": DEFAULT_STUDIO_VOICE_CATALOG["default"],
+                "voices": [dict(v) for v in DEFAULT_STUDIO_VOICE_CATALOG["voices"]],
+            }
     if voice_catalog is not None:
         arch["voice_catalog"] = voice_catalog
     if post is not None:
@@ -214,40 +371,15 @@ def main() -> None:
     ap.add_argument("--post-json", help="JSON Tier-0 broadcast post-processing config")
     a = ap.parse_args()
 
-    if a.e2e_ckpt:
-        ck = torch.load(a.e2e_ckpt, map_location="cpu", weights_only=False)
-        if "acoustic_cfg" in ck and "vocos_cfg" in ck:
-            ac_cfg_d, voc_cfg_d = ck["acoustic_cfg"], ck["vocos_cfg"]
-            ac_sd, voc_sd = ck.get("ema", ck["acoustic"]), ck.get("vocoder_ema", ck["vocos"])
-        elif "cfg" in ck and "vocoder_cfg" in ck:
-            # XSR v4.0.0 Stage 3 / QAT E2E checkpoint format
-            ac_cfg_d, voc_cfg_d = ck["cfg"], ck["vocoder_cfg"]
-            ac_sd = ck.get("ema") or ck.get("acoustic") or ck.get("model")
-            voc_sd = ck.get("vocoder_ema") or ck.get("vocoder") or ck.get("vocos")
-        elif "cfg" in ck and "acoustic_cfg" in ck["cfg"] and "vocos_cfg" in ck["cfg"]:
-            ac_cfg_d, voc_cfg_d = ck["cfg"]["acoustic_cfg"], ck["cfg"]["vocos_cfg"]
-            src = ck.get("ema", ck["model"])
-            ac_sd = {k[len("acoustic.") :]: v for k, v in src.items() if k.startswith("acoustic.")}
-            voc_sd = {k[len("vocos.") :]: v for k, v in src.items() if k.startswith("vocos.")}
-        else:
-            raise ValueError(f"Unrecognized e2e checkpoint keys: {sorted(ck.keys())}")
-        ac = XsrAcousticModel(AcousticConfig.from_dict(ac_cfg_d)).eval()
-        ac.load_state_dict(ac_sd)
-        if "prosody_whitening" in ck and hasattr(ac, "set_prosody_whitening"):
-            ac.set_prosody_whitening(ck["prosody_whitening"])
-        voc = XsrVocos(VocosConfig(**voc_cfg_d)).eval()
-        voc.load_state_dict(voc_sd)
-    else:
-        if not a.acoustic_ckpt or not a.vocoder_ckpt:
-            raise ValueError("pass either --e2e-ckpt or both --acoustic-ckpt and --vocoder-ckpt")
-        ack = torch.load(a.acoustic_ckpt, map_location="cpu", weights_only=False)
-        vck = torch.load(a.vocoder_ckpt, map_location="cpu", weights_only=False)
-        ac = XsrAcousticModel(AcousticConfig.from_dict(ack["cfg"])).eval()
-        ac.load_state_dict(ack.get("ema", ack.get("acoustic", ack.get("model"))))
-        if "prosody_whitening" in ack and hasattr(ac, "set_prosody_whitening"):
-            ac.set_prosody_whitening(ack["prosody_whitening"])
-        voc = XsrVocos(VocosConfig(**vck.get("vocoder_cfg", vck["cfg"]))).eval()
-        voc.load_state_dict(vck.get("vocoder_ema", vck.get("gen_ema", vck.get("ema", vck.get("gen", vck.get("model"))))))
+    ac, voc, weight_sources = load_models_from_checkpoints(
+        e2e_ckpt=a.e2e_ckpt,
+        acoustic_ckpt=a.acoustic_ckpt,
+        vocoder_ckpt=a.vocoder_ckpt,
+    )
+    print(
+        f"[export] Selected weights: acoustic={weight_sources['acoustic_key']!r}, "
+        f"vocoder={weight_sources['vocoder_key']!r}"
+    )
 
     catalog = None
     if a.voice_catalog:

@@ -70,6 +70,8 @@ from eval_v5_gate import (
 )
 
 SR = 48_000
+DEFAULT_V6_CACHE_DIR = "/mnt/xbabe3-external/xsr/v6_studio/cache_jenny_48k"
+DEFAULT_V6_SPLITS_JSON = "/mnt/xbabe3-external/xsr/v6_studio/refbank/splits_v6.json"
 
 V5_COMPLEX_SUITE = [
     (
@@ -543,12 +545,23 @@ def measure_speed15x_pause_and_jitter(
 
 
 def load_sentinel_transfer_ratio(sentinel_receipt_path: str) -> dict[str, Any]:
-    """Read 30% frozen-sentinel anti-Goodhart transfer ratio `T = delta_sentinel / delta_active`."""
+    """Read 30% frozen-sentinel anti-Goodhart transfer ratio `T = delta_sentinel / delta_active`.
+
+    Prefers the conservative worst-family ``transfer_ratio_min`` over aggregate ``transfer_ratio``
+    so fail-closed gating cannot hide a single-family Goodhart collapse behind a mean.
+    """
     if not sentinel_receipt_path or not os.path.exists(sentinel_receipt_path):
-        return {"source": None, "transfer_ratio": None, "sentinel_fraction": 0.30}
+        return {
+            "source": None,
+            "source_key": None,
+            "transfer_ratio": None,
+            "transfer_ratio_min": None,
+            "sentinel_fraction": 0.30,
+        }
     data = json.loads(Path(sentinel_receipt_path).read_text(encoding="utf-8"))
     ratio = None
-    for key in ("transfer_ratio", "transfer_ratio_min", "sentinel_transfer_ratio"):
+    source_key = None
+    for key in ("transfer_ratio_min", "transfer_ratio", "sentinel_transfer_ratio"):
         raw = data.get(key)
         if raw is None:
             continue
@@ -558,13 +571,235 @@ def load_sentinel_transfer_ratio(sentinel_receipt_path: str) -> dict[str, Any]:
             continue
         if math.isfinite(parsed):
             ratio = parsed
+            source_key = key
             break
+    raw_min = data.get("transfer_ratio_min")
+    try:
+        parsed_min = float(raw_min) if raw_min is not None and math.isfinite(float(raw_min)) else None
+    except (TypeError, ValueError):
+        parsed_min = None
     return {
         "source": sentinel_receipt_path,
+        "source_key": source_key,
         "transfer_ratio": round(ratio, 4) if ratio is not None else None,
+        "transfer_ratio_min": round(parsed_min, 4) if parsed_min is not None else None,
         "sentinel_fraction": float(data.get("sentinel_fraction", 0.30)),
         "n_active": data.get("n_active"),
         "n_sentinel": data.get("n_sentinel"),
+    }
+
+
+def _finite_float_or_none(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _valid_ci95_or_none(val: Any) -> list[float] | None:
+    if not isinstance(val, (list, tuple)) or len(val) != 2:
+        return None
+    lo = _finite_float_or_none(val[0])
+    hi = _finite_float_or_none(val[1])
+    if lo is None or hi is None or lo > hi:
+        return None
+    return [round(lo, 6), round(hi, 6)]
+
+
+def load_v6_eval_splits_rows(
+    cache_dir: str | Path,
+    *,
+    splits_json: str | Path | None = DEFAULT_V6_SPLITS_JSON,
+    splits_sha256: str = "",
+    allow_unsplit_smoke: bool = False,
+    max_test: int = 153,
+    max_dev: int = 20,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Load Jenny eval manifests enforcing fail-closed ``splits_v6.json`` ``test_153_uids`` (zero v5/train leakage)."""
+    cdir = Path(cache_dir)
+    test_manifest = cdir / "manifest_test.jsonl"
+    dev_manifest = cdir / "manifest_dev.jsonl"
+    if not test_manifest.exists() or not dev_manifest.exists():
+        raise FileNotFoundError(f"missing manifest_test.jsonl or manifest_dev.jsonl in {cdir}")
+
+    raw_test_rows = [json.loads(l) for l in test_manifest.read_text(encoding="utf-8").splitlines() if l.strip()]
+    raw_dev_rows = [json.loads(l) for l in dev_manifest.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+    sp_str = str(splits_json).strip() if splits_json is not None else ""
+    if not sp_str:
+        if not allow_unsplit_smoke:
+            raise ValueError(
+                "Fail-closed: --splits-json splits_v6.json is required to enforce locked test_153_uids "
+                "(pass --allow-unsplit-smoke ONLY for synthetic unit smoke tests)."
+            )
+        return (
+            raw_test_rows[:max_test],
+            raw_dev_rows[:max_dev],
+            {
+                "enforced": False,
+                "allow_unsplit_smoke": True,
+                "splits_json": None,
+                "manifest_sha256": None,
+                "test_153_count": len(raw_test_rows[:max_test]),
+                "zero_train_leakage": None,
+            },
+        )
+
+    from xsr.hvo6.splits import load_and_verify_splits
+
+    payload = load_and_verify_splits(sp_str, expected_sha256=splits_sha256.strip() or None)
+    splits = payload["splits"]
+    train_uids = set(splits["train"])
+    locked_test_uids = set(splits["locked_test"])
+    excluded_dup_uids = {
+        str(r["uid"])
+        for r in (payload.get("excluded_cross_split_text_duplicates") or [])
+        if isinstance(r, dict) and r.get("uid")
+    }
+
+    lts = payload.get("locked_test_subsets") or {}
+    test_153_uids = lts.get("test_153_uids")
+    if not isinstance(test_153_uids, list) or len(test_153_uids) == 0:
+        raise ValueError(f"Fail-closed: missing non-empty locked_test_subsets.test_153_uids in {sp_str}")
+    if len(set(test_153_uids)) != len(test_153_uids):
+        raise ValueError(f"Fail-closed: duplicate UIDs in locked_test_subsets.test_153_uids ({sp_str})")
+    test_153_set = set(test_153_uids)
+    not_in_locked = test_153_set - locked_test_uids
+    if not_in_locked:
+        raise ValueError(
+            f"Fail-closed: {len(not_in_locked)} test_153_uids are not in splits.locked_test "
+            f"(e.g. {sorted(not_in_locked)[:5]})"
+        )
+    leaked_t153 = test_153_set & (train_uids | excluded_dup_uids)
+    if leaked_t153:
+        raise ValueError(
+            f"Fail-closed: {len(leaked_t153)} test_153_uids leaked into train/excluded duplicates "
+            f"(e.g. {sorted(leaked_t153)[:5]})"
+        )
+
+    # Reject any cache manifest that leaks training UIDs (e.g. stale v5 cache mismatch)
+    test_by_uid: dict[str, dict[str, Any]] = {}
+    for row in raw_test_rows:
+        uid = str(row["uid"])
+        if uid in train_uids or uid in excluded_dup_uids:
+            raise ValueError(f"Fail-closed: cache manifest_test.jsonl leaked train/excluded UID {uid!r} ({cdir})")
+        test_by_uid[uid] = row
+
+    dev_by_uid: dict[str, dict[str, Any]] = {}
+    for row in raw_dev_rows:
+        uid = str(row["uid"])
+        if uid in train_uids or uid in excluded_dup_uids:
+            raise ValueError(f"Fail-closed: cache manifest_dev.jsonl leaked train/excluded UID {uid!r} ({cdir})")
+        dev_by_uid[uid] = row
+
+    missing_test = [u for u in test_153_uids if u not in test_by_uid]
+    if missing_test:
+        raise ValueError(
+            f"Fail-closed: {len(missing_test)}/{len(test_153_uids)} locked test_153_uids missing from "
+            f"{test_manifest} (e.g. {missing_test[:5]})"
+        )
+    ordered_test_rows = [test_by_uid[u] for u in test_153_uids]
+
+    allowed_dev_order = list(splits["model_select"]) + list(splits["controller_dev"])
+    ordered_dev_rows = [dev_by_uid[u] for u in allowed_dev_order if u in dev_by_uid]
+    if not ordered_dev_rows:
+        raise ValueError(
+            f"Fail-closed: 0 dev rows in {dev_manifest} matched splits.model_select/controller_dev"
+        )
+
+    uid_list_sha = hashlib.sha256(("\n".join(test_153_uids) + "\n").encode("utf-8")).hexdigest()
+    audit = {
+        "enforced": True,
+        "allow_unsplit_smoke": False,
+        "splits_json": str(Path(sp_str).resolve()),
+        "manifest_sha256": payload["manifest_sha256"],
+        "test_153_total": len(test_153_uids),
+        "test_153_selected": len(ordered_test_rows[:max_test]),
+        "dev_selected": len(ordered_dev_rows[:max_dev]),
+        "test_153_uids_sha256": uid_list_sha,
+        "zero_train_leakage": True,
+    }
+    return ordered_test_rows[:max_test], ordered_dev_rows[:max_dev], audit
+
+
+def load_v3_superloss_receipt(v3_receipt_path: str) -> dict[str, Any] | None:
+    """Load an optional `/v3` Super-Loss benchmark receipt (`xsr.tts_benchmark_entry/v6`)."""
+    if not v3_receipt_path or not str(v3_receipt_path).strip():
+        return None
+    p = Path(v3_receipt_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Fail-closed: --v3-receipt not found: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    sl = raw.get("v6_super_loss") if isinstance(raw.get("v6_super_loss"), dict) else raw
+    formula_version = str(sl.get("formula_version") or "")
+    composite_score = _finite_float_or_none(sl.get("composite_score"))
+    composite_ci95 = _valid_ci95_or_none(sl.get("composite_ci95"))
+    heldout_score = _finite_float_or_none(sl.get("heldout_composite_score"))
+    heldout_ci95 = _valid_ci95_or_none(sl.get("heldout_ci95"))
+
+    sent = raw.get("anti_goodhart_sentinel") if isinstance(raw.get("anti_goodhart_sentinel"), dict) else {}
+    econ = raw.get("economics") if isinstance(raw.get("economics"), dict) else {}
+    energy_mj = _finite_float_or_none(econ.get("energy_mj_per_audio_sec"))
+    energy_j = round(energy_mj / 1000.0, 6) if energy_mj is not None else None
+
+    return {
+        "source_path": str(p.resolve()),
+        "source_sha256": _sha256_file(p),
+        "engine_id": raw.get("engine_id"),
+        "schema_version": raw.get("schema_version"),
+        "formula_version": formula_version,
+        "formula_version_sha256": sl.get("formula_version_sha256"),
+        "is_v3": formula_version == "xsr.hpl_v6_superloss/v3",
+        "composite_score": round(composite_score, 6) if composite_score is not None else None,
+        "composite_ci95": composite_ci95,
+        "heldout_composite_score": round(heldout_score, 6) if heldout_score is not None else None,
+        "heldout_ci95": heldout_ci95,
+        "term_breakdown": sl.get("term_breakdown"),
+        "receipt_sentinel_p_human": _finite_float_or_none(sent.get("frozen_sentinel_p_human")),
+        "receipt_sentinel_version": sent.get("sentinel_version"),
+        "receipt_sentinel_eval_protocol": sent.get("sentinel_eval_protocol"),
+        "receipt_sentinel_out_of_sample": sent.get("sentinel_out_of_sample"),
+        "energy_mj_per_audio_sec": round(energy_mj, 3) if energy_mj is not None else None,
+        "joules_per_audio_sec_modelled": energy_j,
+    }
+
+
+def score_sentinel_common_v6_wavs(
+    wav_paths: list[Path],
+    sentinel_joblib: str,
+    *,
+    engine_id: str | None = None,
+    workers: int = 1,
+) -> dict[str, Any] | None:
+    """Score candidate WAVs with frozen common-band ``sentinel_common_v6.joblib`` (RT-40 cross-fitted)."""
+    if not sentinel_joblib or not str(sentinel_joblib).strip():
+        return None
+    p = Path(sentinel_joblib)
+    if not p.is_file():
+        raise FileNotFoundError(f"Fail-closed: --sentinel-joblib not found: {p}")
+    from build_sentinel_common_v6 import score_wavs_sentinel_common
+
+    res = score_wavs_sentinel_common(wav_paths, p, workers=workers, engine_id=engine_id or None)
+    p_mean = _finite_float_or_none(res.get("p_human_mean"))
+    p_med = _finite_float_or_none(res.get("p_human_median"))
+    p_hgb = _finite_float_or_none(res.get("p_human_hgb_mean"))
+    p_lr = _finite_float_or_none(res.get("p_human_lr_mean"))
+    return {
+        "joblib_path": str(p.resolve()),
+        "joblib_sha256": _sha256_file(p),
+        "engine_id": engine_id or None,
+        "n": int(res.get("n", 0)),
+        "p_human_mean": round(p_mean, 5) if p_mean is not None else None,
+        "p_human_median": round(p_med, 5) if p_med is not None else None,
+        "p_human_hgb_mean": round(p_hgb, 5) if p_hgb is not None else None,
+        "p_human_lr_mean": round(p_lr, 5) if p_lr is not None else None,
+        "sentinel_version": res.get("sentinel_version"),
+        "sentinel_eval_protocol": res.get("sentinel_eval_protocol"),
+        "sentinel_out_of_sample": bool(res.get("sentinel_out_of_sample", False)),
+        "sentinel_instrument_stats": res.get("sentinel_instrument_stats"),
     }
 
 
@@ -585,12 +820,18 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--xsr-bin", required=True, help="Path to exported Pure-Rust `xsr` CLI binary")
     ap.add_argument("--model", required=True, help="Path to exported Pure-Rust SafeTensors bundle directory")
-    ap.add_argument("--cache-dir", default="/mnt/xbabe3-external/xsr/v5_studio/cache")
+    ap.add_argument("--cache-dir", default=DEFAULT_V6_CACHE_DIR)
+    ap.add_argument("--splits-json", default=DEFAULT_V6_SPLITS_JSON, help="Verified splits_v6.json enforcing exact locked test_153_uids (zero v5 cache leakage)")
+    ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
+    ap.add_argument("--allow-unsplit-smoke", action="store_true", help="Allow running without --splits-json ONLY for synthetic unit smoke tests")
     ap.add_argument("--dev-clean100-json", default=str(REPO_ROOT / "docs" / "paper" / "data" / "prompts" / "dev_clean100_cased.json"))
     ap.add_argument("--out-dir", required=True, help="Output directory for renders and `hsi_v6_receipt.json`")
     ap.add_argument("--paired-wav-dir", default="", help="Optional vocoder-paired test WAV dir vs L0 for exact 2 ms W1")
     ap.add_argument("--jpc-frozen", default="", help="Path to sealed `jpc_frozen_v5.joblib` (or v6) anti-Goodhart auditor")
-    ap.add_argument("--sentinel-receipt", default="", help="JSON receipt containing 30%% frozen-sentinel transfer_ratio")
+    ap.add_argument("--sentinel-receipt", default="", help="JSON receipt containing 30%% frozen-sentinel transfer_ratio_min")
+    ap.add_argument("--v3-receipt", default="", help="Optional /v3 Super-Loss benchmark receipt JSON (xsr.tts_benchmark_entry/v6)")
+    ap.add_argument("--sentinel-joblib", default="", help="Optional frozen sentinel_common_v6.joblib for cross-fitted common-band P(human)")
+    ap.add_argument("--engine-id", default="", help="Optional engine_id for RT-40 cross-fitted sentinel routing (e.g. xsr_v6_0_0_int8)")
     ap.add_argument("--rust-encode-bin", default="")
     ap.add_argument("--prec", default="int8", choices=["int8", "fp32"])
     ap.add_argument("--max-test", type=int, default=153)
@@ -633,14 +874,28 @@ def main() -> int:
         print(f"ERROR: missing --model directory {model_dir}", file=sys.stderr)
         return 2
 
-    test_manifest = cache_dir / "manifest_test.jsonl"
-    dev_manifest = cache_dir / "manifest_dev.jsonl"
-    if not test_manifest.exists() or not dev_manifest.exists():
-        print(f"ERROR: missing manifest_test.jsonl or manifest_dev.jsonl in {cache_dir}", file=sys.stderr)
+    try:
+        test_rows, dev_rows, splits_audit = load_v6_eval_splits_rows(
+            cache_dir,
+            splits_json=args.splits_json,
+            splits_sha256=args.splits_sha256,
+            allow_unsplit_smoke=args.allow_unsplit_smoke,
+            max_test=args.max_test,
+            max_dev=args.max_dev,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    test_rows = [json.loads(l) for l in test_manifest.read_text(encoding="utf-8").splitlines() if l.strip()][: args.max_test]
-    dev_rows = [json.loads(l) for l in dev_manifest.read_text(encoding="utf-8").splitlines() if l.strip()][: args.max_dev]
+    try:
+        v3_res = load_v3_superloss_receipt(args.v3_receipt)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        print(f"ERROR: invalid --v3-receipt: {exc}", file=sys.stderr)
+        return 2
+
+    if args.sentinel_joblib and not Path(args.sentinel_joblib).is_file():
+        print(f"ERROR: missing --sentinel-joblib {args.sentinel_joblib}", file=sys.stderr)
+        return 2
 
     pool = test_rows + dev_rows
     multi_rows = []
@@ -770,6 +1025,14 @@ def main() -> int:
         if p1x is not None and p15x is not None and math.isfinite(p1x) and math.isfinite(p15x):
             jpc_speed_delta = round(abs(float(p15x) - float(p1x)), 4)
     sentinel_res = load_sentinel_transfer_ratio(args.sentinel_receipt)
+    sentinel_common_res = None
+    if args.sentinel_joblib:
+        sentinel_common_res = score_sentinel_common_v6_wavs(
+            [p for _, _, p in test_items],
+            args.sentinel_joblib,
+            engine_id=args.engine_id or None,
+            workers=1,
+        )
 
     # ------------------------------------------------------------------
     # Fail-Closed v6 Gate Table
@@ -841,6 +1104,37 @@ def main() -> int:
         _gate_entry("bench_1core.rtfx_median", bench_res.get("rtfx_median"), f">= {args.min_rtfx:.1f}x RT", (bench_res["rtfx_median"] >= args.min_rtfx) if bench_res.get("rtfx_median") is not None else None),
         _gate_entry("bench_1core.ttfa_ms_median", bench_res.get("ttfa_ms_median"), f"<= {args.max_ttfa_ms:.1f} ms", (bench_res["ttfa_ms_median"] <= args.max_ttfa_ms) if bench_res.get("ttfa_ms_median") is not None else None),
     ]
+    if splits_audit.get("enforced"):
+        gates.append(_gate_entry(
+            "v6.splits_test153_verified",
+            f"{splits_audit['test_153_selected']}/{splits_audit['test_153_total']} (0 leak)",
+            "splits_v6 locked test_153",
+            bool(splits_audit.get("zero_train_leakage")),
+        ))
+    if v3_res is not None:
+        v3_comp = v3_res.get("composite_score")
+        v3_held = v3_res.get("heldout_composite_score")
+        gates.append(_gate_entry(
+            "v6.v3_superloss_composite",
+            v3_comp,
+            "finite (xsr.hpl_v6_superloss/v3)",
+            bool(v3_res.get("is_v3") and v3_comp is not None),
+        ))
+        gates.append(_gate_entry(
+            "v6.v3_heldout_subscore",
+            v3_held,
+            "finite (untrained heldout /v3)",
+            bool(v3_res.get("is_v3") and v3_held is not None),
+        ))
+    if sentinel_common_res is not None:
+        sc_ph = sentinel_common_res.get("p_human_mean")
+        sc_oos = bool(sentinel_common_res.get("sentinel_out_of_sample"))
+        gates.append(_gate_entry(
+            "v6.sentinel_common_p_human",
+            sc_ph,
+            "finite OOS (sentinel_common_v6)",
+            bool(sc_ph is not None and sc_oos),
+        ))
     if track_a_res.get("is_track_a") or args.track_a_ref_bundle:
         gates.append(_gate_entry("v6.track_a_structural_invariance", track_a_res.get("pass"), "True", bool(track_a_res.get("pass"))))
     if corruption_res is not None:
@@ -853,6 +1147,21 @@ def main() -> int:
 
     overall_pass = all(g["status"] == "PASS" for g in gates)
     print_v6_gate_table(gates)
+    if v3_res is not None or sentinel_common_res is not None:
+        print("[Gate-v6] Optional /v3 Super-Loss & Cross-Fitted Sentinel Summary:")
+        if v3_res is not None:
+            print(
+                f"  /v3 formula={v3_res.get('formula_version')} | "
+                f"composite={v3_res.get('composite_score')} CI95={v3_res.get('composite_ci95')} | "
+                f"heldout={v3_res.get('heldout_composite_score')} CI95={v3_res.get('heldout_ci95')}"
+            )
+        if sentinel_common_res is not None:
+            print(
+                f"  sentinel_common_v6 P(human)={sentinel_common_res.get('p_human_mean')} "
+                f"(med={sentinel_common_res.get('p_human_median')}, "
+                f"protocol={sentinel_common_res.get('sentinel_eval_protocol')}, "
+                f"oos={sentinel_common_res.get('sentinel_out_of_sample')})"
+            )
 
     receipt = {
         "schema": "xsr.hsi/v6",
@@ -862,6 +1171,9 @@ def main() -> int:
         "model_dir": str(args.model),
         "manifest_sha256": _sha256_file(model_dir / "MANIFEST.json"),
         "prec": args.prec,
+        "splits_v6": splits_audit,
+        "v3_superloss": v3_res,
+        "sentinel_common_v6": sentinel_common_res,
         "audit_jenny_l0_v5": l0_audit,
         "v6_ridge_12khz": ridge_res,
         "v6_breath_corr": breath_res,
