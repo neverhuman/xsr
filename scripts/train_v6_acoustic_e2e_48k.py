@@ -232,7 +232,12 @@ from xsr.models.vocos import (
     warmstart_vocos_v6_from_v5,
 )
 from xsr.qat import apply_int8_qat
-from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_gen_fm_loss
+from xsr.super_authentic_loss import (
+    FrozenWavLMCritic,
+    hinge_disc_loss,
+    hinge_gen_fm_loss,
+    modulation_spectrum_loss,
+)
 
 # Clean v6 hvo6 imports (Lanes 1 & 2)
 try:
@@ -1405,6 +1410,16 @@ def main() -> None:
     ap.add_argument("--log-every", type=int, default=50)
     ap.add_argument("--wavlm-model", default="microsoft/wavlm-base-plus")
     ap.add_argument("--no-wavlm", action="store_true")
+    ap.add_argument("--use-slm-disc", action="store_true",
+                    help="v6.1: train FrozenWavLMCritic.slm_head as a StyleTTS2-style WavLM adversarial discriminator on Route A & B (zero Rust inference cost)")
+    ap.add_argument("--slm-adv-weight", type=float, default=0.5,
+                    help="Generator adversarial weight on WavLM SLM discriminator when --use-slm-disc is enabled")
+    ap.add_argument("--mel-l1-anneal-end", type=float, default=-1.0,
+                    help="v6.1: cosine-anneal Stage 3 mel_pre L1 weight from 2.0 down to this floor after disc_start (<0 disables)")
+    ap.add_argument("--mod-spec-weight", type=float, default=0.0,
+                    help="v6.1: optional Takamichi standard-mel modulation spectrum loss weight (0=off)")
+    ap.add_argument("--controller-refresh-every", type=int, default=1,
+                    help="v6.1: refresh full per-family EMA grad norms every K steps; in between use 1 preweighted aux backward + exact protected cone")
     ap.add_argument("--freerun-temp", type=float, default=0.80)
     ap.add_argument("--qat", action="store_true", help="Enable Rust-exact Mixed-Precision INT8 QAT on acoustic")
     ap.add_argument("--qat-vocos", action="store_true", help="Enable Rust-exact Trunk-INT8 QAT on vocoder")
@@ -1858,6 +1873,11 @@ def main() -> None:
         d_params += list(disc_bs.parameters())
     if disc_tri is not None:
         d_params += list(disc_tri.parameters())
+    if args.use_slm_disc and wavlm is not None:
+        for p in wavlm.slm_head.parameters():
+            p.requires_grad_(True)
+        d_params += list(wavlm.slm_head.parameters())
+        print(f"[{tag}] Enabled trainable WavLM SLM adversarial discriminator (slm_head params={sum(p.numel() for p in wavlm.slm_head.parameters()):,}, weight={args.slm_adv_weight})", flush=True)
     opt_d = (
         torch.optim.AdamW(d_params, lr=max(args.lr, args.voc_lr) * 1.1, betas=(0.8, 0.99), weight_decay=1e-4)
         if d_params
@@ -1927,6 +1947,8 @@ def main() -> None:
             if _is_state_dict(rck.get("disc_bs")) and _is_state_dict(rck.get("disc_tri")):
                 _load_state_checked(disc_bs, rck["disc_bs"], label="--resume[disc_bs]")
                 _load_state_checked(disc_tri, rck["disc_tri"], label="--resume[disc_tri]")
+                if args.use_slm_disc and wavlm is not None and _is_state_dict(rck.get("slm_disc")):
+                    _load_state_checked(wavlm.slm_head, rck["slm_disc"], label="--resume[slm_disc]")
             else:
                 print(f"[{tag}] resume: checkpoint predates discriminator saving; discriminators and their "
                       "optimizer restart from scratch", flush=True)
@@ -2108,6 +2130,8 @@ def main() -> None:
         if disc_bs is not None and disc_tri is not None:
             ck["disc_bs"] = disc_bs.state_dict()
             ck["disc_tri"] = disc_tri.state_dict()
+        if args.use_slm_disc and wavlm is not None:
+            ck["slm_disc"] = wavlm.slm_head.state_dict()
         return ck
 
     def _save_last_good(cur_step: int) -> None:
@@ -2126,6 +2150,8 @@ def main() -> None:
         if disc_bs is not None and disc_tri is not None and _is_state_dict(rck.get("disc_bs")) and _is_state_dict(rck.get("disc_tri")):
             _load_state_checked(disc_bs, rck["disc_bs"], label="rollback[disc_bs]")
             _load_state_checked(disc_tri, rck["disc_tri"], label="rollback[disc_tri]")
+        if args.use_slm_disc and wavlm is not None and _is_state_dict(rck.get("slm_disc")):
+            _load_state_checked(wavlm.slm_head, rck["slm_disc"], label="rollback[slm_disc]")
         if "controller" in rck:
             controller.load_state_dict(rck["controller"])
         for k, obj in (("opt_g", opt_g), ("opt_d", opt_d), ("sched_g", sched_g), ("sched_d", sched_d)):
@@ -2781,6 +2807,24 @@ def main() -> None:
         use_disc = (opt_d is not None) and (step >= args.disc_start)
         do_route_d = (args.stage == 3) and (step % max(1, args.route_d_every) == 0)
 
+        # v6.1: optional cosine anneal of mel L1 weight during adversarial Stage 3
+        w_mel_pre = 2.0
+        w_ms_mel = 4.0
+        if args.stage == 3 and args.mel_l1_anneal_end >= 0.0 and step >= args.disc_start:
+            span_s = max(1, args.steps - args.disc_start)
+            prog = min(1.0, max(0.0, float(step - args.disc_start) / float(span_s)))
+            c_an = 0.5 * (1.0 + math.cos(math.pi * prog))
+            w_mel_pre = float(args.mel_l1_anneal_end) + (2.0 - float(args.mel_l1_anneal_end)) * c_an
+            w_ms_mel = max(1.5, 4.0 * (w_mel_pre / 2.0))
+
+        refresh_every = max(1, int(args.controller_refresh_every))
+        fast_weights = (
+            controller.cached_family_weights(fam_shares.keys())
+            if (args.stage == 3 and refresh_every > 1 and (step % refresh_every != 0) and core_only_opt is None)
+            else None
+        )
+        use_fast_preweighted = fast_weights is not None
+
         opt_g.zero_grad(set_to_none=True)
         if use_disc and opt_d is not None:
             opt_d.zero_grad(set_to_none=True)
@@ -2895,9 +2939,12 @@ def main() -> None:
 
                 # Core acoustic anchor loss (strictly FP32)
                 l_core = (
-                    2.0 * l_mel_pre + 0.5 * l_seam + 0.8 * l_plan + 1.0 * l_dur_cfm
+                    w_mel_pre * l_mel_pre + 0.5 * l_seam + 0.8 * l_plan + 1.0 * l_dur_cfm
                     + 1.5 * l_pros_cfm + 2.0 * l_flow_mel + 0.5 * l_art + 0.05 * out_a["balancer"].float()
                 )
+                if args.mod_spec_weight > 0.0:
+                    l_mod_spec = modulation_spectrum_loss(out_a["mel_post_norm"][:, :T_a], mel_gt_norm[:, :T_a], m_a)
+                    l_core = l_core + float(args.mod_spec_weight) * l_mod_spec
                 l_auditory = l_mel_pre + l_flow_mel + l_art
                 l_content = mel_gt.new_zeros(())
 
@@ -3032,7 +3079,7 @@ def main() -> None:
                         wav_real_crop, wav_syn_a, f0_a, vuv_a,
                         v4_aux=res_a.source_aux, anchor=res_a.anchor, update_dual=(step >= 500 and micro == 0),
                     )
-                    l_core = l_core + 4.0 * l_ms_mel + 2.5 * l_erb_a + 0.3 * l_cplx_a + 0.5 * l_lvl4_a
+                    l_core = l_core + w_ms_mel * l_ms_mel + 2.5 * l_erb_a + 0.3 * l_cplx_a + 0.5 * l_lvl4_a
                     if res_a.source_aux is not None and "sub_env_knots" in res_a.source_aux:
                         l_core = l_core + 0.005 * (res_a.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
                     if res_a.source_aux is not None and "burst_gate" in res_a.source_aux:
@@ -3151,12 +3198,21 @@ def main() -> None:
                                         ctc_micro += 1
                                         stats["ctc_scored"] += float(n_scored)
 
+                    cat_r_a = cat_s_a = cat_r_b = cat_s_b = None
                     if wavlm is not None:
                         with torch.no_grad():
-                            f_r, _ = wavlm.extract_layers(wav_ref_b)
-                        f_s, _ = wavlm.extract_layers(wav_free_b)
+                            f_r, cat_r_b = wavlm.extract_layers(wav_ref_b)
+                            f_ra, cat_r_a = wavlm.extract_layers(wav_real_crop)
+                        f_s, cat_s_b = wavlm.extract_layers(wav_free_b)
+                        f_sa, cat_s_a = wavlm.extract_layers(wav_syn_a)
                         l_fr_wlm = sum(differentiable_ssl_frechet_distance(fs.float(), fr.float()) for fs, fr in zip(f_s, f_r)) / max(len(f_s), 1)
-                        l_wlm_a = wavlm.feature_matching_loss(wav_real_crop, wav_syn_a).float()
+                        l_wlm_a = sum(
+                            F.l1_loss(
+                                sh[:, :min(gh.shape[1], sh.shape[1]), :],
+                                gh[:, :min(gh.shape[1], sh.shape[1]), :].detach(),
+                            )
+                            for gh, sh in zip(f_ra, f_sa)
+                        ) / max(len(f_ra), 1)
                         l_core = l_core + 2.0 * l_wlm_a + 1.0 * l_fr_wlm
                         l_auditory = l_auditory + l_wlm_a
 
@@ -3166,6 +3222,13 @@ def main() -> None:
                         yr_tr, yf_tr, _, _ = _call_disc(disc_tri, wav_real_crop.detach(), wav_syn_a.detach())
                         yr_b, yf_b, _, _ = _call_disc(disc_bs, wav_ref_b.detach(), wav_free_b.detach())
                         l_d_wav = hinge_disc_loss(yr_bs, yf_bs) + 0.5 * hinge_disc_loss(yr_tr, yf_tr) + 0.5 * hinge_disc_loss(yr_b, yf_b)
+                        if args.use_slm_disc and wavlm is not None and cat_r_a is not None and cat_s_a is not None and cat_r_b is not None and cat_s_b is not None:
+                            dr_sa = wavlm.slm_head(cat_r_a.detach().float())
+                            df_sa = wavlm.slm_head(cat_s_a.detach().float())
+                            dr_sb = wavlm.slm_head(cat_r_b.detach().float())
+                            df_sb = wavlm.slm_head(cat_s_b.detach().float())
+                            l_d_slm = hinge_disc_loss([dr_sa], [df_sa]) + hinge_disc_loss([dr_sb], [df_sb])
+                            l_d_wav = l_d_wav + 0.5 * l_d_slm
                         (l_d_wav / float(args.grad_accum)).backward()
                         stats["d_loss"] += float(l_d_wav.item()) / float(args.grad_accum)
 
@@ -3176,23 +3239,50 @@ def main() -> None:
                         l_adv_a, l_fm_a = hinge_gen_fm_loss(yf_g_bs, fmr_bs, fmg_bs)
                         l_adv_b, _ = hinge_gen_fm_loss(yf_g_b, [], [])
                         l_core = l_core + 0.5 * (l_adv_a + 0.5 * l_adv_b) + 1.5 * l_fm_a
+                        if args.use_slm_disc and wavlm is not None and cat_s_a is not None and cat_s_b is not None:
+                            g_sa = wavlm.slm_head(cat_s_a.float())
+                            g_sb = wavlm.slm_head(cat_s_b.float())
+                            l_adv_slm = 0.5 * ((-g_sa).mean() + (-g_sb).mean())
+                            l_core = l_core + float(args.slm_adv_weight) * l_adv_slm
                         for p in d_params:
                             p.requires_grad_(True)
 
                 # Collect exact full-parameter gradients for FullParameterBudgetController
-                g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
-                g_aud = all_generator_grads(l_auditory, gen_params, retain_graph=True)
-                grad_acc.add("core", g_core)
-                grad_acc.add("auditory", g_aud)
-                if l_content.requires_grad:
-                    g_cont = all_generator_grads(l_content, gen_params, retain_graph=True)
-                    grad_acc.add("content", g_cont)
-
                 active_fams = [(k, v) for k, v in fam_losses.items() if k in fam_shares and isinstance(v, torch.Tensor) and v.requires_grad]
-                for idx_f, (fk, fv) in enumerate(active_fams):
-                    gf = all_generator_grads(fv, gen_params, retain_graph=((idx_f + 1) < len(active_fams)))
-                    grad_acc.add(fk, gf)
+                for fk, fv in active_fams:
                     fam_vals[fk] += float(fv.detach().item()) / float(args.grad_accum)
+                if use_fast_preweighted:
+                    assert fast_weights is not None
+                    l_aux_fast: torch.Tensor | None = None
+                    for fk, fv in active_fams:
+                        wf = fast_weights.get(fk, 0.0)
+                        if wf > 0.0:
+                            term = fv * wf
+                            l_aux_fast = term if l_aux_fast is None else (l_aux_fast + term)
+                    has_cont = bool(l_content.requires_grad)
+                    has_aux = l_aux_fast is not None
+                    g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
+                    g_aud = all_generator_grads(l_auditory, gen_params, retain_graph=(has_cont or has_aux))
+                    grad_acc.add("core", g_core)
+                    grad_acc.add("auditory", g_aud)
+                    if has_cont:
+                        g_cont = all_generator_grads(l_content, gen_params, retain_graph=has_aux)
+                        grad_acc.add("content", g_cont)
+                    if has_aux:
+                        g_aux = all_generator_grads(l_aux_fast, gen_params, retain_graph=False)
+                        grad_acc.add("__fast_aux__", g_aux)
+                else:
+                    has_cont = bool(l_content.requires_grad)
+                    g_core = all_generator_grads(l_core, gen_params, retain_graph=True)
+                    g_aud = all_generator_grads(l_auditory, gen_params, retain_graph=(has_cont or bool(active_fams)))
+                    grad_acc.add("core", g_core)
+                    grad_acc.add("auditory", g_aud)
+                    if has_cont:
+                        g_cont = all_generator_grads(l_content, gen_params, retain_graph=bool(active_fams))
+                        grad_acc.add("content", g_cont)
+                    for idx_f, (fk, fv) in enumerate(active_fams):
+                        gf = all_generator_grads(fv, gen_params, retain_graph=((idx_f + 1) < len(active_fams)))
+                        grad_acc.add(fk, gf)
                 grad_acc.end_microbatch()
                 stats["l_core"] += float(l_core.item()) / float(args.grad_accum)
 
@@ -3277,7 +3367,10 @@ def main() -> None:
             co_coeff = controller.coefficients()
             fam_ctrl = {f: {"c": float(co_coeff.get(f, 0.0))} for f in fam_grads}
         else:
-            ctrl_step = controller.combine(g0, fam_grads, protected=protected)
+            if use_fast_preweighted and "__fast_aux__" in reduced:
+                ctrl_step = controller.combine_preweighted(g0, reduced["__fast_aux__"], protected=protected)
+            else:
+                ctrl_step = controller.combine(g0, fam_grads, protected=protected)
             ctrl_reason = str(ctrl_step.reason)
             cdiag = ctrl_step.diagnostics
             mc = cdiag.get("min_protected_cos")
