@@ -1,60 +1,150 @@
-// The hero title is computed from the rows, never asserted. A claim about XSR is made only when the
-// numbers on the figure support it; when the 95% CIs overlap the runner-up it says "statistically tied".
+// RT-60: The hero title is computed strictly at a pre-registered speed threshold (K = 1x real time),
+// never by scanning K post-hoc to exclude better rivals. Any claim of "lowest" or "not distinguishable"
+// requires (a) the certified release row (never best-of-xsr_v6_* cherry-picking), (b) raw held-out
+// non-regression vs the rival (UTMOS, WER, tile), and (c) paired bootstrap delta CI when available.
 
 import { isXsrV6 } from "../loader.ts";
-import type { Row } from "../types.ts";
+import type { Interval, Row } from "../types.ts";
 import { shortName } from "../chart.ts";
 
+/** Pre-registered speed threshold (x real time on one CPU core) — fixed before any v6 row exists (RT-60 B1). */
+export const PREREGISTERED_SPEED_K = 1;
+
+export interface PairedClaimEvidence {
+  /** Engine id of the rival that these paired delta CIs (XSR - rival) were computed against. */
+  rivalEngineId: string;
+  /** 95% paired bootstrap CI of Δ_composite = XSR - rival (strictly < 0 => XSR lower). */
+  compositeDeltaCi95: Interval;
+  /** 95% paired bootstrap CI of Δ_utmos = XSR - rival (higher is better; hi < 0 => XSR worse). */
+  utmosDeltaCi95?: Interval | null;
+  /** 95% paired bootstrap CI of Δ_wer = XSR - rival (lower is better; lo > 0 => XSR worse). */
+  werDeltaCi95?: Interval | null;
+  /** 95% paired bootstrap CI of Δ_tile = XSR - rival (lower is better; lo > 0 => XSR worse). */
+  tileDeltaCi95?: Interval | null;
+}
+
+export interface ClaimOptions {
+  /** Minimum number of rival systems faster than K required before making any claim (default 2). */
+  minOthers?: number;
+  /** Certified release row from selection_decision.json (RT-60 m2: never cherry-pick best-of xsr_v6_*). */
+  selectedEngineId?: string | null;
+  /** Optional paired clip-level bootstrap delta CIs from <engine>.clips.json draws (RT-60 m1 & B2). */
+  paired?: PairedClaimEvidence | null;
+}
+
 export interface Claim {
-  kind: "lowest" | "tied" | "none";
-  /** Speed threshold K (x real time) the claim is about. */
+  kind: "lowest" | "not_distinguishable" | "none";
+  /** Pre-registered speed threshold K (x real time) the claim is about. */
   k: number | null;
   title: string;
-  /** Row the claim compares against (the best other system above K). */
+  /** Row the claim compares against (the best other system faster than K). */
   rival: Row | null;
+  /** Number of systems benchmarked faster than K (XSR + rivals). */
+  nField: number | null;
+  /** How raw UTMOS/WER/tile non-regression was evaluated (printed in provenance footer). */
+  rawCheckMode: "paired_clips" | "point_fallback" | null;
 }
 
 export const NEUTRAL_TITLE = "v6 Super-Loss against speed on one CPU core";
 
-/** 1, 2, 5, 10, 20, 50, 100 ... up to `max`, ascending. */
-export function niceThresholds(max: number): number[] {
-  const out: number[] = [];
-  for (let e = 0; e <= 4; e++) for (const m of [1, 2, 5]) if (m * 10 ** e <= max) out.push(m * 10 ** e);
-  return out;
+/** Interim/preview checkpoints (e.g. Stage 2 dress-rehearsal rows) never receive a headline claim. */
+export function isInterimXsrRow(r: Row): boolean {
+  return /(?:interim|stage2|s2_|preview)/i.test(r.engineId) || /(?:interim|stage\s*2)/i.test(r.displayName);
 }
 
-const fmtK = (k: number): string => (k < 1 ? String(k) : String(Math.round(k)));
+/**
+ * RT-60 B2: Verify XSR is not worse than `rival` on raw held-out inputs (UTMOS, WER, tile).
+ * Uses paired bootstrap delta CIs from `<engine>.clips.json` when provided for `rival`;
+ * falls back to receipt point estimates only when paired draws are unavailable.
+ */
+function checkRawHeldoutNonRegression(
+  xsr: Row,
+  rival: Row,
+  paired: PairedClaimEvidence | null,
+): { ok: boolean; mode: "paired_clips" | "point_fallback" } {
+  if (
+    paired &&
+    paired.rivalEngineId === rival.engineId &&
+    (paired.utmosDeltaCi95 || paired.werDeltaCi95 || paired.tileDeltaCi95)
+  ) {
+    if (paired.utmosDeltaCi95 && paired.utmosDeltaCi95[1] < 0) return { ok: false, mode: "paired_clips" };
+    if (paired.werDeltaCi95 && paired.werDeltaCi95[0] > 0) return { ok: false, mode: "paired_clips" };
+    if (paired.tileDeltaCi95 && paired.tileDeltaCi95[0] > 0) return { ok: false, mode: "paired_clips" };
+    return { ok: true, mode: "paired_clips" };
+  }
+  if (xsr.utmos !== null && rival.utmos !== null && xsr.utmos < rival.utmos) return { ok: false, mode: "point_fallback" };
+  if (xsr.werPct !== null && rival.werPct !== null && xsr.werPct > rival.werPct) return { ok: false, mode: "point_fallback" };
+  const xTile = xsr.terms?.term_tile;
+  const rTile = rival.terms?.term_tile;
+  if (xTile !== undefined && rTile !== undefined && xTile > rTile) return { ok: false, mode: "point_fallback" };
+  return { ok: true, mode: "point_fallback" };
+}
 
 /**
- * `axisRows`: the drawn systems on the single CPU-speed axis (XSR included). Considers every nice
- * threshold K up to the fastest XSR row's speed and keeps the smallest K at which XSR holds the best
- * point estimate among systems faster than K, with at least `minOthers` other systems above K (a
- * claim about an empty field is vacuous). Disjoint 95% CIs -> "lowest"; overlapping -> "tied".
+ * Compute the hero headline strictly under RT-60:
+ *   - B1: Evaluates ONLY pre-registered `K = PREREGISTERED_SPEED_K` (1x real time).
+ *   - B2: Downgrades to `NEUTRAL_TITLE` if XSR is worse than the best rival on raw UTMOS, WER, or tile.
+ *   - m1: Uses paired bootstrap delta CI when provided; uses "not distinguishable from" when CI crosses 0.
+ *   - m2: Ranks ONLY `selectedEngineId` (from `selection_decision.json`); fails closed to neutral if >1
+ *         `xsr_v6_*` row is present without `selectedEngineId`.
+ *   - m3: Names the exact count `N` of benchmarked systems faster than 1x real time.
  */
-export function computeClaim(axisRows: readonly Row[], minOthers = 2): Claim {
-  const none: Claim = { kind: "none", k: null, title: NEUTRAL_TITLE, rival: null };
-  const xsrRows = axisRows.filter((r) => isXsrV6(r) && r.rtfx !== null && r.composite !== null && r.compositeCi !== null);
-  if (xsrRows.length === 0) return none;
-  const xsr = [...xsrRows].sort((a, b) => (a.composite as number) - (b.composite as number))[0] as Row;
+export function computeClaim(axisRows: readonly Row[], optsOrMinOthers: number | ClaimOptions = {}): Claim {
+  const opts: ClaimOptions = typeof optsOrMinOthers === "number" ? { minOthers: optsOrMinOthers } : optsOrMinOthers;
+  const minOthers = opts.minOthers ?? 2;
+  const selectedEngineId = opts.selectedEngineId ?? null;
+  const paired = opts.paired ?? null;
+
+  const none: Claim = { kind: "none", k: null, title: NEUTRAL_TITLE, rival: null, nField: null, rawCheckMode: null };
+  const allXsr = axisRows.filter((r) => isXsrV6(r) && !isInterimXsrRow(r) && r.rtfx !== null && r.composite !== null && r.compositeCi !== null);
+  let xsr: Row | undefined;
+  if (selectedEngineId !== null) {
+    xsr = allXsr.find((r) => r.engineId === selectedEngineId);
+  } else {
+    // RT-60 m2: fail closed (neutral) if more than one certified xsr_v6_* row exists without selection_decision.json
+    if (allXsr.length !== 1) return none;
+    xsr = allXsr[0];
+  }
+  if (!xsr) return none;
+
+  const k = PREREGISTERED_SPEED_K;
+  if (!((xsr.rtfx as number) > k)) return none;
+
   const others = axisRows.filter((r) => !isXsrV6(r) && r.rtfx !== null && r.composite !== null && r.compositeCi !== null);
-  const xs = xsr.rtfx as number;
-  let tied: Claim | null = null;
-  for (const k of niceThresholds(xs)) {
-    if (!(xs > k)) continue; // "faster than K": XSR itself must be strictly above it
-    const field = others.filter((r) => (r.rtfx as number) > k);
-    if (field.length < minOthers) continue;
-    const best = [...field].sort((a, b) => (a.composite as number) - (b.composite as number))[0] as Row;
-    if ((xsr.composite as number) >= (best.composite as number)) continue;
-    const disjoint = (xsr.compositeCi as readonly [number, number])[1] < (best.compositeCi as readonly [number, number])[0];
-    if (disjoint) {
-      return { kind: "lowest", k, rival: best, title: `XSR v6.0.0: lowest Super-Loss of any system faster than ${fmtK(k)}× real time on one core` };
-    }
-    tied ??= {
-      kind: "tied",
+  const field = others.filter((r) => (r.rtfx as number) > k);
+  if (field.length < minOthers) return none;
+
+  const best = [...field].sort((a, b) => (a.composite as number) - (b.composite as number))[0] as Row;
+  if ((xsr.composite as number) >= (best.composite as number)) return none;
+
+  // RT-60 B2: must not regress on raw held-out inputs (UTMOS, WER, tile) vs the rival
+  const rawCheck = checkRawHeldoutNonRegression(xsr, best, paired);
+  if (!rawCheck.ok) return none;
+
+  const nField = field.length + 1;
+  let separated: boolean;
+  if (paired && paired.rivalEngineId === best.engineId) {
+    separated = paired.compositeDeltaCi95[1] < 0;
+  } else {
+    separated = (xsr.compositeCi as Interval)[1] < (best.compositeCi as Interval)[0];
+  }
+
+  if (separated) {
+    return {
+      kind: "lowest",
       k,
       rival: best,
-      title: `XSR v6.0.0 is statistically tied with ${shortName(best)} for the lowest Super-Loss above ${fmtK(k)}× real time on one core`,
+      nField,
+      rawCheckMode: rawCheck.mode,
+      title: `XSR v6.0.0: lowest Super-Loss of the ${nField} systems faster than ${k}× real time on one core`,
     };
   }
-  return tied ?? none;
+  return {
+    kind: "not_distinguishable",
+    k,
+    rival: best,
+    nField,
+    rawCheckMode: rawCheck.mode,
+    title: `XSR v6.0.0 is not distinguishable from ${shortName(best)} among the ${nField} systems faster than ${k}× real time on one core`,
+  };
 }
