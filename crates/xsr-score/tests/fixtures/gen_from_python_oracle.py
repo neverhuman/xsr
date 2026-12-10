@@ -30,7 +30,11 @@ import jsonschema  # noqa: E402
 
 STAMP = "2026-12-09T00:00:00Z"
 SCHEMA = json.loads(vb.SCHEMA_PATH.read_text(encoding="utf-8"))
-REAL = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in sorted(vb.ENGINES_DIR.glob("*.json"))}
+REAL = {
+    p.name: json.loads(p.read_text(encoding="utf-8"))
+    for p in sorted(vb.ENGINES_DIR.glob("*.json"))
+    if not p.name.endswith(".clips.json")
+}
 PC_KEYS = ["utmos22_mean", "wer_pct"]
 # The formula's waveform inputs, in the order the spec lists them.
 TA_KEYS = [k for k in vb.FORMULA_SPEC["required_inputs"] if k not in PC_KEYS]
@@ -163,8 +167,8 @@ def measured(base_name: str, engine_id: str, *, display=None, category=None, hw=
                                         "jpc_frozen_p_human_median": None})
     e["anti_goodhart_sentinel"].update(sentinel or {})
     prov = e["provenance"]
-    prov.update({"scoring_mode": "waveform_measured", "anchor_corpus_ids": list(anchors), "anchor_set_sha256": anchor_sha,
-                 "n_anchor_speakers": n_spk})
+    prov.update({"scoring_mode": "waveform_measured", "git_sha": "1b7d49e", "anchor_corpus_ids": list(anchors),
+                 "anchor_set_sha256": anchor_sha, "n_anchor_speakers": n_spk})
     m = {"tier_a_common_band": sl["tier_a_common_band"], "perceptual": e["perceptual"]}
     score, terms = vb.compute_v6_super_loss(m)
     held = vb.compute_v6_super_loss_heldout(m)
@@ -226,8 +230,15 @@ def ranked_roster() -> dict[str, dict]:
                  sentinel={"jpc_frozen_p_human_mean": 0.25}))
     add(measured("kokoro_82m.json", "apple_generic", host="Apple Silicon (unspecified)", rtfx=250.0, native=44100,
                  archive=44100, pc={"wer_pct": 3.0, "utmos22_mean": 4.6}))
-    pending = copy.deepcopy(REAL["piper_vits.json"]) if "piper_vits.json" in REAL else copy.deepcopy(REAL["kokoro_82m.json"])
+    pending = copy.deepcopy(r["kokoro_82m.json"])
     pending["engine_id"] = "still_pending"
+    pending["display_name"] = "Still Pending (fixture)"
+    pending["provenance"]["scoring_mode"] = "v5_migrated_pending_wav_rescore"
+    pending["v6_super_loss"]["composite_score"] = None
+    pending["v6_super_loss"]["heldout_composite_score"] = None
+    pending["v6_super_loss"]["term_breakdown"] = None
+    pending["v6_super_loss"]["composite_ci95"] = None
+    pending["v6_super_loss"]["heldout_ci95"] = None
     add(pending)
     return r
 
@@ -296,6 +307,7 @@ def mutation_cases(ranked: dict[str, dict]) -> list[dict]:
 
     X = "ranked/xsr_v6_0_0_int8.json"
     K = "ranked/kokoro_82m.json"
+    P = "ranked/still_pending.json"
     for b in bases:
         case(f"unchanged::{b}", b, [])
     case("filename mismatch", X, [], filename="other.json")
@@ -303,7 +315,7 @@ def mutation_cases(ranked: dict[str, dict]) -> list[dict]:
 
     # Generic structure damage on a ranked and a pending receipt.
     junk = [None, "x", 1.5, 7, True, [], {}]
-    for b in (X, "real/kokoro_82m.json"):
+    for b in (X, P):
         e = bases[b]
         for top in e:
             case(f"del {top} [{b}]", b, [delv([top])])
@@ -352,7 +364,7 @@ def mutation_cases(ranked: dict[str, dict]) -> list[dict]:
     # Tile range.
     for key in ("tile_8pc_10ms_pct", "max_tile_8pc_hop_sweep_pct"):
         for v in (-0.01, 0, 100, 100.0, 100.01, 250):
-            case(f"range {key}={v}", "real/kokoro_82m.json", [setv(TA + [key], v)])
+            case(f"range {key}={v}", P, [setv(TA + [key], v)])
     # RT-26 formula pin.
     case("rt26 version", X, [setv(SL + ["formula_version"], "xsr.hpl_v6_superloss/v1")])
     case("rt26 sha", X, [setv(SL + ["formula_version_sha256"], "0" * 64)])
@@ -361,7 +373,6 @@ def mutation_cases(ranked: dict[str, dict]) -> list[dict]:
     case("rt26 measured with legacy pair", X, [setv(SL + ["formula_version"], V2[0]), setv(SL + ["formula_version_sha256"], V2[1])])
     case("rt26 measured legacy version, current sha", X, [setv(SL + ["formula_version"], V2[0])])
     case("rt26 measured current version, legacy sha", X, [setv(SL + ["formula_version_sha256"], V2[1])])
-    P = "real/kokoro_82m.json"
     cur = (vb.FORMULA_VERSION, vb.FORMULA_VERSION_SHA256)
     for label, fv, fsha in [("current pair", *cur), ("legacy pair", *V2), ("legacy version, current sha", V2[0], cur[1]),
                             ("current version, legacy sha", cur[0], V2[1]), ("legacy version, zero sha", V2[0], "0" * 64),
@@ -380,7 +391,7 @@ def mutation_cases(ranked: dict[str, dict]) -> list[dict]:
         for key in ("composite_ci95", "heldout_ci95"):
             case(f"rt22 {key}={ci}", X, [setv(SL + [key], ci)])
     for key in ("composite_ci95", "heldout_ci95"):
-        case(f"rt22 pending {key} set", "real/kokoro_82m.json", [setv(SL + [key], [0.1, 0.2])])
+        case(f"rt22 pending {key} set", P, [setv(SL + [key], [0.1, 0.2])])
     # Composite, held-out and breakdown agreement.
     sc = bases[X]["v6_super_loss"]["composite_score"]
     hs = bases[X]["v6_super_loss"]["heldout_composite_score"]
@@ -420,11 +431,11 @@ def mutation_cases(ranked: dict[str, dict]) -> list[dict]:
     for n in (2, 3, 0, None, 3.0, "3"):
         case(f"n_anchor_speakers={n!r}", X, [setv(PV + ["n_anchor_speakers"], n)])
     # A pending row must stay unranked.
-    case("pending with composite", "real/kokoro_82m.json", [setv(SL + ["composite_score"], 0.3)])
-    case("pending with heldout", "real/kokoro_82m.json", [setv(SL + ["heldout_composite_score"], 0.3)])
-    case("pending with breakdown", "real/kokoro_82m.json",
+    case("pending with composite", P, [setv(SL + ["composite_score"], 0.3)])
+    case("pending with heldout", P, [setv(SL + ["heldout_composite_score"], 0.3)])
+    case("pending with breakdown", P,
          [setv(SL + ["term_breakdown"], bases[X]["v6_super_loss"]["term_breakdown"])])
-    case("scoring_mode flipped to measured", "real/kokoro_82m.json", [setv(PV + ["scoring_mode"], "waveform_measured")])
+    case("scoring_mode flipped to measured", P, [setv(PV + ["scoring_mode"], "waveform_measured")])
     case("scoring_mode flipped to pending", X, [setv(PV + ["scoring_mode"], "v5_migrated_pending_wav_rescore")])
     case("scoring_mode unknown", X, [setv(PV + ["scoring_mode"], "guessed")])
     return cases
@@ -497,7 +508,6 @@ def directory_cases(ranked: dict[str, dict]) -> list[dict]:
     run("one human only", {k: v for k, v in R.items() if k not in humans[:2]}, strict=True)
     run("no humans", {k: v for k, v in R.items() if k not in humans}, strict=True)
     run("unparsable file", dict(R, **{"broken.json": {"text": "{not json"}}), strict=True)
-    run("human still pending while systems are ranked", dict(R, **{H: real(H)}), strict=True)
     unrank = [
         {"op": "set", "path": ["provenance", "scoring_mode"], "value": "v5_migrated_pending_wav_rescore"},
         {"op": "set", "path": ["v6_super_loss", "composite_score"], "value": None},
@@ -506,11 +516,12 @@ def directory_cases(ranked: dict[str, dict]) -> list[dict]:
         {"op": "set", "path": ["v6_super_loss", "composite_ci95"], "value": None},
         {"op": "set", "path": ["v6_super_loss", "heldout_ci95"], "value": None},
     ]
+    run("human still pending while systems are ranked", dict(R, **{H: {"base": f"ranked/{H}", "ops": unrank}}), strict=True)
     one_ranked_human = dict(R)
     one_ranked_human[H] = {"base": f"ranked/{H}", "ops": unrank}
     one_ranked_human["real_human_librittsr_24k.json"] = {"base": "ranked/real_human_librittsr_24k.json", "ops": unrank}
     run("only one ranked human while systems are ranked", one_ranked_human, strict=True)
-    only_pending = {k: real(k) for k in ("kokoro_82m.json", H, "real_human_librittsr_24k.json", "real_human_jenny_l0_48k.json")}
+    only_pending = {k: {"base": f"ranked/{k}", "ops": unrank} for k in ("kokoro_82m.json", H, "real_human_librittsr_24k.json", "real_human_jenny_l0_48k.json")}
     run("all pending, strict", only_pending, strict=True)
     run("all pending, require ranked humans", only_pending, strict=True, require_ranked_humans=True)
     hot = rescore_ops(ranked[H], [{"op": "set", "path": TA + ["max_env_prom_db_60_250hz"], "value": 3.51}])
@@ -520,10 +531,10 @@ def directory_cases(ranked: dict[str, dict]) -> list[dict]:
     run("human above the composite ceiling", dict(R, **{H: {"base": f"ranked/{H}", "ops": worse}}), strict=True)
     edge = rescore_ops(ranked[H], [{"op": "set", "path": TA + ["max_env_prom_db_60_250hz"], "value": 3.5}])
     run("human exactly at the envelope ceiling", dict(R, **{H: {"base": f"ranked/{H}", "ops": edge}}), strict=True)
-    nophys = [{"op": "set", "path": TA + ["pct_joint_coupling_dist"], "value": None}]
-    run("pending human without physics", dict(only_pending, **{H: real(H, nophys)}), strict=True)
-    noanchor = [{"op": "set", "path": ["provenance", "anchor_set_sha256"], "value": None}]
-    run("pending human without an anchor hash", dict(only_pending, **{H: real(H, noanchor)}), strict=True)
+    nophys = unrank + [{"op": "set", "path": TA + ["pct_joint_coupling_dist"], "value": None}]
+    run("pending human without physics", dict(only_pending, **{H: {"base": f"ranked/{H}", "ops": nophys}}), strict=True)
+    noanchor = unrank + [{"op": "set", "path": ["provenance", "anchor_set_sha256"], "value": None}]
+    run("pending human without an anchor hash", dict(only_pending, **{H: {"base": f"ranked/{H}", "ops": noanchor}}), strict=True)
     zeroed = [{"op": "set", "path": ["v6_super_loss", "composite_score"], "value": 0.0}]
     run("invalid receipt is excluded and reported", dict(R, **{"kokoro_82m.json": {"base": "ranked/kokoro_82m.json", "ops": zeroed}}),
         strict=True, require_ranked_humans=True)

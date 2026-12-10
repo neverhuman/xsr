@@ -46,6 +46,14 @@ if [[ "${FINAL}" == "1" && "${#MISSING[@]}" -gt 0 ]]; then
   printf '  docs/paper/%s\n' "${MISSING[@]}" >&2
   exit 1
 fi
+if [[ "${FINAL}" == "1" ]]; then
+  # RT-64: Final whitepaper requires every human reference (including in-domain Jenny) to be
+  # waveform-measured and ranked under --strict --require-ranked-humans.
+  if ! python3 "${ROOT}/benchmarks/v6/validate_benchmarks.py" --strict --require-ranked-humans --check >/dev/null; then
+    echo "FAIL: XSR_PAPER_FINAL=1 requires benchmarks/v6/validate_benchmarks.py --strict --require-ranked-humans --check to pass" >&2
+    exit 1
+  fi
+fi
 
 # Deterministic PDF timestamp from last git commit
 export SOURCE_DATE_EPOCH="$(git -C "${ROOT}" log -1 --format=%ct 2>/dev/null || date +%s)"

@@ -120,7 +120,7 @@
   },
   "provenance": {
     "measured_utc": "2026-12-09T21:42:02Z",
-    "git_sha": "0131003",
+    "git_sha": "1b7d49e",
     "host_os_arch": "Linux/x86_64",
     "host_tag": "xbabe3",
     "scoring_mode": "waveform_measured",

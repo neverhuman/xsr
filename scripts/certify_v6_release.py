@@ -1864,6 +1864,21 @@ def main() -> int:
     ap.add_argument("--reuse-renders", action="store_true")
     ap.add_argument("--require-4way-cross-arch", action="store_true", help="Fail closed unless all 4 legs (AVX2+NEON+Scalar+Streaming) are present & identical")
     ap.add_argument("--skip-live-binary-checks", action="store_true", help="Skip live xsr verify/parity execution (for offline receipt decision re-eval)")
+    ap.add_argument(
+        "--benchmarks-engines-dir",
+        default=str(REPO_ROOT / "benchmarks" / "v6" / "engines"),
+        help="RT-64(a): canonical benchmarks/v6/engines directory checked with --strict --require-ranked-humans in release mode",
+    )
+    ap.add_argument(
+        "--require-ranked-humans",
+        action="store_true",
+        help="RT-64(a): enforce benchmarks/v6/validate_benchmarks.py --strict --require-ranked-humans (default ON unless --skip-live-binary-checks)",
+    )
+    ap.add_argument(
+        "--skip-ranked-humans-check",
+        action="store_true",
+        help="Smoke-test override ONLY: skip RT-64(a) ranked-humans roster check",
+    )
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -1953,14 +1968,87 @@ def main() -> int:
         track_b_composite_clips=b_clips,
     )
 
+    # Redteam 05:27Z checkable selection_integrity audit: inspect every Phase-1 v6 candidate input path
+    # and eval_split, failing closed if any references dev_clean100, test_153, or locked_test.
+    _FORBIDDEN_SEL_RE = re.compile(r"(dev_clean100|test_153|locked_test)", re.IGNORECASE)
+    _sel_inputs_audited: list[dict[str, Any]] = []
+    _sel_leakage_violations: list[str] = []
+    for _lbl, _p, _rep in (
+        ("track_a_v3_receipt", args.track_a_v3_receipt, track_a_rep),
+        ("track_a_gate_receipt", args.track_a_gate_receipt, track_a_rep),
+        ("track_a_clips_json", args.track_a_clips_json, track_a_rep),
+        ("track_a_sentinel_receipt", args.track_a_sentinel_receipt, track_a_rep),
+        ("track_b_v3_receipt", args.track_b_v3_receipt, track_b_rep),
+        ("track_b_gate_receipt", args.track_b_gate_receipt, track_b_rep),
+        ("track_b_clips_json", args.track_b_clips_json, track_b_rep),
+        ("track_b_sentinel_receipt", args.track_b_sentinel_receipt, track_b_rep),
+    ):
+        _p_str = str(_p) if _p else None
+        _cs = (_rep or {}).get("candidate_summary") or {}
+        _ev_split = _cs.get("eval_split")
+        _bad_path = bool(_p_str and _FORBIDDEN_SEL_RE.search(_p_str))
+        _bad_split = bool(_ev_split and _FORBIDDEN_SEL_RE.search(str(_ev_split)))
+        if _p_str or _ev_split:
+            _sel_inputs_audited.append({
+                "label": _lbl,
+                "path": _p_str,
+                "eval_split": _ev_split,
+                "leakage_detected": bool(_bad_path or _bad_split),
+            })
+        if _bad_path:
+            _sel_leakage_violations.append(f"{_lbl} path contains forbidden eval split token: {_p_str}")
+        if _bad_split:
+            _sel_leakage_violations.append(f"{_lbl} eval_split={_ev_split!r} is forbidden in Phase 1 selection")
+    if _sel_leakage_violations and decision.get("ship_ready"):
+        decision = {
+            **decision,
+            "ship_ready": False,
+            "winner_track": None,
+            "winner_engine_id": None,
+            "stage": "rt52_selection_leakage_fail_closed",
+            "reason": "FAIL-CLOSED: Phase 1 selection input violated dev_clean100/test_153 isolation: "
+            + "; ".join(_sel_leakage_violations),
+        }
+
+    # RT-64(a): In release mode (or when --require-ranked-humans is explicitly requested), require every
+    # human reference corpus (including in-domain real_human_jenny_l0_48k) to be waveform-measured and ranked.
+    enforce_ranked_humans = bool(args.require_ranked_humans or (not args.skip_live_binary_checks and not args.skip_ranked_humans_check))
+    rt64_humans_check: dict[str, Any] = {"enforced": enforce_ranked_humans, "pass": True, "engines_dir": args.benchmarks_engines_dir, "errors": []}
+    if enforce_ranked_humans:
+        vb_script = REPO_ROOT / "benchmarks" / "v6" / "validate_benchmarks.py"
+        if not vb_script.is_file():
+            rt64_humans_check = {"enforced": True, "pass": False, "engines_dir": args.benchmarks_engines_dir, "errors": [f"missing validator: {vb_script}"]}
+        else:
+            vb_proc = subprocess.run(
+                [sys.executable, str(vb_script), "--engines-dir", str(args.benchmarks_engines_dir), "--strict", "--require-ranked-humans", "--check"],
+                capture_output=True,
+                text=True,
+            )
+            if vb_proc.returncode != 0:
+                err_lines = [ln.strip() for ln in (vb_proc.stdout + "\n" + vb_proc.stderr).splitlines() if ln.strip()][-10:]
+                rt64_humans_check = {"enforced": True, "pass": False, "engines_dir": args.benchmarks_engines_dir, "errors": err_lines}
+        if not rt64_humans_check["pass"] and decision.get("ship_ready"):
+            decision = {
+                **decision,
+                "ship_ready": False,
+                "winner_track": None,
+                "winner_engine_id": None,
+                "stage": "rt64_unranked_human_fail_closed",
+                "reason": "FAIL-CLOSED (RT-64): canonical benchmark roster failed --strict --require-ranked-humans (all humans incl. real_human_jenny_l0_48k must be ranked): "
+                + "; ".join(rt64_humans_check["errors"][:3]),
+            }
+
     selection_ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     selection_payload = {
         "schema": "xsr.certify_v6_selection/v1",
         "rt52_selection_eval_split": "model_select",
         "selection_timestamp_utc": selection_ts,
         "git_sha": _git_sha(),
+        "rt64_ranked_humans_check": rt64_humans_check,
         "selection_integrity": {
-            "dev_clean100_and_test_153_consulted": False,
+            "dev_clean100_and_test_153_consulted": bool(_sel_leakage_violations),
+            "inputs_audited": _sel_inputs_audited,
+            "leakage_violations": _sel_leakage_violations,
             "attestation": (
                 "No dev_clean100_cased or test_153 score of any v6 checkpoint "
                 "(including any interim Stage 2 benchmark row) was consulted during candidate selection."
