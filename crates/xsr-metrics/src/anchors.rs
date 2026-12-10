@@ -101,7 +101,34 @@ pub struct AnchorBank {
     pub file_sha256: String,
 }
 
+/// Pinned file hash of the frozen 40-speaker /v3 anchor bank (RT-41).
+pub const V3_ANCHOR_BANK_FILE_SHA256: &str =
+    "130edad77290ea9b1d545bff4acabf47276ddac770a3e1ca319053f428ef2411";
+/// Pinned `anchor_set_sha256` over all 40 speakers (RT-41).
+pub const V3_ANCHOR_BANK_FULL_SHA256: &str =
+    "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2";
+
 impl AnchorBank {
+    /// Fail-closed loader mirroring the merged scorer's `load_pinned_anchor_bank`
+    /// (RT-41): file hash, schema keys and full-set hash must all match.
+    pub fn load_pinned(path: &Path) -> Result<AnchorBank, MetricsError> {
+        let bank = Self::load(path)?;
+        if bank.file_sha256 != V3_ANCHOR_BANK_FILE_SHA256 {
+            return Err(MetricsError::Anchors(format!(
+                "RT-41: anchor bank file SHA-256 mismatch: got {}, expected {V3_ANCHOR_BANK_FILE_SHA256}",
+                bank.file_sha256
+            )));
+        }
+        let set = bank.anchor_set_sha256(None);
+        if set != V3_ANCHOR_BANK_FULL_SHA256 {
+            return Err(MetricsError::Anchors(format!(
+                "RT-41: anchor_set_sha256 mismatch: got {set}, expected {V3_ANCHOR_BANK_FULL_SHA256}"
+            )));
+        }
+        Ok(bank)
+    }
+
+    /// Loader without the pin (any bank with the right protocol).
     pub fn load(path: &Path) -> Result<AnchorBank, MetricsError> {
         let bytes = std::fs::read(path).map_err(|e| MetricsError::Io {
             path: path.to_path_buf(),
@@ -115,6 +142,13 @@ impl AnchorBank {
             return Err(MetricsError::Anchors(
                 "anchor_protocol != per_speaker_q05_q95_no_jenny".into(),
             ));
+        }
+        for key in ["hinge_floors_4_7khz", "physiology_anchors_v3"] {
+            if !v.get(key).is_some_and(Value::is_object) {
+                return Err(MetricsError::Anchors(format!(
+                    "anchor bank schema invalid: missing object {key}"
+                )));
+            }
         }
         let sp = v
             .get("speakers")
@@ -141,7 +175,7 @@ impl AnchorBank {
             .iter()
             .filter(|(k, _)| {
                 !k.to_lowercase().contains("jenny")
-                    && exclude_corpus.map_or(true, |c| !k.starts_with(&format!("{c}:")))
+                    && exclude_corpus.is_none_or(|c| !k.starts_with(&format!("{c}:")))
             })
             .collect();
         v.sort_by(|a, b| a.0.cmp(b.0));
@@ -222,7 +256,7 @@ fn build_bp_metric(profiles: &[Profile]) -> Option<BpMetric> {
         .iter()
         .map(|v| v / (n.saturating_sub(1)).max(1) as f64)
         .collect();
-    let alpha = 0.35f64.max(0.85f64.min(10.0 / (n as f64 + 10.0)));
+    let alpha = (10.0 / (n as f64 + 10.0)).clamp(0.35, 0.85);
     let mut sreg = vec![0.0; dim * dim];
     for i in 0..dim {
         for j in 0..dim {

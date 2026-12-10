@@ -162,6 +162,7 @@ fn decode_and_stage_parity_on_real_clips_external() {
         checked += 1;
     }
     w.report("real clips (oracle-resampled inputs)");
+    w.report_by_measure("real clips (oracle-resampled inputs)");
     println!(
         "clips checked: {checked}, worst relative error {:.3e}",
         w.max()

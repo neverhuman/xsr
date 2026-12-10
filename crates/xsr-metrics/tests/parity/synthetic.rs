@@ -207,6 +207,7 @@ fn stage16_matches_oracle_on_synthetic_16k() {
         check_stage16(&mut w, name, &y, &g["signals"][name]["worker"]);
     }
     w.report("stage16 synthetic");
+    w.report_by_measure("stage16 synthetic");
 }
 
 #[test]
@@ -218,4 +219,5 @@ fn stage48_matches_oracle_on_synthetic_48k() {
         check_stage48(&mut w, name, &y, &g["signals"][name]["worker"]);
     }
     w.report("stage48 synthetic");
+    w.report_by_measure("stage48 synthetic");
 }

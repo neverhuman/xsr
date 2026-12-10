@@ -79,6 +79,34 @@ impl Worst {
     pub fn max(&self) -> f64 {
         self.rows.iter().map(|r| r.1).fold(0.0, f64::max)
     }
+    /// Worst relative error per measurement (label with the clip key, indices and
+    /// `.headN` stripped).
+    pub fn report_by_measure(&self, title: &str) {
+        let mut best: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        for (l, e) in &self.rows {
+            let tail = l.split_once('.').map_or(l.as_str(), |x| x.1);
+            let mut key = String::new();
+            let mut depth = 0;
+            for ch in tail.chars() {
+                match ch {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    c if depth == 0 => key.push(c),
+                    _ => {}
+                }
+            }
+            let key = key.split(".head").next().unwrap_or("").to_string();
+            let slot = best.entry(key).or_insert(0.0);
+            if *e > *slot {
+                *slot = *e;
+            }
+        }
+        println!("== {title}: worst relative error per measurement");
+        for (k, e) in best {
+            println!("   {e:.3e}  {k}");
+        }
+    }
+
     pub fn report(&self, title: &str) {
         let mut v = self.rows.clone();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -105,4 +133,16 @@ pub fn read_f32_le(path: &std::path::Path) -> Option<Vec<f64>> {
             .map(|c| f64::from(f32::from_le_bytes([c[0], c[1], c[2], c[3]])))
             .collect(),
     )
+}
+
+/// Directory holding the oracle's soxr-resampled signals for `eid` (written by
+/// `oracle_dump.py resample`; /dev/shm copy preferred, durable copy second).
+pub fn resample_dir(eid: &str) -> Option<PathBuf> {
+    for root in ["/dev/shm/claude_golden", GOLDEN_ROOT] {
+        let d = PathBuf::from(root).join("resample").join(eid);
+        if d.join("DONE").is_file() {
+            return Some(d);
+        }
+    }
+    None
 }

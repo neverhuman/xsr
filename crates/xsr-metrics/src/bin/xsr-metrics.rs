@@ -13,7 +13,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: xsr-metrics <wav-dir> --anchors <human_ref_profiles_v6.json> \\\n\
          \t[--engine-id ID] [--exclude-corpus librittsr|hifitts|none] [--max-clips N] [--workers N] \\\n\
-         \t[--bootstrap] [--full]\n\
+         \t[--bootstrap] [--full] [--allow-unpinned-bank]\n\
          Prints the tier_a_common_band JSON object on stdout."
     );
     ExitCode::from(2)
@@ -27,6 +27,7 @@ fn main() -> ExitCode {
     let mut exclude: Option<Option<String>> = None;
     let mut opts = EngineOptions::default();
     let mut do_boot = false;
+    let mut unpinned = false;
     let mut full = false;
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -43,6 +44,7 @@ fn main() -> ExitCode {
             "--workers" => opts.workers = args.next().and_then(|v| v.parse().ok()).unwrap_or(8),
             "--bootstrap" => do_boot = true,
             "--full" => full = true,
+            "--allow-unpinned-bank" => unpinned = true,
             "-h" | "--help" => return usage(),
             s if !s.starts_with('-') && dir.is_none() => dir = Some(PathBuf::from(s)),
             _ => return usage(),
@@ -62,7 +64,11 @@ fn main() -> ExitCode {
         None => loco_corpus_for(&id),
     };
     let t0 = std::time::Instant::now();
-    let bank = match AnchorBank::load(&anchors) {
+    let bank = match if unpinned {
+        AnchorBank::load(&anchors)
+    } else {
+        AnchorBank::load_pinned(&anchors)
+    } {
         Ok(b) => b,
         Err(e) => {
             eprintln!("error: {e}");

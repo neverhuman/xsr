@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(py_float_repr(1e16), "1e+16");
         assert_eq!(py_float_repr(123456789012345.0), "123456789012345.0");
         assert_eq!(py_float_repr(-0.25), "-0.25");
-        assert_eq!(py_float_repr(3.14159), "3.14159");
+        assert_eq!(py_float_repr(1.234_56), "1.23456");
         assert_eq!(py_float_repr(-2.5e-7), "-2.5e-07");
     }
 }

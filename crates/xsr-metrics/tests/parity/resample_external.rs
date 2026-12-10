@@ -9,7 +9,7 @@ use xsr_metrics::resample::{KaiserSincResampler, Resampler};
 
 fn compare(rs: &dyn Resampler, tag: &str, eid: &str, max_clips: usize) -> Option<(f64, f64)> {
     let dir = PathBuf::from(EXTERNAL_ROOT).join("bench_wavs").join(eid);
-    let gd = PathBuf::from(GOLDEN_ROOT).join("resample").join(eid);
+    let gd = resample_dir(eid).unwrap_or_default();
     if !dir.is_dir() || !gd.join("DONE").is_file() {
         eprintln!("SKIP resampler {tag} {eid}: audio/goldens absent");
         return None;

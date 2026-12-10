@@ -6,6 +6,8 @@ mod common;
 
 #[path = "parity/anchor_sha.rs"]
 mod anchor_sha;
+#[path = "parity/bootstrap_external.rs"]
+mod bootstrap_external;
 #[path = "parity/clips_external.rs"]
 mod clips_external;
 #[path = "parity/engine_external.rs"]

@@ -78,9 +78,8 @@ pub fn rfft(x: &[f64], n: usize) -> Vec<C64> {
 pub fn irfft(spec: &[C64], n: usize) -> Vec<f64> {
     let mut buf = vec![C64::new(0.0, 0.0); n];
     let half = n / 2 + 1;
-    for k in 0..half.min(spec.len()) {
-        buf[k] = spec[k];
-    }
+    let m = half.min(spec.len());
+    buf[..m].copy_from_slice(&spec[..m]);
     buf[0].im = 0.0;
     if n % 2 == 0 && half - 1 < spec.len() {
         buf[n / 2].im = 0.0;

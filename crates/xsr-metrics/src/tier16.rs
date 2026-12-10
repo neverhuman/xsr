@@ -412,7 +412,7 @@ pub fn cycle_jitter_shimmer(y16: &[f64], lags: &[usize], v_strong: &[bool]) -> (
     }
     let mut per0: Vec<f64> = marks.iter().map(|&m| SR16 as f64 / f_s[m]).collect();
     let med_per = np_median(&per0);
-    let wc = (med_per.round_ties_even() as i64).min(280).max(24) as usize;
+    let wc = (med_per.round_ties_even() as i64).clamp(24, 280) as usize;
     let pmax = per0.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let lmax = (pmax * 1.25) as usize + 3;
     let keep: Vec<bool> = marks

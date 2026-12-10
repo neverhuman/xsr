@@ -160,10 +160,21 @@ pub fn linspace(a: f64, b: f64, num: usize) -> Vec<f64> {
     v
 }
 
+thread_local! {
+    static ROUNDING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Diagnostics only: switch the oracle's `round(.., n)` calls on or off for the
+/// *current thread*, to measure input sensitivity without the 3-5 decimal
+/// quantisation (default: on, as the oracle does).
+pub fn set_rounding(on: bool) {
+    ROUNDING.with(|r| r.set(on));
+}
+
 /// Python `round(x, nd)` (correctly rounded decimal, ties to even on the exact
 /// binary value, which is what CPython does).
 pub fn py_round(x: f64, nd: usize) -> f64 {
-    if !x.is_finite() {
+    if !x.is_finite() || !ROUNDING.with(std::cell::Cell::get) {
         return x;
     }
     format!("{x:.nd$}").parse().unwrap_or(x)

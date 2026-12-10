@@ -18,7 +18,7 @@ fn external_anchor_bank_sha256_values() {
         );
         return;
     }
-    let bank = AnchorBank::load(&p).expect("load bank");
+    let bank = AnchorBank::load_pinned(&p).expect("pinned bank (RT-41 hashes)");
     assert_eq!(bank.file_sha256, BANK_FILE_SHA);
     assert_eq!(bank.speakers.len(), 40);
     assert_eq!(

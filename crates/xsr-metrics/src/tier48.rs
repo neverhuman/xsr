@@ -308,9 +308,10 @@ pub fn tile_8pc(clip_tiles: &[&Tiles]) -> (f64, usize) {
         for j in 0..i {
             g[i * hop + j] = g[j * hop + i];
         }
-        for j in 0..hop {
-            g[i * hop + j] /= n_fit.max(1) as f64;
-        }
+    }
+    let nf = n_fit.max(1) as f64;
+    for v in g.iter_mut() {
+        *v /= nf;
     }
     let (_w, v) = eigh(&g, hop);
     let top: Vec<usize> = (hop - 8..hop).collect();
