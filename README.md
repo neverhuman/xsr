@@ -9,13 +9,13 @@
 
 *Lower Super-Loss is closer to human speech; farther right is faster. Speed is one core of one CPU (AMD Ryzen Threadripper PRO 3995WX, RT-51): Kestrel runs at **27.2× real time** there, 2.2× the next-fastest system timed on that CPU (Matcha-TTS, 12.5×), and at **68.0× real time** (9.97 ms compute TTFA, 0.0673 J per audio second) on one Apple M3 Ultra core. Systems timed on GPUs or other CPUs, or not timed, are in the [leaderboard](#the-v6-super-loss-leaderboard). Only XSR v6 is drawn (RT-7). The title and the rank are computed from the leaderboard; the figure is built by [`web/`](web/) (`cd web && node src/cli.ts build --readme`).*
 
-**Listen** (10 s, with sound; each word lights up as it is spoken):
+**Listen** (8 s, spoken at 1.25×, with sound; each word lights up as it is spoken):
 
-[![XSR v6 Kestrel reading the sentence below, each word lit as it is spoken. Click to play the 10-second video with sound.](docs/samples/kestrel.png)](docs/samples/kestrel.mp4)
+https://github.com/user-attachments/assets/32cb2dd0-10b6-4efe-9a94-428d19d44575
 
 > *"It's 6:45 on a rainy Tuesday morning, and the 7:10 train to Boston is running about twelve minutes late. Would you like me to read the next three stops?"*
 
-Spoken by XSR v6 Kestrel from that text, on one CPU core, with no recording or editing. `xsr speak --model models/xsr-v6.0.0-jenny-48k --prec int8 --seed 1234 --text "$(cat docs/samples/kestrel.txt)" -o kestrel.wav --timestamps-json kestrel.json` reproduces the audio bit-exactly; `cd web && node src/sample.ts render --wav ../kestrel.wav --timings ../kestrel.json --out-dir ../docs/samples --name kestrel` draws the video from the word timings ([`docs/samples/`](docs/samples/)).
+Spoken by XSR v6 Kestrel from that text at `--speed 1.25`, on one CPU core, with no recording or editing. `xsr speak --model models/xsr-v6.0.0-jenny-48k --prec int8 --seed 1234 --speed 1.25 --text "$(cat docs/samples/kestrel.txt)" -o kestrel.wav --timestamps-json kestrel.json` reproduces the audio bit-exactly; `cd web && node src/sample.ts render --wav ../kestrel.wav --timings ../kestrel.json --out-dir ../docs/samples --name kestrel` draws the video from the word timings (`docs/samples/kestrel.mp4`).
 
 **White paper:** [`docs/xsr-whitepaper.pdf`](docs/xsr-whitepaper.pdf) (built from [`docs/paper/`](docs/paper/) with `XSR_PAPER_FINAL=1 ./docs/paper/build.sh`).
 
