@@ -11,7 +11,7 @@ Does the v6 source design matter, or would the \texttt{hvo6} objective have done
 
 \begin{table}[t]
 \centering
-\caption{\ct{Stage~1B pilot at step 1,500: v5 graph (A) and v6 graph (B) under the same objective.} $W_1$ is consonant transport at 2\,ms resolution (lower is better); the ridge measure is 11.6--12.2\,kHz level against its flanks; $T$ is the transfer ratio of \cref{eq:transfer}. One seed per arm, no intervals. Read with the confounds listed in the text.}
+\caption{\ct{Stage~1B pilot at step 1,500: v5 graph (A) and v6 graph (B) under the same objective.} $W_1$ is consonant transport at 2\,ms resolution (lower is better); the ridge measure is 11.6--12.2\,kHz level against its flanks. One seed per arm, no intervals. Sentinel transfer ratios from this pilot are omitted because the runs predated the F2 sentinel-leak fix, the audit-label fix, and the state-independent FIFO-bank audit fix (confounds~6, 8, and~9).}
 \label{tab:pilot}
 \scriptsize
 \setlength{\tabcolsep}{3.6pt}
@@ -27,23 +27,17 @@ Dev mel-$L_1$ & 0.1121 & 0.1121 \\
 Transport $W_1$ at steps 500 / 1,000 / 1,500 (ms) & 22.16 / 19.80 / 18.31 & 34.73 / 20.42 / \textbf{15.93} \\
 12\,kHz ridge measure (dB) & $-4.18$ & $-4.33$ \\
 \midrule
-Minimum $T$ over families & $-0.825$ & $\mathbf{+0.122}$ \\
-\quad F1 source & $-0.194$ & $+0.139$ \\
-\quad F2 frication and air$^\ast$ & $-0.401$ & $+1.934$ \\
-\quad F3 transients & n/a & $+0.908$ \\
-\quad F4 vocal tract & $+0.107$ & $+0.126$ \\
-\quad F5 coupled dynamics & $+0.141$ & $+0.122$ \\
-\quad F7 breath & $-0.825$ & $+0.275$ \\
-Families below the 0.3 trust threshold & 5 of 5 measured & 4 of 6 measured \\
+Sentinel transfer ratio $T$ & invalid$^\ast$ & invalid$^\ast$ \\
+Families below the 0.3 trust threshold & invalid$^\ast$ & invalid$^\ast$ \\
 Passes the $T \ge 0.50$ budget gate & no & no \\
 Budget $\rho$ after the step-1,500 audit & 0.02 & 0.02 \\
 \bottomrule
-\multicolumn{3}{@{}p{\columnwidth}@{}}{\rule{0pt}{2.4ex}$^\ast$Not valid evidence in either arm: two F2 sentinels received gradient (\cref{sec:objective}). F6 and F8 had no measurable trained-term improvement in either arm, so $T$ is undefined for them. Every ratio uses the feature labels stored in the reference bank (confound~8).}
+\multicolumn{3}{@{}p{\columnwidth}@{}}{\rule{0pt}{2.4ex}$^\ast$Not valid evidence in either arm: both runs used the pre-leak F2 embedding, reference-bank audit labels that did not match the loss, and a no-bank audit whose F1/F5 readings drifted with training-time FIFO bank state at fixed weights (confounds~6, 8, and~9). Dev mel-$L_1$, $W_1$, and the 12\,kHz ridge do not read those banks.}
 \end{tabularx}
 \end{table}
 
 \runin{What Was Observed}
-At equal reconstruction error (dev mel-$L_1$ 0.1121 in both arms), arm~B ends with lower consonant transport, 15.93\,ms against 18.31\,ms, having started higher at step 500 (34.73 against 22.16\,ms). In arm~A the trained features of the source and breath families moved toward the human reference while their sentinel features moved away ($T = -0.19$ and $-0.83$). In arm~B every measured family has positive transfer. On the 12\,kHz ridge measure the arms differ by 0.15\,dB.
+At equal reconstruction error (dev mel-$L_1$ 0.1121 in both arms), arm~B ends with lower consonant transport, 15.93\,ms against 18.31\,ms, having started higher at step 500 (34.73 against 22.16\,ms). On the 12\,kHz ridge measure the arms differ by 0.15\,dB. Because the pilot's sentinel transfer ratios were confounded by the F2 gradient leak, mislabelled audit partitions, and training-time FIFO bank drift, they are not treated as model measurements here.
 
 \runin{Why This Is Not a Proof}
 The comparison was not designed as a controlled experiment, and it differs in more than the graph:
@@ -55,12 +49,13 @@ The comparison was not designed as a controlled experiment, and it differs in mo
   \item \textbf{Different partitions.} The two audits used different sentinel partitions, and neither is the release partition of \cref{tab:families}. Arm~B's predates the onset-slope, PSHT, and breath-diversity terms, so the arms did not train exactly the same family set.
   \item \textbf{A leaking sentinel in both arms.} The F2 result is void in both.
   \item \textbf{A small budget.} $\rho$ was 0.05 to step 1,000 and 0.025 after it, because of the gate error described in \cref{sec:training}. The pilot shows the objective at a weak setting.
-  \item \textbf{Audit labels that did not match the loss.} Both audits read their trained and sentinel labels from the reference bank, and a later review found those labels inconsistent with what the loss trains (\cref{sec:objective}). What the ratios of \cref{tab:pilot} become under corrected labels is not known until the audit is re-run.
+  \item \textbf{Audit labels that did not match the loss.} Both audits read their trained and sentinel labels from the reference bank, and a later review found those labels inconsistent with what the loss trains (\cref{sec:objective}).
+  \item \textbf{Training-time FIFO bank drift in the no-bank audit.} The no-bank audit path read F1 and F5 FIFO banks that every training step rewrote, shifting \texttt{F5/cov} by $+5.38$ across two training forwards at fixed weights. All pilot transfer ratios are therefore invalid as model measurements.
 \end{enumerate}
-Neither arm passed the gate that would let the budget grow, and arm~B also has four families below the trust threshold. Neither receipt is evidence that the audit prevents over-fitting to trained terms.
+Neither arm passed the gate that would let the budget grow, and neither receipt is evidence that the audit prevents over-fitting to trained terms.
 
 \runin{What We Take from It}
-The result is what the hypothesis behind the v6 graph predicts: a source with no cycle-to-cycle degrees of freedom can lower trained source terms only in ways that do not carry to the held-out ones. It is also what several of the confounds predict. Deciding between them needs both arms on the release partition after the leak is closed and the audit labels are corrected, the same back-end, at least three matched seeds, intervals over the full controller set, results reported relative to each arm's own step~0, and a v5 graph widened to 5.65\,M parameters as a capacity control. Until that is done we claim only that the pilot did not contradict the design.
+The lower consonant transport $W_1$ at matched mel-$L_1$ is consistent with the design hypothesis behind the v6 graph, and is also consistent with several of the confounds above. Deciding between them needs both arms on the release partition after the leak, label, and FIFO-bank audit fixes, the same back-end, at least three matched seeds, intervals over the full controller set, results reported relative to each arm's own step~0, and a v5 graph widened to 5.65\,M parameters as a capacity control. Until that is done we claim only that the pilot did not contradict the design.
 
 \subsection{Census}
 \label{sec:census}

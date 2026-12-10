@@ -154,11 +154,10 @@ Two vocoder runs started from the same v5.0.0 weights and trained with the `hvo6
 | Dev mel-L1 | 0.1121 | 0.1121 |
 | Consonant transport W1 | 18.31 ms | **15.93 ms** |
 | 12 kHz ridge measure | −4.18 dB | −4.33 dB |
-| Minimum sentinel transfer ratio over families | −0.825 | **+0.122** |
-| Families below the 0.3 trust threshold | 5 of 5 measured | 4 of 6 measured |
+| Sentinel transfer ratio $T$ & trust counts | invalid (pre-RT-45 leak + FIFO audit drift) | invalid (pre-RT-45 leak + FIFO audit drift) |
 | Passes the 0.50 gate that lets the auxiliary budget grow | no | no |
 
-This is one seed per arm. The arms also differ in back-end (CUDA and MPS), parameter count (+44.5% for v6), starting point (the mapped v6 network is worse than v5 at step 0 and partly just recovers), and sentinel partition, and both ran before the F2 sentinel leak was closed. Both audits also took their trained/sentinel labels from the reference bank, and a later code review (open at the time of writing) found those labels inconsistent with what the loss trains: with corrected labels only F1, F2, and F6 keep an audit sentinel, so five of the eight families have none and the transfer ratios above may not survive a re-run. Neither passed the gate. The result is consistent with the reason the v6 graph was built and does not establish it; a matched multi-seed comparison with a capacity control is required before that claim is made.
+This is one seed per arm. The arms also differ in back-end (CUDA and MPS), parameter count (+44.5% for v6), starting point (the mapped v6 network is worse than v5 at step 0 and partly just recovers), and sentinel partition. Both ran before the F2 sentinel leak was closed, both took their trained/sentinel labels from the reference bank (which did not match what the loss trains), and both used the no-bank audit path before its training-time FIFO bank drift was fixed (a later audit showed `F5/cov` shifting by +5.38 across two training forwards at fixed weights), so the pilot's sentinel transfer ratios are invalid as a model measurement and are omitted above. Only dev mel-L1, consonant transport W1, and the 12 kHz ridge (none of which depend on those banks) are retained. Neither passed the gate. The result is consistent with the reason the v6 graph was built and does not establish it; a matched multi-seed comparison with a capacity control is required before that claim is made.
 
 ### Erratum to the v5.0.0 benchmark
 

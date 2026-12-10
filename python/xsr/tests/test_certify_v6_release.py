@@ -528,6 +528,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d1 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", ok=False, failed=["eval_v6_gate.pass"]),
         _cand("track_b", "xsr_v6_0_0_int8", ok=False, failed=["rust.parity_4way_0ulp"]),
+        require_v5_baseline=False,
     )
     assert d1["ship_ready"] is False and d1["winner_engine_id"] is None and d1["stage"] == "hard_gate_rejection"
 
@@ -535,6 +536,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d2 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", ok=True, sl=0.25, ci=(0.23, 0.27)),
         _cand("track_b", "xsr_v6_0_0_int8", ok=False, sl=0.15, ci=(0.14, 0.16), failed=["eval_v6_gate.pass"]),
+        require_v5_baseline=False,
     )
     assert d2["ship_ready"] is True and d2["winner_engine_id"] == "xsr_v6_0_0_trackA_int8" and d2["stage"] == "sole_hard_gate_pass"
 
@@ -542,6 +544,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d3 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", ok=False, failed=["rust.xsr_verify"]),
         _cand("track_b", "xsr_v6_0_0_int8", ok=True, sl=0.21, ci=(0.19, 0.23)),
+        require_v5_baseline=False,
     )
     assert d3["ship_ready"] is True and d3["winner_engine_id"] == "xsr_v6_0_0_int8" and d3["stage"] == "sole_hard_gate_pass"
 
@@ -549,6 +552,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d4 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.26, ci=(0.24, 0.28), j=0.045),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.18, ci=(0.16, 0.20), j=0.072),
+        require_v5_baseline=False,
     )
     assert d4["ship_ready"] is True and d4["winner_engine_id"] == "xsr_v6_0_0_int8"
     assert d4["stage"] == "v3_superloss_non_overlapping_ci" and d4["ci_overlap"] is False
@@ -557,6 +561,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d5 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.17, ci=(0.15, 0.19), j=0.080),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.24, ci=(0.22, 0.26), j=0.050),
+        require_v5_baseline=False,
     )
     assert d5["ship_ready"] is True and d5["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
     assert d5["stage"] == "v3_superloss_non_overlapping_ci" and d5["ci_overlap"] is False
@@ -565,6 +570,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d6 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.215, ci=(0.195, 0.235), j=0.052),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.205, ci=(0.185, 0.225), j=0.068),
+        require_v5_baseline=False,
     )
     assert d6["ship_ready"] is True and d6["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
     assert d6["stage"] == "ci_overlap_tiebreak_lowest_joules_per_audio_s" and d6["ci_overlap"] is True
@@ -573,6 +579,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d7 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.205, ci=(0.185, 0.225), j=0.064),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.212, ci=(0.192, 0.232), j=0.049),
+        require_v5_baseline=False,
     )
     assert d7["ship_ready"] is True and d7["winner_engine_id"] == "xsr_v6_0_0_int8"
     assert d7["stage"] == "ci_overlap_tiebreak_lowest_joules_per_audio_s" and d7["ci_overlap"] is True
@@ -581,6 +588,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d8 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.21, ci=(0.19, 0.23), j=None),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.18, 0.22), j=0.055),
+        require_v5_baseline=False,
     )
     assert d8["ship_ready"] is False and d8["stage"] == "ci_overlap_missing_energy_fail_closed"
 
@@ -588,6 +596,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d9 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.21, ci=None, j=0.050),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.18, 0.22), j=0.055),
+        require_v5_baseline=False,
     )
     assert d9["ship_ready"] is False and d9["stage"] == "missing_ci95_fail_closed"
 
@@ -595,6 +604,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
     d10 = c_mod.decide_release_winner(
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.10, ci=(0.09, 0.11), fv="xsr.hpl_v6_superloss/v2"),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.18, 0.22), fv="xsr.hpl_v6_superloss/v3"),
+        require_v5_baseline=False,
     )
     assert d10["ship_ready"] is True and d10["winner_engine_id"] == "xsr_v6_0_0_int8"
     assert d10["stage"] == "sole_hard_gate_pass"
@@ -856,3 +866,85 @@ def test_rt52_decide_release_winner_refuses_non_model_select_and_heldout_regress
     )
     assert res_no_ci["ship_ready"] is False
     assert res_no_ci["stage"] == "hard_gate_rejection"
+
+
+def test_rt57_fail_closed_missing_v5_baseline_and_paired_clip_bootstrap():
+    """RT-57: release path fails closed without v5 baseline; paired clip bootstrap catches subtle regression & separates tracks."""
+    c_mod = _load_script("scripts/certify_v6_release.py", "certify_v6_test_rt57")
+
+    def _cand(track_id, eid, *, sl=0.20, ci=(0.16, 0.24), ho=0.14, ho_ci=(0.10, 0.18), j=0.060):
+        return c_mod.build_track_candidate_summary(
+            track_id=track_id,
+            engine_id=eid,
+            hard_gates_pass=True,
+            v3_composite_score=sl,
+            v3_composite_ci95=list(ci),
+            v3_heldout_score=ho,
+            v3_heldout_ci95=list(ho_ci),
+            eval_split="model_select",
+            sentinel_p_human=0.35,
+            joules_per_audio_s=j,
+        )
+
+    # 1. Default require_v5_baseline=True FAILS CLOSED when v5 baseline is omitted!
+    d_no_v5 = c_mod.decide_release_winner(
+        _cand("track_a", "xsr_v6_0_0_trackA_int8"),
+        _cand("track_b", "xsr_v6_0_0_int8"),
+    )
+    assert d_no_v5["ship_ready"] is False
+    assert d_no_v5["stage"] == "hard_gate_rejection"
+    assert any("missing_v5_heldout_baseline_fail_closed" in g for g in d_no_v5["comparison_table"][0]["failed_gates"])
+
+    # 2. Paired clip-level bootstrap catches a consistent +0.018 held-out regression on Track B
+    #    even though marginal CIs ([0.10,0.18] vs [0.118,0.198]) heavily overlap!
+    base = [0.08 + 0.004 * i for i in range(30)]  # wide clip-to-clip variance
+    v5_clips = [{"uid": f"ms_{i:03d}", "heldout_score": base[i], "composite_score": base[i] + 0.15} for i in range(30)]
+    a_clips = [{"uid": f"ms_{i:03d}", "heldout_score": base[i] - 0.005, "composite_score": base[i] + 0.08} for i in range(30)]
+    b_clips_reg = [{"uid": f"ms_{i:03d}", "heldout_score": base[i] + 0.018, "composite_score": base[i] + 0.04} for i in range(30)]
+
+    d_paired_ho = c_mod.decide_release_winner(
+        _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.22, ci=(0.18, 0.26), ho=0.135, ho_ci=(0.10, 0.17), j=0.055),
+        _cand("track_b", "xsr_v6_0_0_int8", sl=0.18, ci=(0.14, 0.22), ho=0.158, ho_ci=(0.12, 0.19), j=0.068),
+        v5_heldout_score=0.140,
+        v5_heldout_ci95=[0.10, 0.18],
+        track_a_heldout_clips=a_clips,
+        track_b_heldout_clips=b_clips_reg,
+        v5_heldout_clips=v5_clips,
+        track_a_composite_clips=a_clips,
+        track_b_composite_clips=b_clips_reg,
+    )
+    assert d_paired_ho["ship_ready"] is True
+    assert d_paired_ho["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
+    assert d_paired_ho["stage"] == "sole_hard_gate_pass"
+    b_ho = d_paired_ho["comparison_table"][1]["heldout_non_regression_vs_v5"]
+    assert b_ho["method"] == "paired_clip_bootstrap_delta"
+    assert b_ho["pass"] is False and b_ho["paired_delta_ci95"][0] > 0.0
+
+    # 3. Paired A-vs-B composite bootstrap separates Track B (consistently -0.020 better per clip)
+    #    even when marginal CIs overlap AND Track A has lower energy!
+    b_clips_good = [{"uid": f"ms_{i:03d}", "heldout_score": base[i] - 0.008, "composite_score": base[i] + 0.06} for i in range(30)]
+    d_paired_comp = c_mod.decide_release_winner(
+        _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.22, ci=(0.18, 0.26), ho=0.135, ho_ci=(0.10, 0.17), j=0.045),
+        _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.16, 0.24), ho=0.132, ho_ci=(0.10, 0.17), j=0.075),
+        v5_heldout_score=0.140,
+        v5_heldout_ci95=[0.10, 0.18],
+        track_a_heldout_clips=a_clips,
+        track_b_heldout_clips=b_clips_good,
+        v5_heldout_clips=v5_clips,
+        track_a_composite_clips=a_clips,
+        track_b_composite_clips=b_clips_good,
+    )
+    assert d_paired_comp["ship_ready"] is True
+    assert d_paired_comp["winner_engine_id"] == "xsr_v6_0_0_int8"
+    assert d_paired_comp["stage"] == "v3_superloss_paired_delta_ci"
+    assert d_paired_comp["paired_composite_delta_b_minus_a"]["ci95"][1] < 0.0
+
+    # 4. Pooled stat_fn (like pooled tile + MOS + WER) & UID mismatch fail-closed
+    pooled = c_mod.compute_paired_bootstrap_delta_ci(
+        b_clips_good,
+        v5_clips,
+        pooled_stat_fn=lambda rows: sum(r["heldout_score"] for r in rows) / len(rows),
+    )
+    assert pooled["strictly_negative"] is True and pooled["n_clips"] == 30
+    with pytest.raises(ValueError, match="UID mismatch"):
+        c_mod.compute_paired_bootstrap_delta_ci(a_clips[:-1], v5_clips)
