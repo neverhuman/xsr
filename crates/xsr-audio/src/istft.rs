@@ -604,6 +604,8 @@ impl PortableIstft {
         // 1. Forward causal RFFT of windowed excitation using internal scratch buffers (0 alloc!)
         self.re_buf.fill(0.0);
         self.im_buf.fill(0.0);
+        #[allow(clippy::needless_range_loop)]
+        // indexes several parallel slices/arrays; iterator form is less clear
         for i in 0..self.win_samples {
             self.re_buf[i] = f64::from(exc_win[i]) * self.win[i];
         }
@@ -908,6 +910,8 @@ impl PortableIstft {
                     eh_im[0] = 0.5 * (zi + c_zi);
                 }
                 let nr = 0.5 * (zi - c_zi);
+                #[allow(clippy::eq_op)]
+                // deliberate: zr - zr is NaN for inf/NaN input, mirroring the NEON/AVX2 paths
                 let ni = -0.5 * (zr - zr);
                 en_re[0] = nr;
                 en_im[0] = ni;
@@ -1177,6 +1181,7 @@ impl PortableIstft {
     /// - Uses `N/2 = 1024`-pt `f32` RFFT for `exc_noise_hf_win` (when active)
     /// - Uses single packed `2048`-pt `f32` Radix-4 FFT for `harm + j * noise_bb`
     /// - Uses `N/2 = 1024`-pt `f32` IRFFT + vectorized OLA
+    ///
     /// Leaves v5 (`push_source_true_v5_f32`) 100% untouched for exact v5 SHA-256 bit-identity!
     #[allow(clippy::too_many_arguments)]
     pub fn push_source_true_v6_f32(
@@ -1808,6 +1813,8 @@ impl PortableIstft {
                     ola_emit_avx2(&self.acc, &self.env, dst, eps, self.hop_samples);
                 }
             } else {
+                #[allow(clippy::needless_range_loop)]
+                // indexes several parallel slices/arrays; iterator form is less clear
                 for j in 0..self.hop_samples {
                     dst[j] = (self.acc[j] / self.env[j].max(eps)) as f32;
                 }
@@ -1906,10 +1913,8 @@ impl PortableIstft {
             out_re[k] = z_re;
             out_im[k] = z_im;
         }
-        for k in 0..nb {
-            self.re_buf[k] = out_re[k];
-            self.im_buf[k] = out_im[k];
-        }
+        self.re_buf[..nb].copy_from_slice(&out_re[..nb]);
+        self.im_buf[..nb].copy_from_slice(&out_im[..nb]);
         self.run_irfft_and_ola(out_f32);
     }
 
@@ -1998,10 +2003,8 @@ impl PortableIstft {
             out_re[k] = z_re;
             out_im[k] = z_im;
         }
-        for k in 0..nb {
-            self.re_buf[k] = out_re[k];
-            self.im_buf[k] = out_im[k];
-        }
+        self.re_buf[..nb].copy_from_slice(&out_re[..nb]);
+        self.im_buf[..nb].copy_from_slice(&out_im[..nb]);
         self.run_irfft_and_ola(out_f32);
     }
 
@@ -2406,7 +2409,7 @@ unsafe fn unpack_harm_noise_f32_avx2(
     let hmp = hf_band_mask.as_ptr();
     let epp = en_p_arr.as_mut_ptr();
     let mut k = 1usize;
-    while k + 8 <= nb - 1 {
+    while k + 8 < nb {
         let nk7 = n - k - 7;
         unsafe {
             let zr = _mm256_loadu_ps(rp.add(k));
@@ -2573,6 +2576,8 @@ fn combine_harm_noise_4_f32_scalar(
         exp_args[l] = (0.5 * (r_m - 1.0)).clamp(-4.0, 2.2);
     }
     let h_scales = exp_portable_x4(exp_args);
+    #[allow(clippy::needless_range_loop)]
+    // indexes several parallel slices/arrays; iterator form is less clear
     for l in 0..4 {
         let idx = k + l;
         let (e0, e1, wh) = erb_table[idx];
@@ -2805,6 +2810,8 @@ unsafe fn combine_noise_only_f32_avx2(
     while k + 8 <= nb {
         unsafe {
             let mut g_arr = [0.0f32; 8];
+            #[allow(clippy::needless_range_loop)]
+            // indexes several parallel slices/arrays; iterator form is less clear
             for l in 0..8 {
                 let (e0, e1, wh) = *erb_table.get_unchecked(k + l);
                 g_arr[l] = g_eff_erb[e0] * (1.0 - wh) + g_eff_erb[e1] * wh;

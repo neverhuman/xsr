@@ -233,7 +233,12 @@ fn streaming_onset_matches_pcm_scan() {
         let frame = sr as usize / 100;
         let mut signal = vec![0; frame * 3];
         signal.extend(std::iter::repeat_n(1600, frame + 5));
-        for pcm in [&signal[..], &signal[..frame * 2], &signal[frame * 3..frame * 3 + 19], &[]] {
+        for pcm in [
+            &signal[..],
+            &signal[..frame * 2],
+            &signal[frame * 3..frame * 3 + 19],
+            &[],
+        ] {
             let mut tracker = StreamingOnset::default();
             for chunk in pcm.chunks(47) {
                 tracker.push(chunk, sr);
@@ -772,8 +777,12 @@ fn run() -> Result<(), String> {
                     let interval = std::time::Duration::from_millis(token_delay_ms);
                     for (i, word) in text.split_inclusive(char::is_whitespace).enumerate() {
                         if i > 0 && token_delay_ms > 0 {
-                            next_arrival = next_arrival.checked_add(interval).ok_or("token delay overflow")?;
-                            std::thread::sleep(next_arrival.saturating_duration_since(Instant::now()));
+                            next_arrival = next_arrival
+                                .checked_add(interval)
+                                .ok_or("token delay overflow")?;
+                            std::thread::sleep(
+                                next_arrival.saturating_duration_since(Instant::now()),
+                            );
                         }
                         st.push_text(word).map_err(|e| e.to_string())?;
                         drain(&mut st);

@@ -21,7 +21,10 @@ fn exp_portable_f64(x: f64) -> f64 {
     const LN2: f64 = std::f64::consts::LN_2;
     let k = (xc * INV_LN2).round() as i32;
     let r = xc - (k as f64) * LN2;
-    let p = 1.0 + r * (1.0 + r * (0.5 + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0 + r * (1.0 / 720.0))))));
+    let p = 1.0
+        + r * (1.0
+            + r * (0.5
+                + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0 + r * (1.0 / 720.0))))));
     let scale = f64::from_bits(((k + 1023) as u64) << 52);
     p * scale
 }
@@ -65,30 +68,30 @@ fn sigmoid(x: f32) -> f32 {
 
 #[derive(Debug, Clone)]
 pub struct NeuralOovG2P {
-    emb: Vec<f32>,         // [29, 48]
-    up_w: Vec<f32>,        // [128, 48]
-    up_b: Vec<f32>,        // [128]
-    c1_w: Vec<f32>,        // [64, 64, 5]
-    c1_b: Vec<f32>,        // [64]
-    ln1_w: Vec<f32>,       // [64]
-    ln1_b: Vec<f32>,       // [64]
-    c2_w: Vec<f32>,        // [64, 64, 5]
-    c2_b: Vec<f32>,        // [64]
-    ln2_w: Vec<f32>,       // [64]
-    ln2_b: Vec<f32>,       // [64]
+    emb: Vec<f32>,   // [29, 48]
+    up_w: Vec<f32>,  // [128, 48]
+    up_b: Vec<f32>,  // [128]
+    c1_w: Vec<f32>,  // [64, 64, 5]
+    c1_b: Vec<f32>,  // [64]
+    ln1_w: Vec<f32>, // [64]
+    ln1_b: Vec<f32>, // [64]
+    c2_w: Vec<f32>,  // [64, 64, 5]
+    c2_b: Vec<f32>,  // [64]
+    ln2_w: Vec<f32>, // [64]
+    ln2_b: Vec<f32>, // [64]
     // Forward GRU
-    w_ih_f: Vec<f32>,      // [192, 64]
-    w_hh_f: Vec<f32>,      // [192, 64]
-    b_ih_f: Vec<f32>,      // [192]
-    b_hh_f: Vec<f32>,      // [192]
+    w_ih_f: Vec<f32>, // [192, 64]
+    w_hh_f: Vec<f32>, // [192, 64]
+    b_ih_f: Vec<f32>, // [192]
+    b_hh_f: Vec<f32>, // [192]
     // Backward GRU
-    w_ih_b: Vec<f32>,      // [192, 64]
-    w_hh_b: Vec<f32>,      // [192, 64]
-    b_ih_b: Vec<f32>,      // [192]
-    b_hh_b: Vec<f32>,      // [192]
+    w_ih_b: Vec<f32>, // [192, 64]
+    w_hh_b: Vec<f32>, // [192, 64]
+    b_ih_b: Vec<f32>, // [192]
+    b_hh_b: Vec<f32>, // [192]
     // Head
-    head_w: Vec<f32>,      // [71, 128]
-    head_b: Vec<f32>,      // [71]
+    head_w: Vec<f32>, // [71, 128]
+    head_b: Vec<f32>, // [71]
 }
 
 impl NeuralOovG2P {
@@ -156,8 +159,24 @@ impl NeuralOovG2P {
         let x2 = Self::conv_ln_block(&x1, t_len, &self.c2_w, &self.c2_b, &self.ln2_w, &self.ln2_b);
 
         // 3. Bidirectional GRU
-        let hf = Self::gru_pass(&x2, t_len, false, &self.w_ih_f, &self.w_hh_f, &self.b_ih_f, &self.b_hh_f);
-        let hb = Self::gru_pass(&x2, t_len, true, &self.w_ih_b, &self.w_hh_b, &self.b_ih_b, &self.b_hh_b);
+        let hf = Self::gru_pass(
+            &x2,
+            t_len,
+            false,
+            &self.w_ih_f,
+            &self.w_hh_f,
+            &self.b_ih_f,
+            &self.b_hh_f,
+        );
+        let hb = Self::gru_pass(
+            &x2,
+            t_len,
+            true,
+            &self.w_ih_b,
+            &self.w_hh_b,
+            &self.b_ih_b,
+            &self.b_hh_b,
+        );
 
         // 4. Linear head + greedy CTC decode
         let mut out = Vec::new();

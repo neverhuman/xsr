@@ -772,7 +772,11 @@ impl CausalHarmonicSource {
         if max_k > 0 {
             while n + 16 <= self.hop_samples {
                 let mut angs = [[0.0f64; 4]; 4];
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for blk in 0..4 {
+                    #[allow(clippy::needless_range_loop)]
+                    // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                     for lane in 0..4 {
                         let idx = n + blk * 4 + lane;
                         let inc_n =
@@ -802,6 +806,8 @@ impl CausalHarmonicSource {
             while n + 8 <= self.hop_samples {
                 let mut ang0 = [0.0f64; 4];
                 let mut ang1 = [0.0f64; 4];
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for lane in 0..4 {
                     let idx = n + lane;
                     let inc_n =
@@ -809,6 +815,8 @@ impl CausalHarmonicSource {
                     self.phase = self.phase.wrapping_add(inc_n);
                     ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
                 }
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for lane in 0..4 {
                     let idx = n + 4 + lane;
                     let inc_n =
@@ -1023,7 +1031,11 @@ impl CausalHarmonicSource {
         if max_k > 0 {
             while n + 16 <= self.hop_samples {
                 let mut angs = [[0.0f64; 4]; 4];
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for blk in 0..4 {
+                    #[allow(clippy::needless_range_loop)]
+                    // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                     for lane in 0..4 {
                         let idx = n + blk * 4 + lane;
                         let inc_n =
@@ -1053,6 +1065,8 @@ impl CausalHarmonicSource {
             while n + 8 <= self.hop_samples {
                 let mut ang0 = [0.0f64; 4];
                 let mut ang1 = [0.0f64; 4];
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for lane in 0..4 {
                     let idx = n + lane;
                     let inc_n =
@@ -1060,6 +1074,8 @@ impl CausalHarmonicSource {
                     self.phase = self.phase.wrapping_add(inc_n);
                     ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
                 }
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for lane in 0..4 {
                     let idx = n + 4 + lane;
                     let inc_n =
@@ -1438,7 +1454,11 @@ impl CausalHarmonicSource {
         if max_k > 0 {
             while n + 16 <= self.hop_samples {
                 let mut angs = [[0.0f64; 4]; 4];
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for blk in 0..4 {
+                    #[allow(clippy::needless_range_loop)]
+                    // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                     for lane in 0..4 {
                         let idx = n + blk * 4 + lane;
                         let inc_n =
@@ -1467,6 +1487,8 @@ impl CausalHarmonicSource {
             while n + 8 <= self.hop_samples {
                 let mut ang0 = [0.0f64; 4];
                 let mut ang1 = [0.0f64; 4];
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for lane in 0..4 {
                     let idx = n + lane;
                     let inc_n =
@@ -1474,6 +1496,8 @@ impl CausalHarmonicSource {
                     self.phase = self.phase.wrapping_add(inc_n);
                     ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
                 }
+                #[allow(clippy::needless_range_loop)]
+                // loop index also drives sample-index math / parallel arrays; iterator form is less clear
                 for lane in 0..4 {
                     let idx = n + 4 + lane;
                     let inc_n =
@@ -1665,11 +1689,11 @@ impl CausalHarmonicSource {
         let mut n = 0usize;
         while o + 16 <= n_out {
             let mut angs = [[0.0f64; 4]; 4];
-            for blk in 0..4 {
-                for lane in 0..4 {
+            for angs_blk in &mut angs {
+                for ang in angs_blk.iter_mut() {
                     let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
                     self.phase = self.phase.wrapping_add(inc0);
-                    angs[blk][lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                    *ang = f64::from(self.phase) * PHASE_TO_RAD;
                     for sub in 1..s {
                         let inc_sub = (i64::from(start_inc)
                             + (delta_inc * ((n + sub) as i64)) / hop_i64)
@@ -1697,10 +1721,10 @@ impl CausalHarmonicSource {
         while o + 8 <= n_out {
             let mut ang0 = [0.0f64; 4];
             let mut ang1 = [0.0f64; 4];
-            for lane in 0..4 {
+            for ang in ang0.iter_mut() {
                 let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
                 self.phase = self.phase.wrapping_add(inc0);
-                ang0[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                *ang = f64::from(self.phase) * PHASE_TO_RAD;
                 for sub in 1..s {
                     let inc_sub =
                         (i64::from(start_inc) + (delta_inc * ((n + sub) as i64)) / hop_i64) as u32;
@@ -1708,10 +1732,10 @@ impl CausalHarmonicSource {
                 }
                 n += s;
             }
-            for lane in 0..4 {
+            for ang in ang1.iter_mut() {
                 let inc0 = (i64::from(start_inc) + (delta_inc * (n as i64)) / hop_i64) as u32;
                 self.phase = self.phase.wrapping_add(inc0);
-                ang1[lane] = f64::from(self.phase) * PHASE_TO_RAD;
+                *ang = f64::from(self.phase) * PHASE_TO_RAD;
                 for sub in 1..s {
                     let inc_sub =
                         (i64::from(start_inc) + (delta_inc * ((n + sub) as i64)) / hop_i64) as u32;
