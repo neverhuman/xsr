@@ -1,0 +1,17 @@
+{
+  "name": "xsr-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Release figures and static leaderboard page for the XSR v6 Super-Loss benchmark",
+  "type": "module",
+  "engines": { "node": ">=26" },
+  "scripts": {
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "test": "node --test tests/",
+    "build": "node src/cli.ts build"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  }
+}
