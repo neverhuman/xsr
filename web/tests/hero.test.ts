@@ -584,7 +584,13 @@ test("CLI --readme writes exactly the README pair, SVGs and the paper PDF; --pre
   r = run(["--readme", "--preview", "--input", `${dir}fixtures/leaderboard_ranked13.json`, "--readme-root", `${d}/r2`]);
   assert.equal(r.status, 2);
   assert.match(r.err, /preview-with-v6/);
-  r = run(["--readme", "--input", `${dir}fixtures/leaderboard_ranked13.json`, "--readme-root", `${d}/r3`]);
+  // two xsr_v6 rows: the release must be named by the certified selection (RT-60 m2), else nothing is written
+  r = run(["--readme", "--input", `${dir}fixtures/leaderboard_large40.json`, "--readme-root", `${d}/r3`]);
+  assert.equal(r.status, 2);
+  assert.match(r.err, /selection/);
+  assert.ok(!existsSync(`${d}/r3`));
+  writeFileSync(`${d}/sel.json`, JSON.stringify({ ship_ready: true, winner_engine_id: "xsr_v6_0_0_int8" }));
+  r = run(["--readme", "--input", `${dir}fixtures/leaderboard_large40.json`, "--readme-root", `${d}/r3`, "--selection-decision", `${d}/sel.json`]);
   assert.equal(r.status, 0, r.err);
   assert.ok(!/PREVIEW/.test(readFileSync(`${d}/r3/docs/images/xsr_v6_hero_superloss_vs_speed_light.svg`, "utf8")));
   rmSync(d, { recursive: true });

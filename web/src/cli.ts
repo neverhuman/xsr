@@ -3,6 +3,9 @@
 //   --readme writes exactly the release hero files under <root> (default: the repo):
 //     docs/images/xsr_v6_hero_superloss_vs_speed_{dark,light}.{svg,png}   (PNG 2400 px wide)
 //     docs/paper/figures/v6_hero_superloss_speed.pdf                      (light theme, vector)
+//   Both are the Kestrel layout (src/figures/kestrel.ts): one scatter on one machine's speed axis, the release row a
+//   starred callout, at most four competitors named. The dense every-system hero stays in `build` (docs/plots/v6).
+//   --selection-decision FILE names the certified release row (required before the title makes any claim).
 //   --preview draws the pre-release hero (only when no ranked xsr_v6 row exists); --speed-host picks the CPU axis machine.
 //        node src/cli.ts readme-table [--input FILE] [--readme FILE] [--check]
 //   rewrites the ranked leaderboard between the V6_LEADERBOARD markers in README.md; --check only verifies it is current.
@@ -12,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FailClosedError, loadClipsDir, parseLeaderboard, parseSelectionDecision } from "./loader.ts";
-import { ALL_FIGURES, buildFigures, buildHeroPaper } from "./figures/index.ts";
+import { ALL_FIGURES, buildFigures, buildKestrel } from "./figures/index.ts";
 import type { BuildOptions, FigureKey } from "./figures/index.ts";
 import type { ThemeName } from "./theme.ts";
 import { renderLeaderboardPage } from "./page.ts";
@@ -62,25 +65,25 @@ function readmeBuild(argv: readonly string[]): void {
     throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write into docs/. Pass --readme-root elsewhere.");
   }
   const bOpts = claimBuildOpts(argv, input);
-  const built = buildFigures(lb, ["hero"], ["dark", "light"], bOpts);
-  for (const f of built.figures) {
-    if (f.unplaced.length > 0) throw new FailClosedError("labels", `${f.stem}: could not place labels for ${f.unplaced.join(", ")}`);
-  }
+  // The README hero and the paper's Figure 1 are the Kestrel layout: one scatter, the release row starred.
+  // Build everything in memory first, then write: all-or-nothing.
+  const readme = (["dark", "light"] as const).map((th) => buildKestrel(lb, th, bOpts));
+  const paper = buildKestrel(lb, "light", bOpts, true);
   const imgDir = `${root}/docs/images`;
   const figDir = `${root}/docs/paper/figures`;
   mkdirSync(imgDir, { recursive: true });
   mkdirSync(figDir, { recursive: true });
-  for (const f of built.figures) {
+  for (const f of readme) {
     const stem = `${imgDir}/xsr_v6_hero_superloss_vs_speed_${f.theme}`;
     writeFileSync(`${stem}.svg`, f.svg);
     rsvg(["-f", "png", "-w", arg("png-width", argv) ?? "2400", "-o", `${stem}.png`, `${stem}.svg`]);
     console.log(`wrote ${stem}.svg and .png`);
   }
-  // The paper's Figure 1 is its own layout (no title or footer, aspect 2.2, text sized for a 7 in column).
-  const paper = buildHeroPaper(lb, bOpts);
-  if (paper.unplaced.length > 0) throw new FailClosedError("labels", `${paper.stem}: could not place labels for ${paper.unplaced.join(", ")}`);
   rsvg(["-f", "pdf", "-o", `${figDir}/v6_hero_superloss_speed.pdf`], paper.svg);
   console.log(`wrote ${figDir}/v6_hero_superloss_speed.pdf (paper variant)`);
+  const r = readme[0] as (typeof readme)[number];
+  console.log(`title (${r.titleKind}): ${r.svg.match(/<title[^>]*>([^<]*)</)?.[1] ?? ""}`);
+  console.log(r.release ? `star: ${r.release.engineId} rank ${r.rank} of ${r.rankOf}` : `preview: no release row; ${r.rankOf - 1} ranked systems`);
 }
 
 function readmeTable(argv: readonly string[]): void {
