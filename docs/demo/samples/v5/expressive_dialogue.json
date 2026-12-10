@@ -1,0 +1,133 @@
+{
+  "text": "Listen closely to the pause before a question: can a compact CPU model sound genuinely human, breath by breath, without a GPU or cloud API?",
+  "sample_rate": 48000,
+  "duration_ms": 9130.0,
+  "lead_silence_ms": 50.0,
+  "words": [
+    {
+      "word": "Listen",
+      "start_ms": 35.0,
+      "end_ms": 355.0
+    },
+    {
+      "word": "closely",
+      "start_ms": 355.0,
+      "end_ms": 805.0
+    },
+    {
+      "word": "to",
+      "start_ms": 805.0,
+      "end_ms": 945.0
+    },
+    {
+      "word": "the",
+      "start_ms": 945.0,
+      "end_ms": 1035.0
+    },
+    {
+      "word": "pause",
+      "start_ms": 1035.0,
+      "end_ms": 1325.0
+    },
+    {
+      "word": "before",
+      "start_ms": 1325.0,
+      "end_ms": 1695.0
+    },
+    {
+      "word": "a",
+      "start_ms": 1695.0,
+      "end_ms": 1745.0
+    },
+    {
+      "word": "question:",
+      "start_ms": 1745.0,
+      "end_ms": 2325.0
+    },
+    {
+      "word": "can",
+      "start_ms": 2555.0,
+      "end_ms": 2705.0
+    },
+    {
+      "word": "a",
+      "start_ms": 2705.0,
+      "end_ms": 2765.0
+    },
+    {
+      "word": "compact",
+      "start_ms": 2765.0,
+      "end_ms": 3285.0
+    },
+    {
+      "word": "CPU",
+      "start_ms": 3285.0,
+      "end_ms": 3825.0
+    },
+    {
+      "word": "model",
+      "start_ms": 3825.0,
+      "end_ms": 4155.0
+    },
+    {
+      "word": "sound",
+      "start_ms": 4155.0,
+      "end_ms": 4525.0
+    },
+    {
+      "word": "genuinely",
+      "start_ms": 4525.0,
+      "end_ms": 5065.0
+    },
+    {
+      "word": "human,",
+      "start_ms": 5065.0,
+      "end_ms": 5515.0
+    },
+    {
+      "word": "breath",
+      "start_ms": 5555.0,
+      "end_ms": 5865.0
+    },
+    {
+      "word": "by",
+      "start_ms": 5865.0,
+      "end_ms": 6015.0
+    },
+    {
+      "word": "breath,",
+      "start_ms": 6015.0,
+      "end_ms": 6415.0
+    },
+    {
+      "word": "without",
+      "start_ms": 6485.0,
+      "end_ms": 6895.0
+    },
+    {
+      "word": "a",
+      "start_ms": 6895.0,
+      "end_ms": 6945.0
+    },
+    {
+      "word": "GPU",
+      "start_ms": 6945.0,
+      "end_ms": 7505.0
+    },
+    {
+      "word": "or",
+      "start_ms": 7505.0,
+      "end_ms": 7675.0
+    },
+    {
+      "word": "cloud",
+      "start_ms": 7675.0,
+      "end_ms": 8055.0
+    },
+    {
+      "word": "API?",
+      "start_ms": 8055.0,
+      "end_ms": 8705.0
+    }
+  ]
+}

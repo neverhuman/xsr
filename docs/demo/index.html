@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>XSR v6.0.0 Kestrel — Lossless 48 kHz Interactive Karaoke Demo</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #11161f;
+      --surface-2: #161d29;
+      --border: #212836;
+      --border-hi: #30394a;
+      --ember: #ff3d00;
+      --ember-soft: #ff6d3a;
+      --ember-glow: rgba(255, 61, 0, 0.28);
+      --text: #e6edf3;
+      --text-dim: #8b949e;
+      --text-future: #6e7681;
+      --green: #3fb950;
+      --radius: 14px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 15% -10%, rgba(255, 61, 0, 0.11), transparent 65%),
+        radial-gradient(700px 380px at 90% 0%, rgba(56, 139, 253, 0.08), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+
+    header.hero {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin-bottom: 28px;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--ember);
+      box-shadow: 0 0 12px var(--ember);
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-dim);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 11px;
+    }
+
+    .chip strong { color: var(--text); font-weight: 600; }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(24px, 4vw, 34px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.18;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--text-dim);
+      font-size: 15px;
+      max-width: 72ch;
+    }
+
+    /* Controls bar: Sample tabs + A/B switcher */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .sample-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-dim);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      padding: 9px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+    }
+
+    .tab-btn:hover {
+      border-color: var(--border-hi);
+      color: var(--text);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--surface-2);
+      border-color: var(--ember);
+      color: #fff;
+      box-shadow: 0 0 0 1px rgba(255, 61, 0, 0.25);
+    }
+
+    .tab-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      opacity: 0.72;
+      margin-right: 6px;
+    }
+
+    .ab-switch {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .ab-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-dim);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 7px 13px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .ab-btn:hover { color: var(--text); }
+
+    .ab-btn[aria-pressed="true"] {
+      background: var(--ember);
+      color: #fff;
+      box-shadow: 0 2px 10px var(--ember-glow);
+    }
+
+    .ab-btn[data-model="v5"][aria-pressed="true"] {
+      background: #2f81f7;
+      box-shadow: 0 2px 10px rgba(47, 129, 247, 0.35);
+    }
+
+    /* Main Karaoke Card */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 26px 28px 24px;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-bottom: 16px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .model-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .model-pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ember);
+    }
+
+    .model-pill.is-v5 .dot {
+      background: #2f81f7;
+    }
+
+    .active-word-readout {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-dim);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 8px;
+    }
+
+    .active-word-readout strong { color: var(--ember-soft); }
+
+    /* Karaoke Transcript */
+    .karaoke-stage {
+      min-height: 150px;
+      display: flex;
+      flex-wrap: wrap;
+      align-content: center;
+      gap: 10px 7px;
+      padding: 8px 0 22px;
+      font-size: clamp(20px, 2.7vw, 27px);
+      font-weight: 700;
+      line-height: 1.48;
+      letter-spacing: -0.01em;
+      user-select: none;
+    }
+
+    .k-word {
+      display: inline-block;
+      padding: 2px 7px;
+      margin: -2px -3px;
+      border-radius: 8px;
+      color: var(--text-future);
+      cursor: pointer;
+      transition: background-color 65ms ease, color 65ms ease, box-shadow 65ms ease;
+    }
+
+    .k-word:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .k-word.spoken {
+      color: var(--text);
+    }
+
+    .k-word.active {
+      background: var(--ember);
+      color: #ffffff;
+      box-shadow: 0 0 18px var(--ember-glow);
+    }
+
+    .card.is-v5 .k-word.active {
+      background: #2f81f7;
+      box-shadow: 0 0 18px rgba(47, 129, 247, 0.4);
+    }
+
+    .k-sep {
+      display: inline-block;
+      padding: 2px 3px;
+      color: var(--text-future);
+      pointer-events: none;
+    }
+
+    .k-sep.spoken {
+      color: var(--text);
+    }
+
+    /* Waveform Canvas */
+    .wave-wrap {
+      position: relative;
+      height: 82px;
+      margin: 4px 0 18px;
+      background: rgba(13, 17, 23, 0.6);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      cursor: pointer;
+      touch-action: none;
+    }
+
+    canvas#waveform {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .wave-hint {
+      position: absolute;
+      right: 10px;
+      top: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-future);
+      pointer-events: none;
+    }
+
+    /* Transport row */
+    .transport {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .transport-left, .transport-right {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .play-btn {
+      appearance: none;
+      border: 0;
+      background: var(--ember);
+      color: #fff;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 700;
+      padding: 10px 18px;
+      border-radius: 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 108px;
+      justify-content: center;
+      box-shadow: 0 4px 16px var(--ember-glow);
+      transition: transform 90ms ease, filter 120ms ease;
+    }
+
+    .card.is-v5 .play-btn {
+      background: #2f81f7;
+      box-shadow: 0 4px 16px rgba(47, 129, 247, 0.35);
+    }
+
+    .play-btn:hover { filter: brightness(1.08); }
+    .play-btn:active { transform: scale(0.98); }
+
+    .ghost-btn, .download-link {
+      appearance: none;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 9px 13px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 120ms ease, background 120ms ease;
+    }
+
+    .ghost-btn:hover, .download-link:hover {
+      border-color: var(--border-hi);
+      background: #1d2636;
+    }
+
+    .timecode {
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+      margin-left: 4px;
+    }
+
+    .timecode span { color: var(--text-dim); }
+
+    select.rate-select {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+
+    .native-audio {
+      width: 100%;
+      margin-top: 14px;
+      height: 36px;
+      opacity: 0.88;
+      display: none;
+    }
+
+    .native-audio.visible { display: block; }
+
+    /* Error / Info notice */
+    .notice {
+      display: none;
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 61, 0, 0.45);
+      background: rgba(255, 61, 0, 0.09);
+      color: #ffd4c6;
+      font-size: 13px;
+    }
+
+    .notice.visible { display: block; }
+    .notice code {
+      font-family: var(--font-mono);
+      background: rgba(0, 0, 0, 0.35);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+
+    /* Meta / Shortcuts + JSON Inspector */
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+      font-size: 12.5px;
+      color: var(--text-dim);
+    }
+
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    details.inspector {
+      margin-top: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+    }
+
+    details.inspector summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-dim);
+      list-style: none;
+    }
+
+    details.inspector summary:hover { color: var(--text); }
+
+    pre#jsonOut {
+      margin: 12px 0 0;
+      max-height: 260px;
+      overflow: auto;
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #c9d1d9;
+    }
+
+    footer {
+      margin-top: 32px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-future);
+    }
+
+    @media (max-width: 640px) {
+      .card { padding: 18px 16px; }
+      .karaoke-stage { font-size: 19px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div class="brand-row">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>XSR v6.0.0 Kestrel &middot; Lossless 48 kHz Audio</span>
+        </div>
+        <div class="chips">
+          <span class="chip"><strong>48 kHz</strong> PCM16 WAV</span>
+          <span class="chip"><strong>68.0&times; RT</strong> 1 core M3 Ultra</span>
+          <span class="chip"><strong>9.97 ms</strong> TTFA</span>
+          <span class="chip"><strong>57.2 MiB</strong> Pure Rust</span>
+        </div>
+      </div>
+      <h1>Interactive Lossless 48 kHz Karaoke &amp; v6 / v5 A/B Studio</h1>
+      <p class="subtitle">
+        Uncompressed 48 kHz WAVs synthesized directly by Pure-Rust <code>xsr speak --timestamps-json</code>
+        with zero Python or ONNX runtime. Click any word to seek, scrub the live PCM waveform, or switch
+        instantly between <strong>XSR v6.0.0 Kestrel</strong> and <strong>XSR v5.0.0</strong>.
+      </p>
+    </header>
+
+    <div class="toolbar">
+      <div class="sample-tabs" role="tablist" aria-label="Audio samples">
+        <button class="tab-btn" role="tab" aria-selected="true" data-sample="studio_narration">
+          <span class="tab-num">01</span>Studio Narration
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-sample="semiotic_technical">
+          <span class="tab-num">02</span>Semiotic &amp; Technical
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-sample="expressive_dialogue">
+          <span class="tab-num">03</span>Expressive Dialogue
+        </button>
+      </div>
+
+      <div class="ab-switch" role="group" aria-label="Model A/B comparison">
+        <button class="ab-btn" data-model="v6" aria-pressed="true">XSR v6.0.0 Kestrel (48 kHz)</button>
+        <button class="ab-btn" data-model="v5" aria-pressed="false">XSR v5.0.0 (48 kHz)</button>
+      </div>
+    </div>
+
+    <main class="card" id="playerCard">
+      <div class="card-head">
+        <div class="model-pill" id="modelPill">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="modelLabel">XSR v6.0.0 Kestrel &middot; 48 kHz Lossless PCM16</span>
+        </div>
+        <div class="active-word-readout" id="wordReadout">
+          Click any word to seek &middot; <strong>ready</strong>
+        </div>
+      </div>
+
+      <div class="karaoke-stage" id="karaokeStage" aria-live="polite"></div>
+
+      <div class="wave-wrap" id="waveWrap" title="Click or drag to scrub lossless 48 kHz audio">
+        <canvas id="waveform"></canvas>
+        <span class="wave-hint" id="waveHint">48 kHz PCM RMS</span>
+      </div>
+
+      <div class="transport">
+        <div class="transport-left">
+          <button class="play-btn" id="playBtn" type="button">
+            <span id="playIcon">&#9654;</span>
+            <span id="playText">Play</span>
+          </button>
+          <button class="ghost-btn" id="replayBtn" type="button" title="Restart from 00:00">&#8634; Replay</button>
+          <div class="timecode" id="timecode">00:00.00 <span>/ 00:00.00</span></div>
+        </div>
+
+        <div class="transport-right">
+          <select class="rate-select" id="rateSelect" aria-label="Playback speed">
+            <option value="0.75">0.75&times;</option>
+            <option value="1" selected>1.00&times;</option>
+            <option value="1.25">1.25&times;</option>
+          </select>
+          <a class="download-link" id="downloadLink" href="samples/v6/studio_narration.wav" download>
+            &#8681; Download 48 kHz WAV
+          </a>
+        </div>
+      </div>
+
+      <audio id="audio" preload="auto"></audio>
+      <div class="notice" id="noticeBox"></div>
+    </main>
+
+    <div class="meta-row">
+      <div>
+        Shortcuts:
+        <span class="kbd">Space</span> Play/Pause &nbsp;
+        <span class="kbd">A</span> / <span class="kbd">B</span> Switch v6/v5 &nbsp;
+        <span class="kbd">1</span><span class="kbd">2</span><span class="kbd">3</span> Sample &nbsp;
+        <span class="kbd">&larr;</span><span class="kbd">&rarr;</span> Prev/Next word
+      </div>
+      <div id="statsMeta">Sample rate: 48,000 Hz &middot; Lead silence: &mdash;</div>
+    </div>
+
+    <details class="inspector">
+      <summary>&#9656; Inspect Pure-Rust <code>--timestamps-json</code> payload</summary>
+      <pre id="jsonOut">Loading...</pre>
+    </details>
+
+    <footer>
+      Zero-dependency HTML5 player &middot; Pure-Rust XSR v6.0.0 Kestrel word timestamps &amp; lossless 48 kHz PCM16 WAVs.
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const SAMPLES = {
+        studio_narration: {
+          title: "Studio Narration",
+          fallbackText: "Streaming forty-eight kilohertz studio speech on a single CPU core, in one hundred percent pure Rust \u2014 sixty-eight times faster than real time with sub-ten-millisecond latency."
+        },
+        semiotic_technical: {
+          title: "Semiotic & Technical",
+          fallbackText: "In 2026, XSR v6.0.0 shipped at 57.2 MiB, drawing 0.067 joules per audio second on Apple M3 Ultra \u2014 that is 14,861 hours of speech per kilowatt-hour."
+        },
+        expressive_dialogue: {
+          title: "Expressive Dialogue",
+          fallbackText: "Listen closely to the pause before a question: can a compact CPU model sound genuinely human, breath by breath, without a GPU or cloud API?"
+        }
+      };
+
+      const MODELS = {
+        v6: { label: "XSR v6.0.0 Kestrel \u00b7 48 kHz Lossless PCM16", accent: "#ff3d00", accentSoft: "#ff6d3a" },
+        v5: { label: "XSR v5.0.0 Baseline \u00b7 48 kHz Lossless PCM16", accent: "#2f81f7", accentSoft: "#58a6ff" }
+      };
+
+      const state = {
+        sampleId: "studio_narration",
+        modelId: "v6",
+        tsData: null,
+        wordNodes: [],
+        sepNodes: [],
+        bars: new Array(128).fill(0.12),
+        hoverFrac: null,
+        dragging: false,
+        rafId: null,
+        cache: new Map()
+      };
+
+      const audio = document.getElementById("audio");
+      const playerCard = document.getElementById("playerCard");
+      const modelPill = document.getElementById("modelPill");
+      const modelLabel = document.getElementById("modelLabel");
+      const wordReadout = document.getElementById("wordReadout");
+      const karaokeStage = document.getElementById("karaokeStage");
+      const waveWrap = document.getElementById("waveWrap");
+      const canvas = document.getElementById("waveform");
+      const ctx = canvas.getContext("2d");
+      const waveHint = document.getElementById("waveHint");
+      const playBtn = document.getElementById("playBtn");
+      const playIcon = document.getElementById("playIcon");
+      const playText = document.getElementById("playText");
+      const replayBtn = document.getElementById("replayBtn");
+      const timecodeEl = document.getElementById("timecode");
+      const rateSelect = document.getElementById("rateSelect");
+      const downloadLink = document.getElementById("downloadLink");
+      const noticeBox = document.getElementById("noticeBox");
+      const statsMeta = document.getElementById("statsMeta");
+      const jsonOut = document.getElementById("jsonOut");
+
+      function fmtTime(sec) {
+        const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
+        const m = Math.floor(s / 60);
+        const rem = (s - m * 60).toFixed(2).padStart(5, "0");
+        return `${String(m).padStart(2, "0")}:${rem}`;
+      }
+
+      function parseWavRmsBars(arrayBuffer, nBars = 128) {
+        const view = new DataView(arrayBuffer);
+        if (view.byteLength < 44) return new Array(nBars).fill(0.1);
+        // Locate "data" chunk robustly
+        let offset = 12;
+        let dataOffset = 44;
+        let dataBytes = view.byteLength - 44;
+        while (offset + 8 <= view.byteLength) {
+          const id = String.fromCharCode(
+            view.getUint8(offset),
+            view.getUint8(offset + 1),
+            view.getUint8(offset + 2),
+            view.getUint8(offset + 3)
+          );
+          const size = view.getUint32(offset + 4, true);
+          if (id === "data") {
+            dataOffset = offset + 8;
+            dataBytes = Math.min(size, view.byteLength - dataOffset);
+            break;
+          }
+          offset += 8 + size + (size % 2);
+        }
+        const nSamples = Math.floor(dataBytes / 2);
+        if (nSamples <= 0) return new Array(nBars).fill(0.1);
+        const samples = new Int16Array(arrayBuffer, dataOffset, nSamples);
+        const raw = new Float32Array(nBars);
+        let peak = 1e-6;
+        for (let b = 0; b < nBars; b++) {
+          const i0 = Math.floor((b * nSamples) / nBars);
+          const i1 = Math.max(i0 + 1, Math.floor(((b + 1) * nSamples) / nBars));
+          let sumSq = 0;
+          for (let i = i0; i < i1; i++) {
+            const v = samples[i] / 32768.0;
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / (i1 - i0));
+          raw[b] = rms;
+          if (rms > peak) peak = rms;
+        }
+        const bars = new Array(nBars);
+        for (let b = 0; b < nBars; b++) {
+          bars[b] = Math.min(1, Math.max(0.06, Math.pow(raw[b] / peak, 0.62)));
+        }
+        return bars;
+      }
+
+      function renderKaraokeTokens(ts) {
+        karaokeStage.innerHTML = "";
+        state.wordNodes = [];
+        state.sepNodes = [];
+
+        const words = ts ? ts.words : [];
+        const text = ts ? ts.text : SAMPLES[state.sampleId].fallbackText;
+        const rawTokens = text.split(/\s+/);
+
+        let wi = 0;
+        let matched = [];
+        for (const tok of rawTokens) {
+          if (wi < words.length && tok === words[wi].word) {
+            matched.push({ timed: true, word: words[wi], idx: wi });
+            wi++;
+          } else {
+            matched.push({ timed: false, text: tok, afterWordIdx: wi - 1 });
+          }
+        }
+        if (wi !== words.length && words.length > 0) {
+          matched = words.map((w, idx) => ({ timed: true, word: w, idx }));
+        }
+
+        const frag = document.createDocumentFragment();
+        for (const item of matched) {
+          if (item.timed) {
+            const el = document.createElement("span");
+            el.className = "k-word";
+            el.role = "button";
+            el.tabIndex = 0;
+            el.textContent = item.word.word;
+            el.dataset.startMs = String(item.word.start_ms);
+            el.dataset.endMs = String(item.word.end_ms);
+            el.title = `${item.word.word} (${item.word.start_ms.toFixed(0)}\u2013${item.word.end_ms.toFixed(0)} ms) \u2014 click to seek`;
+            const seekWord = () => {
+              audio.currentTime = item.word.start_ms / 1000.0;
+              audio.play().catch(() => {});
+              updateVisuals();
+            };
+            el.addEventListener("click", seekWord);
+            el.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter" || ev.key === " ") {
+                ev.preventDefault();
+                seekWord();
+              }
+            });
+            state.wordNodes.push({ el, startMs: item.word.start_ms, endMs: item.word.end_ms, word: item.word.word });
+            frag.appendChild(el);
+          } else {
+            const el = document.createElement("span");
+            el.className = "k-sep";
+            el.textContent = item.text;
+            state.sepNodes.push({ el, afterWordIdx: item.afterWordIdx });
+            frag.appendChild(el);
+          }
+        }
+        karaokeStage.appendChild(frag);
+      }
+
+      function drawWaveform(progressFrac) {
+        const dpr = window.devicePixelRatio || 1;
+        const rect = waveWrap.getBoundingClientRect();
+        const w = Math.max(100, Math.floor(rect.width));
+        const h = Math.max(40, Math.floor(rect.height));
+        if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+          canvas.width = Math.floor(w * dpr);
+          canvas.height = Math.floor(h * dpr);
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+
+        const padX = 14;
+        const innerW = w - padX * 2;
+        const cy = h / 2;
+        const maxHH = h * 0.38;
+        const bars = state.bars;
+        const n = bars.length;
+        const step = innerW / n;
+        const barW = Math.max(2, step * 0.56);
+        const playX = padX + Math.min(1, Math.max(0, progressFrac)) * innerW;
+
+        const m = MODELS[state.modelId];
+        const grad = ctx.createLinearGradient(padX, 0, padX + innerW, 0);
+        grad.addColorStop(0, m.accent);
+        grad.addColorStop(1, m.accentSoft);
+
+        for (let i = 0; i < n; i++) {
+          const x = padX + i * step;
+          const cx = x + barW / 2;
+          const dist = Math.abs(cx - playX);
+          const pulse = !audio.paused ? 1 + 0.14 * Math.max(0, 1 - dist / 26) : 1;
+          const hh = Math.max(2, Math.min(maxHH, bars[i] * maxHH * pulse));
+          ctx.fillStyle = cx <= playX ? grad : "#2b3444";
+          const r = Math.min(barW / 2, hh);
+          ctx.beginPath();
+          if (ctx.roundRect) {
+            ctx.roundRect(x, cy - hh, barW, hh * 2, r);
+          } else {
+            ctx.rect(x, cy - hh, barW, hh * 2);
+          }
+          ctx.fill();
+        }
+
+        if (state.hoverFrac !== null) {
+          const hx = padX + state.hoverFrac * innerW;
+          ctx.fillStyle = "rgba(230, 237, 243, 0.35)";
+          ctx.fillRect(hx - 0.75, 6, 1.5, h - 12);
+        }
+
+        // Playhead needle
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(playX - 1, 6, 2, h - 12);
+      }
+
+      function getDurationSec() {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+        if (state.tsData && state.tsData.duration_ms > 0) return state.tsData.duration_ms / 1000.0;
+        return 0;
+      }
+
+      function updateVisuals() {
+        const curSec = audio.currentTime || 0;
+        const durSec = getDurationSec();
+        const curMs = curSec * 1000.0;
+        const frac = durSec > 0 ? curSec / durSec : 0;
+
+        timecodeEl.innerHTML = `${fmtTime(curSec)} <span>/ ${fmtTime(durSec)}</span>`;
+
+        let activeWord = null;
+        for (const wn of state.wordNodes) {
+          const isActive = curMs >= wn.startMs && curMs < wn.endMs;
+          const isSpoken = curMs >= wn.endMs;
+          wn.el.classList.toggle("active", isActive);
+          wn.el.classList.toggle("spoken", isSpoken);
+          if (isActive) activeWord = wn;
+        }
+        for (const sn of state.sepNodes) {
+          const prev = state.wordNodes[sn.afterWordIdx];
+          sn.el.classList.toggle("spoken", Boolean(prev && curMs >= prev.endMs));
+        }
+
+        if (activeWord) {
+          wordReadout.innerHTML = `<strong>${escapeHtml(activeWord.word)}</strong> &middot; ${activeWord.startMs.toFixed(0)}\u2013${activeWord.endMs.toFixed(0)} ms`;
+        } else if (curSec > 0 && curSec >= durSec - 0.05 && durSec > 0) {
+          wordReadout.innerHTML = `Completed &middot; <strong>click any word to replay</strong>`;
+        } else if (!audio.paused) {
+          wordReadout.innerHTML = `Pause / breath &middot; <strong>${curMs.toFixed(0)} ms</strong>`;
+        }
+
+        drawWaveform(frac);
+      }
+
+      function escapeHtml(s) {
+        return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      }
+
+      function tick() {
+        updateVisuals();
+        if (!audio.paused && !audio.ended) {
+          state.rafId = requestAnimationFrame(tick);
+        } else {
+          state.rafId = null;
+        }
+      }
+
+      function startLoop() {
+        if (state.rafId === null) {
+          state.rafId = requestAnimationFrame(tick);
+        }
+      }
+
+      function syncPlayButton() {
+        const playing = !audio.paused && !audio.ended;
+        playIcon.innerHTML = playing ? "&#10074;&#10074;" : "&#9654;";
+        playText.textContent = playing ? "Pause" : "Play";
+      }
+
+      async function loadAsset(sampleId, modelId) {
+        const key = `${modelId}/${sampleId}`;
+        if (state.cache.has(key)) return state.cache.get(key);
+        const wavUrl = `samples/${modelId}/${sampleId}.wav`;
+        const jsonUrl = `samples/${modelId}/${sampleId}.json`;
+        const [jsonRes, wavRes] = await Promise.all([fetch(jsonUrl), fetch(wavUrl)]);
+        if (!jsonRes.ok || !wavRes.ok) {
+          throw new Error(`HTTP ${jsonRes.status}/${wavRes.status} loading ${key}`);
+        }
+        const [tsData, wavBuf] = await Promise.all([jsonRes.json(), wavRes.arrayBuffer()]);
+        const bars = parseWavRmsBars(wavBuf, 128);
+        const entry = { tsData, bars, wavUrl, wavBytes: wavBuf.byteLength };
+        state.cache.set(key, entry);
+        return entry;
+      }
+
+      async function selectTrack(sampleId, modelId, { preservePosition = false } = {}) {
+        const wasPlaying = !audio.paused && !audio.ended;
+        const oldDur = getDurationSec();
+        const oldFrac = preservePosition && oldDur > 0 ? (audio.currentTime / oldDur) : 0;
+
+        state.sampleId = sampleId;
+        state.modelId = modelId;
+
+        // Update UI chrome immediately
+        const isV5 = modelId === "v5";
+        playerCard.classList.toggle("is-v5", isV5);
+        modelPill.classList.toggle("is-v5", isV5);
+        modelLabel.textContent = MODELS[modelId].label;
+
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          b.setAttribute("aria-selected", String(b.dataset.sample === sampleId));
+        });
+        document.querySelectorAll(".ab-btn").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.model === modelId));
+        });
+
+        const wavUrl = `samples/${modelId}/${sampleId}.wav`;
+        downloadLink.href = wavUrl;
+        downloadLink.download = `xsr_${modelId}_${sampleId}_48k.wav`;
+        noticeBox.classList.remove("visible");
+
+        audio.pause();
+        audio.src = wavUrl;
+        audio.playbackRate = Number(rateSelect.value) || 1.0;
+
+        try {
+          const entry = await loadAsset(sampleId, modelId);
+          // Guard against stale async switch
+          if (state.sampleId !== sampleId || state.modelId !== modelId) return;
+          state.tsData = entry.tsData;
+          state.bars = entry.bars;
+          renderKaraokeTokens(entry.tsData);
+          jsonOut.textContent = JSON.stringify(entry.tsData, null, 2);
+          statsMeta.textContent =
+            `Sample rate: ${entry.tsData.sample_rate.toLocaleString()} Hz \u00b7 ` +
+            `Duration: ${(entry.tsData.duration_ms / 1000).toFixed(2)}s \u00b7 ` +
+            `Lead silence: ${entry.tsData.lead_silence_ms.toFixed(1)} ms \u00b7 ` +
+            `Words: ${entry.tsData.words.length} \u00b7 ` +
+            `WAV: ${(entry.wavBytes / 1024).toFixed(0)} KB`;
+          wordReadout.innerHTML = `Click any word to seek &middot; <strong>${entry.tsData.words.length} words synced</strong>`;
+
+          if (preservePosition && oldFrac > 0.01 && oldFrac < 0.98) {
+            const targetSec = oldFrac * (entry.tsData.duration_ms / 1000.0);
+            const seekWhenReady = () => {
+              audio.currentTime = targetSec;
+              if (wasPlaying) audio.play().catch(() => {});
+              updateVisuals();
+            };
+            if (audio.readyState >= 1) {
+              seekWhenReady();
+            } else {
+              audio.addEventListener("loadedmetadata", seekWhenReady, { once: true });
+            }
+          } else {
+            updateVisuals();
+          }
+        } catch (err) {
+          state.tsData = null;
+          renderKaraokeTokens(null);
+          audio.classList.add("visible");
+          noticeBox.innerHTML =
+            `Could not fetch timestamps JSON/WAV waveform (<code>${escapeHtml(String(err.message || err))}</code>). ` +
+            `If opening via <code>file://</code>, serve locally with <code>python3 -m http.server -d docs/demo 8080</code> for interactive karaoke &amp; waveform scrubbing.`;
+          noticeBox.classList.add("visible");
+          updateVisuals();
+        }
+        syncPlayButton();
+      }
+
+      // Event bindings
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectTrack(btn.dataset.sample, state.modelId, { preservePosition: false });
+        });
+      });
+
+      document.querySelectorAll(".ab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (btn.dataset.model !== state.modelId) {
+            selectTrack(state.sampleId, btn.dataset.model, { preservePosition: true });
+          }
+        });
+      });
+
+      playBtn.addEventListener("click", () => {
+        if (audio.paused || audio.ended) {
+          if (audio.ended) audio.currentTime = 0;
+          audio.play().catch(() => {});
+        } else {
+          audio.pause();
+        }
+      });
+
+      replayBtn.addEventListener("click", () => {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+        updateVisuals();
+      });
+
+      rateSelect.addEventListener("change", () => {
+        audio.playbackRate = Number(rateSelect.value) || 1.0;
+      });
+
+      audio.addEventListener("play", () => { syncPlayButton(); startLoop(); });
+      audio.addEventListener("pause", () => { syncPlayButton(); updateVisuals(); });
+      audio.addEventListener("ended", () => { syncPlayButton(); updateVisuals(); });
+      audio.addEventListener("seeked", updateVisuals);
+      audio.addEventListener("loadedmetadata", updateVisuals);
+
+      function scrubFromPointer(ev) {
+        const rect = waveWrap.getBoundingClientRect();
+        const padX = 14;
+        const frac = Math.min(1, Math.max(0, (ev.clientX - rect.left - padX) / Math.max(1, rect.width - padX * 2)));
+        const dur = getDurationSec();
+        if (dur > 0) {
+          audio.currentTime = frac * dur;
+          updateVisuals();
+        }
+      }
+
+      waveWrap.addEventListener("pointerdown", (ev) => {
+        state.dragging = true;
+        waveWrap.setPointerCapture(ev.pointerId);
+        scrubFromPointer(ev);
+      });
+      waveWrap.addEventListener("pointermove", (ev) => {
+        const rect = waveWrap.getBoundingClientRect();
+        const padX = 14;
+        const frac = Math.min(1, Math.max(0, (ev.clientX - rect.left - padX) / Math.max(1, rect.width - padX * 2)));
+        state.hoverFrac = frac;
+        const dur = getDurationSec();
+        waveHint.textContent = dur > 0 ? `Seek ${fmtTime(frac * dur)}` : "48 kHz PCM RMS";
+        if (state.dragging) scrubFromPointer(ev);
+        else updateVisuals();
+      });
+      waveWrap.addEventListener("pointerup", (ev) => {
+        state.dragging = false;
+        waveWrap.releasePointerCapture(ev.pointerId);
+      });
+      waveWrap.addEventListener("pointerleave", () => {
+        state.hoverFrac = null;
+        waveHint.textContent = "48 kHz PCM RMS";
+        updateVisuals();
+      });
+
+      window.addEventListener("resize", updateVisuals);
+
+      window.addEventListener("keydown", (ev) => {
+        if (ev.target && ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
+        if (ev.code === "Space") {
+          ev.preventDefault();
+          playBtn.click();
+        } else if (ev.key === "a" || ev.key === "A") {
+          if (state.modelId !== "v6") selectTrack(state.sampleId, "v6", { preservePosition: true });
+        } else if (ev.key === "b" || ev.key === "B") {
+          if (state.modelId !== "v5") selectTrack(state.sampleId, "v5", { preservePosition: true });
+        } else if (ev.key === "1") {
+          selectTrack("studio_narration", state.modelId);
+        } else if (ev.key === "2") {
+          selectTrack("semiotic_technical", state.modelId);
+        } else if (ev.key === "3") {
+          selectTrack("expressive_dialogue", state.modelId);
+        } else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+          if (!state.wordNodes.length) return;
+          ev.preventDefault();
+          const curMs = (audio.currentTime || 0) * 1000;
+          let idx = state.wordNodes.findIndex((w) => curMs >= w.startMs && curMs < w.endMs);
+          if (idx === -1) {
+            idx = state.wordNodes.findIndex((w) => w.startMs > curMs);
+            if (idx === -1) idx = state.wordNodes.length - 1;
+          }
+          const nextIdx = Math.min(state.wordNodes.length - 1, Math.max(0, idx + (ev.key === "ArrowRight" ? 1 : -1)));
+          audio.currentTime = state.wordNodes[nextIdx].startMs / 1000.0;
+          updateVisuals();
+        }
+      });
+
+      selectTrack("studio_narration", "v6");
+    })();
+  </script>
+</body>
+</html>

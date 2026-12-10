@@ -136,7 +136,7 @@ fn usage() {
         "xsr — ultra-fast pure-Rust INT8 dual-streaming TTS (exact reverse of JSR/Isosyll)\n\n\
          Commands:\n  \
            xsr tui    --model DIR [--speaker N | --voice ID] [--speed 1.0] [--chunk-schedule 4,8,16] [--theme obsidian|ember|phosphor|paper|high-contrast] [--no-audio]\n  \
-           xsr speak  --model DIR --text TEXT [-o out.wav] [--speaker N | --voice ID] [--speed 1.0] [--seed U32] [--prosody-temp F] [--breath-rate F] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
+           xsr speak  --model DIR --text TEXT [-o out.wav] [--timestamps-json PATH] [--speaker N | --voice ID] [--speed 1.0] [--seed U32] [--prosody-temp F] [--breath-rate F] [--chunk 4 | --chunk-schedule 4,8,16] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
            xsr stream --model DIR (--text TEXT | --stdin | --stdin-deltas) [--speed 1.0] [--seed U32] [--prosody-temp F] [--breath-rate F] [--chunk-schedule 4,8,16] [--raw-pcm] [-o out.wav] [--telemetry-stderr]\n  \
            xsr prepare-int8 --in FP32_DIR --out INT8_DIR\n  \
            xsr bench  --model DIR [--text TEXT] [--speed 1.0] [--seed U32] [--chunk 4 | --chunk-schedule 4,8,16] [--dual-stream] [--token-delay-ms N] [--iters 15] [--json] [--profile] [--playback-rate HZ] [--prec int8|fp32] [--isa auto|avx2|neon|scalar]\n  \
@@ -349,6 +349,14 @@ fn run() -> Result<(), String> {
                     .or_else(|| get_opt("--out"))
                     .unwrap_or_else(|| "out.wav".into()),
             );
+            let timestamps_json = if has_flag("--timestamps-json") {
+                let p = get_opt("--timestamps-json")
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or("--timestamps-json requires a file path")?;
+                Some(PathBuf::from(p))
+            } else {
+                None
+            };
             let schedule = parse_schedule(ChunkSchedule::adaptive_default())?;
             let (speed, dur_scale) = parse_speed_to_dur_scale(&get_opt)?;
             let max_lead_sil_ms = parse_max_lead_sil_ms(&get_opt, 0)?;
@@ -376,6 +384,9 @@ fn run() -> Result<(), String> {
             if max_lead_sil_ms > 0 {
                 stream.set_max_lead_sil_ms(max_lead_sil_ms);
             }
+            if timestamps_json.is_some() {
+                stream.enable_duration_trace();
+            }
             let t0_all = Instant::now();
             stream.push_text(&text).map_err(|e| e.to_string())?;
             stream.finish_text().map_err(|e| e.to_string())?;
@@ -401,6 +412,16 @@ fn run() -> Result<(), String> {
                 0.0
             };
             write_wav_pcm16(&out, sr, &pcm).map_err(|e| e.to_string())?;
+            if let Some(ts_path) = timestamps_json {
+                if let Some(parent) = ts_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let ts = stream
+                    .word_timestamps(&text, &pcm)
+                    .map_err(|e| e.to_string())?;
+                let json = serde_json::to_string_pretty(&ts).map_err(|e| e.to_string())?;
+                std::fs::write(&ts_path, format!("{json}\n")).map_err(|e| e.to_string())?;
+            }
             println!(
                 "Wrote {} ({:.2}s @ {} kHz, speed={:.2}x) | {:.1}x RT | total={:.2}ms (text={:.2}, ac={:.2}, voc={:.2}, istft={:.2}) | TTFA={:.2}ms",
                 out.display(),
@@ -986,5 +1007,72 @@ mod tests {
         assert_eq!(chunk_deadline_margins(&chunks, 48_000), vec![90.0, -50.0]);
         assert!(chunk_deadline_margins(&[], 48_000).is_empty());
         assert!(chunk_deadline_margins(&[(5.0, 480)], 48_000).is_empty());
+    }
+
+    #[test]
+    fn speak_timestamps_json_matches_schema_and_keeps_wav_bit_exact() {
+        let model_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models/xsr-v6.0.0-jenny-48k");
+        if !model_dir.join("MANIFEST.json").is_file() {
+            return;
+        }
+        let text = "In 2026, XSR v6.0.0 shipped at 57.2 MiB on Apple M3 Ultra.";
+        let eng = XsrEngine::load(&model_dir, Isa::detect(), Precision::Int8, true)
+            .expect("load verified v6 model");
+        let sr = eng.sample_rate();
+        let sched = ChunkSchedule::adaptive_default();
+
+        let synth = |with_trace: bool| -> (Vec<u8>, Option<xsr_engine::SpeechTimestamps>) {
+            let mut st = eng
+                .create_stream(0, sched.clone(), 1.0)
+                .expect("create stream");
+            if with_trace {
+                st.enable_duration_trace();
+            }
+            st.push_text(text).expect("push");
+            st.finish_text().expect("finish");
+            let mut pcm = Vec::new();
+            while let Some(ch) = st.poll_chunk() {
+                pcm.extend_from_slice(&ch.pcm);
+            }
+            let tmp = tempfile::NamedTempFile::new().expect("temp wav");
+            write_wav_pcm16(tmp.path(), sr, &pcm).expect("write wav");
+            let wav_bytes = std::fs::read(tmp.path()).expect("read wav");
+            let ts = with_trace.then(|| st.word_timestamps(text, &pcm).expect("timestamps"));
+            (wav_bytes, ts)
+        };
+
+        let (wav_no_ts, _) = synth(false);
+        let (wav_with_ts, ts_opt) = synth(true);
+        assert_eq!(
+            wav_no_ts, wav_with_ts,
+            "WAV bytes must be bit-exact with and without --timestamps-json"
+        );
+        let ts = ts_opt.expect("timestamps produced");
+        let val: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&ts).expect("serialize")).expect("parse");
+        assert_eq!(val["text"].as_str(), Some(text));
+        assert_eq!(val["sample_rate"].as_u64(), Some(48_000));
+        assert!(val["duration_ms"].as_f64().is_some_and(|d| d > 500.0));
+        assert!(val["lead_silence_ms"].as_f64().is_some_and(|l| l >= 0.0));
+        let words = val["words"].as_array().expect("words array");
+        assert_eq!(words.len(), 12);
+        assert_eq!(words[0]["word"].as_str(), Some("In"));
+        assert_eq!(words[1]["word"].as_str(), Some("2026,"));
+        assert_eq!(words[3]["word"].as_str(), Some("v6.0.0"));
+        assert_eq!(words[6]["word"].as_str(), Some("57.2"));
+        assert_eq!(words[7]["word"].as_str(), Some("MiB"));
+        assert_eq!(words[10]["word"].as_str(), Some("M3"));
+        assert_eq!(words[11]["word"].as_str(), Some("Ultra."));
+        let dur_ms = val["duration_ms"].as_f64().expect("duration_ms");
+        let mut prev_start = 0.0f64;
+        for w in words {
+            let s = w["start_ms"].as_f64().expect("start_ms");
+            let e = w["end_ms"].as_f64().expect("end_ms");
+            assert!(s <= e, "start_ms > end_ms: {w}");
+            assert!(s >= prev_start, "non-monotonic: {w}");
+            assert!(e <= dur_ms + 25.0, "end_ms > duration_ms + 25: {w}");
+            prev_start = s;
+        }
     }
 }

@@ -1656,6 +1656,7 @@ dependencies = [
 name = "xsr-engine"
 version = "6.0.0"
 dependencies = [
+ "serde",
  "serde_json",
  "xsr-audio",
  "xsr-core",
