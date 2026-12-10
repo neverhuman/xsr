@@ -17,7 +17,7 @@ As \cref{sec:census} describes, faint noise in stop closures can shorten the mea
 The transfer ratio compares features that we chose to train with features that we chose to hold out. Some pairs are strongly correlated (\cref{sec:objective}), the partition was not pre-registered outside this project, one sentinel leak was found by internal review only after two runs had used it, and the same review found that five of the eight families have no audit sentinel that a trained term does not drive. A good transfer ratio shows that a family did not overfit its own trained terms. It does not show that listeners hear an improvement.
 
 \runin{The Architecture Claim Is Open}
-The pilot of \cref{sec:pilot} has one seed per arm and eight listed confounds. We have not shown that the v6 source design, as distinct from added capacity, is what improves transfer.
+The release comparison with v5.0.0 rendered each model at one seed; at three seed sets the composite gap ranges from $-0.020$ to $+0.005$ (\cref{sec:results}), so composite differences of that size between XSR versions need several seeds before they mean anything. The pilot of \cref{sec:pilot} has one seed per arm and eight listed confounds. We have not shown that the v6 source design, as distinct from added capacity, is what improves transfer.
 
 \runin{The Sentinel Classifier Is Weak Across Corpora}
 With a whole human corpus held out, \texttt{sentinel\_common\_v6} separates human from synthetic clips with AUC 0.67 and gives human recordings a mean score of 0.38 (\cref{tab:sentinel}). It can flag an engine that is far from the human rows. It cannot certify one that is near them.
