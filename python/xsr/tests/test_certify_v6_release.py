@@ -529,6 +529,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", ok=False, failed=["eval_v6_gate.pass"]),
         _cand("track_b", "xsr_v6_0_0_int8", ok=False, failed=["rust.parity_4way_0ulp"]),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d1["ship_ready"] is False and d1["winner_engine_id"] is None and d1["stage"] == "hard_gate_rejection"
 
@@ -537,6 +538,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", ok=True, sl=0.25, ci=(0.23, 0.27)),
         _cand("track_b", "xsr_v6_0_0_int8", ok=False, sl=0.15, ci=(0.14, 0.16), failed=["eval_v6_gate.pass"]),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d2["ship_ready"] is True and d2["winner_engine_id"] == "xsr_v6_0_0_trackA_int8" and d2["stage"] == "sole_hard_gate_pass"
 
@@ -545,6 +547,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", ok=False, failed=["rust.xsr_verify"]),
         _cand("track_b", "xsr_v6_0_0_int8", ok=True, sl=0.21, ci=(0.19, 0.23)),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d3["ship_ready"] is True and d3["winner_engine_id"] == "xsr_v6_0_0_int8" and d3["stage"] == "sole_hard_gate_pass"
 
@@ -553,6 +556,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.26, ci=(0.24, 0.28), j=0.045),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.18, ci=(0.16, 0.20), j=0.072),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d4["ship_ready"] is True and d4["winner_engine_id"] == "xsr_v6_0_0_int8"
     assert d4["stage"] == "v3_superloss_non_overlapping_ci" and d4["ci_overlap"] is False
@@ -562,6 +566,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.17, ci=(0.15, 0.19), j=0.080),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.24, ci=(0.22, 0.26), j=0.050),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d5["ship_ready"] is True and d5["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
     assert d5["stage"] == "v3_superloss_non_overlapping_ci" and d5["ci_overlap"] is False
@@ -571,6 +576,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.215, ci=(0.195, 0.235), j=0.052),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.205, ci=(0.185, 0.225), j=0.068),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d6["ship_ready"] is True and d6["winner_engine_id"] == "xsr_v6_0_0_trackA_int8"
     assert d6["stage"] == "ci_overlap_tiebreak_lowest_joules_per_audio_s" and d6["ci_overlap"] is True
@@ -580,6 +586,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.205, ci=(0.185, 0.225), j=0.064),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.212, ci=(0.192, 0.232), j=0.049),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d7["ship_ready"] is True and d7["winner_engine_id"] == "xsr_v6_0_0_int8"
     assert d7["stage"] == "ci_overlap_tiebreak_lowest_joules_per_audio_s" and d7["ci_overlap"] is True
@@ -589,6 +596,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.21, ci=(0.19, 0.23), j=None),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.18, 0.22), j=0.055),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d8["ship_ready"] is False and d8["stage"] == "ci_overlap_missing_energy_fail_closed"
 
@@ -597,6 +605,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.21, ci=None, j=0.050),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.18, 0.22), j=0.055),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d9["ship_ready"] is False and d9["stage"] == "missing_ci95_fail_closed"
 
@@ -605,6 +614,7 @@ def test_jepson_decision_rule_track_a_vs_track_b_matrix():
         _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.10, ci=(0.09, 0.11), fv="xsr.hpl_v6_superloss/v2"),
         _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.18, 0.22), fv="xsr.hpl_v6_superloss/v3"),
         require_v5_baseline=False,
+        require_paired_composite=False,
     )
     assert d10["ship_ready"] is True and d10["winner_engine_id"] == "xsr_v6_0_0_int8"
     assert d10["stage"] == "sole_hard_gate_pass"
@@ -697,6 +707,7 @@ def test_certify_v6_release_cli_smoke_emits_report_json(tmp_path: Path):
             "--track-b-avx2-sha256", parity_hash,
             "--track-b-neon-sha256", parity_hash,
             "--v5-model-select-v3-receipt", str(v5_ms_v3),
+            "--allow-unpaired-smoke",
             "--winner-locked-test-gate-receipt", str(win_lt_gate),
             "--winner-locked-test-v3-receipt", str(win_lt_v3),
             "--v5-locked-test-v3-receipt", str(v5_lt_v3),
@@ -948,3 +959,20 @@ def test_rt57_fail_closed_missing_v5_baseline_and_paired_clip_bootstrap():
     assert pooled["strictly_negative"] is True and pooled["n_clips"] == 30
     with pytest.raises(ValueError, match="UID mismatch"):
         c_mod.compute_paired_bootstrap_delta_ci(a_clips[:-1], v5_clips)
+
+    # 5. RT-57 follow-up 1: default require_paired_composite=True FAILS CLOSED when paired A/B clips omitted!
+    d_unpaired = c_mod.decide_release_winner(
+        _cand("track_a", "xsr_v6_0_0_trackA_int8", sl=0.22, ci=(0.18, 0.26), ho=0.135, ho_ci=(0.10, 0.17)),
+        _cand("track_b", "xsr_v6_0_0_int8", sl=0.20, ci=(0.16, 0.24), ho=0.132, ho_ci=(0.10, 0.17)),
+        v5_heldout_score=0.140,
+        v5_heldout_ci95=[0.10, 0.18],
+    )
+    assert d_unpaired["ship_ready"] is False
+    assert d_unpaired["stage"] == "rt57_missing_paired_composite_fail_closed"
+
+    # 6. RT-57 follow-up 2: `_align_paired_clip_records` preserves canonical receipt order (NOT alphabetical sort!)
+    uids_order, _, _ = c_mod._align_paired_clip_records(
+        [{"uid": "z_last", "score": 1.0}, {"uid": "a_first", "score": 2.0}, {"uid": "m_mid", "score": 3.0}],
+        [{"uid": "a_first", "score": 2.0}, {"uid": "m_mid", "score": 3.0}, {"uid": "z_last", "score": 1.0}],
+    )
+    assert uids_order == ["z_last", "a_first", "m_mid"]
