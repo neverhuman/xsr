@@ -1113,7 +1113,8 @@ class FullParameterBudgetController:
             diag["h_norm"] = 0.0
             self._log(diag, skip=False)
             return ControllerStep([g.clone() for g in g0l], zero_h, False, False, f"cone_failed:{res.reason}", diag)
-        h_star, clip = radial_ceiling(res.vector, allowance)
+        # Clip slightly inside allowance (1 - 2e-6) so FP32 cast never rounds hn above allowance*(1+1e-12)
+        h_star, clip = radial_ceiling(res.vector, allowance * (1.0 - 2e-6))
         diag["radial_factor"] = clip
 
         # Final checks on the actual vector that will be written (in parameter dtype & device).
@@ -1219,7 +1220,8 @@ class FullParameterBudgetController:
             diag["h_norm"] = 0.0
             self._log(diag, skip=False)
             return ControllerStep([g.clone() for g in g0l], zero_h, False, False, f"cone_failed:{res.reason}", diag)
-        h_star, clip = radial_ceiling(res.vector, allowance)
+        # Clip slightly inside allowance (1 - 2e-6) so FP32 cast never rounds hn above allowance*(1+1e-12)
+        h_star, clip = radial_ceiling(res.vector, allowance * (1.0 - 2e-6))
         diag["radial_factor"] = clip
 
         h_final = [h.to(device=p.device, dtype=p.dtype) for h, p in zip(h_star, self.params)]
@@ -1394,12 +1396,10 @@ class FullParameterBudgetController:
         pn = math.sqrt(max(float(c_p @ G @ c_p), 0.0))
         if not math.isfinite(pn) or allowance <= 0.0:
             return self._gram_fallback("ceiling_degenerate")
-        if pn <= allowance:
+        if pn <= allowance * (1.0 - 2e-6):
             clip = 1.0
         else:
-            clip = allowance / pn * (1.0 - 8 * np.finfo(float).eps)
-            while clip * pn > allowance and clip > 0:
-                clip *= 1.0 - 1e-12
+            clip = (allowance * (1.0 - 2e-6)) / pn
         diag["radial_factor"] = clip
         c_h = c_p * clip
         h_n = math.sqrt(max(float(c_h @ G @ c_h), 0.0))
@@ -1550,12 +1550,10 @@ class FullParameterBudgetController:
         pn = math.sqrt(max(float(c_p @ G @ c_p), 0.0))
         if not math.isfinite(pn) or allowance <= 0.0:
             return self._gram_fallback("ceiling_degenerate")
-        if pn <= allowance:
+        if pn <= allowance * (1.0 - 2e-6):
             clip = 1.0
         else:
-            clip = allowance / pn * (1.0 - 8 * np.finfo(float).eps)
-            while clip * pn > allowance and clip > 0:
-                clip *= 1.0 - 1e-12
+            clip = (allowance * (1.0 - 2e-6)) / pn
         diag["radial_factor"] = clip
         c_h = c_p * clip
         h_n = math.sqrt(max(float(c_h @ G @ c_h), 0.0))
