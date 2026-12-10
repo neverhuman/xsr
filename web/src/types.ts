@@ -88,6 +88,13 @@ export interface Row {
 
   /** Median x real time on one core (measured). Null when not measured. */
   rtfx: number | null;
+  /** Raw `performance.speed_host_cpu_model` (machine the speed was measured on). */
+  speedHostCpuModel: string | null;
+  speedProtocol: string | null;
+  /** `provenance.git_sha` of the scorer run. */
+  gitSha: string | null;
+  /** `audio_format.n_utts`: clips scored. */
+  nClips: number | null;
   computeTtfaMs: number | null;
   audibleTtfaMs: number | null;
   leadSilenceMs: number | null;
