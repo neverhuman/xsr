@@ -1431,7 +1431,32 @@ class Hvo6WaveformFamilySuite(nn.Module):
                 speed=1.0, update_banks=False, apply_twin_view=False,
                 f0_first_center_s=f0_first_center_s, ref_bank=ref_bank,
             )
+        for term in self.audit_excluded_terms():          # terms whose fixed bank is degenerate are not measured
+            sub_metrics.pop(term, None)
         return sub_metrics
+
+    #: (module, its audit buffers, minimum rows for a meaningful read, the terms that read them).  With a bank below the
+    #: minimum at capture (e.g. a baseline taken at step 0) the term degenerates for the whole run: F5/cov is the constant
+    #: 0.0 (pool < 3 rows), F1/cycle loses its W1 distribution part (no F1/cycle_w1) and F5/swd becomes a plain one-sample
+    #: squared distance - different quantities from the trained ones, so they are EXCLUDED rather than measured.
+    AUDIT_BANK_TERMS: tuple[tuple[str, tuple[str, ...], int, tuple[str, ...]], ...] = (
+        ("f1_source", ("_cyc_bank_h", "_cyc_bank_r"), 1, ("F1/cycle", "F1/cycle_w1")),
+        ("f5_swd", ("bank",), 1, ("F5/swd",)),
+        ("f5_cov", ("bank_m", "bank_r"), 2, ("F5/cov",)),
+    )
+
+    def audit_excluded_terms(self) -> dict[str, str]:
+        """``{term: reason}`` excluded from the audit because its fixed audit bank is too small (derived from the
+        captured/loaded audit state, hence identical after a checkpoint round trip)."""
+        if self._audit_state is None:
+            return {}
+        out: dict[str, str] = {}
+        for m, bufs, min_rows, terms in self.AUDIT_BANK_TERMS:
+            rows = min(int(self._audit_state[f"{m}.{b}"].shape[0]) for b in bufs)
+            if rows < min_rows:
+                for t in terms:
+                    out[t] = f"audit bank {m} has {rows} row(s) at capture (< {min_rows}): term would be constant/batch-only"
+        return out
 
     # ---------------------------------------------------------------------------------------------------------
     # Audit state (RT-50).  Everything evaluate_sentinel_metrics READS that training WRITES:

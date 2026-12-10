@@ -1503,8 +1503,9 @@ def main() -> None:
                         else:
                             mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
                             audits = sentinel_auditor.record_refresh(mean_m, step=step)
-                            n_act = sum(len(v["active"]) for v in hpl_v6.partition.values())
-                            n_sen = sum(len(v["sentinel"]) for v in hpl_v6.partition.values())
+                            _excl = hpl_v6.audit_excluded_terms()
+                            n_act = sum(1 for v in hpl_v6.partition.values() for t in v["active"] if t not in _excl)
+                            n_sen = sum(1 for v in hpl_v6.partition.values() for t in v["sentinel"] if t not in _excl)
 
                         deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
@@ -1514,6 +1515,9 @@ def main() -> None:
                             anchor_ok=bool(anchor_ok), t_agg=t_agg, audits_present=bool(audits),
                             transfer_aggregate=args.transfer_aggregate, defined_summary=defined_summary,
                         )
+                        if refbank_v6 is None and not audits and hpl_v6.audit_excluded_terms():
+                            print(f"  >>> [AUDIT step {step}] baseline taken with near-empty audit banks: EXCLUDED from the audit: "
+                                  f"{sorted(hpl_v6.audit_excluded_terms())}", flush=True)
                         if defined_summary is not None and defined_summary["fewer_than_half_defined"]:
                             print(f"  >>> [AUDIT step {step}] WARNING: only {defined_summary['n_defined']}/"
                                   f"{defined_summary['n_families']} families have a defined transfer ratio", flush=True)
@@ -1540,6 +1544,7 @@ def main() -> None:
                             "defined_families": defined_summary,
                             "audit_noise": audit_noise,
                             "audit_clips": len(cdev_rows),
+                            "audit_excluded_terms": hpl_v6.audit_excluded_terms() if refbank_v6 is None else {},
                             "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
                             "anchor_ok": bool(anchor_ok),
                             # NOTE: this is the 2 ms Wasserstein gate (formerly mislabelled "wer_ok")
@@ -1584,6 +1589,7 @@ def main() -> None:
                             "transfer_ratio": t_agg, "anchor_mel_l1": receipt["anchor_mel_l1"],
                             # per-clip audit inputs (24 clips x ~45 features, small) so SEs / replays can be reconstructed
                             "audit_uids": [r["uid"] for r in cdev_rows],
+                            "audit_excluded_terms": hpl_v6.audit_excluded_terms() if refbank_v6 is None else {},
                             "audit_per_clip": {k: [round(float(x), 5) for x in v] for k, v in acc_gen.items()},
                             "audit_noise": audit_noise, "defined_families": defined_summary,
                             PHYSIO_DIAG_KEY: _diag_result,
