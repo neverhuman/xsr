@@ -9,6 +9,7 @@ members = [
   "crates/xsr-cli",
   "crates/xsr-score",
   "crates/xsr-bench",
+  "crates/xsr-metrics",
 ]
 
 [workspace.package]
@@ -36,6 +37,15 @@ unwrap_used = "warn"
 debug = "line-tables-only"
 codegen-units = 1
 lto = "thin"
+
+# xsr-metrics runs FFT-heavy parity tests; keep its hot path (and its FFT
+# dependency) optimised even in dev/test profiles.
+[profile.dev.package.xsr-metrics]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.num-complex]
+opt-level = 3
 
 [profile.bench]
 debug = "line-tables-only"
