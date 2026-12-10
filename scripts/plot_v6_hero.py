@@ -449,15 +449,22 @@ def speed_host_models(cpu_axis_rows: Sequence[dict[str, Any]]) -> tuple[list[str
 
 
 def assert_single_speed_host(cpu_axis_rows: Sequence[dict[str, Any]], where: str, *, allow_mixed: bool = False) -> bool:
-    """RT-51 hard gate: one "x real-time on one core" axis must come from one CPU model.
+    """RT-51 hard gate: one "x real-time on one core" axis must come from one verified CPU model.
 
-    Raises when the CPU-axis rows record more than one `speed_host_cpu_model`, or when only some of them
-    record one. Returns True when such a mix was explicitly allowed (the figure then says so). Sources
-    that carry no `speed_host_cpu_model` at all cannot be judged and are passed through.
+    Raises when the CPU-axis rows record more than one `speed_host_cpu_model`, when only some of them
+    record one, or when none of them record a host CPU model at all (redteam 02:37Z gap). Returns True
+    when mixed/unverified hosts were explicitly allowed via --allow-mixed-speed-hosts (preview only).
     """
     models, missing = speed_host_models(cpu_axis_rows)
-    mixed = len(models) > 1 or bool(models and missing)
+    unverified = bool(cpu_axis_rows) and len(models) == 0
+    mixed = len(models) > 1 or bool(models and missing) or unverified
     if mixed and not allow_mixed:
+        if unverified:
+            raise SystemExit(
+                f"RT-51 FAIL-CLOSED in {where}: none of the {missing} 1-core CPU speed-axis row(s) records "
+                "a `speed_host_cpu_model`. Record a verified host CPU model on every CPU row, or pass "
+                "--allow-mixed-speed-hosts ONLY for a labelled preview."
+            )
         gap = f" and {missing} row(s) with no recorded host" if missing else ""
         raise SystemExit(
             f"RT-51 FAIL-CLOSED in {where}: the 1-core CPU speed axis mixes {len(models)} host CPU model(s) ({'; '.join(models)}){gap}. "
@@ -1744,7 +1751,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--csv", default="benchmarks/v6/summary/leaderboard_v6_superloss.csv")
     ap.add_argument("--leaderboard-json", default=None, help="Leaderboard JSON for the provenance footer (default: the CSV path with .json)")
-    ap.add_argument("--png", default="docs/plots/v6/v6_hero_superloss_speed.png", help="README hero (dark, 12 x 7.2 in @ 300 DPI)")
+    ap.add_argument("--png", default="docs/images/xsr_v6_hero_superloss_vs_speed.png", help="README hero (dark, 12 x 7.2 in @ 300 DPI); the path README.md embeds")
     ap.add_argument("--pdf", default="docs/paper/figures/v6_hero_superloss_speed.pdf", help="Paper Figure 1 (light, vector)")
     ap.add_argument("--audit-dir", default=None, help="Write <stem>.audit.json next to each output into this directory")
     ap.add_argument("--y-max", type=float, default=None, help="Fix the loss axis maximum (engines above it are pinned at the edge)")

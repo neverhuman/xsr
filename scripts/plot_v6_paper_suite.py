@@ -53,7 +53,8 @@ FIG_STEMS = {
     "fig3": "fig3_v6_energy_economics",
     "fig4": "fig4_v6_ablation_and_sentinel",
 }
-# Figure 1's light PNG preview needs its own stem: `v6_hero_superloss_speed.png` is the dark README hero.
+# Figure 1's light PNG preview needs its own stem: `docs/plots/v6/v6_hero_superloss_speed.png` is the dark
+# hero that `generate_v6_plots.py` writes.
 FIG1_PREVIEW_STEM = "fig1_v6_hero_superloss_speed"
 
 # Structure of the `/v3` composite. Weights always come from the leaderboard JSON; this only groups them.
