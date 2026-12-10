@@ -586,18 +586,38 @@ class W1Gate:
         self.baseline_step = st.get("baseline_step")
 
 
+# RT-50: the transfer leg of the rho gate.  eps_f = AUDIT_EPS_K * SE_f from a bootstrap over the audit clips at the
+# baseline refresh; fixed in advance, deliberately not CLI-tunable.
+AUDIT_EPS_K = 2.0
+AUDIT_BOOTSTRAP_N = 200
+AUDIT_BOOTSTRAP_SEED = 20260610
+TRANSFER_AGGREGATES = ("min", "trust_only")
+
+
 def refresh_decision(*, rho_sched: Any, w1_gate: W1Gate, step: int, dev_w1_2ms: float, anchor_ok: bool,
-                     t_agg: float | None, audits_present: bool) -> dict[str, Any]:
-    """The rho gate of one refresh.  Deliberately takes NO diagnostics argument (RT-45 item 7)."""
+                     t_agg: float | None, audits_present: bool, transfer_aggregate: str = "min",
+                     defined_summary: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The rho gate of one refresh.  Deliberately takes NO diagnostics argument (RT-45 item 7).
+
+    ``t_agg`` = min over families with a DEFINED transfer ratio, or None when no family is defined: then the schedule
+    HOLDS (``evaluate`` is not called, rho neither rises nor halves).  ``transfer_aggregate``: "min" (default, the
+    specified rule: T >= transfer_min on every defined family) or "trust_only" (information option: the transfer leg
+    does not gate rho; a family's own T < 0.3 still decays only that family's trust through the auditor)."""
+    if transfer_aggregate not in TRANSFER_AGGREGATES:
+        raise ValueError(f"transfer_aggregate must be one of {TRANSFER_AGGREGATES}")
     rho_before = float(rho_sched.rho)
     w1_ok = w1_gate.check(float(dev_w1_2ms), step)
-    if audits_present and t_agg is not None:
+    t_for_rho = t_agg
+    if transfer_aggregate == "trust_only" and t_agg is not None:
+        t_for_rho = float(rho_sched.transfer_min)         # leg disabled: passes exactly at the threshold
+    if audits_present and t_for_rho is not None:
         # RhoSchedule.evaluate keeps its legacy argument name; the Wasserstein test is passed through it.
-        rho_sched.evaluate(wer_ok=w1_ok, anchor_ok=anchor_ok, transfer_ratio=t_agg)
-    return {"w1_2ms_gate_ok": bool(w1_ok), "w1_gate": w1_gate.describe(), "dev_w1_2ms": float(dev_w1_2ms),
+        rho_sched.evaluate(wer_ok=w1_ok, anchor_ok=anchor_ok, transfer_ratio=t_for_rho)
+    return {"transfer_aggregate": transfer_aggregate, "transfer_defined": t_agg is not None,
+            "defined_families": defined_summary, **{"w1_2ms_gate_ok": bool(w1_ok), "w1_gate": w1_gate.describe(), "dev_w1_2ms": float(dev_w1_2ms),
             "anchor_ok": bool(anchor_ok), "transfer_ratio": t_agg, "transfer_min": float(rho_sched.transfer_min),
             "rho_floor": float(rho_sched.floor), "rho_before": rho_before, "rho_after": float(rho_sched.rho),
-            "evaluated": bool(audits_present and t_agg is not None)}
+            "evaluated": bool(audits_present and t_for_rho is not None)}}
 
 
 def _num(x: Any, nd: int = 6) -> float | None:
@@ -674,6 +694,13 @@ def main() -> None:
                          "i.e. on whenever onset_slope is on; 0 disables the term")
     ap.add_argument("--closure-floor-margin-db", type=float, default=3.0,
                     help="generated closure level may exceed the reference's by this many dB before the guard acts")
+    ap.add_argument("--audit-clips", type=int, default=24, help="controller_dev clips used by the sentinel audit (<=119)")
+    ap.add_argument("--audit-eps-mode", default="noise", choices=["noise", "scalar"],
+                    help="noise (default): per-family eps_f = 2*SE_f from a bootstrap at the baseline refresh (RT-50); "
+                         "scalar: legacy eps=1e-6 for every family")
+    ap.add_argument("--transfer-aggregate", default="min", choices=list(TRANSFER_AGGREGATES),
+                    help="min (default, specified rule): rho needs T >= transfer-min on every defined family; trust_only: "
+                         "the transfer leg does not gate rho (information option)")
     ap.add_argument("--no-physio-diag", action="store_true", help="disable the log-only benchmark physiology diagnostics at refresh")
     ap.add_argument("--physio-diag-max-clips", type=int, default=6, help="cap on dev clips for the diagnostics (0 = off)")
     ap.add_argument("--physio-diag-timeout-s", type=float, default=600.0)
@@ -1097,6 +1124,7 @@ def main() -> None:
     t0 = time.time()
     anchor_baseline_l1: float | None = None
     log_f = open(out_dir / f"train_vocoder_v6_{args.arch}.jsonl", "a", encoding="utf-8")
+    audit_noise: dict[str, Any] | None = None       # RT-50: per-family SE / eps from the baseline refresh
     last_wlm: float | None = None       # WavLM runs on even steps, the record is written on odd ones: keep the last value
     last_wlm_step: int | None = None
 
@@ -1370,7 +1398,7 @@ def main() -> None:
                         for ln in (cache_dir / "manifest_dev.jsonl").read_text(encoding="utf-8").splitlines()
                         if ln.strip()
                     ]
-                    cdev_rows = [r for r in dev_rows if r["uid"] in cdev_uids][:24]
+                    cdev_rows = [r for r in dev_rows if r["uid"] in cdev_uids][:max(2, args.audit_clips)]
                     if cdev_rows:
                         was_tr = voc_ema.training
                         voc_ema.eval()
@@ -1433,6 +1461,20 @@ def main() -> None:
                             and (anchor_baseline_l1 is None or cur_anchor_l1 <= anchor_baseline_l1 * 1.05 + 0.05)
                         )
 
+                        # RT-50: measurement-noise calibration, once, at the baseline refresh (before any outcome is seen)
+                        if sentinel_auditor.baseline is None and args.audit_eps_mode == "noise":
+                            if refbank_v6 is not None:
+                                _summ = lambda fid, v: float(refbank_v6.robust_z(np.array([np.median(v)]), [fid])[0])  # noqa: E731
+                            else:
+                                _summ = lambda fid, v: float(np.mean(v))  # noqa: E731
+                            try:
+                                audit_noise = sentinel_auditor.calibrate_noise(
+                                    acc_gen, _summ, k=AUDIT_EPS_K, n_boot=AUDIT_BOOTSTRAP_N, seed=AUDIT_BOOTSTRAP_SEED)
+                                rc = json.loads((out_dir / "run_config.json").read_text(encoding="utf-8"))
+                                rc["audit_noise"] = {**audit_noise, "baseline_step": step, "mode": "noise"}
+                                (out_dir / "run_config.json").write_text(json.dumps(rc, indent=2) + "\n", encoding="utf-8")
+                            except Exception as exc:                      # never take training down; fall back to scalar eps
+                                audit_noise = {"error": f"{type(exc).__name__}: {exc}", "mode": "scalar_fallback"}
                         if refbank_v6 is not None:
                             z_offsets: dict[str, float] = {}
                             for fid in refbank_v6.feature_ids:
@@ -1459,10 +1501,15 @@ def main() -> None:
 
                         deltas = sentinel_auditor.apply_to(controller, audits) if audits else {}
                         t_agg = sentinel_auditor.family_transfer(audits) if audits else None
+                        defined_summary = sentinel_auditor.defined_summary(audits) if audits else None
                         decision = refresh_decision(
                             rho_sched=rho_sched, w1_gate=w1_gate, step=step, dev_w1_2ms=float(ev["dev_w1_2ms"]),
                             anchor_ok=bool(anchor_ok), t_agg=t_agg, audits_present=bool(audits),
+                            transfer_aggregate=args.transfer_aggregate, defined_summary=defined_summary,
                         )
+                        if defined_summary is not None and defined_summary["fewer_than_half_defined"]:
+                            print(f"  >>> [AUDIT step {step}] WARNING: only {defined_summary['n_defined']}/"
+                                  f"{defined_summary['n_families']} families have a defined transfer ratio", flush=True)
                         _corr = compute_sentinel_active_correlations(acc_gen, sentinel_auditor.partition)
                         signed_ov = compute_signed_overshoot(acc_gen, acc_ref, sentinel_auditor.partition)
                         receipt = {
@@ -1482,6 +1529,10 @@ def main() -> None:
                             "sentinel_fraction": round(float(n_sen) / max(float(n_act + n_sen), 1.0), 3),
                             "transfer_ratio": t_agg,
                             "transfer_ratio_min": t_agg,
+                            "transfer_aggregate": args.transfer_aggregate,
+                            "defined_families": defined_summary,
+                            "audit_noise": audit_noise,
+                            "audit_clips": len(cdev_rows),
                             "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
                             "anchor_ok": bool(anchor_ok),
                             # NOTE: this is the 2 ms Wasserstein gate (formerly mislabelled "wer_ok")
@@ -1500,6 +1551,8 @@ def main() -> None:
                             "families": {f: {
                                 "delta_active": a.delta_active,
                                 "delta_sentinel": a.delta_sentinel,
+                                "eps": a.eps,
+                                "defined": a.defined,
                                 "transfer_ratio": a.transfer_ratio,
                                 "overshoot_fraction": a.overshoot_fraction,
                                 "decay": a.decay,
