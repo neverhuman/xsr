@@ -9,6 +9,11 @@
     python3 scripts/export_v6_safetensors.py --arch v6 --acoustic-ckpt S2/e2e_stage2_v6_latest.pt \\
         --vocoder-ckpt S1/vocos_v6_latest.pt --out-root exports
 
+Both tracks are labelled `xsr.bundle/v6` by default.  `scripts/certify_v6_release.py` expects the
+frozen-v5-graph Track A bundle to be labelled `xsr.bundle/v5`; pass `--bundle-schema xsr.bundle/v5`
+with `--arch v5` to produce that (the tensors are byte-identical, only the label in `arch.json` and
+`MANIFEST.json` differs; the Rust engine reads the graph from the config flags, not the label).
+
 Each run writes two sibling bundles and verifies both from disk before it reports success:
 
   <name>/                      prepared INT8 bundle: acoustic.int8.safetensors, vocos.int8.safetensors
@@ -65,6 +70,11 @@ from xsr.models.vocos import VOCOS_PRESETS, VocosConfig, XsrVocos  # noqa: E402
 from xsr.qat import _should_quantize_rust_exact, int8_qat_targets, int8_weight_ste  # noqa: E402
 
 BUNDLE_SCHEMA = "xsr.bundle/v6"
+# Labels each track may carry.  The first one is the default.
+TRACK_BUNDLE_SCHEMAS: dict[str, tuple[str, ...]] = {
+    "v5": ("xsr.bundle/v6", "xsr.bundle/v5"),
+    "v6": ("xsr.bundle/v6",),
+}
 PACKED_FORMAT = "xsr.packed_i8/v1"
 EXPORT_SCHEMA = "xsr.export_v6_safetensors/v1"
 # crates/xsr-kernels/src/quant.rs
@@ -290,10 +300,10 @@ def pack_file_to_int8(fp32_path: Path, out_path: Path, *, is_vocos: bool, postne
 # ---------------------------------------------------------------------------------------------
 # Verification (everything is re-read from disk)
 # ---------------------------------------------------------------------------------------------
-def validate_arch(arch: dict[str, Any]) -> None:
-    """The rules of `crates/xsr-core/src/manifest.rs::ArchConfig::validate` for a v6 bundle."""
-    if arch.get("schema") != BUNDLE_SCHEMA:
-        raise ExportError(f"arch.json schema is {arch.get('schema')!r}, expected {BUNDLE_SCHEMA!r}")
+def validate_arch(arch: dict[str, Any], *, bundle_schema: str = BUNDLE_SCHEMA) -> None:
+    """The rules of `crates/xsr-core/src/manifest.rs::ArchConfig::validate` for a v5/v6-schema bundle."""
+    if arch.get("schema") != bundle_schema:
+        raise ExportError(f"arch.json schema is {arch.get('schema')!r}, expected {bundle_schema!r}")
     v, a = arch["vocos"], arch["acoustic"]
     fft = int(v.get("fft_size") or (int(v["n_bins"]) - 1) * 2)
     win = int(v.get("win_samples") or fft)
@@ -331,9 +341,9 @@ def validate_arch(arch: dict[str, Any]) -> None:
         raise ExportError("arch.json would be rejected by the Rust engine: " + "; ".join(problems))
 
 
-def verify_manifest(bundle: Path, *, precision: str) -> dict[str, Any]:
+def verify_manifest(bundle: Path, *, precision: str, bundle_schema: str = BUNDLE_SCHEMA) -> dict[str, Any]:
     manifest = json.loads((bundle / "MANIFEST.json").read_text(encoding="utf-8"))
-    if manifest.get("schema") != BUNDLE_SCHEMA or manifest.get("precision") != precision:
+    if manifest.get("schema") != bundle_schema or manifest.get("precision") != precision:
         raise ExportError(f"{bundle}: MANIFEST schema/precision is {manifest.get('schema')}/{manifest.get('precision')}")
     files = manifest.get("files", {})
     need = ["arch.json", f"acoustic.{precision}.safetensors"]
@@ -356,7 +366,7 @@ def verify_manifest(bundle: Path, *, precision: str) -> dict[str, Any]:
     arch = json.loads((bundle / "arch.json").read_text(encoding="utf-8"))
     if arch.get("schema") != manifest["schema"]:
         raise ExportError(f"{bundle}: architecture and manifest schemas differ")
-    validate_arch(arch)
+    validate_arch(arch, bundle_schema=bundle_schema)
     return manifest
 
 
@@ -496,9 +506,9 @@ def compare_with_rust(xsr_bin: str, fp32_dir: Path, int8_dir: Path) -> dict[str,
 # ---------------------------------------------------------------------------------------------
 # Export
 # ---------------------------------------------------------------------------------------------
-def _write_manifest(bundle: Path, files: list[str], *, precision: str) -> dict[str, Any]:
+def _write_manifest(bundle: Path, files: list[str], *, precision: str, bundle_schema: str = BUNDLE_SCHEMA) -> dict[str, Any]:
     manifest = {
-        "schema": BUNDLE_SCHEMA,
+        "schema": bundle_schema,
         "precision": precision,
         "files": {fn: {"bytes": (bundle / fn).stat().st_size, "sha256": sha256_file(str(bundle / fn))} for fn in files},
     }
@@ -513,8 +523,13 @@ def export_track(
     weights: str = "auto", voice_catalog: dict[str, Any] | None = None, lexicon: str = "", oov_g2p: str = "",
     post: dict[str, Any] | None = None, extra_provenance: dict[str, Any] | None = None, xsr_bin: str = "",
     allow_custom_preset: bool = False, allow_qat_mismatch: bool = False, force: bool = False,
+    bundle_schema: str = "",
 ) -> dict[str, Any]:
     spec = TRACKS[arch]
+    bundle_schema = bundle_schema or TRACK_BUNDLE_SCHEMAS[arch][0]
+    if bundle_schema not in TRACK_BUNDLE_SCHEMAS[arch]:
+        raise ExportError(f"--bundle-schema {bundle_schema} is not valid for --arch {arch} "
+                          f"(allowed: {', '.join(TRACK_BUNDLE_SCHEMAS[arch])})")
     if e2e_ckpt and (acoustic_ckpt or vocoder_ckpt):
         raise ExportError("pass either --e2e-ckpt or --acoustic-ckpt + --vocoder-ckpt, not both")
     if e2e_ckpt:
@@ -593,18 +608,19 @@ def export_track(
     stage = Path(tempfile.mkdtemp(prefix=f".{name}.staging.", dir=str(root)))
     try:
         st_fp32, st_int8 = stage / "fp32", stage / "int8"
-        # 1. FP32 bundle through the shared exporter, then pinned to the v6 schema for both tracks
+        # 1. FP32 bundle through the shared exporter, then pinned to the requested schema label
         #    (`export_bundle` labels a v5 graph `xsr.bundle/v5`; the engine reads the graph from the
-        #    config flags, and v6.0.0 ships both tracks under one schema).
+        #    config flags, so the label is a release-bookkeeping choice: v6 by default for both
+        #    tracks, v5 on request for Track A).
         export_bundle(ac, voc, str(st_fp32), lexicon_path=lexicon or None, oov_g2p_path=oov_g2p or None,
                       voice_catalog=catalog, provenance=provenance, post=post)
         arch_path = st_fp32 / "arch.json"
         arch_json = json.loads(arch_path.read_text(encoding="utf-8"))
-        arch_json["schema"] = BUNDLE_SCHEMA
+        arch_json["schema"] = bundle_schema
         arch_path.write_text(json.dumps(arch_json, indent=2, sort_keys=True), encoding="utf-8")
-        validate_arch(arch_json)
+        validate_arch(arch_json, bundle_schema=bundle_schema)
         fp32_files = sorted(json.loads((st_fp32 / "MANIFEST.json").read_text(encoding="utf-8"))["files"])
-        _write_manifest(st_fp32, fp32_files, precision="fp32")
+        _write_manifest(st_fp32, fp32_files, precision="fp32", bundle_schema=bundle_schema)
 
         # 2. FP32 checks against the folded model tensors.
         ac_folded = fold_conformer_layerscale(fold_conformer_layerscale(ac.state_dict(), "text_encoder."), "decoder.")
@@ -613,7 +629,7 @@ def export_track(
             "acoustic_fp32": verify_fp32_file(st_fp32 / "acoustic.fp32.safetensors", ac_folded, what="acoustic.fp32"),
             "vocos_fp32": verify_fp32_file(st_fp32 / "vocos.fp32.safetensors", voc_folded, what="vocos.fp32"),
         }
-        verify_manifest(st_fp32, precision="fp32")
+        verify_manifest(st_fp32, precision="fp32", bundle_schema=bundle_schema)
 
         # 3. INT8 bundle.
         st_int8.mkdir()
@@ -643,8 +659,8 @@ def export_track(
             if (st_fp32 / extra).is_file():
                 shutil.copy2(st_fp32 / extra, st_int8 / extra)
                 int8_files.append(extra)
-        _write_manifest(st_int8, int8_files, precision="int8")
-        verify_manifest(st_int8, precision="int8")
+        _write_manifest(st_int8, int8_files, precision="int8", bundle_schema=bundle_schema)
+        verify_manifest(st_int8, precision="int8", bundle_schema=bundle_schema)
         if xsr_bin:
             checks["rust_parity"] = compare_with_rust(xsr_bin, st_fp32, st_int8)
 
@@ -657,10 +673,10 @@ def export_track(
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
-    int8_manifest = verify_manifest(int8_dir, precision="int8")
-    fp32_manifest = verify_manifest(fp32_dir, precision="fp32")
+    int8_manifest = verify_manifest(int8_dir, precision="int8", bundle_schema=bundle_schema)
+    fp32_manifest = verify_manifest(fp32_dir, precision="fp32", bundle_schema=bundle_schema)
     return {
-        "schema": EXPORT_SCHEMA, "track": spec["track"], "arch": arch, "bundle_schema": BUNDLE_SCHEMA,
+        "schema": EXPORT_SCHEMA, "track": spec["track"], "arch": arch, "bundle_schema": bundle_schema,
         "int8_dir": str(int8_dir), "fp32_dir": str(fp32_dir),
         "weights": {"acoustic": f"{ac_kind} [{ac_key}]", "vocoder": f"{voc_kind} [{voc_key}]"},
         "preset_match": track_info["preset_match"], "checks": checks,
@@ -677,6 +693,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-root", required=True, help="Directory that receives <name>/ and its _fp32 sibling")
     ap.add_argument("--name", default="", help="INT8 bundle directory name (default: xsr_v6_0_0_trackA_int8 / xsr_v6_0_0_int8)")
     ap.add_argument("--weights", default="auto", choices=sorted(_MODE_ORDER), help="auto = SWA if present, else EMA, else raw")
+    ap.add_argument("--bundle-schema", default="", choices=["", "xsr.bundle/v5", "xsr.bundle/v6"],
+                    help="Schema label in arch.json / MANIFEST.json (default xsr.bundle/v6; xsr.bundle/v5 is "
+                         "allowed with --arch v5 and is what certify_v6_release.py expects for Track A)")
     ap.add_argument("--voice-catalog", default="", help="Voice catalog JSON (default: one voice, jenny / speaker 0)")
     ap.add_argument("--lexicon", default="")
     ap.add_argument("--oov-g2p", default="")
@@ -697,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
             vocoder_ckpt=a.vocoder_ckpt, weights=a.weights, voice_catalog=_json(a.voice_catalog), lexicon=a.lexicon,
             oov_g2p=a.oov_g2p, post=_json(a.post_json), extra_provenance=_json(a.provenance), xsr_bin=a.xsr_bin,
             allow_custom_preset=a.allow_custom_preset, allow_qat_mismatch=a.allow_qat_mismatch, force=a.force,
+            bundle_schema=a.bundle_schema,
         )
     except (ExportError, FileNotFoundError) as exc:
         print(f"[export-v6] FAILED: {exc}", file=sys.stderr)

@@ -242,6 +242,58 @@ except Exception as _exc:
     RhoSchedule = None  # type: ignore[assignment,misc]
     all_generator_grads = None  # type: ignore[assignment,misc]
 
+# RT-45 audit fix (hvo6 `effective_audit_partition`): classify reference-bank features by what the
+# loss trains instead of by the bank's own hash split.  Optional so this trainer runs on an hvo6
+# build from before that fix; `audit_partition_source` in run_config.json says which one ran.
+try:
+    from xsr.hvo6.production_loss import canonical_sha256 as _canonical_sha256
+    from xsr.hvo6.production_loss import effective_audit_partition as _effective_audit_partition
+except Exception:  # noqa: BLE001 - older hvo6 build
+    _canonical_sha256 = None  # type: ignore[assignment]
+    _effective_audit_partition = None  # type: ignore[assignment]
+
+
+def build_sentinel_auditor(refbank: Any, loss_partition: Any, *, eps: float) -> tuple[Any, dict[str, Any]]:
+    """Sentinel auditor for the controller_dev refresh + a description of the partition it audits.
+
+    With a reference bank and an hvo6 build that has `effective_audit_partition`: each bank feature
+    is `active` if a loss term that trains it is active, `sentinel` only if every term that drives
+    it is a sentinel, and `undriven` (outside the transfer ratio) if no loss term drives it.  The
+    bank's stored split is a hash-ranked 70/30 split that labels trained features as sentinels.
+    Without that function the bank's stored split is used and reported as such.  Without a bank the
+    auditor follows the loss partition itself.
+    """
+    if refbank is None:
+        return AntiGoodhartSentinelAuditor(loss_partition, eps=eps), {"audit_partition_source": "loss_partition"}
+    if _effective_audit_partition is None or _canonical_sha256 is None:
+        return (AntiGoodhartSentinelAuditor.from_bank(refbank, eps=eps),
+                {"audit_partition_source": "bank_stored_partition"})
+    audit = _effective_audit_partition(refbank.feature_ids, refbank.families, loss_partition)
+    classes = dict(audit["classes"])
+    info = {
+        "audit_partition_source": "bank_features_mapped_to_loss_partition",
+        "refbank_partition_sha256": _canonical_sha256(dict(refbank.partition)),
+        "audit_partition_sha256": _canonical_sha256(audit["partition"]),
+        "audit_classes": classes,
+        "audit_partition": audit["partition"],
+        "bank_sentinel_but_loss_trained": sorted(f for f in refbank.sentinel_feature_ids() if classes.get(f) == "active"),
+        "undriven_features": sorted(f for f, c in classes.items() if c == "undriven"),
+    }
+    auditor = AntiGoodhartSentinelAuditor(
+        {f: {"active": v["active"], "sentinel": v["sentinel"]} for f, v in audit["partition"].items()},
+        noise_floor={fid: float(refbank.noise_floor[i]) for i, fid in enumerate(refbank.feature_ids)},
+        eps=eps,
+    )
+    return auditor, info
+
+
+def auditor_partition_fingerprint(auditor: Any) -> str | None:
+    """Identity of the active/sentinel split an auditor's baseline was measured under."""
+    if auditor is None:
+        return None
+    part = {f: {k: sorted(v[k]) for k in ("active", "sentinel")} for f, v in auditor.partition.items()}
+    return hashlib.sha256(json.dumps(part, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
 
 ARCH_PRESETS = {
     "v5": ("XSR_V5_48K_STUDIO", "NSF_VOCOS_48K_V5"),
@@ -1017,6 +1069,12 @@ def main() -> None:
     ap.add_argument("--refbank", default="")
     ap.add_argument("--refbank-v6", default="", help="Frozen ReferenceBankV6 (.npz or prefix) for signed z-offsets, r_f, coupling scale & Route B quantiles")
     ap.add_argument("--core-only-adamw", action="store_true", help="Use CoreOnlyAdamWController (Adam moments see core gradients only)")
+    ap.add_argument("--controller-gram", action="store_true",
+                    help="Opt-in Gram-matrix FullParameterBudgetController.combine (same flag as train_v6_vocoder_48k.py: "
+                         "no parameter-sized FP64 / host transfers; falls back to the reference path, counted, on any doubt). "
+                         "Default OFF = reference path.")
+    ap.add_argument("--controller-gram-precision", default="auto", choices=["auto", "fp64", "fp32"],
+                    help="Gram accumulation: auto = fp64 on CPU/CUDA, float32 (chunked) on MPS")
     ap.add_argument("--exclude-uids", default="", help="Optional extra UID exclusion file (fail-closed if specified and missing)")
     ap.add_argument("--splits-json", default="", help="Verified splits_v6.json (required fail-closed unless --allow-unsplit-smoke)")
     ap.add_argument("--splits-sha256", default="", help="Optional pinned manifest_sha256 for --splits-json")
@@ -1422,7 +1480,10 @@ def main() -> None:
     print(f"[{tag}] rho schedule: start={rho_sched.rho:.4f} ladder={rho_ladder} floor={args.rho_floor} "
           f"target={rho_top} transfer_min={args.transfer_min}", flush=True)
     fam_shares = dict(NOMINAL_FAMILY_SHARES)
-    controller = FullParameterBudgetController(gen_params, shares=fam_shares, rho=rho_sched)
+    controller = FullParameterBudgetController(
+        gen_params, shares=fam_shares, rho=rho_sched,
+        gram=args.controller_gram, gram_precision=args.controller_gram_precision,
+    )
     if refbank_v6 is not None:
         fam_rel = {f: float(refbank_v6.family_reliability(f)) for f in fam_shares}
         controller.set_step_factors(reliability=fam_rel)
@@ -1450,14 +1511,24 @@ def main() -> None:
               f"vocoder lr scale={voc_scale:.4f})", flush=True)
 
     sentinel_auditor = None
+    audit_info: dict[str, Any] = {}
     if args.stage == 3:
         # `eps` is the smallest active-feature improvement for which a transfer ratio is defined.
         # The hvo6 default (1e-6) lets measurement noise on 24 clips cast a vote, and the schedule
         # takes the minimum over families: one noisy family then halves rho at every refresh.
-        sentinel_auditor = (
-            AntiGoodhartSentinelAuditor.from_bank(refbank_v6, eps=float(args.gate_min_active_delta))
-            if refbank_v6 is not None
-            else AntiGoodhartSentinelAuditor(SENTINEL_PARTITION_V6, eps=float(args.gate_min_active_delta))
+        # The partition is the one the loss trains under (after --w-pct), not the bank's stored split.
+        sentinel_auditor, audit_info = build_sentinel_auditor(
+            refbank_v6, getattr(hpl_v6, "partition", None) or SENTINEL_PARTITION_V6,
+            eps=float(args.gate_min_active_delta),
+        )
+        _n_cls = {c: sum(len(v.get(c, ())) for v in sentinel_auditor.partition.values()) for c in ("active", "sentinel")}
+        print(
+            f"[{tag}] sentinel audit partition: source={audit_info['audit_partition_source']} "
+            f"active={_n_cls['active']} sentinel={_n_cls['sentinel']} "
+            f"undriven={len(audit_info.get('undriven_features', []))}"
+            + (f" (sha256={audit_info['audit_partition_sha256'][:16]}...; bank-sentinel but trained by the loss: "
+               f"{audit_info['bank_sentinel_but_loss_trained']})" if "audit_partition_sha256" in audit_info else ""),
+            flush=True,
         )
 
     g_groups: list[dict[str, Any]] = [{"params": ac_params, "lr": args.lr}]
@@ -1539,7 +1610,14 @@ def main() -> None:
         if isinstance(rck.get("family_need"), dict):
             family_need.update({k: float(v) for k, v in rck["family_need"].items() if k in family_need})
         if sentinel_auditor is not None and isinstance(rck.get("sentinel_baseline"), dict):
-            sentinel_auditor.baseline = dict(rck["sentinel_baseline"])
+            saved_fp = rck.get("auditor_partition_fingerprint")
+            if saved_fp is None or saved_fp == auditor_partition_fingerprint(sentinel_auditor):
+                sentinel_auditor.baseline = dict(rck["sentinel_baseline"])
+            else:
+                # The baseline distances were averaged over another active/sentinel split (hvo6 changed
+                # between the two legs, or --w-pct did): comparing against them would be meaningless.
+                print(f"[{tag}] WARNING: the checkpoint's sentinel baseline was measured under a different audit "
+                      f"partition; it is dropped and re-taken at the next controller_dev refresh", flush=True)
         for lname, lmod in stateful_losses.items():
             _load_loss_state(lmod, (rck.get("loss_state") or {}).get(lname))
         smoothquant_folded = bool(rck.get("smoothquant_folded", smoothquant_folded))
@@ -1567,6 +1645,8 @@ def main() -> None:
         "actual_train_uid_sha256": _e2e_uids_sha,
         "partition_sha256": partition_sha,
         "sentinel_partition_sha256": partition_sha,
+        **{k: audit_info[k] for k in ("audit_partition_source", "refbank_partition_sha256", "audit_partition_sha256",
+                                      "bank_sentinel_but_loss_trained", "undriven_features") if k in audit_info},
         "refbank_v6": str(args.refbank_v6),
         "refbank_v6_sha256": _sha256_file(args.refbank_v6) if args.refbank_v6 and os.path.isfile(args.refbank_v6) else "",
         "batch_size": args.batch_size,
@@ -1575,6 +1655,8 @@ def main() -> None:
         "lr": args.lr,
         "voc_lr": args.voc_lr,
         "core_only_adamw": bool(args.core_only_adamw),
+        "controller_gram": bool(args.controller_gram),
+        "controller_gram_precision": args.controller_gram_precision if args.controller_gram else None,
         "rho": {"rho0": rho_sched.rho, "floor": args.rho_floor, "target": rho_top, "ladder": rho_ladder,
                 "transfer_min": args.transfer_min},
         "gates": {"anchor_tol": args.gate_anchor_tol, "p15_target_ms": args.gate_p15_target_ms,
@@ -1630,6 +1712,7 @@ def main() -> None:
             "gate_baseline": dict(gate_base),
             "family_need": dict(family_need),
             "sentinel_baseline": dict(sentinel_auditor.baseline) if sentinel_auditor is not None and sentinel_auditor.baseline is not None else None,
+            "auditor_partition_fingerprint": auditor_partition_fingerprint(sentinel_auditor),
             "loss_state": {k: _loss_state(m) for k, m in stateful_losses.items()},
             "opt_g": opt_g.state_dict(),
             "opt_d": opt_d.state_dict() if opt_d is not None else None,
@@ -1926,20 +2009,23 @@ def main() -> None:
                     med_g = float(np.median(vals))
                     z_offsets[fid] = float(refbank_v6.robust_z(np.array([med_g]), [fid])[0])
             audits = sentinel_auditor.record_refresh(z_offsets, step=cur_step)
+            # Per-family need s_f from the controller_dev deficit of the features the audit calls active.
             for fam_k in fam_shares:
-                act_ids = refbank_v6.active_feature_ids(fam_k)
+                if "audit_partition" in audit_info:
+                    act_ids = list(audit_info["audit_partition"].get(fam_k, {}).get("active", []))
+                    nf_vals = [sentinel_auditor.noise_floor[i] for i in act_ids if i in sentinel_auditor.noise_floor]
+                    fam_nf = float(np.median(nf_vals)) if nf_vals else math.inf
+                else:
+                    act_ids = refbank_v6.active_feature_ids(fam_k)
+                    fam_nf = refbank_v6.family_noise_floor(fam_k)
                 zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
                 if zs:
-                    family_need[fam_k] = need_from_deficit(
-                        float(np.mean(zs)), refbank_v6.family_noise_floor(fam_k), width=1.0,
-                    )
-            n_act = len(refbank_v6.active_feature_ids())
-            n_sen = len(refbank_v6.sentinel_feature_ids())
+                    family_need[fam_k] = need_from_deficit(float(np.mean(zs)), fam_nf, width=1.0)
         else:
             mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
             audits = sentinel_auditor.record_refresh(mean_m, step=cur_step)
-            n_act = sum(len(v["active"]) for v in SENTINEL_PARTITION_V6.values())
-            n_sen = sum(len(v["sentinel"]) for v in SENTINEL_PARTITION_V6.values())
+        n_act = sum(len(v["active"]) for v in sentinel_auditor.partition.values())
+        n_sen = sum(len(v["sentinel"]) for v in sentinel_auditor.partition.values())
 
         rho_before = float(controller.rho)
         deltas: dict[str, float] = {}
@@ -1972,6 +2058,9 @@ def main() -> None:
             "evidence_split": "controller_dev",
             "splits_manifest_sha256": splits_payload["manifest_sha256"],
             "partition_sha256": hpl_v6.partition_sha256,
+            "audit_partition_source": audit_info.get("audit_partition_source"),
+            "refbank_partition_sha256": audit_info.get("refbank_partition_sha256"),
+            "audit_partition_sha256": audit_info.get("audit_partition_sha256"),
             "refbank_v6": str(args.refbank_v6),
             "n_utts": len(cdev_rows),
             "n_active": n_act,
@@ -2522,6 +2611,8 @@ def main() -> None:
                 "fam_share": {f: round(d["share"], 6) for f, d in sorted(fam_ctrl.items()) if "share" in d},
                 "lr_mult": round(_lr_mult(step - 1), 5),
                 "swa_count": swa_count,
+                **({"ctrl_gram": {"calls": controller.gram_stats["calls"], "fallbacks": controller.gram_stats["fallbacks"],
+                                  "reasons": dict(controller.gram_stats["reasons"])}} if args.controller_gram else {}),
                 "sps": round(sps, 2),
             }
             log_f.write(json.dumps(rec) + "\n")

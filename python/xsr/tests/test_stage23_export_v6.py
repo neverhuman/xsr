@@ -422,7 +422,9 @@ def stage2_v6(scratch, synth, inits) -> dict:
     _drop_step_copies(out)
     first = _ckpt(out / "e2e_stage2_v6_latest.pt")
     cfg_first = json.loads((out / "run_config.json").read_text(encoding="utf-8"))
-    run_trainer(argv[: argv.index("--steps")] + ["--steps", 3] + argv[argv.index("--steps") + 2:] + ["--resume", "auto"])
+    # The resumed leg takes the opt-in Gram controller path; the first leg ran the reference path.
+    run_trainer(argv[: argv.index("--steps")] + ["--steps", 3] + argv[argv.index("--steps") + 2:]
+                + ["--resume", "auto", "--controller-gram"])
     _drop_step_copies(out)
     return {"out": out, "first": first, "cfg_first": cfg_first}
 
@@ -468,6 +470,10 @@ def test_stage2_v6_resume_continues(stage2_v6):
     # Resuming keeps diffing against the original anchor, not against the resumed weights.
     delta = _ckpt(out / "diloco_worker_delta.pt")
     assert delta["step"] == 3
+    # The resumed leg ran with --controller-gram: the flag is recorded and the Gram path was taken.
+    assert stage2_v6["cfg_first"]["controller_gram"] is False and cfg["controller_gram"] is True
+    steps = [r for r in _read_jsonl(out / "train_stage2_v6_v6.jsonl") if "l_core" in r]
+    assert "ctrl_gram" not in steps[0] and steps[-1]["step"] == 3 and steps[-1]["ctrl_gram"]["calls"] >= 1
 
 
 def test_missing_inputs_fail_closed(scratch, synth, inits, stage2_v6):
@@ -582,8 +588,12 @@ def test_stage3_v6_qat_smoothquant_run(stage3_v6, synth):
     assert base["freerun_1x_ctc_n"] > 0 and base["freerun_1x_ctc_mean"] is not None
     assert ck["gate_baseline"]["anchor_l1"] == pytest.approx(base["gate_baseline"]["anchor_l1"])
     assert ck["gate_baseline"]["p15_ms"] is not None and ck["gate_baseline"]["ctc"] is not None
+    # The receipt, the run config and the checkpoint all say which active/sentinel split was audited.
+    assert base["audit_partition_source"] in ("bank_stored_partition", "bank_features_mapped_to_loss_partition")
+    assert base["n_active"] > 0 and len(ck["auditor_partition_fingerprint"]) == 64
 
     cfg = json.loads((out / "run_config.json").read_text(encoding="utf-8"))
+    assert cfg["audit_partition_source"] == base["audit_partition_source"]
     assert cfg["partition_sha256"] == ck["partition_sha256"] == base["partition_sha256"]
     assert cfg["rho"]["floor"] == 0.02 and cfg["rho"]["target"] == 0.10 and cfg["rho"]["ladder"] == [0.02, 0.05, 0.1]
 
@@ -775,14 +785,50 @@ def test_transfer_noise_threshold_keeps_noise_from_voting():
     assert calibrated.family_transfer(calibrated.record_refresh(z1)) == pytest.approx(0.9)
 
 
-def test_w_pct_is_refused_while_pct_is_a_sentinel():
+def test_sentinel_audit_follows_what_the_loss_trains(refbank):
+    """The refresh audits the split the loss trains under.  With an hvo6 build that has
+    `effective_audit_partition` (RT-45 fix) no trained bank feature is counted as a sentinel;
+    before that fix the bank's stored split is used and reported as such."""
+    mod = _trainer()
+    from xsr.hvo6 import SENTINEL_PARTITION_V6, load_refbank_v6
+
+    aud, info = mod.build_sentinel_auditor(None, SENTINEL_PARTITION_V6, eps=0.05)
+    assert info == {"audit_partition_source": "loss_partition"} and aud.eps == 0.05
+    assert {f: set(v["sentinel"]) for f, v in aud.partition.items()} == {f: set(v["sentinel"]) for f, v in SENTINEL_PARTITION_V6.items()}
+
+    bank = load_refbank_v6(str(refbank))
+    aud_b, info_b = mod.build_sentinel_auditor(bank, SENTINEL_PARTITION_V6, eps=0.05)
+    assert aud_b.eps == 0.05 and set(aud_b.noise_floor) == set(bank.feature_ids)
+    audited = {i for v in aud_b.partition.values() for k in ("active", "sentinel") for i in v[k]}
+    if mod._effective_audit_partition is None:
+        assert info_b == {"audit_partition_source": "bank_stored_partition"} and audited == set(bank.feature_ids)
+    else:
+        assert info_b["audit_partition_source"] == "bank_features_mapped_to_loss_partition"
+        assert len(info_b["audit_partition_sha256"]) == 64 and len(info_b["refbank_partition_sha256"]) == 64
+        sentinels = {i for v in aud_b.partition.values() for i in v["sentinel"]}
+        assert not sentinels & set(info_b["bank_sentinel_but_loss_trained"])
+        assert all(info_b["audit_classes"][i] == "sentinel" for i in sentinels)
+        # Features no loss term drives are measured but stay out of the transfer ratio.
+        assert audited == set(bank.feature_ids) - set(info_b["undriven_features"])
+    # A baseline is only reused under the split it was measured with.
+    fp, fp_b = mod.auditor_partition_fingerprint(aud), mod.auditor_partition_fingerprint(aud_b)
+    assert len(fp) == 64 and fp != fp_b and mod.auditor_partition_fingerprint(None) is None
+    assert fp == mod.auditor_partition_fingerprint(mod.build_sentinel_auditor(None, SENTINEL_PARTITION_V6, eps=0.5)[0])
+
+
+def test_w_pct_is_refused_while_pct_is_a_sentinel_and_follows_the_suite_setter():
     mod = _trainer()
     from xsr.hvo6 import SENTINEL_PARTITION_V6, Hvo6WaveformFamilySuite
 
     suite = Hvo6WaveformFamilySuite(sr=SR, enforce_sentinel_split=True, use_twin_view=True)
     assert mod.set_pct_weight(suite, 0.0) in ("f5_coupling.w_pct", "suite.set_pct_weight")
     if callable(getattr(suite, "set_pct_weight", None)):
-        pytest.skip("this hvo6 build has its own set_pct_weight; the suite decides")
+        # hvo6 with the RT-45 fix: the suite owns the change and moves F5/pct to the trained side.
+        sha0 = suite.partition_sha256
+        assert mod.set_pct_weight(suite, 0.25) == "suite.set_pct_weight"
+        assert suite.f5_coupling.w_pct == 0.25 and suite.partition_sha256 != sha0
+        assert "F5/pct" in suite.partition["F5"]["active"] and "F5/pct" not in suite.partition["F5"]["sentinel"]
+        return
     if "F5/pct" in SENTINEL_PARTITION_V6["F5"]["sentinel"]:
         with pytest.raises(RuntimeError, match="frozen sentinel"):
             mod.set_pct_weight(suite, 0.25)
@@ -832,7 +878,7 @@ def test_device_selection_fails_closed_when_unavailable():
 # ======================================================================================
 # Export: Track A (--arch v5) and Track B (--arch v6) -> xsr.bundle/v6
 # ======================================================================================
-def _bundle_checks(report: dict, *, name: str, graph_v6: bool) -> None:
+def _bundle_checks(report: dict, *, name: str, graph_v6: bool, schema: str = "xsr.bundle/v6") -> None:
     from safetensors.numpy import load_file
 
     ex = _exporter()
@@ -841,7 +887,7 @@ def _bundle_checks(report: dict, *, name: str, graph_v6: bool) -> None:
     for bundle, precision in ((int8_dir, "int8"), (fp32_dir, "fp32")):
         manifest = json.loads((bundle / "MANIFEST.json").read_text(encoding="utf-8"))
         arch = json.loads((bundle / "arch.json").read_text(encoding="utf-8"))
-        assert manifest["schema"] == arch["schema"] == "xsr.bundle/v6" and manifest["precision"] == precision
+        assert manifest["schema"] == arch["schema"] == report["bundle_schema"] == schema and manifest["precision"] == precision
         assert {"arch.json", f"acoustic.{precision}.safetensors", f"vocos.{precision}.safetensors", "provenance.json"} == set(manifest["files"])
         for fn, meta in manifest["files"].items():
             raw = (bundle / fn).read_bytes()
@@ -850,7 +896,7 @@ def _bundle_checks(report: dict, *, name: str, graph_v6: bool) -> None:
         assert set(arch["prosody_whitening"]) >= {"log_f0_mean", "log_f0_std", "log_e_mean", "log_e_std"}
         assert bool(arch["vocos"].get("source_true_v6", False)) is graph_v6
         assert bool(arch["acoustic"].get("learned_rate_elastic", False)) is graph_v6
-        ex.verify_manifest(bundle, precision=precision)
+        ex.verify_manifest(bundle, precision=precision, bundle_schema=schema)
 
     fp_ac = load_file(str(fp32_dir / "acoustic.fp32.safetensors"))
     q_ac = load_file(str(int8_dir / "acoustic.int8.safetensors"))
@@ -918,6 +964,20 @@ def test_export_track_a_v5_one_command(scratch, stage3_v5):
         assert v6_key not in arch["vocos"]
     for v6_key in ("refiner_lookahead", "learned_rate_elastic", "breath_timbre_dim"):
         assert v6_key not in arch["acoustic"]
+    # `certify_v6_release.py` expects Track A labelled xsr.bundle/v5: same tensors, other label.
+    assert ex.main(["--arch", "v5", "--e2e-ckpt", str(stage3_v5["out"] / "e2e_stage3_v6_latest.pt"), "--weights", "ema",
+                    "--out-root", str(root / "v5_label"), "--allow-custom-preset", "--bundle-schema", "xsr.bundle/v5"]) == 0
+    rep_v5 = ex.export_track(arch="v5", e2e_ckpt=str(stage3_v5["out"] / "e2e_stage3_v6_latest.pt"), weights="ema",
+                             out_root=str(root / "v5_label"), allow_custom_preset=True, force=True,
+                             bundle_schema="xsr.bundle/v5")
+    _bundle_checks(rep_v5, name="xsr_v6_0_0_trackA_int8", graph_v6=False, schema="xsr.bundle/v5")
+    for fn in ("acoustic.int8.safetensors", "vocos.int8.safetensors"):
+        assert rep_v5["int8_manifest"]["files"][fn]["sha256"] == report["int8_manifest"]["files"][fn]["sha256"]
+    # A bundle labelled v5 is not accepted where v6 is asked for, and the reverse.
+    with pytest.raises(ex.ExportError, match="schema"):
+        ex.verify_manifest(Path(rep_v5["int8_dir"]), precision="int8")
+    with pytest.raises(ex.ExportError, match="schema"):
+        ex.verify_manifest(Path(report["int8_dir"]), precision="int8", bundle_schema="xsr.bundle/v5")
 
 
 def test_export_from_separate_checkpoints_and_archive(scratch, inits, stage2_v6):
@@ -943,6 +1003,10 @@ def test_export_refuses_wrong_track_custom_preset_and_bad_weights(scratch, inits
         ex.export_track(arch="v6", e2e_ckpt=v5_ckpt, out_root=str(root), allow_custom_preset=True)
     with pytest.raises(ex.ExportError, match="differ from XSR_V5_48K_STUDIO"):
         ex.export_track(arch="v5", e2e_ckpt=v5_ckpt, out_root=str(root))
+    # The widened v6 graph is never labelled as a v5 bundle.
+    with pytest.raises(ex.ExportError, match="not valid for --arch v6"):
+        ex.export_track(arch="v6", e2e_ckpt=v5_ckpt, out_root=str(root), allow_custom_preset=True,
+                        bundle_schema="xsr.bundle/v5")
     with pytest.raises(ex.ExportError, match="no acoustic weights for --weights swa"):
         ex.export_track(arch="v5", acoustic_ckpt=str(inits["archive"]), vocoder_ckpt=str(inits["archive"]),
                         out_root=str(root), allow_custom_preset=True, weights="swa")
