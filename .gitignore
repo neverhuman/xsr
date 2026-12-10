@@ -9,7 +9,6 @@
 *.bin
 *.npz
 *.wav
-!docs/demo/samples/**/*.wav
 *.flac
 *.pcm
 __pycache__/
