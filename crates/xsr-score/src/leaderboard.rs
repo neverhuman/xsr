@@ -547,9 +547,13 @@ pub fn compile(entries: &[Value], formula: &Formula, compiled_utc: &str) -> Outp
         GENERATED_BANNER.to_owned(),
         r"\begin{tabular}{@{}l l r r r r r r@{}}".to_owned(),
         r"\toprule".to_owned(),
-        r"\textbf{System} & \textbf{Hardware} & \textbf{RTFx$\uparrow$} & \textbf{TTFA$\downarrow$} & \textbf{Duty$\downarrow$} & \textbf{Modelled Power$\downarrow$} & \textbf{Modelled 70\,Wh$\uparrow$} & \textbf{Modelled \$/1M ch$\downarrow$} \\".to_owned(),
+        r"\textbf{System} & \textbf{Hardware} & \textbf{RTFx$\uparrow$} & \textbf{Audible TTFA$\downarrow$} & \textbf{Duty$\downarrow$} & \textbf{Modelled Power$\downarrow$} & \textbf{Modelled 70\,Wh$\uparrow$} & \textbf{Modelled \$/1M ch$\downarrow$} \\".to_owned(),
         r"\midrule".to_owned(),
     ];
+    let mut econ_x86: Vec<String> = Vec::new();
+    let mut econ_arm: Vec<String> = Vec::new();
+    let mut econ_rtx: Vec<String> = Vec::new();
+    let mut econ_metal: Vec<String> = Vec::new();
     let count = |name: &str, value: &str| format!("\\newcommand{{\\VSix{name}}}{{{value}}}");
     let mut macros = vec![
         GENERATED_BANNER.to_owned(),
@@ -599,13 +603,16 @@ pub fn compile(entries: &[Value], formula: &Formula, compiled_utc: &str) -> Outp
             display = format!("\\textbf{{{display}}}");
         }
         let cs = sl.at("composite_score");
-        table.push(format!(
-            "{display} & {sr_k} & {rtfx} & {power} & {cost} & {} & +{}\\,dB & {pct} & {wer} & {utmos} \\\\",
-            fx(cs, 3),
-            fx(ta.at("max_env_prom_db_60_250hz"), 1),
-        ));
+        let is_legacy_xsr = engine_id.starts_with("xsr_v") && !engine_id.starts_with("xsr_v6");
+        if !is_legacy_xsr {
+            table.push(format!(
+                "{display} & {sr_k} & {rtfx} & {power} & {cost} & {} & +{}\\,dB & {pct} & {wer} & {utmos} \\\\",
+                fx(cs, 3),
+                fx(ta.at("max_env_prom_db_60_250hz"), 1),
+            ));
+        }
 
-        if power_mw.is_some() {
+        if !is_legacy_xsr && power_mw.is_some() {
             let host = p.at("host_device").py_str().to_lowercase();
             let hardware = if host.contains("m3") || host.contains("m4") {
                 "1c ARM"
@@ -625,9 +632,15 @@ pub fn compile(entries: &[Value], formula: &Formula, compiled_utc: &str) -> Outp
             let battery = or_dashes(econ.at("est_70wh_battery_hours"), &|v| {
                 format!("{}\\,h", fx(v, 0))
             });
-            economics.push(format!(
+            let row = format!(
                 "{display} & {hardware} & {rtfx} & {ttfa} & {duty}\\% & {power} & {battery} & {cost} \\\\"
-            ));
+            );
+            match hardware {
+                "1c x86" => econ_x86.push(row),
+                "1c ARM" => econ_arm.push(row),
+                "RTX GPU" => econ_rtx.push(row),
+                _ => econ_metal.push(row),
+            }
         }
 
         let m = macro_name(&engine_id);
@@ -668,6 +681,17 @@ pub fn compile(entries: &[Value], formula: &Formula, compiled_utc: &str) -> Outp
         if let Some(usd) = cost_usd {
             define("CostOneM", fmt_fixed(usd, 4));
         }
+    }
+    let mut first_econ_group = true;
+    for grp in [econ_x86, econ_arm, econ_rtx, econ_metal] {
+        if grp.is_empty() {
+            continue;
+        }
+        if !first_econ_group {
+            economics.push(r"\midrule".to_owned());
+        }
+        first_econ_group = false;
+        economics.extend(grp);
     }
     for rows in [&mut table, &mut economics] {
         rows.extend([
