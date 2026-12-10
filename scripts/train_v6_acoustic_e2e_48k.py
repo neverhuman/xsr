@@ -513,13 +513,46 @@ class _FixedSeed:
             torch.mps.manual_seed(int(torch.randint(0, 2**31 - 1, (1,)).item()))
 
 
+AUDIT_EPS_K = 2.0
+AUDIT_BOOTSTRAP_N = 200
+AUDIT_BOOTSTRAP_SEED = 20260601
+
+
 def _git_head(repo: Path) -> str:
     try:
-        return subprocess.run(
+        out = subprocess.run(
             ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False,
         ).stdout.strip()
+        if out:
+            return out
     except Exception:
-        return ""
+        pass
+    gh = repo / ".git_head"
+    if gh.is_file():
+        try:
+            return gh.read_text(encoding="utf-8").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _code_tree_sha256(repo: Path) -> str:
+    """Deterministic SHA-256 over scripts/train_v6_acoustic_e2e_48k.py + python/xsr/xsr/hvo6/*.py (RT-59 provenance)."""
+    h = hashlib.sha256()
+    paths: list[Path] = []
+    trainer = repo / "scripts" / "train_v6_acoustic_e2e_48k.py"
+    if trainer.is_file():
+        paths.append(trainer)
+    hvo6_dir = repo / "python" / "xsr" / "xsr" / "hvo6"
+    if hvo6_dir.is_dir():
+        paths.extend(sorted(p for p in hvo6_dir.rglob("*.py") if p.is_file()))
+    for p in paths:
+        rel = p.relative_to(repo).as_posix()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(p.read_bytes())
+        h.update(b"\0")
+    return h.hexdigest()
 
 
 def build_rho_schedule(levels_csv: str, *, rho0: float, floor: float, target: float, transfer_min: float):
@@ -1113,8 +1146,10 @@ def main() -> None:
     ap.add_argument("--gate-ctc-tol", type=float, default=0.25, help="Allowed relative rise of free-run CTC NLL over step 0")
     ap.add_argument("--gate-ctc-max", type=float, default=5.0, help="Absolute ceiling on free-run CTC NLL")
     ap.add_argument("--gate-min-active-delta", type=float, default=0.05,
-                    help="A family's sentinel transfer ratio is only defined once its active features moved this far "
-                         "(robust-z units beyond the human noise floor) from step 0; smaller moves are noise and do not vote")
+                    help="Fallback scalar eps when --audit-eps-mode scalar (or before noise calibration)")
+    ap.add_argument("--audit-eps-mode", default="noise", choices=["noise", "scalar"],
+                    help="RT-50/RT-59: 'noise' calibrates per-family eps_f = 2*SE_f via 200-resample bootstrap at baseline refresh; 'scalar' uses --gate-min-active-delta")
+    ap.add_argument("--audit-clips", type=int, default=24, help="Number of controller_dev clips audited per refresh")
     ap.add_argument("--physio-clips", type=int, default=12, help="controller_dev clips scored by the /v3 physiology monitor per refresh (0 = off)")
     ap.add_argument("--v3-anchor-bank", default="", help="human_ref_profiles_v6.json; enables the benchmark's pct_bandpass_dist in the physiology monitor")
     ap.add_argument("--log-every", type=int, default=50)
@@ -1609,15 +1644,21 @@ def main() -> None:
             gate_base.update({k: rck["gate_baseline"].get(k) for k in gate_base})
         if isinstance(rck.get("family_need"), dict):
             family_need.update({k: float(v) for k, v in rck["family_need"].items() if k in family_need})
-        if sentinel_auditor is not None and isinstance(rck.get("sentinel_baseline"), dict):
+        if sentinel_auditor is not None:
             saved_fp = rck.get("auditor_partition_fingerprint")
-            if saved_fp is None or saved_fp == auditor_partition_fingerprint(sentinel_auditor):
-                sentinel_auditor.baseline = dict(rck["sentinel_baseline"])
+            fp_ok = saved_fp is None or saved_fp == auditor_partition_fingerprint(sentinel_auditor)
+            if fp_ok:
+                if isinstance(rck.get("sentinel_auditor"), dict) and hasattr(sentinel_auditor, "load_state_dict"):
+                    sentinel_auditor.load_state_dict(rck["sentinel_auditor"])
+                elif isinstance(rck.get("sentinel_baseline"), dict):
+                    sentinel_auditor.baseline = dict(rck["sentinel_baseline"])
             else:
                 # The baseline distances were averaged over another active/sentinel split (hvo6 changed
                 # between the two legs, or --w-pct did): comparing against them would be meaningless.
                 print(f"[{tag}] WARNING: the checkpoint's sentinel baseline was measured under a different audit "
                       f"partition; it is dropped and re-taken at the next controller_dev refresh", flush=True)
+        if hpl_v6 is not None and isinstance(rck.get("audit_state"), dict) and hasattr(hpl_v6, "load_audit_state"):
+            hpl_v6.load_audit_state(rck["audit_state"])
         for lname, lmod in stateful_losses.items():
             _load_loss_state(lmod, (rck.get("loss_state") or {}).get(lname))
         smoothquant_folded = bool(rck.get("smoothquant_folded", smoothquant_folded))
@@ -1639,6 +1680,7 @@ def main() -> None:
         "amp_dtype": str(amp_dtype).replace("torch.", ""),
         "torch_version": torch.__version__,
         "git_head": _git_head(REPO_ROOT),
+        "code_tree_sha256": _code_tree_sha256(REPO_ROOT),
         "splits_manifest_sha256": splits_payload["manifest_sha256"] if splits_payload is not None else "",
         "splits_train_allowed_count": len(allowed_uids) if allowed_uids is not None else 0,
         "actual_train_uid_count": len(_e2e_uids_sorted),
@@ -1661,7 +1703,8 @@ def main() -> None:
                 "transfer_min": args.transfer_min},
         "gates": {"anchor_tol": args.gate_anchor_tol, "p15_target_ms": args.gate_p15_target_ms,
                   "p15_tol": args.gate_p15_tol, "ctc_tol": args.gate_ctc_tol, "ctc_max": args.gate_ctc_max,
-                  "min_active_delta": args.gate_min_active_delta},
+                  "min_active_delta": args.gate_min_active_delta,
+                  "audit_eps_mode": args.audit_eps_mode, "audit_clips": args.audit_clips},
         "w_pct": args.w_pct,
         "w_pct_via": w_pct_via,
         "qat": bool(args.qat),
@@ -1712,7 +1755,11 @@ def main() -> None:
             "gate_baseline": dict(gate_base),
             "family_need": dict(family_need),
             "sentinel_baseline": dict(sentinel_auditor.baseline) if sentinel_auditor is not None and sentinel_auditor.baseline is not None else None,
+            "sentinel_auditor": sentinel_auditor.state_dict() if (sentinel_auditor is not None and hasattr(sentinel_auditor, "state_dict")) else None,
+            "audit_state": hpl_v6.audit_state_dict() if (hpl_v6 is not None and hasattr(hpl_v6, "audit_state_dict")) else None,
             "auditor_partition_fingerprint": auditor_partition_fingerprint(sentinel_auditor),
+            "code_tree_sha256": run_config["code_tree_sha256"],
+            "git_head": run_config["git_head"],
             "loss_state": {k: _loss_state(m) for k, m in stateful_losses.items()},
             "opt_g": opt_g.state_dict(),
             "opt_d": opt_d.state_dict() if opt_d is not None else None,
@@ -1832,7 +1879,7 @@ def main() -> None:
                 if row.get("uid") in cdev_uids and row["uid"] not in seen_cdev:
                     seen_cdev.add(row["uid"])
                     cdev_rows.append(row)
-        cdev_rows = cdev_rows[:24]
+        cdev_rows = cdev_rows[: max(1, int(args.audit_clips))]
         if not cdev_rows:
             raise ValueError(
                 f"fail-closed: none of the {len(cdev_uids)} controller_dev utterances of {args.splits_json} is in a "
@@ -2001,6 +2048,30 @@ def main() -> None:
                 f"(step-0 CTC NLL={ctc_mean}) and the init checkpoints.", flush=True,
             )
 
+        # RT-50 / RT-59: measurement-noise calibration once at the baseline refresh (before any outcome is seen)
+        audit_noise: dict[str, Any] | None = None
+        if sentinel_auditor.baseline is None and args.audit_eps_mode == "noise" and hasattr(sentinel_auditor, "calibrate_noise"):
+            if refbank_v6 is not None:
+                _summ = lambda fid, v: float(refbank_v6.robust_z(np.array([np.median(v)]), [fid])[0])  # noqa: E731
+            else:
+                _summ = lambda fid, v: float(np.mean(v))  # noqa: E731
+            try:
+                audit_noise = sentinel_auditor.calibrate_noise(
+                    acc_gen, _summ, k=AUDIT_EPS_K, n_boot=AUDIT_BOOTSTRAP_N, seed=AUDIT_BOOTSTRAP_SEED,
+                )
+                rc_path = out_dir / "run_config.json"
+                if rc_path.is_file():
+                    rc = json.loads(rc_path.read_text(encoding="utf-8"))
+                    rc["audit_noise"] = {**audit_noise, "baseline_step": cur_step, "mode": "noise"}
+                    rc_path.write_text(json.dumps(rc, indent=2, default=str) + "\n", encoding="utf-8")
+            except Exception as exc:  # never take training down; fall back to scalar eps
+                audit_noise = {"error": f"{type(exc).__name__}: {exc}", "mode": "scalar_fallback"}
+
+        audit_excluded_terms = (
+            hpl_v6.audit_excluded_terms()
+            if (refbank_v6 is None and hasattr(hpl_v6, "audit_excluded_terms"))
+            else {}
+        )
         if refbank_v6 is not None:
             z_offsets: dict[str, float] = {}
             for fid in refbank_v6.feature_ids:
@@ -2021,11 +2092,31 @@ def main() -> None:
                 zs = [abs(z_offsets[i]) for i in act_ids if i in z_offsets and math.isfinite(z_offsets[i])]
                 if zs:
                     family_need[fam_k] = need_from_deficit(float(np.mean(zs)), fam_nf, width=1.0)
+            n_act = sum(len(v["active"]) for v in sentinel_auditor.partition.values())
+            n_sen = sum(len(v["sentinel"]) for v in sentinel_auditor.partition.values())
         else:
             mean_m = {mk: float(np.mean(vs)) for mk, vs in acc_gen.items() if vs}
             audits = sentinel_auditor.record_refresh(mean_m, step=cur_step)
-        n_act = sum(len(v["active"]) for v in sentinel_auditor.partition.values())
-        n_sen = sum(len(v["sentinel"]) for v in sentinel_auditor.partition.values())
+            n_act = sum(1 for v in sentinel_auditor.partition.values() for t in v["active"] if t not in audit_excluded_terms)
+            n_sen = sum(1 for v in sentinel_auditor.partition.values() for t in v["sentinel"] if t not in audit_excluded_terms)
+            if baseline and audit_excluded_terms:
+                print(
+                    f"  >>> [AUDIT step {cur_step}] baseline taken with near-empty audit banks: EXCLUDED from audit: "
+                    f"{sorted(audit_excluded_terms)}",
+                    flush=True,
+                )
+
+        defined_summary = (
+            sentinel_auditor.defined_summary(audits)
+            if (audits and hasattr(sentinel_auditor, "defined_summary"))
+            else None
+        )
+        if defined_summary is not None and defined_summary.get("fewer_than_half_defined"):
+            print(
+                f"  >>> [AUDIT step {cur_step}] WARNING: only {defined_summary['n_defined']}/"
+                f"{defined_summary['n_families']} families have a defined transfer ratio",
+                flush=True,
+            )
 
         rho_before = float(controller.rho)
         deltas: dict[str, float] = {}
@@ -2066,6 +2157,12 @@ def main() -> None:
             "n_active": n_act,
             "n_sentinel": n_sen,
             "sentinel_fraction": round(float(n_sen) / max(float(n_act + n_sen), 1.0), 3),
+            "audit_eps_mode": args.audit_eps_mode,
+            "audit_noise": audit_noise,
+            "audit_excluded_terms": audit_excluded_terms,
+            "defined_summary": defined_summary,
+            "code_tree_sha256": run_config["code_tree_sha256"],
+            "git_head": run_config["git_head"],
             "transfer_ratio": t_agg,
             "transfer_ratio_min": t_agg,
             "transfer_min": args.transfer_min,
