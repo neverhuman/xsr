@@ -1575,6 +1575,10 @@ def main() -> None:
                             "closure_floor_diag": _closure_diag,
                             "step": step, "decision": decision, "dev_metrics": ev, "partition_sha256": hpl_v6.partition_sha256,
                             "transfer_ratio": t_agg, "anchor_mel_l1": receipt["anchor_mel_l1"],
+                            # per-clip audit inputs (24 clips x ~45 features, small) so SEs / replays can be reconstructed
+                            "audit_uids": [r["uid"] for r in cdev_rows],
+                            "audit_per_clip": {k: [round(float(x), 5) for x in v] for k, v in acc_gen.items()},
+                            "audit_noise": audit_noise, "defined_families": defined_summary,
                             PHYSIO_DIAG_KEY: _diag_result,
                         })
                         print(
