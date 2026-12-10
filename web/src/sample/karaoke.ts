@@ -1,5 +1,5 @@
 // Karaoke frames for the README speech sample: the transcript with each word lit while it is spoken.
-// Input is the `xsr.timings/v1` JSON written by `xsr speak --timestamps-json`; output is one SVG per
+// Input is the JSON written by `xsr speak --timestamps-json`; output is one SVG per
 // highlight state plus how long each state lasts, so ffmpeg can mux them with the WAV unchanged.
 // Deterministic: no Date, no randomness, the same timings give byte-identical SVGs.
 import { FailClosedError } from "../loader.ts";
@@ -26,28 +26,35 @@ const num = (v: J, what: string): number => {
   return v;
 };
 
-/** Parse and check `xsr.timings/v1`. Words must be non-empty, in order, non-overlapping and inside the audio. */
+/**
+ * Parse and check the JSON written by `xsr speak --timestamps-json`:
+ * `{ text, sample_rate, duration_ms, lead_silence_ms, words: [{ word, start_ms, end_ms }] }`.
+ * Words must be non-empty, in order and inside the audio. Zero-length words are kept but never lit;
+ * a word that starts before the previous one ends is clipped to start there.
+ */
 export function parseTimings(input: string | J): Timings {
   const j: J = typeof input === "string" ? JSON.parse(input) : input;
-  if (j?.schema !== "xsr.timings/v1") throw new FailClosedError("timings", `schema must be "xsr.timings/v1", got ${JSON.stringify(j?.schema)}`);
-  const sampleRate = num(j.sample_rate, "sample_rate");
-  const samples = num(j.audio_samples, "audio_samples");
-  if (sampleRate <= 0 || samples <= 0) throw new FailClosedError("timings", "sample_rate and audio_samples must be positive");
-  const audioMs = (samples / sampleRate) * 1000;
+  const sampleRate = num(j?.sample_rate, "sample_rate");
+  const audioMs = num(j?.duration_ms, "duration_ms");
+  if (sampleRate <= 0 || audioMs <= 0) throw new FailClosedError("timings", "sample_rate and duration_ms must be positive");
   if (!Array.isArray(j.words) || j.words.length === 0) throw new FailClosedError("timings", "words must be a non-empty array");
   const words: WordTiming[] = [];
+  let prevStart = 0;
   let prevEnd = 0;
   j.words.forEach((w: J, i: number) => {
-    const text = typeof w?.text === "string" ? w.text.trim() : "";
+    const raw = typeof w?.word === "string" ? w.word : w?.text;
+    const text = typeof raw === "string" ? raw.trim() : "";
     if (text === "") throw new FailClosedError("timings", `word ${i} has no text`);
-    const startMs = num(w.start_ms, `words[${i}].start_ms`);
+    const s0 = num(w.start_ms, `words[${i}].start_ms`);
     const endMs = num(w.end_ms, `words[${i}].end_ms`);
-    if (endMs <= startMs) throw new FailClosedError("timings", `word ${i} "${text}" ends (${endMs} ms) before it starts (${startMs} ms)`);
-    if (startMs < prevEnd - 1e-6) throw new FailClosedError("timings", `word ${i} "${text}" starts at ${startMs} ms, before the previous word ends (${prevEnd} ms)`);
-    // One 10 ms frame of slack: durations are frame counts, the WAV may end mid-frame.
-    if (endMs > audioMs + 10) throw new FailClosedError("timings", `word ${i} "${text}" ends at ${endMs} ms, after the audio (${fmt(audioMs)} ms)`);
-    words.push({ text, startMs, endMs: Math.min(endMs, audioMs) });
-    prevEnd = endMs;
+    if (endMs < s0) throw new FailClosedError("timings", `word ${i} "${text}" ends (${endMs} ms) before it starts (${s0} ms)`);
+    if (s0 < prevStart) throw new FailClosedError("timings", `word ${i} "${text}" starts at ${s0} ms, before the previous word (${prevStart} ms)`);
+    // 25 ms of slack, as the Rust test allows: durations are 10 ms frames and the WAV may end mid-frame.
+    if (endMs > audioMs + 25) throw new FailClosedError("timings", `word ${i} "${text}" ends at ${endMs} ms, after the audio (${fmt(audioMs)} ms)`);
+    const startMs = Math.max(s0, prevEnd);
+    words.push({ text, startMs: Math.min(startMs, audioMs), endMs: Math.min(Math.max(endMs, startMs), audioMs) });
+    prevStart = s0;
+    prevEnd = Math.max(prevEnd, endMs);
   });
   return { sampleRate, audioMs, words };
 }
@@ -71,6 +78,7 @@ export function schedule(t: Timings): Segment[] {
     const next = t.words[i + 1];
     segs.push({ active: i, startMs: w.startMs, endMs: next ? next.startMs : w.endMs });
   });
+  // zero-length segments (zero-length words, or two words starting together) are dropped below
   const last = t.words[t.words.length - 1] as WordTiming;
   if (last.endMs < t.audioMs) segs.push({ active: t.words.length, startMs: last.endMs, endMs: t.audioMs });
   return segs.filter((s) => s.endMs > s.startMs);

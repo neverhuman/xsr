@@ -7,11 +7,13 @@ import { DEFAULT_STYLE, frameSvg, karaokeFrames, layout, parseTimings, posterSvg
 import { wavInfo } from "../src/sample/wav.ts";
 import { webRoot } from "./helpers.ts";
 
+// The shape `xsr speak --timestamps-json` writes.
 const T = (words: [string, number, number][], ms = 2000, sr = 48000): object => ({
-  schema: "xsr.timings/v1",
+  text: words.map((w) => w[0]).join(" "),
   sample_rate: sr,
-  audio_samples: (ms / 1000) * sr,
-  words: words.map(([text, s, e]) => ({ text, start_ms: s, end_ms: e })),
+  duration_ms: ms,
+  lead_silence_ms: 0,
+  words: words.map(([word, s, e]) => ({ word, start_ms: s, end_ms: e })),
 });
 const good = T([["Hello", 100, 500], ["there,", 520, 900], ["friend?", 1100, 1700]]);
 
@@ -23,14 +25,21 @@ test("parseTimings accepts ordered words inside the audio", () => {
 
 test("parseTimings fails closed on bad input", () => {
   const bad: [object, RegExp][] = [
-    [{ ...good, schema: "xsr.timings/v0" }, /schema/],
+    [{ ...good, duration_ms: undefined }, /duration_ms/],
     [T([]), /non-empty/],
     [T([["a", 100, 90]]), /before it starts/],
-    [T([["a", 100, 600], ["b", 500, 800]]), /before the previous word ends/],
+    [T([["a", 500, 600], ["b", 400, 800]]), /before the previous word/],
     [T([["a", 100, 2100]]), /after the audio/],
     [T([["  ", 100, 200]]), /no text/],
   ];
   for (const [j, re] of bad) assert.throws(() => parseTimings(j), re);
+});
+
+test("parseTimings clips an overlap and keeps a zero-length word unlit", () => {
+  const t = parseTimings(T([["a", 100, 600], ["b", 500, 800], ["c", 800, 800], ["d", 800, 1000]]));
+  assert.equal(t.words[1]?.startMs, 600, "b clipped to start where a ends");
+  const lit = schedule(t).filter((s) => s.active >= 0 && s.active < 4).map((s) => s.active);
+  assert.deepEqual(lit, [0, 1, 3], "zero-length c is never lit");
 });
 
 test("schedule covers the audio exactly, lights every word once, and keeps a word lit through its pause", () => {

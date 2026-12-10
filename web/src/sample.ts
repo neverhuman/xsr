@@ -1,7 +1,7 @@
 // node src/sample.ts render --wav F --timings F --out-dir D [--name kestrel] [--header TEXT] [--width 1280 --height 720]
 //   Writes <out-dir>/<name>.mp4 (H.264 + AAC, the WAV's audio with each word lit while it is spoken)
 //   and <out-dir>/<name>.png (poster), and copies the timings to <out-dir>/<name>.timings.json.
-//   The timings are the `xsr.timings/v1` JSON from `xsr speak --timestamps-json`.
+//   The timings are the JSON written by `xsr speak --timestamps-json` (sample_rate, duration_ms, words[{word,start_ms,end_ms}]).
 // Needs rsvg-convert and ffmpeg (libx264, aac) on PATH. Fails closed (exit 2) on any mismatch.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -33,7 +33,7 @@ function render(): void {
   const info = wavInfo(readFileSync(resolve(wav)));
   if (info.sampleRate !== t.sampleRate) throw new FailClosedError("wav", `WAV is ${info.sampleRate} Hz, timings say ${t.sampleRate} Hz`);
   const wavMs = (info.frames / info.sampleRate) * 1000;
-  if (Math.abs(wavMs - t.audioMs) > 10) throw new FailClosedError("wav", `WAV lasts ${wavMs.toFixed(1)} ms, timings say ${t.audioMs.toFixed(1)} ms`);
+  if (Math.abs(wavMs - t.audioMs) > 25) throw new FailClosedError("wav", `WAV lasts ${wavMs.toFixed(1)} ms, timings say ${t.audioMs.toFixed(1)} ms`);
 
   const st: KaraokeStyle = {
     ...DEFAULT_STYLE,
