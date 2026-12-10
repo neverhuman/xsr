@@ -160,6 +160,7 @@ try:
         compute_sentinel_active_correlations,
         compute_signed_overshoot,
         extract_utterance_features_v6,
+        env_clock_100_200_loss,
         fast_envelope_2ms_loss,
         load_and_verify_splits,
         load_refbank_v6,
@@ -1239,8 +1240,25 @@ def main() -> None:
                 if res1.source_aux is not None and "b_depth" in res1.source_aux:
                     l_core = l_core + F.relu(res1.source_aux["b_depth"].mean() - 0.03) * 4.0
                 if res1.source_aux is not None and "sub_env_knots" in res1.source_aux:
-                    # Gentle prior keeping sub_env near 1.0 on steady vowels while letting closures duck to ~0
-                    l_core = l_core + 0.005 * (res1.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
+                    # Anchor per-slot mean to 1.0 (blocks global collapse & 200 Hz sawtooth across 2.5 ms slots)
+                    # while keeping individual closures free to duck to ~0 and attacks to peak cleanly.
+                    kn4 = res1.source_aux["sub_env_knots"].reshape(res1.source_aux["sub_env_knots"].shape[0], -1, 4)
+                    l_se_slot = (kn4.mean(dim=1) - 1.0).pow(2).mean()
+                    l_core = l_core + 0.05 * (kn4 - 1.0).pow(2).mean() + 10.0 * l_se_slot
+                if res1.source_aux is not None and "c_raw" in res1.source_aux and "g_erb_raw" in res1.source_aux and cfg.effective_stft_sub_hops > 1:
+                    # Enforce sub-hop symmetry & suppress 100/200 Hz alternating ripple (0 on ramps & transients!)
+                    cr = res1.source_aux["c_raw"]
+                    gr = res1.source_aux["g_erb_raw"]
+                    l_sub_sym = (
+                        (cr[:, 0::2].mean(dim=1) - cr[:, 1::2].mean(dim=1)).pow(2).mean()
+                        + (gr[:, 0::2].mean(dim=1) - gr[:, 1::2].mean(dim=1)).pow(2).mean()
+                    )
+                    l_sub_d2 = cr.new_zeros(())
+                    if cr.shape[1] >= 3:
+                        d2_c = cr[:, :-2] - 2.0 * cr[:, 1:-1] + cr[:, 2:]
+                        d2_g = gr[:, :-2] - 2.0 * gr[:, 1:-1] + gr[:, 2:]
+                        l_sub_d2 = F.smooth_l1_loss(d2_c, torch.zeros_like(d2_c), beta=0.25) + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
+                    l_core = l_core + 10.0 * l_sub_sym + 0.20 * l_sub_d2 + 0.5 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate)
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
                     bg_m = res1.source_aux["burst_gate"].mean()
                     # Ramp L1 sparsity after step 400 so burst_head learns plosive locations before pruning non-plosives

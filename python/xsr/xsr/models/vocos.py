@@ -636,11 +636,18 @@ class XsrVocos(nn.Module):
             head_out = 2 * cfg.n_bins
         self.head = nn.Linear(cfg.d_model, head_out)
         if self.source_true_v6 and self.cepstral_orders > 0:
-            nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
-            nn.init.zeros_(self.head.bias)
             sub_stride = self.cepstral_orders + self.n_erb_noise
-            for s in range(self.stft_sub_hops):
-                self.head.bias.data[s * sub_stride] = -1.5  # conservative initial harmonic log-gain c[0]
+            # Symmetric sub-hop initialization (prevents 100 Hz sub0/sub1 symmetry breaking!)
+            # and quiet initial ERB noise bias (-3.5 -> g_erb ~ 0.0023, matching v6.0.0 floor).
+            w0 = torch.empty((sub_stride, cfg.d_model), dtype=self.head.weight.dtype)
+            nn.init.normal_(w0, mean=0.0, std=0.01)
+            b0 = torch.zeros(sub_stride, dtype=self.head.bias.dtype)
+            b0[0] = -2.0  # conservative initial harmonic log-gain c[0]
+            b0[self.cepstral_orders :] = -3.5  # quiet initial ERB noise logits
+            with torch.no_grad():
+                for s in range(self.stft_sub_hops):
+                    self.head.weight.data[s * sub_stride : (s + 1) * sub_stride].copy_(w0)
+                    self.head.bias.data[s * sub_stride : (s + 1) * sub_stride].copy_(b0)
 
     def set_cmvn(self, mean: torch.Tensor, istd: torch.Tensor) -> None:
         self.cmvn.mean.copy_(mean.float())
@@ -920,6 +927,9 @@ class XsrVocos(nn.Module):
                     "istft_hop": self.istft_hop,
                     "sqrt_hann": self.cfg.sqrt_hann,
                 }
+                if self.cepstral_orders > 0:
+                    local_aux["c_raw"] = c_raw
+                    local_aux["g_erb_raw"] = g_erb_raw
                 if self.sub_frame_gate:
                     se = self.sub_env_head(xf)  # [B, T, 4]
                     knots = 2.0 * torch.sigmoid(se).reshape(x.shape[0], -1)  # [B, 4*T]
@@ -1323,8 +1333,47 @@ def warmstart_vocos_v6_from_v5(
         if voc_v6.cepstral_orders > 0 and k == "ap_alpha_raw":
             fresh += 1
             continue
-        if voc_v6.cepstral_orders > 0 and k in ("head.weight", "head.bias") and src.shape != dst.shape:
-            fresh += 1
+        if voc_v6.cepstral_orders > 0 and k == "head.weight" and src.ndim == 2 and dst.ndim == 2 and src.shape != dst.shape:
+            # Copy trained v5/v6 ERB noise rows symmetrically into EVERY sub-hop [s*sub_stride + C : (s+1)*sub_stride]
+            # while preserving the symmetric fresh cepstral rows [0..C]!
+            d_cp = min(src.shape[1], dst.shape[1])
+            src_n_erb = int(v5_state_dict["room_floor_log"].shape[0]) if "room_floor_log" in v5_state_dict else voc_v6.n_erb_noise
+            src_hb = max(0, (src.shape[0] - src_n_erb) // 2)
+            src_erb_slice = src[2 * src_hb : 2 * src_hb + src_n_erb, :d_cp]
+            sub_stride = voc_v6.cepstral_orders + voc_v6.n_erb_noise
+            if erb_xfer is not None and src_erb_slice.shape[0] == erb_xfer.shape[1]:
+                erb_w = erb_xfer.to(device=dst.device, dtype=dst.dtype) @ src_erb_slice
+            elif src_erb_slice.shape[0] == voc_v6.n_erb_noise:
+                erb_w = src_erb_slice
+            else:
+                erb_w = None
+            if erb_w is not None and dst.shape[0] == voc_v6.stft_sub_hops * sub_stride:
+                for s in range(voc_v6.stft_sub_hops):
+                    r0 = s * sub_stride + voc_v6.cepstral_orders
+                    dst[r0 : r0 + voc_v6.n_erb_noise].zero_()
+                    dst[r0 : r0 + voc_v6.n_erb_noise, :d_cp].copy_(erb_w)
+                partial += 1
+            else:
+                fresh += 1
+            continue
+        if voc_v6.cepstral_orders > 0 and k == "head.bias" and src.ndim == 1 and dst.ndim == 1 and src.shape != dst.shape:
+            src_n_erb = int(v5_state_dict["room_floor_log"].shape[0]) if "room_floor_log" in v5_state_dict else voc_v6.n_erb_noise
+            src_hb = max(0, (src.shape[0] - src_n_erb) // 2)
+            src_erb_slice = src[2 * src_hb : 2 * src_hb + src_n_erb]
+            sub_stride = voc_v6.cepstral_orders + voc_v6.n_erb_noise
+            if erb_xfer is not None and src_erb_slice.shape[0] == erb_xfer.shape[1]:
+                erb_b = erb_xfer.to(device=dst.device, dtype=dst.dtype) @ src_erb_slice
+            elif src_erb_slice.shape[0] == voc_v6.n_erb_noise:
+                erb_b = src_erb_slice
+            else:
+                erb_b = None
+            if erb_b is not None and dst.shape[0] == voc_v6.stft_sub_hops * sub_stride:
+                for s in range(voc_v6.stft_sub_hops):
+                    r0 = s * sub_stride + voc_v6.cepstral_orders
+                    dst[r0 : r0 + voc_v6.n_erb_noise].copy_(erb_b)
+                partial += 1
+            else:
+                fresh += 1
             continue
         if src.shape == dst.shape:
             dst.copy_(src)

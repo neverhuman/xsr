@@ -855,7 +855,7 @@ def test_w1_rt33_zero_grad_with_twin_view_onset_slope_breath_div_and_psht():
 
 def test_v6_1_zero_ripple_vocoder_and_physics_priors():
     """v6.1 200 Hz K=4 causal cepstral min-phase vocoder (win=960, hop_istft=240, fft=1024, C=64) + physics priors."""
-    from xsr.hvo6 import fast_envelope_2ms_loss, min_phase_vocal_tract_prior
+    from xsr.hvo6 import env_clock_100_200_loss, fast_envelope_2ms_loss, min_phase_vocal_tract_prior
 
     torch.manual_seed(0)
     cfg = VOCOS_PRESETS["NSF_VOCOS_48K_V6_1"]
@@ -869,6 +869,10 @@ def test_v6_1_zero_ripple_vocoder_and_physics_priors():
 
     voc = XsrVocos(cfg).train()
     assert voc.head.out_features == 2 * (64 + 128) == 384
+    # Symmetric step-0 sub-hop initialization (prevents 100 Hz symmetry breaking)
+    assert torch.allclose(voc.head.weight[:192], voc.head.weight[192:])
+    assert torch.allclose(voc.head.bias[:192], voc.head.bias[192:])
+    assert float(voc.head.bias[64:192].mean().item()) == -3.5
     B, T = 2, 12
     mel = torch.randn(B, T, 128)
     pros = torch.zeros(B, T, 3)
@@ -881,6 +885,7 @@ def test_v6_1_zero_ripple_vocoder_and_physics_priors():
     assert res.waveform.shape == (B, 480 * T + 720)
     assert res.source_aux is not None
     assert "m_re" in res.source_aux and "m_im" in res.source_aux
+    assert "c_raw" in res.source_aux and "g_erb_raw" in res.source_aux
     assert res.source_aux["m_re"].shape == (B, 2 * T, 214)
 
     # Causal cepstral synthesis is structurally minimum-phase (zero min_phase_prior on full-band causal cepstrum)
@@ -888,10 +893,18 @@ def test_v6_1_zero_ripple_vocoder_and_physics_priors():
     assert torch.isfinite(l_mp) and float(l_mp.item()) >= 0.0
     l_env = fast_envelope_2ms_loss(res.waveform, torch.randn_like(res.waveform), sr=cfg.sample_rate)
     assert torch.isfinite(l_env) and float(l_env.item()) > 0.0
-    (l_mp + l_env).backward()
+    l_clk = env_clock_100_200_loss(res.waveform, sr=cfg.sample_rate)
+    assert torch.isfinite(l_clk) and float(l_clk.item()) >= 0.0
+    (l_mp + l_env + l_clk).backward()
     assert voc.head.weight.grad is not None and torch.isfinite(voc.head.weight.grad).all()
     assert voc.sub_env_head.weight.grad is not None and torch.isfinite(voc.sub_env_head.weight.grad).all()
     assert voc.source_ctrl_head.bias.grad is not None and torch.isfinite(voc.source_ctrl_head.bias.grad).all()
+
+    # env_clock_100_200_loss catches 100 Hz amplitude modulation cleanly while staying low on white noise
+    t_ax = torch.arange(48000, dtype=torch.float32) / 48000.0
+    wn = torch.randn(1, 48000)
+    mod100 = wn * (1.0 + 0.6 * torch.sin(2.0 * torch.pi * 100.0 * t_ax))
+    assert float(env_clock_100_200_loss(mod100, sr=48000).item()) > float(env_clock_100_200_loss(wn, sr=48000).item()) + 5.0
 
     # Exact zero on a true minimum-phase filter & identical waveforms
     mag = torch.linspace(0.5, 2.0, 427).view(1, 1, 427).repeat(1, 4, 1)
