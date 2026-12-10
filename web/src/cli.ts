@@ -3,18 +3,24 @@
 //   --readme writes exactly the release hero files under <root> (default: the repo):
 //     docs/images/xsr_v6_hero_superloss_vs_speed_{dark,light}.{svg,png}   (PNG 2400 px wide)
 //     docs/paper/figures/v6_hero_superloss_speed.pdf                      (light theme, vector)
+//   Both are the Kestrel layout (src/figures/kestrel.ts): one scatter on one machine's speed axis, the release row a
+//   starred callout, at most four competitors named. The dense every-system hero stays in `build` (docs/plots/v6).
+//   --selection-decision FILE names the certified release row (required before the title makes any claim).
 //   --preview draws the pre-release hero (only when no ranked xsr_v6 row exists); --speed-host picks the CPU axis machine.
+//        node src/cli.ts readme-table [--input FILE] [--readme FILE] [--check]
+//   rewrites the ranked leaderboard between the V6_LEADERBOARD markers in README.md; --check only verifies it is current.
 // Fails closed (exit 2) before writing anything if any rule is violated.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FailClosedError, loadClipsDir, parseLeaderboard, parseSelectionDecision } from "./loader.ts";
-import { ALL_FIGURES, buildFigures } from "./figures/index.ts";
+import { ALL_FIGURES, buildFigures, buildKestrel } from "./figures/index.ts";
 import type { BuildOptions, FigureKey } from "./figures/index.ts";
 import type { ThemeName } from "./theme.ts";
 import { renderLeaderboardPage } from "./page.ts";
 import { toInlineSvg } from "./chart.ts";
+import { renderReadmeTable, spliceReadme } from "./readme.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -23,8 +29,8 @@ function arg(name: string, argv: readonly string[]): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
-function rsvg(args: readonly string[]): void {
-  const r = spawnSync("rsvg-convert", args, { env: { ...process.env, SOURCE_DATE_EPOCH: "0" }, encoding: "utf8" });
+function rsvg(args: readonly string[], input?: string): void {
+  const r = spawnSync("rsvg-convert", args, { env: { ...process.env, SOURCE_DATE_EPOCH: "0" }, encoding: "utf8", ...(input !== undefined ? { input } : {}) });
   if (r.error || r.status !== 0) {
     throw new FailClosedError("rsvg", `rsvg-convert ${args.join(" ")} failed: ${r.error?.message ?? r.stderr}`);
   }
@@ -58,28 +64,50 @@ function readmeBuild(argv: readonly string[]): void {
   if (lb.synthetic && !relative(`${repo}/docs`, `${root}/docs`).startsWith("..") && root === repo) {
     throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write into docs/. Pass --readme-root elsewhere.");
   }
-  const built = buildFigures(lb, ["hero"], ["dark", "light"], claimBuildOpts(argv, input));
-  for (const f of built.figures) {
-    if (f.unplaced.length > 0) throw new FailClosedError("labels", `${f.stem}: could not place labels for ${f.unplaced.join(", ")}`);
-  }
+  const bOpts = claimBuildOpts(argv, input);
+  // The README hero and the paper's Figure 1 are the Kestrel layout: one scatter, the release row starred.
+  // Build everything in memory first, then write: all-or-nothing.
+  const readme = (["dark", "light"] as const).map((th) => buildKestrel(lb, th, bOpts));
+  const paper = buildKestrel(lb, "light", bOpts, true);
   const imgDir = `${root}/docs/images`;
   const figDir = `${root}/docs/paper/figures`;
   mkdirSync(imgDir, { recursive: true });
   mkdirSync(figDir, { recursive: true });
-  for (const f of built.figures) {
+  for (const f of readme) {
     const stem = `${imgDir}/xsr_v6_hero_superloss_vs_speed_${f.theme}`;
     writeFileSync(`${stem}.svg`, f.svg);
     rsvg(["-f", "png", "-w", arg("png-width", argv) ?? "2400", "-o", `${stem}.png`, `${stem}.svg`]);
     console.log(`wrote ${stem}.svg and .png`);
-    if (f.theme === "light") {
-      rsvg(["-f", "pdf", "-o", `${figDir}/v6_hero_superloss_speed.pdf`, `${stem}.svg`]);
-      console.log(`wrote ${figDir}/v6_hero_superloss_speed.pdf`);
-    }
   }
+  rsvg(["-f", "pdf", "-o", `${figDir}/v6_hero_superloss_speed.pdf`], paper.svg);
+  console.log(`wrote ${figDir}/v6_hero_superloss_speed.pdf (paper variant)`);
+  const r = readme[0] as (typeof readme)[number];
+  console.log(`title (${r.titleKind}): ${r.svg.match(/<title[^>]*>([^<]*)</)?.[1] ?? ""}`);
+  console.log(r.release ? `star: ${r.release.engineId} rank ${r.rank} of ${r.rankOf}` : `preview: no release row; ${r.rankOf - 1} ranked systems`);
+}
+
+function readmeTable(argv: readonly string[]): void {
+  const input = resolve(arg("input", argv) ?? `${repo}/benchmarks/v6/summary/leaderboard_v6_superloss.json`);
+  const readmePath = resolve(arg("readme", argv) ?? `${repo}/README.md`);
+  const lb = parseLeaderboard(readFileSync(input, "utf8"));
+  if (lb.synthetic && readmePath === resolve(`${repo}/README.md`)) {
+    throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write the repository README. Pass --readme elsewhere.");
+  }
+  const table = renderReadmeTable(lb);
+  const before = readFileSync(readmePath, "utf8");
+  const after = spliceReadme(before, table.markdown);
+  if (argv.includes("--check")) {
+    if (after !== before) throw new FailClosedError("readme-stale", `${readmePath}: leaderboard table is not current; run node src/cli.ts readme-table`);
+    console.log(`${readmePath}: leaderboard table is current (${table.ranked} ranked systems, ${table.humans} human rows)`);
+    return;
+  }
+  writeFileSync(readmePath, after);
+  console.log(`wrote ${table.ranked} ranked systems and ${table.humans} human rows to ${readmePath}; ${table.pending.length} rows still being scored`);
 }
 
 function main(argv: readonly string[]): void {
-  if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only]");
+  if (argv[0] === "readme-table") return readmeTable(argv);
+  if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only] | readme-table [--input F] [--readme F] [--check]");
   if (argv.includes("--readme")) return readmeBuild(argv);
   const preview = argv.includes("--preview");
   if (preview && !argv.includes("--only")) throw new FailClosedError("usage", "--preview draws the hero only: pass --only hero (and --page-only is not allowed)");

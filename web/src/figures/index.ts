@@ -8,7 +8,9 @@ import type { Figure } from "./common.ts";
 import { energyFigure } from "./energy.ts";
 import { firstAudioFigure } from "./firstaudio.ts";
 import { heldoutFigure } from "./heldout.ts";
-import { heroFigure } from "./hero.ts";
+import { heroFigure, heroPaperFigure } from "./hero.ts";
+import { kestrelHero } from "./kestrel.ts";
+import type { KestrelResult } from "./kestrel.ts";
 
 export type FigureKey = "hero" | "energy" | "breakdown" | "heldout" | "first_audio";
 export const ALL_FIGURES: readonly FigureKey[] = ["hero", "energy", "breakdown", "heldout", "first_audio"];
@@ -68,4 +70,44 @@ export function buildFigures(lb: Leaderboard, which: readonly FigureKey[] = ALL_
     }
   }
   return { figures: out, droppedLegacy: sel.droppedLegacy.map((r) => r.engineId) };
+}
+
+/** The paper's Figure 1 (light theme, no title or footer, aspect 2.2). Same gates as the README hero. */
+export function buildHeroPaper(lb: Leaderboard, opts: BuildOptions = {}): BuiltFigure {
+  const sel = selectFigureRows(lb);
+  if (opts.preview) {
+    if (sel.ranked.some(isXsrV6)) throw new FailClosedError("preview-with-v6", "--preview refused: a ranked xsr_v6_* row exists, so the real figure must be drawn.");
+  } else requireHero(sel.ranked);
+  const meta = { formulaVersion: lb.formulaVersion, formulaSha256: lb.formulaSha256, rosterTotal: lb.rows.length, pendingHumans: sel.pending.filter(isHuman).length };
+  const f = heroPaperFigure({ rows: sel.ranked, theme: THEMES.light, synthetic: lb.synthetic, meta, preview: opts.preview === true,
+    ...(opts.speedHost !== undefined ? { speedHost: opts.speedHost } : {}),
+    ...(opts.selectedEngineId !== undefined ? { selectedEngineId: opts.selectedEngineId } : {}),
+    ...(opts.requireSelectionDecision !== undefined ? { requireSelectionDecision: opts.requireSelectionDecision } : {}),
+    ...(opts.interimIds !== undefined ? { interimIds: opts.interimIds } : {}),
+    ...(opts.pairedClaim !== undefined ? { pairedClaim: opts.pairedClaim } : {}),
+    ...(opts.clipsByEngine !== undefined ? { clipsByEngine: opts.clipsByEngine } : {}),
+  });
+  return { ...f, theme: "light", stem: "v6_hero_paper_light" };
+}
+
+/** The README / paper hero (XSR v6 Kestrel: one scatter, one star). Same gates as the dense hero. */
+export function buildKestrel(lb: Leaderboard, theme: ThemeName, opts: BuildOptions = {}, paper = false): KestrelResult & { theme: ThemeName; stem: string } {
+  const sel = selectFigureRows(lb);
+  if (!opts.preview) requireHero(sel.ranked);
+  const f = kestrelHero(
+    {
+      rows: sel.ranked,
+      theme: THEMES[theme],
+      synthetic: lb.synthetic,
+      preview: opts.preview === true,
+      ...(opts.speedHost !== undefined ? { speedHost: opts.speedHost } : {}),
+      ...(opts.selectedEngineId !== undefined ? { selectedEngineId: opts.selectedEngineId } : {}),
+      ...(opts.requireSelectionDecision !== undefined ? { requireSelectionDecision: opts.requireSelectionDecision } : {}),
+      ...(opts.interimIds !== undefined ? { interimIds: opts.interimIds } : {}),
+      ...(opts.pairedClaim !== undefined ? { pairedClaim: opts.pairedClaim } : {}),
+      ...(opts.clipsByEngine !== undefined ? { clipsByEngine: opts.clipsByEngine } : {}),
+    },
+    paper,
+  );
+  return { ...f, theme, stem: paper ? "v6_hero_kestrel_paper_light" : `v6_hero_kestrel_${theme}` };
 }

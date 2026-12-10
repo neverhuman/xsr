@@ -293,8 +293,16 @@ export interface PanelSpec {
   allRequired?: boolean | undefined;
   /** Markers share one x (a score-only column): stack the labels in one vertical list to the right, with leaders. */
   stackLabels?: boolean | undefined;
+  /** A marker whose name cannot be placed cleanly gets a number beside it (the caller prints the key). */
+  numberFallback?: boolean | undefined;
+  /** Longest leader (px) a name label may use before it becomes a number. */
+  labelMaxRadius?: number | undefined;
+  /** First number handed out in this panel. */
+  numberStart?: number | undefined;
   /** Common left edge (px) of stacked labels, when markers are jittered sideways. */
   stackLabelX?: number | undefined;
+  /** Longest vertical leader (px) a stacked label may have before it becomes a numbered marker. */
+  stackMaxLeader?: number | undefined;
 }
 
 export interface PanelResult {
@@ -303,6 +311,8 @@ export interface PanelResult {
   /** Optional labels that did not fit (the marker keeps its tooltip). */
   dropped: string[];
   labelBoxes: Box[];
+  /** Markers that carry a number instead of a name (dense panels), in numbering order. */
+  numbered: { n: number; id: string; label: string }[];
 }
 
 export function boxAttr(b: Box): string {
@@ -314,41 +324,61 @@ function pxBox(cx: number, cy: number, r: number): Box {
 }
 
 /** Score-only columns: every label right of its marker, spread vertically so none overlap; leader lines when moved. */
-export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4, labelX?: number, edges: readonly number[] = []): PlaceResult {
-  const items = [...reqs].sort((a, b) => a.py - b.py || a.id.localeCompare(b.id));
-  const tops = items.map((q) => q.py - q.h / 2);
+export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4, labelX?: number, edges: readonly number[] = [], maxLeader = Infinity): PlaceResult {
   const struck = (top: number, h: number): number | undefined => edges.find((e) => top < e + 0.6 && top + h > e - 0.6);
-  // Labels keep score order (top to bottom), never overlap, and never sit on a band edge line:
-  // alternate forward and backward passes until stable.
-  for (let pass = 0; pass < 6; pass++) {
-    let floor = bounds.y0;
-    items.forEach((q, i) => {
-      let top = Math.max(tops[i] as number, floor);
-      for (let n = 0; n < 8; n++) {
-        const e = struck(top, q.h);
-        if (e === undefined) break;
-        const up = e - q.h - 1;
-        const want = q.py - q.h / 2;
-        top = up >= floor && Math.abs(up - want) < Math.abs(e + 1 - want) ? up : e + 1;
+  const layout = (items: readonly LabelRequest[]): number[] => {
+    const tops = items.map((q) => q.py - q.h / 2);
+    // Labels keep score order (top to bottom), never overlap, and never sit on a band edge line:
+    // alternate forward and backward passes until stable.
+    for (let pass = 0; pass < 6; pass++) {
+      let floor = bounds.y0;
+      items.forEach((q, i) => {
+        let top = Math.max(tops[i] as number, floor);
+        for (let n = 0; n < 8; n++) {
+          const e = struck(top, q.h);
+          if (e === undefined) break;
+          const up = e - q.h - 1;
+          const want = q.py - q.h / 2;
+          top = up >= floor && Math.abs(up - want) < Math.abs(e + 1 - want) ? up : e + 1;
+        }
+        tops[i] = top;
+        floor = top + q.h + gap;
+      });
+      let ceil = bounds.y1;
+      for (let i = items.length - 1; i >= 0; i--) {
+        const q = items[i] as LabelRequest;
+        let top = Math.min(tops[i] as number, ceil - q.h);
+        for (let n = 0; n < 8; n++) {
+          const e = struck(top, q.h);
+          if (e === undefined) break;
+          top = e - q.h - 1;
+        }
+        tops[i] = top;
+        ceil = top - gap;
       }
-      tops[i] = top;
-      floor = top + q.h + gap;
-    });
-    let ceil = bounds.y1;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const q = items[i] as LabelRequest;
-      let top = Math.min(tops[i] as number, ceil - q.h);
-      for (let n = 0; n < 8; n++) {
-        const e = struck(top, q.h);
-        if (e === undefined) break;
-        top = e - q.h - 1;
-      }
-      tops[i] = top;
-      ceil = top - gap;
     }
+    return tops;
+  };
+  let items = [...reqs].sort((a, b) => a.py - b.py || a.id.localeCompare(b.id));
+  const unplaced: string[] = [];
+  let tops = layout(items);
+  // A label pushed too far from its marker (dense cluster) gives way to a numbered marker instead of a long leader.
+  for (;;) {
+    let worst = -1;
+    let worstD = maxLeader;
+    items.forEach((q, i) => {
+      const d = Math.abs((tops[i] as number) + q.h / 2 - q.py);
+      if (d > worstD) {
+        worstD = d;
+        worst = i;
+      }
+    });
+    if (worst < 0) break;
+    unplaced.push((items[worst] as LabelRequest).id);
+    items = items.filter((_, i) => i !== worst);
+    tops = layout(items);
   }
   const placed: PlacedLabel[] = [];
-  const unplaced: string[] = [];
   items.forEach((q, i) => {
     const y0 = tops[i] as number;
     const x0 = labelX ?? q.px + q.r + 7;
@@ -433,7 +463,7 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
       const lw = textWidth(p.bandY.text, sz.small) + 12;
       const ty0 = bandTextY(top, top + h);
       const bx = p.bandY.x;
-      blockers.push(bx !== undefined ? { x0: bx - 2, y0: ty0 - 8 * k, x1: bx + lw, y1: ty0 + 8 * k } : p.bandY.side === "right" ? { x0: x1 - lw, y0: ty0 - 8 * k, x1, y1: ty0 + 8 * k } : { x0, y0: ty0 - 8 * k, x1: x0 + lw, y1: ty0 + 8 * k });
+      blockers.push(bx !== undefined ? { x0: bx - 16, y0: ty0 - 9 * k, x1: bx + lw + 12, y1: ty0 + 9 * k } : p.bandY.side === "right" ? { x0: x1 - lw, y0: ty0 - 8 * k, x1, y1: ty0 + 8 * k } : { x0, y0: ty0 - 8 * k, x1: x0 + lw, y1: ty0 + 8 * k });
     }
   }
   if (p.bandX) {
@@ -553,8 +583,8 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     const fs1 = pt.emph ? sz.label : sz.point;
     const nl = pt.nameLines ?? [pt.label];
     const w = Math.max(...nl.map((x) => textWidth(pt.nameLines ? x : full, fs1, pt.emph)), pt.sub2 ? textWidth(pt.sub2, fs1 * 0.84) : 0) + 2;
-    const h = pt.sub2 ? nl.length * fs1 * 1.25 + fs1 * 0.84 * 1.2 : 15 * k;
-    labelReqs.push({ id: pt.id, px: cx, py: cy, r, w, h, priority: pt.emph ? 0 : pt.onFrontier ? 1 : 2, required: pt.emph || pt.onFrontier || p.allRequired === true });
+    const h = pt.sub2 ? nl.length * fs1 * 1.25 + fs1 * 0.84 * 1.2 : pt.nameLines ? nl.length * fs1 * 1.25 : 15 * k;
+    labelReqs.push({ id: pt.id, px: cx, py: cy, r, w, h, priority: pt.emph ? 0 : pt.onFrontier ? 1 : 2, required: pt.emph || pt.onFrontier || p.allRequired === true, unbounded: pt.emph });
     meta.set(pt.id, pt);
   }
   if (audit) blockers.push(...whiskerBoxes);
@@ -568,12 +598,13 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     q.priority += 0.9 - Math.min(near, 9) * 0.1;
   }
   const res = p.stackLabels
-    ? stackLabels(labelReqs, { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 }, 4, p.stackLabelX, bandEdges)
+    ? stackLabels(labelReqs, { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 }, 4, p.stackLabelX, bandEdges, p.stackMaxLeader)
     : placeLabels(labelReqs, {
         bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
         obstacles: blockers,
         lines: lineSegs,
         hardLines: audit,
+        ...(p.labelMaxRadius !== undefined ? { maxRadius: p.labelMaxRadius } : {}),
         softBoxes: [...whiskerBoxes, ...softBlockers],
         markers: markerBoxes,
       });
@@ -587,12 +618,64 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     const anchor = l.anchor;
     const fs1 = pt.emph ? sz.label : sz.point;
     const lines: string[] = [];
-    if (pt.sub2) {
+    if (pt.sub2 || pt.nameLines) {
       const nl = pt.nameLines ?? [pt.label];
       nl.forEach((x, i) => lines.push(text(l.tx, l.box.y0 + fs1 * 0.62 + i * fs1 * 1.25, x, { size: fs1, bold: pt.emph, fill: t.ink, anchor, ...(audit ? { halo: t.surface } : {}) })));
-      lines.push(text(l.tx, l.box.y0 + nl.length * fs1 * 1.25 + fs1 * 0.84 * 0.6, pt.sub2, { size: fs1 * 0.84, fill: t.ink2, anchor, ...(audit ? { halo: t.surface } : {}) }));
+      if (pt.sub2) lines.push(text(l.tx, l.box.y0 + nl.length * fs1 * 1.25 + fs1 * 0.84 * 0.6, pt.sub2, { size: fs1 * 0.84, fill: t.ink2, anchor, ...(audit ? { halo: t.surface } : {}) }));
     } else lines.push(text(l.tx, l.ty, pt.sub ? `${pt.label} (${pt.sub})` : pt.label, { size: fs1, bold: pt.emph, fill: t.ink, anchor, ...(audit ? { halo: t.surface } : {}) }));
     out.push(audit ? el("g", { "data-kind": "label", "data-id": pt.id, "data-box": boxAttr(l.box) }, lines) : lines.join(""));
+  }
+
+  // Numbered fallback: names that could not be placed cleanly become small numbers beside the marker.
+  // Numbering is by score (best first), then x, then id: deterministic and independent of input order.
+  const numbered: { n: number; id: string; label: string }[] = [];
+  let unplacedLeft = res.unplaced;
+  let droppedLeft = res.dropped;
+  if (p.numberFallback && (res.unplaced.length > 0 || res.dropped.length > 0)) {
+    const failed = [...res.unplaced, ...res.dropped].map((id) => meta.get(id) as ScatterPt);
+    failed.sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
+    const start = p.numberStart ?? 1;
+    const fsN = sz.point;
+    const reqByPt = new Map(labelReqs.map((q) => [q.id, q]));
+    const numReqs: LabelRequest[] = failed.map((pt, i) => {
+      const q = reqByPt.get(pt.id) as LabelRequest;
+      return { id: pt.id, px: q.px, py: q.py, r: q.r, w: textWidth(String(start + i), fsN, true) + 3, h: 15 * k, priority: i, required: true };
+    });
+    const res2 = placeLabels(numReqs, {
+      bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
+      obstacles: [...blockers, ...res.placed.map((l) => l.box)],
+      lines: lineSegs,
+      hardLines: audit,
+      softBoxes: [...whiskerBoxes, ...softBlockers],
+      markers: markerBoxes,
+    });
+    // last resort in an extremely dense cluster: a number may touch a reference line (never a marker, CI bar or label)
+    const placed2 = [...res2.placed];
+    let still = res2.unplaced;
+    if (still.length > 0 && audit) {
+      const again = placeLabels(numReqs.filter((q) => still.includes(q.id)), {
+        bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
+        obstacles: [...blockers, ...res.placed.map((l) => l.box), ...res2.placed.map((l) => l.box)],
+        lines: lineSegs,
+        hardLines: false,
+        softBoxes: [...whiskerBoxes, ...softBlockers],
+        markers: markerBoxes,
+      });
+      placed2.push(...again.placed);
+      still = again.unplaced;
+    }
+    const nBy = new Map(placed2.map((l) => [l.id, l]));
+    failed.forEach((pt, i) => {
+      const l = nBy.get(pt.id);
+      if (!l) return;
+      numbered.push({ n: start + i, id: pt.id, label: pt.sub2 ? `${pt.label} \u00b7 ${pt.sub2}` : pt.label });
+      labelBoxes.push(l.box);
+      if (l.leader) out.push(line(l.leader.x0, l.leader.y0, l.leader.x1, l.leader.y1, t.ink2, 1, { opacity: 0.7 }));
+      const tx = text(l.tx, l.ty, String(start + i), { size: fsN, bold: true, fill: t.ink, anchor: l.anchor, ...(audit ? { halo: t.surface } : {}) });
+      out.push(audit ? el("g", { "data-kind": "label", "data-id": pt.id, "data-box": boxAttr(l.box), "data-number": String(start + i) }, [tx]) : tx);
+    });
+    unplacedLeft = still;
+    droppedLeft = [];
   }
 
   // band label sits in the band's free end, after point labels (it is an obstacle-free strip by construction)
@@ -619,7 +702,7 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
   if (p.yTitle) out.push(text(x0 - (38 + 8 * k), (y0 + y1) / 2, p.yTitle, { size: sz.label, fill: t.ink2, anchor: "middle", rotate: -90 }));
 
   const clip = el("clipPath", { id: clipId }, el("rect", { x: x0, y: y0, width: p.width, height: p.height }));
-  return { svg: clip + out.join(""), unplaced: res.unplaced, dropped: res.dropped, labelBoxes };
+  return { svg: clip + out.join(""), unplaced: unplacedLeft, dropped: droppedLeft, labelBoxes, numbered };
 }
 
 export function titleBlock(t: Theme, x: number, title: string, subtitle: readonly string[], synthetic: boolean, _width: number): string {
