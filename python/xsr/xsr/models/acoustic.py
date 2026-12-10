@@ -1007,39 +1007,38 @@ class FlowMelRefiner(nn.Module):
             total = total + float(shortcut_weight) * l_sc
 
         if self.use_shortcut and rollout_distill_weight > 0.0:
-            # v6.1: Direct 8-step ODE Teacher -> 2-step Student rollout + temporal velocity distillation (0% Rust cost!)
-            # Matches the exact 2-step inference trajectory against an 8-step teacher & GT mel dynamics (2-28 Hz).
-            n_t = max(4, int(teacher_steps))
-            dt_t = 1.0 / float(n_t)
-            with torch.no_grad():
-                m_tea = x0.clone()
-                for s_i in range(n_t):
-                    tv = m_tea.new_full((B, 1, 1), float(s_i) * dt_t)
-                    m_tea = m_tea + dt_t * self.predict_velocity(
-                        m_tea, tv, cond_h, dt_val=dt0, film_cond=film_cond
-                    )
-                m_tea_f = m_tea.float()
-            n_s = max(1, int(self.flow_steps))
-            dt_s = 1.0 / float(n_s)
-            dt_sf = x0.new_full((B, 1, 1), dt_s)
-            m_stu = x0
-            for s_i in range(n_s):
-                tv = m_stu.new_full((B, 1, 1), float(s_i) * dt_s)
-                m_stu = m_stu + dt_s * self.predict_velocity(
-                    m_stu, tv, cond_h, dt_val=dt_sf, film_cond=film_cond
-                )
-            m_stu_f = m_stu.float()
-            l_ep = ((m_stu_f - m_tea_f).abs() * mm).sum() / denom
-            if m_stu_f.shape[1] >= 2:
-                mm1 = mm[:, 1:] * mm[:, :-1]
-                denom1 = mm1.sum().clamp(min=1.0) * self.n_mels
-                d1_s = m_stu_f[:, 1:] - m_stu_f[:, :-1]
-                d1_t = m_tea_f[:, 1:] - m_tea_f[:, :-1]
-                d1_g = x1[:, 1:].float() - x1[:, :-1].float()
-                l_vel = (0.5 * ((d1_s - d1_t).abs() * mm1).sum() + 0.5 * ((d1_s - d1_g).abs() * mm1).sum()) / denom1
-            else:
-                l_vel = l_ep.new_zeros(())
-            total = total + float(rollout_distill_weight) * (l_ep + 1.5 * l_vel)
+            # v6.1: Direct 2-step inference rollout + temporal mel velocity/acceleration matching against
+            # ground-truth mel_gt (strictly FP32, zero moving-target drift, 0% extra Rust runtime cost!).
+            with torch.autocast(device_type=mel_coarse.device.type, enabled=False):
+                x0_f = x0.float()
+                x1_f = x1.float()
+                ch_f = cond_h.float()
+                fc_f = film_cond.float() if film_cond is not None else None
+                n_s = max(1, int(self.flow_steps))
+                dt_s = 1.0 / float(n_s)
+                dt_sf = x0_f.new_full((B, 1, 1), dt_s)
+                m_stu = x0_f
+                for s_i in range(n_s):
+                    tv = m_stu.new_full((B, 1, 1), float(s_i) * dt_s)
+                    m_stu = m_stu + dt_s * self.predict_velocity(
+                        m_stu, tv, ch_f, dt_val=dt_sf, film_cond=fc_f
+                    ).float()
+                l_ep = ((m_stu - x1_f).abs() * mm).sum() / denom
+                if m_stu.shape[1] >= 3:
+                    mm1 = mm[:, 1:] * mm[:, :-1]
+                    denom1 = mm1.sum().clamp(min=1.0) * self.n_mels
+                    d1_s = m_stu[:, 1:] - m_stu[:, :-1]
+                    d1_g = x1_f[:, 1:] - x1_f[:, :-1]
+                    l_vel = ((d1_s - d1_g).abs() * mm1).sum() / denom1
+                    mm2 = mm1[:, 1:] * mm1[:, :-1]
+                    denom2 = mm2.sum().clamp(min=1.0) * self.n_mels
+                    d2_s = d1_s[:, 1:] - d1_s[:, :-1]
+                    d2_g = d1_g[:, 1:] - d1_g[:, :-1]
+                    l_acc = ((d2_s - d2_g).abs() * mm2).sum() / denom2
+                else:
+                    l_vel = l_ep.new_zeros(())
+                    l_acc = l_ep.new_zeros(())
+                total = total + float(rollout_distill_weight) * (l_ep + 1.5 * l_vel + 0.5 * l_acc)
 
         return total
 
