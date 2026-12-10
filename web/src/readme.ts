@@ -62,11 +62,12 @@ export function renderReadmeTable(lb: Leaderboard): ReadmeTable {
     let name = cell(r.displayName);
     if (human) name = `*Human recording: ${name.replace(/^Real Human\s+/i, "")}*${majority !== null && r.nClips !== majority ? " †" : ""}`;
     else if (isXsrV6(r)) name = `**${name}**`;
-    else if (isLegacyXsr(r)) name = `${name} *(earlier XSR release; not drawn on the hero, RT-7)*`;
+    else if (isLegacyXsr(r)) name = `${name} *(earlier XSR release: unnumbered, not drawn on the hero, RT-7)*`;
     const score = `${f3(r.composite as number)} (${f3(ci[0])}–${f3(ci[1])})`;
     lines.push(
       [
-        human ? "" : String(++n),
+        // humans and earlier XSR releases are unnumbered, so the numbering matches the hero's "rank N of M"
+        human || isLegacyXsr(r) ? "" : String(++n),
         name,
         isXsrV6(r) ? `**${score}**` : score,
         f3(r.heldout as number),
@@ -87,7 +88,7 @@ export function renderReadmeTable(lb: Leaderboard): ReadmeTable {
     .sort((a, b) => a.localeCompare(b));
   const out = [...lines];
   if (pending.length > 0) out.push("", `Being scored now, and added to this table when their receipts land: ${pending.map(cell).join("; ")}.`);
-  return { markdown: out.join("\n"), ranked: n, humans: ranked.length - n, pending };
+  return { markdown: out.join("\n"), ranked: n, humans: ranked.filter(isHuman).length, pending };
 }
 
 /** Replace the block between the markers; fails closed unless each marker occurs exactly once, in order. */

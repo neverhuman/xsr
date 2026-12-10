@@ -2,6 +2,29 @@
 
 All notable changes to **XSR** are documented in this file.
 
+## [6.0.0] — 2026-12-10 ("Kestrel")
+
+### Major Release (*Physiological-True Living Speech — Pure-Rust 48 kHz INT8*)
+- **Certified `XSR v6.0.0 "Kestrel"` Bundle ([`models/xsr-v6.0.0-jenny-48k/`](models/xsr-v6.0.0-jenny-48k/), `57.2 MiB` INT8 SafeTensors, Apache-2.0):**
+  - Strictly outperforms `v5.0.0` across every headline metric on BOTH `model_select` (118 clips) and canonical `dev_clean100_cased` (100 clips) under `xsr.hpl_v6_superloss/v3` (`2265d628c72a`, pinned `UTMOS22` + `faster-whisper-large-v3-turbo`):
+    - **Canonical `dev_clean100_cased` Composite Super-Loss:** **`0.3711`** `[0.3593, 0.3943]` vs `v5.0.0` `0.3914` `[0.3832, 0.4152]` (paired bootstrap $\Delta = -0.0231$, 95% CI `[-0.0449, -0.0028]`, **`99.0%` of draws strictly better**).
+    - **Strictly Untrained Held-Out Sub-Score (tile + UTMOS + WER):** **`0.1797`** `[0.1604, 0.2417]` vs `v5.0.0` `0.1908` (**`-5.8%`**).
+    - **Intelligibility & Perceptual:** **`WER = 3.125%`** (`-0.371 pp` vs `v5.0.0` `3.496%`, beating real human Jenny `3.515%`); **`UTMOS22 = 3.9599`** (vs `3.9357`).
+    - **Physiology & Fullband 48 kHz Air:** Stop-release `onset_rise20` sharpened **`5.77 → 5.35 ms`** (`163` detected releases, quiet closure floor `-59.5 dB` vs Jenny `-64.5 dB`); `maxTile` reduced **`24.6% → 24.1%`**; out-of-composite 12 kHz air ridge reduced **`-2.63 dB`** (`13.72 → 11.09 dB`).
+  - **Measured Speed & Hardware Energy (100% Pure Rust, zero Python/ONNX/BLAS runtime deps):**
+    - **Apple M3 Ultra (1 core):** **`68.0× RT`** (`9.97 ms` compute TTFA / `69.5 ms` audible TTFA), **`0.0673 J/audio-s`** (**`14,861 audio-h/kWh`** via `proc_pid_rusage`).
+    - **AMD Threadripper PRO 3995WX (1 core):** **`27.2× RT`** (`24.9 ms` compute TTFA / `83.9 ms` audible TTFA, **2.2× faster** than Matcha-TTS on the same CPU), **`0.2686 J/audio-s`** (**`3,722 audio-h/kWh`** via AMD MSR).
+  - **4-Way 0-ULP Bit-Exactness:** Identical WAV SHA-256 (`9a061a7bcda17d3ece6d61c6d70e4a45f4fcef81e5da0d69339fe1cf4be35508`) across `x86_64 AVX2`, `x86_64 scalar`, `xsr stream`, and `aarch64 NEON` (`xbabe4`).
+- **Eight-Family Differentiable Objective (`hvo6`) & Stability Hardening (PR #59 / PR #60):**
+  - Implemented `hvo6` over eight speech-production families with hashed active/sentinel partition, cone-projected `CoreOnlyAdamWController`, `float64` gradient clipping, `CoreLossSpikeGuard` automatic rollback, persisted cosine LR schedules, isolated CPU `controller_dev` UTMOS/WER non-regression stopping, and internal long-pause scanning (`RT-67`).
+  - Round 1 candidates failed closed on `model_select` (`0.8719` / `0.9397` held-out vs `v5.0.0` `0.2583`) and were rejected; Round 2b (300-step cosine-annealed fine-tune from the `v5.0.0` champion archive on the frozen v5 graph) swept all metrics (`0.2298` held-out `-11.0%`, `0.3966` composite `-5.8%`, `UTMOS 4.0472`, `WER 4.726%`).
+- **37-System Sample-Rate-Fair Benchmark (`benchmarks/v6/`) & Pure-Rust Cross-Validator (`crates/xsr-score`, `crates/xsr-bench`):**
+  - All 35 non-legacy ranked rows (including 3 real-human reference corpora and `XSR v6 Kestrel`) validated with 0-byte parity between Python `validate_benchmarks.py --strict --require-ranked-humans` and Rust `xsr-score validate --strict --require-ranked-humans --check`.
+  - Shipped clean single-scatter Kestrel hero (`scripts/plot_hero_kestrel.py`), Paper Figs 1–4, and final white paper [`docs/xsr-whitepaper.pdf`](docs/xsr-whitepaper.pdf) (`XSR_PAPER_FINAL=1`).
+  - *(Naming note: "Kestrel" is the v6 model name for XSR; independent open-source projects also use the name Kestrel, including `mchen04/kestrel-tts` and Moondream Kestrel.)*
+
+---
+
 ## [5.0.0] — 2026-12-09
 
 ### Major Breakthroughs (*Source-True Living Speech Release*)

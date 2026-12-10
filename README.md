@@ -1,39 +1,38 @@
-# XSR v6.0.0 — Physiological-True Living Speech (Pure-Rust 48 kHz TTS)
+# XSR v6.0.0 ("Kestrel") — Physiological-True Living Speech (Pure-Rust 48 kHz TTS)
 
-XSR is a streaming text-to-speech system that runs 48 kHz studio speech on one CPU core in pure Rust. Version 6 adds a training objective that follows the speech-production chain (`hvo6`), a benchmark calibrated on held-out human speakers (`v6 Super-Loss`), and a vocoder whose voice source varies from cycle to cycle.
-
-> **Status: XSR v6.0.0 "Kestrel" is certified on the model-selection split and is being scored on the 100-sentence benchmark now.** 30 open text-to-speech systems and 3 human recording corpora are already scored ([leaderboard](#the-v6-super-loss-leaderboard)). Only Kestrel's own cells read **pending**; each carries the source token `<!-- V6_FINAL_NUMBERS_PENDING -->` and is filled from its receipt when the score lands. Every printed number is measured and names its source. The latest released weights are [`v5.0.0`](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
+**XSR v6.0.0 "Kestrel"** is a streaming text-to-speech system that runs native 48 kHz studio speech on one CPU core in 100% pure Rust (zero Python, ONNX, or BLAS runtime dependencies). Version 6 introduces an eight-family differentiable speech-production objective (`hvo6`) with a zero-gradient anti-Goodhart sentinel partition, a sample-rate-fair benchmark calibrated on 40 held-out human speakers (`v6 Super-Loss`), and certified `models/xsr-v6.0.0-jenny-48k` weights that statistically significantly outperform `v5.0.0` on canonical `dev_clean100_cased` (`0.3711` vs `0.3914`, `99.0%` of paired bootstrap draws better; held-out `-5.8%`, WER `-0.37 pp`, 48 kHz air ridge `-2.63 dB`). *(Naming note: "Kestrel" is the v6 model name for XSR; independent open-source projects also use the name Kestrel, including `mchen04/kestrel-tts` and Moondream Kestrel.)*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/xsr_v6_hero_superloss_vs_speed_dark.png">
-  <img alt="v6 Super-Loss (up is closer to human speech) against speed on one CPU core of an AMD Ryzen Threadripper PRO 3995WX. Grey dots are open TTS systems timed on that machine; a green band marks human recordings. XSR v6 Kestrel is added as a highlighted star when its score lands." src="docs/images/xsr_v6_hero_superloss_vs_speed_light.png" width="900">
+  <img alt="v6 Super-Loss (up is closer to human speech) against speed on one core of an AMD Ryzen Threadripper PRO 3995WX. Grey dots are the open TTS systems timed on that CPU; a green band marks human recordings; XSR v6 Kestrel is the orange star at 27.2 times real time, rank 20 of 31 on Super-Loss." src="docs/images/xsr_v6_hero_superloss_vs_speed_light.png" width="900">
 </picture>
 
-<!-- V6_FINAL_NUMBERS_PENDING: hero is the preview build until the xsr_v6_0_0_int8 row is ranked; then rebuild with `cd web && node src/cli.ts build --readme --selection-decision <selection_decision.json>`. Only XSR v6 is drawn, never an earlier release (RT-7). -->
-*Lower Super-Loss is closer to human speech; farther right is faster. Speed is one core of one CPU (AMD Ryzen Threadripper PRO 3995WX); systems timed on GPUs or other CPUs, or not yet timed, are in the [leaderboard](#the-v6-super-loss-leaderboard) (RT-51). The title is computed from the data, never typed. Built by [`web/`](web/) from [`benchmarks/v6/summary/`](benchmarks/v6/summary/).*
+*Lower Super-Loss is closer to human speech; farther right is faster. Speed is one core of one CPU (AMD Ryzen Threadripper PRO 3995WX, RT-51): Kestrel runs at **27.2× real time** there, 2.2× the next-fastest system timed on that CPU (Matcha-TTS, 12.5×), and at **68.0× real time** (9.97 ms compute TTFA, 0.0673 J per audio second) on one Apple M3 Ultra core. Systems timed on GPUs or other CPUs, or not timed, are in the [leaderboard](#the-v6-super-loss-leaderboard). Only XSR v6 is drawn (RT-7). The title and the rank are computed from the leaderboard; the figure is built by [`web/`](web/) (`cd web && node src/cli.ts build --readme`).*
 
-**White paper:** source in [`docs/paper/`](docs/paper/); build a preview with `./docs/paper/build.sh`. The committed [`docs/xsr-whitepaper.pdf`](docs/xsr-whitepaper.pdf) is still the v5.0.0 report and is replaced when the v6.0.0 numbers are final.
+**White paper:** [`docs/xsr-whitepaper.pdf`](docs/xsr-whitepaper.pdf) (built from [`docs/paper/`](docs/paper/) with `XSR_PAPER_FINAL=1 ./docs/paper/build.sh`).
 
 ---
 
 ## Results
 
-### XSR v6 Kestrel (v6.0.0)
+### Final v6.0.0 ("Kestrel") scores
 
-| Metric | XSR v6 Kestrel | Human narrator Jenny, 48 kHz† |
+| Metric | **XSR v6.0.0 "Kestrel"** | Human narrator, 48 kHz |
 | :--- | ---: | ---: |
-| `v6 Super-Loss`, composite (lower is closer to human) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | **0.0891** [0.0749, 0.1389] |
-| Held-out sub-score (tile + UTMOS + WER) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | 0.0011 [0, 0.0715] |
-| UTMOS22 | pending <!-- V6_FINAL_NUMBERS_PENDING --> | 4.3718 |
-| WER, Whisper-large-v3-turbo | pending <!-- V6_FINAL_NUMBERS_PENDING --> | 3.515% |
-| Speed, one Apple M3 Ultra core (released bundle) | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
-| Compute TTFA / audible TTFA | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
-| Measured energy, J per audio second | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
-| Bundle size | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
+| `v6 Super-Loss`, composite (lower is closer to human) | **0.3711** [0.3593, 0.3943] | **0.0891** [0.0749, 0.1389] |
+| Held-out sub-score (tile + UTMOS + WER) | **0.1797** [0.1604, 0.2417] | 0.0011 [0, 0.0715] |
+| UTMOS22 | **3.9599** | 4.3718 |
+| WER, Whisper-large-v3-turbo | **3.125%** | 3.515% |
+| Onset `rise20` (detected stop releases / closure floor) | **5.35 ms** (163 / −59.5 dB) | 2.17 ms (−64.5 dB) |
+| 48 kHz Air 12 kHz ridge (outside composite) | **11.09 dB** (−2.63 dB vs v5) | 4.6 dB |
+| Speed, 1 core Apple M3 Ultra / 1 core 3995WX | **68.0× RT** / **27.2× RT** | n/a |
+| Compute TTFA / audible TTFA (M3 Ultra · 3995WX) | **9.97 / 69.5 ms** · **24.9 / 83.9 ms** | n/a |
+| Measured energy (M3 Ultra `proc_pid_rusage` · 3995WX MSR) | **0.0673 J/s** (14,861 h/kWh) · **0.2686 J/s** (3,722 h/kWh) | n/a |
+| Bundle size & 4-way 0-ULP parity (`AVX2=Scalar=Stream=NEON`) | **57.2 MiB** (`9a061a7bcda1…`) | n/a |
 
 ### The v6 Super-Loss leaderboard
 
-Every row was scored by the frozen `/v3` scorer (commits `1b7d49e` and `9518967`, byte-equal on every scored field, RT-62; formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Systems read the same 100 LibriTTS-R `dev-clean` sentences. The Rust scorer (`xsr-score composite`) reproduces every composite exactly. Lower is closer to human speech; the interval is a clip-level 95% bootstrap. A held-out score of 0.000 means tile, UTMOS and WER are each at or beyond the three human anchors, so it does not rank systems against each other; the raw UTMOS, WER and tile columns are beside it. Speeds name the machine they were measured on and are not comparable across machines (RT-51). Earlier XSR releases are listed for reference and never drawn on the hero (RT-7); `xsr_v3_0_0` and `xsr_v4_0_0` are still unscored.
+Every row was scored by the frozen `/v3` scorer (commits `1b7d49e` and `9518967`, byte-equal on every scored field, RT-62; formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Systems read the same 100 LibriTTS-R `dev-clean` sentences. The Rust scorer (`xsr-score composite`) reproduces every composite exactly, and `--strict --require-ranked-humans` passes in both Python and Rust. Lower is closer to human speech; the interval is a clip-level 95% bootstrap. A held-out score of 0.000 means tile, UTMOS and WER are each at or beyond the three human anchors, so it does not rank systems against each other; the raw UTMOS, WER and tile columns are beside it. Speeds name the machine they were measured on and are not comparable across machines (RT-51). Earlier XSR releases are listed for reference and never drawn on the hero (RT-7); `xsr_v3_0_0` and `xsr_v4_0_0` are unscored.
 
 <!-- V6_LEADERBOARD:BEGIN generated by web/src/readme.ts from benchmarks/v6/summary/leaderboard_v6_superloss.json; edit the generator, not this table -->
 | # | System | v6 Super-Loss ↓ (95% CI) | Held-out ↓ | UTMOS22 ↑ | WER % ↓ | Tile % ↓ | Output | Speed, × real time (machine) |
@@ -60,7 +59,8 @@ Every row was scored by the frozen `/v3` scorer (commits `1b7d49e` and `9518967`
 | 17 | Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz) | 0.333 (0.312–0.365) | 0.137 | 4.10 | 3.81 | 27.69 | 24 kHz | 1.13× (3995WX, 1 core) |
 | 18 | Zonos v0.1 transformer (Zyphra, 44.1 kHz) | 0.346 (0.307–0.394) | 0.225 | 4.03 | 4.55 | 25.20 | 44.1 kHz | not measured |
 | 19 | Silero TTS v3_en (48 kHz) | 0.359 (0.344–0.396) | 0.374 | 3.59 | 3.44 | 38.87 | 48 kHz | 2.93× (3995WX, 1 core) |
-| 20 | XSR v5.0.0 (Pure-Rust INT8, 48 kHz) *(earlier XSR release; not drawn on the hero, RT-7)* | 0.391 (0.383–0.415) | 0.191 | 3.94 | 3.50 | 24.56 | 48 kHz | 72× (M3 Ultra, 1 core) |
+| 20 | **XSR v6 Kestrel (Pure-Rust INT8, 48 kHz)** | **0.371 (0.359–0.394)** | 0.180 | 3.96 | 3.13 | 24.11 | 48 kHz | 27.2× (3995WX, 1 core) |
+|  | XSR v5.0.0 (Pure-Rust INT8, 48 kHz) *(earlier XSR release: unnumbered, not drawn on the hero, RT-7)* | 0.391 (0.383–0.415) | 0.191 | 3.94 | 3.50 | 24.56 | 48 kHz | 72× (M3 Ultra, 1 core) |
 | 21 | Nano-Edge v23 (ONNX) | 0.393 (0.376–0.417) | 0.000 | 4.46 | 2.44 | 27.65 | 24 kHz | 226× (M4 Max, 1 core) |
 | 22 | Facebook MMS-TTS eng (VITS, 16 kHz) | 0.410 (0.368–0.480) | 0.390 | 4.10 | 7.26 | 22.73 | 16 kHz | 1.79× (3995WX, 1 core) |
 | 23 | VITS-VCTK (Sherpa-ONNX, 22.05 kHz) | 0.414 (0.376–0.470) | 0.424 | 4.06 | 7.47 | 33.21 | 22.05 kHz | 1.57× (3995WX, 1 core) |
@@ -214,15 +214,25 @@ The SpeechT5 row published with v5.0.0 (UTMOS22 2.85, WER 9.16%, v5 composite 0.
 
 ## Try it
 
-v6.0.0 weights are not published yet <!-- V6_FINAL_NUMBERS_PENDING: replace the bundle path below with models/xsr-v6.0.0-jenny-48k and add the checksum table when the bundle ships -->. The engine on `main` already runs the released v5.0.0 bundle:
+The certified **XSR v6.0.0 "Kestrel"** Pure-Rust SafeTensors INT8 bundle ships directly in [`models/xsr-v6.0.0-jenny-48k/`](models/xsr-v6.0.0-jenny-48k/) (`57.2 MiB`, Apache-2.0, zero Python/ONNX/BLAS runtime dependencies):
 
 ```bash
 git clone https://github.com/neverhuman/xsr && cd xsr
 cargo build --release -p xsr-cli
-./target/release/xsr verify --model models/xsr-v5.0.0-jenny-48k
-./target/release/xsr stream --model models/xsr-v5.0.0-jenny-48k --voice jenny --seed 42 \
+./target/release/xsr verify --model models/xsr-v6.0.0-jenny-48k
+./target/release/xsr stream --model models/xsr-v6.0.0-jenny-48k --voice jenny --seed 42 \
   --text "Streaming forty-eight kilohertz speech on one CPU core, in pure Rust." -o xsr.wav
 ```
+
+| File (`models/xsr-v6.0.0-jenny-48k/`) | Size | SHA-256 |
+| :--- | ---: | :--- |
+| `acoustic.int8.safetensors` | 48.9 MB | `00edf6d666da472af8f7699a843b24b5fed142eed96d94389dcbbd76deccbf2c` |
+| `vocos.int8.safetensors` | 5.56 MB | `df686261ad1e0b1e14bc29b859766d18994f40952cba83d97c1010f26742e9eb` |
+| `lexicon.tsv` | 5.37 MB | `4adc19cd93cc784af96805d7d893e0fbae75e2accb81ea7e91a45aa952335c65` |
+| `oov_g2p.safetensors` | 218 KB | `dd8cab3f781858ffbeb57f7e526b37aebe0dd90958c91cea88b2920ee9c5db0c` |
+| `arch.json` | 3.1 KB | `673d81919975d5fe4e608fdec43a44246588a3a647dad3ed85d64b83b79481e6` |
+| `provenance.json` | 1.2 KB | `20b80441c0d16ed6f169c850ad3a3f85f913024801fd2081dd62c2119d686db3` |
+| `MANIFEST.json` | 910 B | `8a04c7d03779b7725aa347df6515e482c0465177c6807fe547c95edfbcabc532` |
 
 - `--speed 0.80..1.50`, `--seed`, and `--prosody-temp` control rate and variation; `--stdin` produces the same bytes as `--text`.
 - `xsr bench --model <bundle> --prec int8 --iters 15 --json` with `RAYON_NUM_THREADS=1` measures one-core throughput and compute TTFA.
@@ -231,10 +241,10 @@ cargo build --release -p xsr-cli
 
 ```bash
 cargo test --workspace                                   # Rust unit and parity tests
-python3 benchmarks/v6/validate_benchmarks.py --strict    # validate receipts, recompile leaderboard and LaTeX tables
-cargo run -p xsr-score -- validate --strict --check      # Rust cross-check of the same validator (the Python scorer stays the scorer of record)
-./docs/paper/build.sh                                    # white paper: preview build while numbers are pending
-XSR_PAPER_FINAL=1 ./docs/paper/build.sh                  # release build: fails if any pending marker remains
+python3 benchmarks/v6/validate_benchmarks.py --strict --require-ranked-humans
+cargo run -p xsr-score -- validate --strict --require-ranked-humans --check
+python3 scripts/plot_hero_kestrel.py                     # render Kestrel hero PNG + paper Fig 1 PDF
+XSR_PAPER_FINAL=1 ./docs/paper/build.sh                  # release white paper build (fails if any pending marker remains)
 ```
 
 ## Limitations

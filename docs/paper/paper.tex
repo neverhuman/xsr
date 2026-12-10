@@ -23,14 +23,15 @@
 \newcommand{\PH}[1]{\textcolor{phred}{\textbf{??}}}
 \InputIfFileExists{data/metrics.tex}{}{}
 \newif\ifVSixFinal
-\InputIfFileExists{data/v6_superloss_macros.tex}{\ifdefined\VSixXsrVGAAIntISuperLoss\VSixFinaltrue\else\VSixFinalfalse\fi}{\VSixFinalfalse}
+\InputIfFileExists{data/v6_superloss_macros.tex}{}{}
+\ifdefined\VSixXsrVGAAIntISuperLoss\VSixFinaltrue\else\VSixFinalfalse\fi
 \input{sections/v6_macros.tex}
 \InputIfFileExists{sections/fallbacks.tex}{}{}
 
 % v6.0.0 title (data/metrics.tex is generated and still carries the v5 title; override here, do not edit it by hand).
 \providecommand{\PaperTitle}{}
 \providecommand{\PaperDescriptor}{}
-\renewcommand{\PaperTitle}{XSR v6.0: Physiological-True Living Speech at 48 kHz in Pure Rust}
+\renewcommand{\PaperTitle}{XSR v6.0 (Kestrel): Physiological-True Living Speech at 48 kHz in Pure Rust}
 \renewcommand{\PaperDescriptor}{An Eight-Family Differentiable Speech-Production Objective, a Sample-Rate-Fair Benchmark Calibrated on Held-Out Human Speakers, and an Architecture Pilot}
 
 \hypersetup{
