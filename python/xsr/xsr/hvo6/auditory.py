@@ -624,11 +624,52 @@ def fast_envelope_2ms_loss(
         return l_lvl + 0.5 * l_dif
 
 
+def env_clock_100_200_loss(
+    y_hat: torch.Tensor,
+    sr: int = SR,
+    margin_db: float = 1.2,
+    preemph: float = 0.92,
+) -> torch.Tensor:
+    """Differentiable 1 ms pre-emphasized log-RMS envelope 100 Hz & 200 Hz prominence hinge (dB).
+
+    Directly prevents 100 Hz / 200 Hz sub-hop or sub-frame OLA envelope ripple in `l_core`
+    (zero penalty below `margin_db`, smooth linear gradient above `margin_db`).
+    """
+    yh = as_fp(y_hat)
+    if yh.ndim == 1:
+        yh = yh.unsqueeze(0)
+    n = yh.shape[-1]
+    hop = max(4, int(round(0.001 * sr)))  # 1 ms = 48 samples @ 48 kHz -> 1000 Hz envelope rate
+    win = hop * 2
+    if n < win + hop * 64:
+        return yh.sum() * 0.0
+    with fp32_region(yh.device.type):
+        yp = yh[..., 1:n] - preemph * yh[..., : n - 1]
+        p = F.avg_pool1d(yp.unsqueeze(1).pow(2), kernel_size=win, stride=hop).squeeze(1)
+        env_db = 10.0 * torch.log10(p + 1e-10)  # [B, M] at 1000 Hz
+        env_db = env_db - env_db.mean(dim=-1, keepdim=True)
+        M = env_db.shape[-1]
+        w_hann = torch.hann_window(M, periodic=True, device=yh.device, dtype=torch.float32)
+        spec = torch.fft.rfft(env_db * w_hann.unsqueeze(0), dim=-1)
+        psd_db = 10.0 * torch.log10(spec.real.pow(2) + spec.imag.pow(2) + 1e-10)  # [B, M//2+1]
+        freqs = torch.fft.rfftfreq(M, d=float(hop) / float(sr), device=yh.device)
+        total = yh.new_zeros(())
+        for f0 in (100.0, 200.0):
+            pk_m = (freqs >= f0 - 3.0) & (freqs <= f0 + 3.0)
+            bg_m = (freqs >= f0 - 25.0) & (freqs <= f0 + 25.0) & (~((freqs >= f0 - 6.0) & (freqs <= f0 + 6.0)))
+            if bool(pk_m.any()) and bool(bg_m.any()):
+                pk_val = psd_db[:, pk_m].amax(dim=-1)
+                bg_val = psd_db[:, bg_m].mean(dim=-1)
+                prom = pk_val - bg_val
+                total = total + F.relu(prom - float(margin_db)).mean()
+        return total
+
+
 __all__ = [
     "STFT_RESOLUTIONS_48K", "fft_freqs", "hz_to_erb", "erb_to_hz", "erb_filterbank", "uniform_filterbank",
     "band_power", "SharedFP32STFTCache", "spread_masker", "masking_weights", "masking_weights_bruteforce",
     "oversample", "true_peak_hinge", "estimate_aperiodicity", "aperiodicity_on_grid",
     "AperiodicityAwareERBSpectralLoss", "BandSplitSpectralDiscriminator48k", "discriminator_hinge_loss",
     "generator_hinge_loss", "feature_matching_loss", "voiced_compressed_complex_stft_loss",
-    "min_phase_vocal_tract_prior", "fast_envelope_2ms_loss",
+    "min_phase_vocal_tract_prior", "fast_envelope_2ms_loss", "env_clock_100_200_loss",
 ]

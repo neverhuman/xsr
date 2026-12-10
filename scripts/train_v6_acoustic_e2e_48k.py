@@ -258,6 +258,7 @@ try:
         compute_signed_overshoot,
         deadzone_huber,
         extract_utterance_features_v6,
+        env_clock_100_200_loss,
         fast_envelope_2ms_loss,
         load_and_verify_splits,
         load_refbank_v6,
@@ -3104,7 +3105,22 @@ def main() -> None:
                     )
                     l_core = l_core + w_ms_mel * l_ms_mel + 2.5 * l_erb_a + 0.3 * l_cplx_a + 0.5 * l_lvl4_a
                     if res_a.source_aux is not None and "sub_env_knots" in res_a.source_aux:
-                        l_core = l_core + 0.005 * (res_a.source_aux["sub_env_knots"] - 1.0).pow(2).mean()
+                        kn4 = res_a.source_aux["sub_env_knots"].reshape(res_a.source_aux["sub_env_knots"].shape[0], -1, 4)
+                        l_se_slot = (kn4.mean(dim=1) - 1.0).pow(2).mean()
+                        l_core = l_core + 0.05 * (kn4 - 1.0).pow(2).mean() + 10.0 * l_se_slot
+                    if res_a.source_aux is not None and "c_raw" in res_a.source_aux and "g_erb_raw" in res_a.source_aux and voc_cfg.effective_stft_sub_hops > 1:
+                        cr = res_a.source_aux["c_raw"]
+                        gr = res_a.source_aux["g_erb_raw"]
+                        l_sub_sym = (
+                            (cr[:, 0::2].mean(dim=1) - cr[:, 1::2].mean(dim=1)).pow(2).mean()
+                            + (gr[:, 0::2].mean(dim=1) - gr[:, 1::2].mean(dim=1)).pow(2).mean()
+                        )
+                        l_sub_d2 = cr.new_zeros(())
+                        if cr.shape[1] >= 3:
+                            d2_c = cr[:, :-2] - 2.0 * cr[:, 1:-1] + cr[:, 2:]
+                            d2_g = gr[:, :-2] - 2.0 * gr[:, 1:-1] + gr[:, 2:]
+                            l_sub_d2 = F.smooth_l1_loss(d2_c, torch.zeros_like(d2_c), beta=0.25) + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
+                        l_core = l_core + 10.0 * l_sub_sym + 0.20 * l_sub_d2 + 0.5 * env_clock_100_200_loss(wav_syn_a, sr=voc_cfg.sample_rate)
                     if res_a.source_aux is not None and "burst_gate" in res_a.source_aux:
                         bg_m = res_a.source_aux["burst_gate"].mean()
                         bg_l1_w = 0.15 * min(1.0, max(0.0, float(step - 400) / 400.0))

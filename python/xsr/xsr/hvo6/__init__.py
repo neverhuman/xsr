@@ -50,6 +50,7 @@ from .auditory import (
     BandSplitSpectralDiscriminator48k,
     SharedFP32STFTCache,
     erb_filterbank,
+    env_clock_100_200_loss,
     estimate_aperiodicity,
     fast_envelope_2ms_loss,
     masking_weights,
