@@ -120,7 +120,10 @@ test("preview: badge, computed subtitle, non-data placeholder outside the plot; 
   const f = hero(lb, "light", { preview: true });
   const s = visible(f.svg);
   assert.match(s, />PREVIEW — XSR v6\.0\.0 not yet scored</);
-  assert.match(s, new RegExp(`${scored} of ${lb.rows.length} roster entries scored on /v3 so far`));
+  const nSys = lb.rows.filter((r) => r.ranked && r.category !== "real_human" && !/^xsr_v[345]_/.test(r.engineId)).length;
+  const nHum = lb.rows.filter((r) => r.ranked && r.category === "real_human").length;
+  assert.match(s, new RegExp(`${nSys} systems \\+ ${nHum} human corpora scored on /v3 so far · earlier XSR releases not drawn`));
+  void scored;
   assert.match(s, /XSR v6\.0\.0 is in final training/);
   assert.match(s, /Its point appears here once it is scored/);
   assert.match(s, />v6 Super-Loss against speed on one CPU core</);
@@ -177,6 +180,8 @@ test("footer carries formula, sha prefix, scorer commit, clips, CPU machine and 
   const r = (n: number | null, id: string): Row => ({ ...(lb.rows[0] as Row), engineId: id, displayName: id, nClips: n });
   assert.equal(clipSummary([r(100, "a"), r(100, "b"), r(153, "c")]), "100 clips per system (153 for c)");
   assert.equal(clipSummary([r(null, "a")]), "clip count not recorded");
+  const h = { ...r(153, "h"), category: "real_human", displayName: "Real Human Jenny Studio L0 (48 kHz)" } as Row;
+  assert.equal(clipSummary([r(100, "a"), r(100, "b"), h]), "100 clips per system (153 for Jenny Studio L0)");
 });
 
 // ------------------------------------------------------------------ computed title

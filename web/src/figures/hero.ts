@@ -65,7 +65,9 @@ export function clipSummary(rows: readonly Row[]): string {
   if (by.size === 0) return "clip count not recorded";
   const sorted = [...by.entries()].sort((a, b) => b[1].length - a[1].length || a[0] - b[0]);
   const [main, ...rest] = sorted;
-  const names = (rs: Row[]): string => (rs.length <= 3 ? rs.map((r) => shortName(r, 18)).join(", ") : `${rs.length} systems`);
+  // a human corpus is named without its "Real Human" prefix and in full, so the footer never ends in "…"
+  const nm = (r: Row): string => (r.category === "real_human" ? shortName({ displayName: r.displayName.replace(/^Real Human\s+/i, "") }, 40) : shortName(r, 18));
+  const names = (rs: Row[]): string => (rs.length <= 3 ? rs.map(nm).join(", ") : `${rs.length} systems`);
   const tail = rest.map(([n, rs]) => `${n} for ${names(rs)}`);
   const missing = rows.filter((r) => r.nClips === null).length;
   return `${(main as [number, Row[]])[0]} clips per system${tail.length > 0 ? ` (${tail.join("; ")})` : ""}${missing > 0 ? `; ${missing} not recorded` : ""}`;
@@ -185,9 +187,9 @@ function heroBuild(inp: FigureInput, paper: boolean, reserveRows: number): { fig
   while (titleSize > 19 && textWidth(title, titleSize, true) > titleMax) titleSize -= 0.5;
   const nSys = systems.length;
   const scored = nSys + humans.length;
-  const subtitle = preview
-    ? `${scored} of ${meta?.rosterTotal ?? scored} roster entries scored on /v3 so far (${nSys} systems + ${humans.length} human corpora)`
-    : `${nSys} systems + ${humans.length} human corpora scored on /v3${meta ? ` (${meta.rosterTotal} roster entries)` : ""}`;
+  // counts what is drawn; earlier XSR releases are scored and listed in the README table but never drawn (RT-7)
+  void scored;
+  const subtitle = `${nSys} ${nSys === 1 ? "system" : "systems"} + ${humans.length} human ${humans.length === 1 ? "corpus" : "corpora"} scored on /v3${preview ? " so far" : ""} · earlier XSR releases not drawn`;
   const subY = titleY + 30;
   const synthY = subY + 22;
   // paper: one small tag (preview / interim / synthetic) above the legend line, nothing else
@@ -273,7 +275,7 @@ function heroBuild(inp: FigureInput, paper: boolean, reserveRows: number): { fig
   // caption wording, longest first: a shorter caption is used only when the full one has no clean spot
   const nCorp = `${humans.length} ${humans.length === 1 ? "corpus" : "corpora"}`;
   const rangeTxt = band ? `${band.lo.toFixed(3)}–${band.hi.toFixed(3)}` : "";
-  const captions = band ? [bandTxt, `Humans ${rangeTxt} · ${nCorp}`, `Humans ${rangeTxt} (${humans.length})`] : [];
+  const captions = band ? [bandTxt, `Humans ${rangeTxt} · ${nCorp}`, `Humans ${rangeTxt}`] : [];
   if (band) {
     search: for (const cap of captions) for (const pos of ["inside", "above", "below"] as const) {
       const ctw = textWidth(cap, 11.5 * K) + 14;
