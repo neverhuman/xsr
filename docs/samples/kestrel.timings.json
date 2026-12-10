@@ -1,153 +1,153 @@
 {
   "text": "It's 6:45 on a rainy Tuesday morning, and the 7:10 train to Boston is running about twelve minutes late. Would you like me to read the next three stops?",
   "sample_rate": 48000,
-  "duration_ms": 10160.0,
-  "lead_silence_ms": 80.0,
+  "duration_ms": 8150.0,
+  "lead_silence_ms": 70.0,
   "words": [
     {
       "word": "It's",
-      "start_ms": 55.0,
-      "end_ms": 255.0
+      "start_ms": 45.0,
+      "end_ms": 205.0
     },
     {
       "word": "6:45",
-      "start_ms": 255.0,
-      "end_ms": 1355.0
+      "start_ms": 205.0,
+      "end_ms": 1085.0
     },
     {
       "word": "on",
-      "start_ms": 1355.0,
-      "end_ms": 1495.0
+      "start_ms": 1085.0,
+      "end_ms": 1195.0
     },
     {
       "word": "a",
-      "start_ms": 1495.0,
-      "end_ms": 1565.0
+      "start_ms": 1195.0,
+      "end_ms": 1255.0
     },
     {
       "word": "rainy",
-      "start_ms": 1565.0,
-      "end_ms": 1925.0
+      "start_ms": 1255.0,
+      "end_ms": 1535.0
     },
     {
       "word": "Tuesday",
-      "start_ms": 1925.0,
-      "end_ms": 2435.0
+      "start_ms": 1535.0,
+      "end_ms": 1945.0
     },
     {
       "word": "morning,",
-      "start_ms": 2435.0,
-      "end_ms": 2965.0
+      "start_ms": 1945.0,
+      "end_ms": 2375.0
     },
     {
       "word": "and",
-      "start_ms": 3035.0,
-      "end_ms": 3175.0
+      "start_ms": 2425.0,
+      "end_ms": 2545.0
     },
     {
       "word": "the",
-      "start_ms": 3175.0,
-      "end_ms": 3255.0
+      "start_ms": 2545.0,
+      "end_ms": 2615.0
     },
     {
       "word": "7:10",
-      "start_ms": 3255.0,
-      "end_ms": 3935.0
+      "start_ms": 2615.0,
+      "end_ms": 3175.0
     },
     {
       "word": "train",
-      "start_ms": 3935.0,
-      "end_ms": 4275.0
+      "start_ms": 3175.0,
+      "end_ms": 3445.0
     },
     {
       "word": "to",
-      "start_ms": 4275.0,
-      "end_ms": 4405.0
+      "start_ms": 3445.0,
+      "end_ms": 3555.0
     },
     {
       "word": "Boston",
-      "start_ms": 4405.0,
-      "end_ms": 4895.0
+      "start_ms": 3555.0,
+      "end_ms": 3945.0
     },
     {
       "word": "is",
-      "start_ms": 4895.0,
-      "end_ms": 5115.0
+      "start_ms": 3945.0,
+      "end_ms": 4115.0
     },
     {
       "word": "running",
-      "start_ms": 5115.0,
-      "end_ms": 5445.0
+      "start_ms": 4115.0,
+      "end_ms": 4385.0
     },
     {
       "word": "about",
-      "start_ms": 5445.0,
-      "end_ms": 5765.0
+      "start_ms": 4385.0,
+      "end_ms": 4645.0
     },
     {
       "word": "twelve",
-      "start_ms": 5765.0,
-      "end_ms": 6155.0
+      "start_ms": 4645.0,
+      "end_ms": 4975.0
     },
     {
       "word": "minutes",
-      "start_ms": 6155.0,
-      "end_ms": 6535.0
+      "start_ms": 4975.0,
+      "end_ms": 5285.0
     },
     {
       "word": "late.",
-      "start_ms": 6535.0,
-      "end_ms": 6895.0
+      "start_ms": 5285.0,
+      "end_ms": 5575.0
     },
     {
       "word": "Would",
-      "start_ms": 7365.0,
-      "end_ms": 7565.0
+      "start_ms": 5905.0,
+      "end_ms": 6065.0
     },
     {
       "word": "you",
-      "start_ms": 7565.0,
-      "end_ms": 7675.0
+      "start_ms": 6065.0,
+      "end_ms": 6155.0
     },
     {
       "word": "like",
-      "start_ms": 7675.0,
-      "end_ms": 8005.0
+      "start_ms": 6155.0,
+      "end_ms": 6425.0
     },
     {
       "word": "me",
-      "start_ms": 8005.0,
-      "end_ms": 8155.0
+      "start_ms": 6425.0,
+      "end_ms": 6545.0
     },
     {
       "word": "to",
-      "start_ms": 8155.0,
-      "end_ms": 8315.0
+      "start_ms": 6545.0,
+      "end_ms": 6675.0
     },
     {
       "word": "read",
-      "start_ms": 8315.0,
-      "end_ms": 8605.0
+      "start_ms": 6675.0,
+      "end_ms": 6895.0
     },
     {
       "word": "the",
-      "start_ms": 8605.0,
-      "end_ms": 8705.0
+      "start_ms": 6895.0,
+      "end_ms": 6985.0
     },
     {
       "word": "next",
-      "start_ms": 8705.0,
-      "end_ms": 9065.0
+      "start_ms": 6985.0,
+      "end_ms": 7275.0
     },
     {
       "word": "three",
-      "start_ms": 9065.0,
-      "end_ms": 9315.0
+      "start_ms": 7275.0,
+      "end_ms": 7475.0
     },
     {
       "word": "stops?",
-      "start_ms": 9315.0,
-      "end_ms": 9885.0
+      "start_ms": 7475.0,
+      "end_ms": 7945.0
     }
   ]
 }
