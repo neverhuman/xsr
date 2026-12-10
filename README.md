@@ -1,6 +1,6 @@
 # XSR v6.0.0 ("Kestrel") — Physiological-True Living Speech (Pure-Rust 48 kHz TTS)
 
-**XSR v6.0.0 "Kestrel"** is a streaming text-to-speech system that runs native 48 kHz studio speech on one CPU core in 100% pure Rust (zero Python, ONNX, or BLAS runtime dependencies). Version 6 introduces an eight-family differentiable speech-production objective (`hvo6`) with a zero-gradient anti-Goodhart sentinel partition, a sample-rate-fair benchmark calibrated on 40 held-out human speakers (`v6 Super-Loss`), and certified `models/xsr-v6.0.0-jenny-48k` weights that statistically significantly outperform `v5.0.0` on canonical `dev_clean100_cased` (`0.3711` vs `0.3914`, `99.0%` of paired bootstrap draws better; held-out `-5.8%`, WER `-0.37 pp`, 48 kHz air ridge `-2.63 dB`). *(Naming note: "Kestrel" is the v6 model name for XSR; independent open-source projects also use the name Kestrel, including `mchen04/kestrel-tts` and Moondream Kestrel.)*
+**XSR v6.0.0 "Kestrel"** is a streaming text-to-speech system that runs native 48 kHz studio speech on one CPU core in 100% pure Rust (zero Python, ONNX, or BLAS runtime dependencies). Version 6 introduces an eight-family differentiable speech-production objective (`hvo6`) with a zero-gradient anti-Goodhart sentinel partition, a sample-rate-fair benchmark calibrated on 40 held-out human speakers (`v6 Super-Loss`), and certified `models/xsr-v6.0.0-jenny-48k` weights that improve on `v5.0.0` on canonical `dev_clean100_cased`. Across three seed sets, the held-out sub-score is lower at all three (mean `-11.5%`), as are UTMOS22 (`+0.03`) and the 48 kHz air ridge (`-2.7 dB`); the composite is lower at two of three (mean `-2.2%`; `0.3711` vs `0.3914` at the release's default seed, `99.0%` of paired clip-bootstrap draws) ([seed check](benchmarks/v6/seed_robustness/)). *(Naming note: "Kestrel" is the v6 model name for XSR; independent open-source projects also use the name Kestrel, including `mchen04/kestrel-tts` and Moondream Kestrel.)*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/xsr_v6_hero_superloss_vs_speed_dark.png">
@@ -37,6 +37,8 @@ Spoken by XSR v6 Kestrel from that text at `--speed 1.25`, on one CPU core, with
 | Compute TTFA / audible TTFA (M3 Ultra · 3995WX) | **9.97 / 69.5 ms** · **24.9 / 83.9 ms** | n/a |
 | Measured energy (M3 Ultra `proc_pid_rusage` · 3995WX MSR) | **0.0673 J/s** (14,861 h/kWh) · **0.2686 J/s** (3,722 h/kWh) | n/a |
 | Bundle size & 4-way 0-ULP parity (`AVX2=Scalar=Stream=NEON`) | **57.2 MiB** (`9a061a7bcda1…`) | n/a |
+
+These are the published receipts, rendered at the CLI default seed. At seeds `4000+i` and `9000+i` the same bundle scores composite 0.3925 and 0.3993, held-out 0.1828 and 0.1948, and onset `rise20` 5.76 and 5.80 ms; v5.0.0 scores 0.4031 and 0.3944 composite at those seeds ([seed check](benchmarks/v6/seed_robustness/)).
 
 ### The v6 Super-Loss leaderboard
 

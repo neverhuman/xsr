@@ -1,0 +1,179 @@
+{
+ "schema": "xsr.v6_seed_robustness/v1",
+ "question": "Does XSR v6.0.0 beat v5.0.0 on dev_clean100_cased at seeds other than the one the release used?",
+ "prompts": "docs/paper/data/prompts/dev_clean100_cased.json (100 clips, file order, idx 0..99)",
+ "render": {
+  "command": "xsr speak --model <bundle> --prec int8 --text <T> [--seed S] -o <uid>.wav",
+  "seed_sets": {
+   "default": "no --seed flag: CLI default 0x58535233 for every clip (the published v6.0.0 and v5.0.0 receipts)",
+   "4000+i": "--seed 4000+idx (the eval_v6_gate.py dev_clean100 scheme)",
+   "9000+i": "--seed 9000+idx"
+  },
+  "reproduced_on": "main 31fb739: all 400 non-default clips and the default-seed clip 84-121123-0001 of both models bit-identical",
+  "bundles": {
+   "v6_0_0": "models/xsr-v6.0.0-jenny-48k (MANIFEST sha256 8a04c7d0\u2026)",
+   "v5_0_0": "models/xsr-v5.0.0-jenny-48k (MANIFEST sha256 3f1617df\u2026)"
+  }
+ },
+ "scorer": "scripts/eval_v6_competitor_superloss.py @ 9518967 (frozen), --score-perceptual, host xbabe0, same anchor bank as the leaderboard",
+ "rows": [
+  {
+   "seed_set": "default",
+   "v6_0_0": {
+    "composite": 0.3711,
+    "composite_ci95": [
+     0.3593,
+     0.3943
+    ],
+    "heldout": 0.1797,
+    "utmos22_mean": 3.9599,
+    "wer_pct": 3.125,
+    "onset_rise20_ms": 5.3531,
+    "tile_8pc_pct": 24.11,
+    "air_12khz_ridge_db": 11.086,
+    "receipt": "benchmarks/v6/engines/xsr_v6_0_0_int8.json"
+   },
+   "v5_0_0": {
+    "composite": 0.3914,
+    "composite_ci95": [
+     0.3832,
+     0.4152
+    ],
+    "heldout": 0.1908,
+    "utmos22_mean": 3.9357,
+    "wer_pct": 3.496,
+    "onset_rise20_ms": 5.7744,
+    "tile_8pc_pct": 24.56,
+    "air_12khz_ridge_db": 13.724,
+    "receipt": "benchmarks/v6/engines/xsr_v5_0_0_int8.json"
+   },
+   "delta": {
+    "composite": -0.0203,
+    "heldout": -0.0111,
+    "utmos22_mean": 0.0242,
+    "wer_pct": -0.371,
+    "onset_rise20_ms": -0.4213,
+    "tile_8pc_pct": -0.45,
+    "air_12khz_ridge_db": -2.638
+   }
+  },
+  {
+   "seed_set": "4000+i",
+   "v6_0_0": {
+    "composite": 0.3925,
+    "composite_ci95": [
+     0.379,
+     0.4136
+    ],
+    "heldout": 0.1828,
+    "utmos22_mean": 3.953,
+    "wer_pct": 3.019,
+    "onset_rise20_ms": 5.7566,
+    "tile_8pc_pct": 22.68,
+    "air_12khz_ridge_db": 10.731,
+    "receipt": "benchmarks/v6/seed_robustness/v6_0_0_seed4000.json"
+   },
+   "v5_0_0": {
+    "composite": 0.4031,
+    "composite_ci95": [
+     0.3823,
+     0.4388
+    ],
+    "heldout": 0.2261,
+    "utmos22_mean": 3.926,
+    "wer_pct": 3.919,
+    "onset_rise20_ms": 5.7138,
+    "tile_8pc_pct": 23.18,
+    "air_12khz_ridge_db": 13.53,
+    "receipt": "benchmarks/v6/seed_robustness/v5_0_0_seed4000.json"
+   },
+   "delta": {
+    "composite": -0.0106,
+    "heldout": -0.0433,
+    "utmos22_mean": 0.027,
+    "wer_pct": -0.9,
+    "onset_rise20_ms": 0.0428,
+    "tile_8pc_pct": -0.5,
+    "air_12khz_ridge_db": -2.799
+   }
+  },
+  {
+   "seed_set": "9000+i",
+   "v6_0_0": {
+    "composite": 0.3993,
+    "composite_ci95": [
+     0.388,
+     0.4319
+    ],
+    "heldout": 0.1948,
+    "utmos22_mean": 3.9271,
+    "wer_pct": 3.39,
+    "onset_rise20_ms": 5.7977,
+    "tile_8pc_pct": 22.86,
+    "air_12khz_ridge_db": 10.882,
+    "receipt": "benchmarks/v6/seed_robustness/v6_0_0_seed9000.json"
+   },
+   "v5_0_0": {
+    "composite": 0.3944,
+    "composite_ci95": [
+     0.3712,
+     0.4218
+    ],
+    "heldout": 0.2129,
+    "utmos22_mean": 3.8876,
+    "wer_pct": 3.284,
+    "onset_rise20_ms": 5.6975,
+    "tile_8pc_pct": 23.26,
+    "air_12khz_ridge_db": 13.491,
+    "receipt": "benchmarks/v6/seed_robustness/v5_0_0_seed9000.json"
+   },
+   "delta": {
+    "composite": 0.0049,
+    "heldout": -0.0181,
+    "utmos22_mean": 0.0395,
+    "wer_pct": 0.106,
+    "onset_rise20_ms": 0.1002,
+    "tile_8pc_pct": -0.4,
+    "air_12khz_ridge_db": -2.609
+   }
+  }
+ ],
+ "across_seed_sets": {
+  "composite": {
+   "mean_delta": -0.0087,
+   "mean_delta_rel_pct": -2.2,
+   "v6_better_in": "2/3"
+  },
+  "heldout": {
+   "mean_delta": -0.0242,
+   "mean_delta_rel_pct": -11.5,
+   "v6_better_in": "3/3"
+  },
+  "utmos22_mean": {
+   "mean_delta": 0.0302,
+   "mean_delta_rel_pct": 0.8,
+   "v6_better_in": "3/3"
+  },
+  "wer_pct": {
+   "mean_delta": -0.3883,
+   "mean_delta_rel_pct": -10.9,
+   "v6_better_in": "2/3"
+  },
+  "onset_rise20_ms": {
+   "mean_delta": -0.0928,
+   "mean_delta_rel_pct": -1.6,
+   "v6_better_in": "1/3"
+  },
+  "tile_8pc_pct": {
+   "mean_delta": -0.45,
+   "mean_delta_rel_pct": -1.9,
+   "v6_better_in": "3/3"
+  },
+  "air_12khz_ridge_db": {
+   "mean_delta": -2.682,
+   "mean_delta_rel_pct": -19.7,
+   "v6_better_in": "3/3"
+  }
+ },
+ "note": "The published 99.0% paired bootstrap resamples clips at one seed; it does not include seed-to-seed variation (about 0.02 composite on 100 clips here)."
+}
