@@ -45,3 +45,16 @@ paper-data:
 
 paper: paper-data
     ./docs/paper/build.sh
+
+# --- web/ (TypeScript, Node >= 26): release figures and static leaderboard page ---
+
+# Build docs/plots/v6/*.{svg,pdf} and docs/leaderboard/index.html from the compiled leaderboard.
+# Fails closed (non-zero exit, nothing written) unless the leaderboard carries the pinned /v3 formula
+# and at least one ranked xsr_v6_* row.
+figures:
+    cd web && node src/cli.ts build --pdf
+
+# Typecheck and run the web/ test suite.
+test-web:
+    cd web && node node_modules/typescript/bin/tsc --noEmit
+    cd web && node --test tests/*.test.ts

@@ -1,0 +1,86 @@
+// Usage: node src/cli.ts build [--input FILE] [--out DIR] [--only hero,energy,...] [--pdf] [--png-dir DIR] [--png-width N] [--page FILE | --page-only]
+// Fails closed (exit 2) before writing anything if any rule is violated.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { FailClosedError, parseLeaderboard } from "./loader.ts";
+import { ALL_FIGURES, buildFigures } from "./figures/index.ts";
+import type { FigureKey } from "./figures/index.ts";
+import type { ThemeName } from "./theme.ts";
+import { renderLeaderboardPage } from "./page.ts";
+import { toInlineSvg } from "./chart.ts";
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+function arg(name: string, argv: readonly string[]): string | undefined {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv[i + 1] : undefined;
+}
+
+function rsvg(args: readonly string[]): void {
+  const r = spawnSync("rsvg-convert", args, { env: { ...process.env, SOURCE_DATE_EPOCH: "0" }, encoding: "utf8" });
+  if (r.error || r.status !== 0) {
+    throw new FailClosedError("rsvg", `rsvg-convert ${args.join(" ")} failed: ${r.error?.message ?? r.stderr}`);
+  }
+}
+
+function main(argv: readonly string[]): void {
+  if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only]");
+  const input = resolve(arg("input", argv) ?? `${repo}/benchmarks/v6/summary/leaderboard_v6_superloss.json`);
+  const out = resolve(arg("out", argv) ?? `${repo}/docs/plots/v6`);
+  const pagePath = resolve(arg("page", argv) ?? `${repo}/docs/leaderboard/index.html`);
+  const pageOnly = argv.includes("--page-only");
+  const only = (arg("only", argv)?.split(",") ?? ALL_FIGURES) as FigureKey[];
+  for (const k of only) if (!ALL_FIGURES.includes(k)) throw new FailClosedError("usage", `unknown figure "${k}"; choose from ${ALL_FIGURES.join(", ")}`);
+
+  const lb = parseLeaderboard(readFileSync(input, "utf8"));
+  const inRepoDocs = (p: string): boolean => !relative(`${repo}/docs`, p).startsWith("..");
+  if (lb.synthetic && (inRepoDocs(out) || inRepoDocs(pagePath))) {
+    throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write into docs/. Pass --out and --page elsewhere.");
+  }
+  // Build everything in memory first: all-or-nothing.
+  const themes = (arg("themes", argv)?.split(",") ?? ["light", "dark"]) as ThemeName[];
+  const built = pageOnly ? null : buildFigures(lb, only, themes);
+
+  // Inline copies of the hero in the page (no namespace attribute: it would be a network-looking string).
+  let hero: { light: string; dark: string } | null = null;
+  if (built) {
+    const inline = buildFigures(lb, ["hero"], ["light", "dark"]).figures;
+    const pick = (th: string): string => (inline.find((f) => f.theme === th) as { svg: string }).svg;
+    hero = { light: toInlineSvg(pick("light")), dark: toInlineSvg(pick("dark")) };
+  }
+  const page = renderLeaderboardPage(lb, { hero });
+
+  if (built) {
+    for (const f of built.figures) {
+      if (f.unplaced.length > 0 && argv.includes("--allow-unplaced") && f.theme === "light") console.log(`warn ${f.name}: unplaced labels: ${f.unplaced.join(", ")}`);
+      if (f.unplaced.length > 0 && !argv.includes("--allow-unplaced")) throw new FailClosedError("labels", `${f.stem}: could not place labels for ${f.unplaced.join(", ")}`);
+    }
+    mkdirSync(out, { recursive: true });
+    const pngDir = arg("png-dir", argv);
+    if (pngDir) mkdirSync(resolve(pngDir), { recursive: true });
+    for (const f of built.figures) {
+      const svgPath = `${out}/${f.stem}.svg`;
+      writeFileSync(svgPath, f.svg);
+      if (argv.includes("--pdf") && f.theme === "light") rsvg(["-f", "pdf", "-o", `${out}/${f.stem}.pdf`, svgPath]);
+      if (pngDir) rsvg(["-f", "png", "-w", arg("png-width", argv) ?? "1920", "-o", `${resolve(pngDir)}/${f.stem}.png`, svgPath]);
+      for (const o of f.omitted) if (f.theme === "light") console.log(`note ${f.name}: omitted ${o}`);
+    }
+    if (built.droppedLegacy.length > 0) console.log(`note: kept off figures (legacy XSR): ${built.droppedLegacy.join(", ")}`);
+    console.log(`wrote ${built.figures.length} figures to ${out}`);
+  }
+  mkdirSync(dirname(pagePath), { recursive: true });
+  writeFileSync(pagePath, page);
+  console.log(`wrote ${pagePath}`);
+}
+
+try {
+  main(process.argv.slice(2));
+} catch (err) {
+  if (err instanceof FailClosedError) {
+    console.error(`error: ${err.message}`);
+    process.exit(2);
+  }
+  throw err;
+}
