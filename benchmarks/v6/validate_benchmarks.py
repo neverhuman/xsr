@@ -1151,6 +1151,7 @@ def main() -> int:
     ap.add_argument("--summary-dir", default=str(SUMMARY_DIR))
     ap.add_argument("--paper-data-dir", default=str(PAPER_DATA_DIR))
     ap.add_argument("--skip-paper-tex", action="store_true", help="Compile benchmarks/v6/summary/* only without touching docs/paper/data/")
+    ap.add_argument("--check", action="store_true", help="Verify compiled summary/LaTeX outputs are up to date without rewriting them")
     args = ap.parse_args()
 
     entries, errors = validate_directory(
@@ -1166,6 +1167,42 @@ def main() -> int:
         return 0
 
     paper_dir = None if args.skip_paper_tex else Path(args.paper_data_dir)
+    if args.check:
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="xsr_v6_val_check_") as td:
+            td_sum = Path(td) / "summary"
+            td_tex = None if paper_dir is None else Path(td) / "paper_data"
+            master = compile_outputs(entries, summary_dir=td_sum, paper_data_dir=td_tex)
+            stale: list[str] = []
+            for p_new in sorted(td_sum.iterdir()):
+                p_old = Path(args.summary_dir) / p_new.name
+                if not p_old.exists():
+                    stale.append(str(p_old))
+                elif p_new.name == "leaderboard_v6_superloss.json":
+                    d_new = json.loads(p_new.read_text(encoding="utf-8"))
+                    d_old = json.loads(p_old.read_text(encoding="utf-8"))
+                    d_new.pop("compiled_utc", None)
+                    d_old.pop("compiled_utc", None)
+                    if d_new != d_old:
+                        stale.append(str(p_old))
+                elif p_old.read_bytes() != p_new.read_bytes():
+                    stale.append(str(p_old))
+            if td_tex is not None and paper_dir is not None:
+                for p_new in sorted(td_tex.iterdir()):
+                    p_old = paper_dir / p_new.name
+                    if not p_old.exists() or p_old.read_bytes() != p_new.read_bytes():
+                        stale.append(str(p_old))
+            if stale:
+                print(f"[validate_benchmarks_v6] FAIL (--check): stale compiled outputs: {stale}", file=sys.stderr)
+                return 1
+        print(
+            f"[validate_benchmarks_v6] PASS (--check): validated {master['n_entries']} entries "
+            f"({master['n_ranked']} ranked, {master['n_pending_rescore']} pending_rescore, {master['n_real_human']} real_human); "
+            f"compiled outputs are up to date."
+        )
+        return 0
+
     master = compile_outputs(entries, summary_dir=Path(args.summary_dir), paper_data_dir=paper_dir)
     tex_msg = " + LaTeX (VSix)" if paper_dir is not None else " (paper TeX skipped)"
     print(
