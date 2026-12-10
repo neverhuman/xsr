@@ -14,7 +14,7 @@ The human ranges come from 40 speakers of read English. Thirty-seven are from Li
 As \cref{sec:census} describes, faint noise in stop closures can shorten the measured rise time without sharpening any release. The \texttt{/v3} formula is frozen, so the correction (a fixed reference floor and an invariance test) belongs to the next formula version. Until then a rise time should be read with its closure floor.
 
 \runin{The Audit Is Internal Evidence}
-The transfer ratio compares features that we chose to train with features that we chose to hold out. Some pairs are strongly correlated (\cref{sec:objective}), the partition was not pre-registered outside this project, and one sentinel leak was found by internal review only after two runs had used it. A good transfer ratio shows that a family did not overfit its own trained terms. It does not show that listeners hear an improvement.
+The transfer ratio compares features that we chose to train with features that we chose to hold out. Some pairs are strongly correlated (\cref{sec:objective}), the partition was not pre-registered outside this project, one sentinel leak was found by internal review only after two runs had used it, and the same review found that five of the eight families have no audit sentinel that a trained term does not drive. A good transfer ratio shows that a family did not overfit its own trained terms. It does not show that listeners hear an improvement.
 
 \runin{The Architecture Claim Is Open}
 The pilot of \cref{sec:pilot} has one seed per arm and eight listed confounds. We have not shown that the v6 source design, as distinct from added capacity, is what improves transfer.
