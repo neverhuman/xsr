@@ -1,0 +1,136 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "chatterbox",
+  "display_name": "Chatterbox 0.5B (Resemble AI, 24 kHz)",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "Speech-token LM (0.5B) + flow-matching decoder",
+    "vocoder_type": "HiFT vocoder (24 kHz)",
+    "params_m": null,
+    "precision": "FP32",
+    "license": "MIT",
+    "source_id": "ResembleAI/chatterbox@5bb1f6ee"
+  },
+  "audio_format": {
+    "native_sr_hz": 24000,
+    "archive_sr_hz": 24000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 100,
+    "total_audio_sec": 488.56
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "speed not measured (quality scored on xbabe0)",
+    "threads": 1,
+    "streaming": false,
+    "rtfx_med": null,
+    "rtfx_pooled": null,
+    "ttfb_ms_med": null,
+    "compute_ttfa_ms": null,
+    "lead_silence_ms_med": 156.48,
+    "audible_ttfa_ms": null,
+    "true_ttfa_ms_med": null,
+    "peak_rss_mb": null,
+    "artifact_mb": null,
+    "foreign_load_pct": null,
+    "speed_run_id": null,
+    "speed_host_cpu_model": null,
+    "speed_protocol": null
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.1621,
+    "composite_ci95": [
+      0.1367,
+      0.1943
+    ],
+    "heldout_composite_score": 0.0,
+    "heldout_ci95": [
+      0.0,
+      0.0071
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.0481,
+      "term_cyc_clock": 0.0118,
+      "term_glottal_micro": 0.0074,
+      "term_onset_sharp": 0.018,
+      "term_pct_bandpass": 0.0687,
+      "term_psht": 0.0,
+      "term_midband_sharp": 0.0,
+      "term_frication_air_mod": 0.008,
+      "term_utmos": 0.0,
+      "term_wer": 0.0
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.02038,
+      "max_clock_s_hop_sweep": 0.0376,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 2.841,
+      "env_200hz_db": 3.926,
+      "env_300hz_db": 0.835,
+      "max_env_prom_db_60_250hz": 3.926,
+      "peak_env_freq_hz": 199.95,
+      "tile_8pc_10ms_pct": 35.22,
+      "max_tile_8pc_hop_sweep_pct": 35.22,
+      "fric_erb_dist": 0.181,
+      "tract_slope_dist": 0.0745,
+      "gci_r_med": 0.4269,
+      "pause_grid_db": 0.314,
+      "psht_periodicity_2_4k": 0.1978,
+      "midband_cepstral_sharpness": 3.913,
+      "pct_joint_coupling_dist": 0.3342,
+      "glottal_lpr_kurtosis_dist": 0.0,
+      "onset_rise20_ms_med": 2.8661,
+      "onset_pre_echo_db_med": 0.0,
+      "lpc_phase_var_med": 0.3886,
+      "glottal_asym_med": 1.2085,
+      "cycle_jitter_pct_med": 0.2476,
+      "cycle_shimmer_db_med": 0.1066,
+      "glottal_micro_dist": 0.0741,
+      "pct_bandpass_dist": 0.6873,
+      "mod_gt_12_5hz_share": 0.1139
+    },
+    "tier_b_studio_fullband": null
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": "sentinel_common_v6",
+    "frozen_sentinel_p_human": 0.7973,
+    "sentinel_eval_protocol": "strict_unseen_full_ensemble",
+    "sentinel_out_of_sample": true,
+    "jpc_frozen_p_human_mean": null,
+    "jpc_frozen_p_human_median": null
+  },
+  "perceptual": {
+    "utmos22_mean": 4.3933,
+    "utmos22_median": 4.4245,
+    "utmos22_p10": 4.2707,
+    "utmos22_max": 4.4992,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": "torch==2.10.0+cu128;tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": 2.701,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "faster-whisper==1.2.1;hf_rev=0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-10T02:45:49Z",
+    "git_sha": "1b7d49e",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe0",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/dev/shm/xsr_v6_eval/census_stage/chatterbox",
+    "wav_manifest_sha256": "488c5725704710ab92d742a864e9cf34d07ecf8068165802c4ff3445e3274fe6",
+    "uid_list_sha256": "3cfc50cfe5544ee94de2dab6942ba2b17d19e66e1db1e985ea637f1cec9a9a80",
+    "clip_manifest_path": "/dev/shm/xsr_v6_eval/out_census/clip_manifests/chatterbox.sha256.tsv",
+    "anchor_set_sha256": "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2",
+    "anchor_corpus_ids": [
+      "hifitts",
+      "librittsr"
+    ],
+    "n_anchor_speakers": 40,
+    "notes": "Ranked waveform_measured on 100 clips (488.6s) on host 'xbabe0' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded). Post-scoring metadata edit (2026-12-10, xsr_claude): display_name, architecture.{family,vocoder_type,precision,license,source_id} set from census_wavs/chatterbox/engine_config.json; performance.speed_protocol and speed_host_cpu_model set to null and host_device reworded because no speed was measured. No scored field (v6_super_loss, perceptual, anti_goodhart_sentinel, tier values, hashes) was changed."
+  },
+  "economics": null
+}

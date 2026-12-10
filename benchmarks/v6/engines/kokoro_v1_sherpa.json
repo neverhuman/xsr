@@ -1,7 +1,7 @@
 {
   "schema_version": "xsr.tts_benchmark_entry/v6",
   "engine_id": "kokoro_v1_sherpa",
-  "display_name": "Kokoro v0.19 FP32 (Sherpa-ONNX, 24 kHz)",
+  "display_name": "Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz)",
   "category": "oss_cpu",
   "architecture": {
     "family": "StyleTTS2-Derived Non-AR",
@@ -9,7 +9,7 @@
     "params_m": 82.0,
     "precision": "FP32 ONNX",
     "license": "Apache-2.0",
-    "source_id": "k2-fsa/sherpa-onnx:kokoro-en-v0_19"
+    "source_id": "k2-fsa/sherpa-onnx:kokoro-multi-lang-v1_0"
   },
   "audio_format": {
     "native_sr_hz": 24000,
@@ -20,7 +20,7 @@
   },
   "performance": {
     "hardware_class": "cpu_1core",
-    "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))",
     "threads": 1,
     "streaming": false,
     "rtfx_med": 1.129,
@@ -30,7 +30,7 @@
     "true_ttfa_ms_med": 5347.35,
     "peak_rss_mb": 776.4,
     "artifact_mb": 382.65,
-    "speed_host_cpu_model": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "speed_host_cpu_model": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))",
     "speed_protocol": "1-thread taskset pinned core",
     "foreign_load_pct": null,
     "speed_run_id": null,
@@ -38,13 +38,31 @@
     "audible_ttfa_ms": 5347.35
   },
   "v6_super_loss": {
-    "formula_version": "xsr.hpl_v6_superloss/v2",
-    "formula_version_sha256": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
-    "composite_score": null,
-    "composite_ci95": null,
-    "heldout_composite_score": null,
-    "heldout_ci95": null,
-    "term_breakdown": null,
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.3329,
+    "composite_ci95": [
+      0.3116,
+      0.3649
+    ],
+    "heldout_composite_score": 0.1371,
+    "heldout_ci95": [
+      0.107,
+      0.2115
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.0035,
+      "term_cyc_clock": 0.0,
+      "term_glottal_micro": 0.0117,
+      "term_onset_sharp": 0.2265,
+      "term_pct_bandpass": 0.0366,
+      "term_psht": 0.0,
+      "term_midband_sharp": 0.0,
+      "term_frication_air_mod": 0.0025,
+      "term_utmos": 0.0433,
+      "term_wer": 0.0088
+    },
     "tier_a_common_band": {
       "clock_s_10ms": 0.00991,
       "max_clock_s_hop_sweep": 0.0182,
@@ -63,45 +81,56 @@
       "psht_periodicity_2_4k": 0.2789,
       "midband_cepstral_sharpness": 5.425,
       "pct_joint_coupling_dist": 0.0802,
-      "glottal_lpr_kurtosis_dist": 0.0
+      "glottal_lpr_kurtosis_dist": 0.0,
+      "onset_rise20_ms_med": 6.8996,
+      "onset_pre_echo_db_med": 1.6118,
+      "lpc_phase_var_med": 0.3406,
+      "glottal_asym_med": 0.7362,
+      "cycle_jitter_pct_med": 0.1832,
+      "cycle_shimmer_db_med": 0.0593,
+      "glottal_micro_dist": 0.1169,
+      "pct_bandpass_dist": 0.3664,
+      "mod_gt_12_5hz_share": 0.1052
     },
     "tier_b_studio_fullband": null
   },
   "anti_goodhart_sentinel": {
     "excluded_from_training_target": true,
-    "sentinel_version": null,
-    "frozen_sentinel_p_human": null,
+    "sentinel_version": "sentinel_common_v6",
+    "frozen_sentinel_p_human": 0.4333,
+    "sentinel_eval_protocol": "group5_crossfit_fold4_held_out",
+    "sentinel_out_of_sample": true,
     "jpc_frozen_p_human_mean": null,
     "jpc_frozen_p_human_median": null
   },
   "perceptual": {
-    "utmos22_mean": null,
-    "utmos22_median": null,
-    "utmos22_p10": null,
-    "utmos22_max": null,
-    "utmos_judge": null,
-    "utmos_judge_version": null,
-    "wer_pct": null,
-    "wer_judge": null,
-    "wer_judge_version": null
+    "utmos22_mean": 4.1025,
+    "utmos22_median": 4.11,
+    "utmos22_p10": 3.9645,
+    "utmos22_max": 4.3298,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": "torch==2.10.0+cu128;tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": 3.814,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "faster-whisper==1.2.1;hf_rev=0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
   },
   "provenance": {
-    "measured_utc": "2026-12-09T21:42:02Z",
-    "git_sha": "0131003",
+    "measured_utc": "2026-12-10T00:32:03Z",
+    "git_sha": "1b7d49e",
     "host_os_arch": "Linux/x86_64",
-    "host_tag": "xbabe3",
-    "scoring_mode": "v5_migrated_pending_wav_rescore",
-    "source_receipt_path": "/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/kokoro_v1_sherpa",
+    "host_tag": "xbabe0",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/dev/shm/xsr_v6_eval/half_a_stage/kokoro_v1_sherpa",
     "wav_manifest_sha256": "4aa76e726e33bd8be85393831991e204457d099b2014de3d602eccb31e97f01b",
     "uid_list_sha256": "3cfc50cfe5544ee94de2dab6942ba2b17d19e66e1db1e985ea637f1cec9a9a80",
-    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/kokoro_v1_sherpa.sha256.tsv",
-    "anchor_set_sha256": "8b430faf547e1d2fbc6861e56e799d2df1182a277fa52521c0ce317fa03cec0b",
+    "clip_manifest_path": "/dev/shm/xsr_v6_eval/out_half_a/clip_manifests/kokoro_v1_sherpa.sha256.tsv",
+    "anchor_set_sha256": "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2",
     "anchor_corpus_ids": [
       "hifitts",
       "librittsr"
     ],
     "n_anchor_speakers": 40,
-    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (557.1s) on host 'xbabe3' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
+    "notes": "Ranked waveform_measured on 100 clips (557.1s) on host 'xbabe0' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
   },
   "economics": {
     "economics_method": "modelled_assumed_platform_tdp_w",

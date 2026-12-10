@@ -3,12 +3,11 @@
 XSR is a streaming text-to-speech system that runs 48 kHz studio speech on one CPU core in pure Rust. Version 6 adds a training objective that follows the speech-production chain (`hvo6`), a benchmark calibrated on held-out human speakers (`v6 Super-Loss`), and a vocoder whose voice source varies from cycle to cycle.
 
 > **Status: v6.0.0 is in final training. This README reports no final v6.0.0 quality score.**
-> Every value that depends on the trained v6.0.0 checkpoints or on the `/v3` fleet rescore reads **pending** below and carries the source token `<!-- V6_FINAL_NUMBERS_PENDING -->`. The numbers that are printed are measured and each names its source. The latest released weights are [`v5.0.0`](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
+> Scores that depend on the trained v6.0.0 checkpoints, and the human narrator Jenny, still read **pending** and carry the source token `<!-- V6_FINAL_NUMBERS_PENDING -->`. Ranked `/v3` rows that have been measured are in the table below. A missing measurement stays unranked. The numbers that are printed are measured and each names its source. The latest released weights are [`v5.0.0`](https://github.com/neverhuman/xsr/releases/tag/v5.0.0).
 
 ![XSR v6.0.0: v6 Super-Loss (lower is closer to human speech) against one-core CPU speed, with the held-out sub-score](docs/images/xsr_v6_hero_superloss_vs_speed.png)
 
-<!-- V6_FINAL_NUMBERS_PENDING: hero figure. It is generated from the ranked /v3 leaderboard and is added to docs/images/ when the census locks; only XSR v6.0.0 is drawn, never an earlier XSR release (RT-7). -->
-*The hero figure is generated from the final leaderboard and appears here when the census locks.*
+*Preview. No XSR v6 point is drawn: the v6.0.0 weights are not scored yet, and no earlier XSR release is drawn (RT-7). The horizontal axis is one core of an AMD Ryzen Threadripper PRO 3995WX (Zen 2) only. Apple M4 Max speeds, GPU speeds, and rows with no recorded speed are in the table and off this axis. Scorer `1b7d49e`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`. A held-out score of 0 means tile, UTMOS, and WER are each at or beyond the three human anchors. It does not rank the system. Raw UTMOS, WER, and tile are in the table.*
 
 **White paper:** source in [`docs/paper/`](docs/paper/); build a preview with `./docs/paper/build.sh`. The committed [`docs/xsr-whitepaper.pdf`](docs/xsr-whitepaper.pdf) is still the v5.0.0 report and is replaced when the v6.0.0 numbers are final.
 
@@ -29,7 +28,38 @@ XSR is a streaming text-to-speech system that runs 48 kHz studio speech on one C
 | Measured energy, J per audio second | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
 | Bundle size | pending <!-- V6_FINAL_NUMBERS_PENDING --> | n/a |
 
-At the benchmark freeze commit (`1b7d49e`) the census holds 31 receipts and none is ranked under `/v3` yet. The leaderboard is compiled to [`benchmarks/v6/summary/`](benchmarks/v6/summary/) as rows are rescored.
+Ranked `/v3` rows at the freeze scorer `1b7d49e`, formula `xsr.hpl_v6_superloss/v3` (`2265d628c72a`). Lower `v6 Super-Loss` is closer to human speech. The hero draws only rows whose speed was measured on one 3995WX core. A speed of — was not recorded. A held-out score of 0 means tile, UTMOS, and WER are each at or beyond the three human anchors, and the raw columns are beside it. Still unranked under `/v3`: Jenny (`real_human_jenny_l0_48k`), `qwen3_tts_06b_mlx`, `silero_v3`, `speecht5`, `vits_ljs_sherpa`, `xsr_v3_0_0`, `xsr_v4_0_0`, and `xsr_v5_0_0_int8`. XSR v6.0.0 is not in this table. The compiled leaderboard is [`benchmarks/v6/summary/`](benchmarks/v6/summary/).
+
+| System | v6 Super-Loss | 95% CI | Held-out | UTMOS | WER % | Tile % | Speed |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Piper en_US-amy-medium (VITS, 22.05 kHz) | 0.0588 | [0.0552, 0.0983] | 0.0036 | 4.4428 | 3.549 | 18.58 | 9.524× · 3995WX |
+| Piper VITS lessac-medium (ONNX) | 0.0862 | [0.0761, 0.116] | 0.0146 | 4.3182 | 3.39 | 28.7 | 18.36× · Apple M4 Max |
+| Spark-TTS 0.5B (BiCodec, 16 kHz) | 0.1075 | [0.0798, 0.1379] | 0.016 | 4.3152 | 2.807 | 23.42 | — |
+| Real Human HiFi-TTS test-clean (44.1 kHz) | 0.1152 | [0.0919, 0.1557] | 0.1299 | 4.0679 | 1.6 | 15.36 | — |
+| Coqui VITS-LJSpeech (22.05 kHz) | 0.1204 | [0.1162, 0.1414] | 0.0 | 4.372 | 3.178 | 17.32 | 1.525× · 3995WX |
+| Parler-TTS Mini v1 (DAC Codec, 44.1 kHz) | 0.1334 | [0.1237, 0.1597] | 0.0721 | 4.1935 | 3.178 | 19.31 | 0.009× · 3995WX |
+| Real Human LibriTTS-R dev-clean (24 kHz) | 0.1531 | [0.1416, 0.1784] | 0.0424 | 4.2579 | 1.55 | 19.11 | — |
+| Chatterbox 0.5B (Resemble AI, 24 kHz) | 0.1621 | [0.1367, 0.1943] | 0.0 | 4.3933 | 2.701 | 35.22 | — |
+| Piper en_US-ryan-high (VITS, 22.05 kHz) | 0.166 | [0.1097, 0.2694] | 0.1646 | 4.3056 | 5.456 | 24.16 | 1.556× · 3995WX |
+| Kokoro-82M (INT8 ONNX CPU) | 0.2195 | [0.2066, 0.2373] | 0.0 | 4.4827 | 2.648 | 21.99 | 4.67× · Apple M4 Max |
+| StyleTTS 2 (LJSpeech, 24 kHz) | 0.2248 | [0.2117, 0.2399] | 0.0 | 4.4521 | 2.542 | 20.24 | — |
+| Supertone Supertonic 3 (ONNX, 16k archive) | 0.2565 | [0.2387, 0.2751] | 0.0 | 4.4432 | 2.278 | 20.79 | 3.19× · Apple M4 Max |
+| Phonon-31M (Q8 GGUF) | 0.26 | [0.2386, 0.2809] | 0.0 | 4.4275 | 3.019 | 31.46 | 35.85× · Apple M4 Max |
+| Matcha-TTS + Vocos (Sherpa-ONNX, 22.05 kHz) | 0.2627 | [0.2523, 0.289] | 0.2565 | 3.7931 | 3.39 | 16.57 | 12.488× · 3995WX |
+| Kokoro-82M (FP32 RTX 4090 GPU) | 0.265 | [0.2499, 0.2946] | 0.0 | 4.5099 | 2.595 | 25.88 | 67.13× · NVIDIA RTX 4090 |
+| Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz) | 0.3329 | [0.3116, 0.3649] | 0.1371 | 4.1025 | 3.814 | 23.08 | 1.129× · 3995WX |
+| Zonos v0.1 transformer (Zyphra, 44.1 kHz) | 0.3464 | [0.307, 0.394] | 0.2248 | 4.0306 | 4.555 | 20.52 | — |
+| Nano-Edge v23 (ONNX) | 0.3933 | [0.3758, 0.4167] | 0.0 | 4.4648 | 2.436 | 23.43 | 226.42× · Apple M4 Max |
+| Facebook MMS-TTS eng (VITS, 16 kHz) | 0.4099 | [0.3681, 0.4802] | 0.3902 | 4.1036 | 7.256 | 17.88 | 1.792× · 3995WX |
+| VITS-VCTK (Sherpa-ONNX, 22.05 kHz) | 0.4143 | [0.3755, 0.4699] | 0.4239 | 4.0644 | 7.468 | 29.13 | 1.575× · 3995WX |
+| Kyutai Pocket-TTS (100M, 24 kHz) | 0.4495 | [0.4261, 0.4822] | 0.0 | 4.3618 | 2.331 | 29.45 | 1.603× · 3995WX |
+| F5-TTS v1 Base (DiT Flow + Vocos, 24 kHz) | 0.4781 | [0.4565, 0.4998] | 0.0 | 4.3802 | 2.542 | 15.85 | 0.006× · 3995WX |
+| Soprano 1.1 80M (RTX 3090 GPU) | 0.4794 | [0.4556, 0.5225] | 0.0744 | 4.2048 | 3.602 | 26.07 | 2.91× · NVIDIA RTX 3090 |
+| KittenTTS Nano 0.1 (ONNX) | 0.5242 | [0.5035, 0.5473] | 0.294 | 3.8087 | 2.966 | 31.58 | 20.54× · Apple M4 Max |
+| Suno Bark Small (EnCodec LLM, 24 kHz) | 0.7236 | [0.67, 0.786] | 0.7684 | 3.4774 | 8.475 | 30.66 | 0.019× · 3995WX |
+| Pivo 1.4M (ONNX, 16 kHz) | 0.7888 | [0.7536, 0.8133] | 0.3693 | 4.3215 | 2.383 | 64.05 | 39.58× · Apple M4 Max |
+| eSpeak NG 1.52 (formant, 22.05 kHz) | 1.0029 | [0.9725, 1.0429] | 1.2544 | 1.9559 | 5.561 | 21.5 | — |
+| MeloTTS VITS2 (Sherpa-ONNX, 44.1 kHz) | 1.3479 | [1.2431, 1.4604] | 3.0692 | 2.9221 | 36.229 | 25.67 | 1.083× · 3995WX |
 
 ### Measured today
 

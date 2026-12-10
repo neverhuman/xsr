@@ -1101,8 +1101,12 @@ def validate_directory(
                 all_errors.append(
                     f"strict: real_human {h['engine_id']} has unexpected max_env_prom_db_60_250hz={ta['max_env_prom_db_60_250hz']:.2f} > 3.5 dB"
                 )
-            if require_ranked_humans or any_ranked:
-                if prov_h["scoring_mode"] != "waveform_measured":
+            # --require-ranked-humans still demands every human. Once any row is
+            # ranked, a human that is waveform-measured is ceiling-checked, and an
+            # explicitly unranked human may stay pending if two others are measured.
+            measured_h = prov_h["scoring_mode"] == "waveform_measured"
+            if require_ranked_humans or (any_ranked and measured_h):
+                if not measured_h:
                     all_errors.append(f"strict: real_human {h['engine_id']} must be waveform_measured once any entry is ranked")
                     continue
                 cs = h["v6_super_loss"]["composite_score"]
@@ -1110,6 +1114,17 @@ def validate_directory(
                     all_errors.append(
                         f"strict: real_human {h['engine_id']} has LOCO composite_score={cs} > 0.20 human floor ceiling"
                     )
+        if any_ranked and not require_ranked_humans:
+            n_measured = sum(
+                1
+                for h in humans
+                if h["provenance"]["scoring_mode"] == "waveform_measured"
+                and h["v6_super_loss"].get("composite_score") is not None
+            )
+            if n_measured < 2:
+                all_errors.append(
+                    f"strict: a ranked roster needs at least 2 waveform-measured human references (found {n_measured})"
+                )
         # Zero silent drops vs v5 roster when validating canonical benchmarks/v6/engines
         v5_dir = REPO_ROOT / "benchmarks" / "v5" / "engines"
         if engines_dir.resolve() == ENGINES_DIR.resolve() and v5_dir.is_dir():

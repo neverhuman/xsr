@@ -1382,7 +1382,9 @@ def render_hero(
         rt_txt = "real-time (1×)"
         rw, rh = tools.measure(rt_txt, fs["small"], "normal")
         rt_px, _ = tools.axes_pt(ax, 1.0, ymax)
-        box = (rt_px + 3.0, 4.0, rt_px + 3.0 + rw, 4.0 + rh)
+        # Left of the 1× line. A slow, high-loss point sits just to the right, on the
+        # bottom edge where off-scale rows are pinned, and used to cover this note.
+        box = (max(3.0, rt_px - rw - 4.0), 4.0, max(3.0, rt_px - rw - 4.0) + rw, 4.0 + rh)
         tools.text_at(ax, "realtime_note", box, [(rt_txt, fs["small"], "normal", c["sub"])], halo=c["bg"], zorder=7)
         hard.append(box)
 

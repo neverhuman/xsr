@@ -498,6 +498,18 @@ def directory_cases(ranked: dict[str, dict]) -> list[dict]:
     run("no humans", {k: v for k, v in R.items() if k not in humans}, strict=True)
     run("unparsable file", dict(R, **{"broken.json": {"text": "{not json"}}), strict=True)
     run("human still pending while systems are ranked", dict(R, **{H: real(H)}), strict=True)
+    unrank = [
+        {"op": "set", "path": ["provenance", "scoring_mode"], "value": "v5_migrated_pending_wav_rescore"},
+        {"op": "set", "path": ["v6_super_loss", "composite_score"], "value": None},
+        {"op": "set", "path": ["v6_super_loss", "heldout_composite_score"], "value": None},
+        {"op": "set", "path": ["v6_super_loss", "term_breakdown"], "value": None},
+        {"op": "set", "path": ["v6_super_loss", "composite_ci95"], "value": None},
+        {"op": "set", "path": ["v6_super_loss", "heldout_ci95"], "value": None},
+    ]
+    one_ranked_human = dict(R)
+    one_ranked_human[H] = {"base": f"ranked/{H}", "ops": unrank}
+    one_ranked_human["real_human_librittsr_24k.json"] = {"base": "ranked/real_human_librittsr_24k.json", "ops": unrank}
+    run("only one ranked human while systems are ranked", one_ranked_human, strict=True)
     only_pending = {k: real(k) for k in ("kokoro_82m.json", H, "real_human_librittsr_24k.json", "real_human_jenny_l0_48k.json")}
     run("all pending, strict", only_pending, strict=True)
     run("all pending, require ranked humans", only_pending, strict=True, require_ranked_humans=True)
