@@ -956,6 +956,7 @@ def main() -> None:
     sched_d = torch.optim.lr_scheduler.LambdaLR(opt_d, _lr_mult)
 
     start_step = 0
+    audit_noise: dict[str, Any] | None = None       # RT-50: per-family SE / eps from the baseline refresh
     if args.resume and os.path.exists(args.resume):
         ck = torch.load(args.resume, map_location="cpu", weights_only=False)
         voc.load_state_dict(ck["model"], strict=False)
@@ -970,6 +971,11 @@ def main() -> None:
                 obj.load_state_dict(ck[k])
         if "controller" in ck:
             controller.load_state_dict(ck["controller"])
+        if ck.get("audit_state") is not None:                     # RT-50: fixed audit banks + auditor baseline/eps
+            hpl_v6.load_audit_state(ck["audit_state"])
+        if isinstance(ck.get("sentinel_auditor"), dict):
+            sentinel_auditor.load_state_dict(ck["sentinel_auditor"])
+            audit_noise = (sentinel_auditor.noise_report if sentinel_auditor.noise_report else None)
         if isinstance(ck.get("rho_gate"), dict):
             w1_gate.load_state_dict(ck["rho_gate"])     # baseline survives a resume
         if "swa" in ck and isinstance(ck["swa"], dict):
@@ -1124,7 +1130,6 @@ def main() -> None:
     t0 = time.time()
     anchor_baseline_l1: float | None = None
     log_f = open(out_dir / f"train_vocoder_v6_{args.arch}.jsonl", "a", encoding="utf-8")
-    audit_noise: dict[str, Any] | None = None       # RT-50: per-family SE / eps from the baseline refresh
     last_wlm: float | None = None       # WavLM runs on even steps, the record is written on odd ones: keep the last value
     last_wlm_step: int | None = None
 
@@ -1363,6 +1368,8 @@ def main() -> None:
                 "sched_d": sched_d.state_dict(),
                 "controller": controller.state_dict(),
                 "rho_gate": w1_gate.state_dict(),
+                "audit_state": hpl_v6.audit_state_dict(),
+                "sentinel_auditor": sentinel_auditor.state_dict(),
             }
             torch.save(ck, out_dir / "vocos_v6_latest.pt")
             if step % (args.save_every * 2) == 0 or step == args.steps:

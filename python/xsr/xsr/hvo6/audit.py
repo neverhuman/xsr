@@ -103,6 +103,17 @@ class AntiGoodhartSentinelAuditor:
         floor = {fid: float(bank.noise_floor[i]) for i, fid in enumerate(bank.feature_ids)}
         return cls(part, noise_floor=floor, **kw)
 
+    def state_dict(self) -> dict[str, Any]:
+        """Baseline + noise calibration, so audits stay comparable across a restart (RT-50)."""
+        return {"baseline": None if self.baseline is None else dict(self.baseline),
+                "eps_by_family": dict(self.eps_by_family), "noise_report": self.noise_report}
+
+    def load_state_dict(self, st: Mapping[str, Any]) -> None:
+        b = st.get("baseline")
+        self.baseline = None if b is None else {str(k): float(v) for k, v in b.items()}
+        self.eps_by_family = {str(k): float(v) for k, v in (st.get("eps_by_family") or {}).items()}
+        self.noise_report = st.get("noise_report")
+
     def eps_for(self, family: str) -> float:
         return max(float(self.eps_by_family.get(family, self.eps)), 0.0)
 

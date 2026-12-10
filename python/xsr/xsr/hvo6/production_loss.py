@@ -26,6 +26,7 @@ Route D piece must carry both draws.  Violations raise ``PairingError``.
 """
 from __future__ import annotations
 
+import contextlib
 import enum
 import functools
 import math
@@ -986,6 +987,7 @@ class Hvo6WaveformFamilySuite(nn.Module):
                                         else float(closure_floor_weight))
         self.f3_closure_floor_margin_db = float(closure_floor_margin_db)
         self._refresh_partition()
+        self._audit_state: dict[str, torch.Tensor] | None = None     # fixed audit banks (RT-50)
         self.max_consec_nonfinite = int(max_consec_nonfinite)
         self.nonfinite_drops: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
         self._consec_nonfinite: dict[str, int] = {f: 0 for f in NOMINAL_FAMILY_SHARES}
@@ -1416,13 +1418,62 @@ class Hvo6WaveformFamilySuite(nn.Module):
     ) -> dict[str, float]:
         """Compute detached per-feature active AND frozen-sentinel errors on ``controller_dev`` (RT-33).
         Twin-view augmentation is strictly OFF during evaluation/sentinel audits.
+
+        RT-50: the audit is a pure function of (weights, clips, a FIXED audit state).  The training-time FIFO banks
+        that F1/cycle, F5/swd and F5/cov read are captured once (first audit = baseline, or ``load_audit_state``),
+        swapped in for the duration of the call and the live training state restored bit-exactly afterwards.
         """
-        _, sub_metrics = self._run_families(
-            wav_syn, wav_gt, f0_hz=f0_hz, vuv=vuv, wav_syn_draw2=None,
-            speed=1.0, update_banks=False, apply_twin_view=False,
-            f0_first_center_s=f0_first_center_s, ref_bank=ref_bank,
-        )
+        if self._audit_state is None:
+            self._audit_state = self.capture_audit_state()
+        with self._audit_state_swapped():
+            _, sub_metrics = self._run_families(
+                wav_syn, wav_gt, f0_hz=f0_hz, vuv=vuv, wav_syn_draw2=None,
+                speed=1.0, update_banks=False, apply_twin_view=False,
+                f0_first_center_s=f0_first_center_s, ref_bank=ref_bank,
+            )
         return sub_metrics
+
+    # ---------------------------------------------------------------------------------------------------------
+    # Audit state (RT-50).  Everything evaluate_sentinel_metrics READS that training WRITES:
+    #   F1 cycle FIFO banks (source.py _cyc_bank_h/_r), F5 SlicedW2 bank (coupling.py SlicedW2Loss.bank),
+    #   F5 shrinkage-covariance banks (coupling.py bank_m/bank_r); plus last_support_counts, which an audit call writes.
+    # Not read by the audit: MMD bank / utterance counter, two-draw kernel scale (free-run / two-draw paths only).
+    # ---------------------------------------------------------------------------------------------------------
+    AUDIT_STATE_BUFFERS: tuple[tuple[str, str], ...] = (
+        ("f1_source", "_cyc_bank_h"), ("f1_source", "_cyc_bank_r"), ("f5_swd", "bank"),
+        ("f5_cov", "bank_m"), ("f5_cov", "bank_r"),
+    )
+
+    def capture_audit_state(self) -> dict[str, torch.Tensor]:
+        """Clone of the live training banks (call once, at the baseline refresh)."""
+        return {f"{m}.{b}": getattr(self, m)._buffers[b].detach().clone() for m, b in self.AUDIT_STATE_BUFFERS}
+
+    def audit_state_dict(self) -> dict[str, torch.Tensor] | None:
+        """The fixed audit state for the checkpoint (None before the first audit)."""
+        return None if self._audit_state is None else {k: v.clone() for k, v in self._audit_state.items()}
+
+    def load_audit_state(self, state: Mapping[str, torch.Tensor] | None) -> None:
+        if state is None:
+            self._audit_state = None
+            return
+        want = {f"{m}.{b}" for m, b in self.AUDIT_STATE_BUFFERS}
+        if set(state) != want:
+            raise KeyError(f"audit state keys {sorted(state)} != {sorted(want)}")
+        self._audit_state = {k: torch.as_tensor(v).detach().clone() for k, v in state.items()}
+
+    @contextlib.contextmanager
+    def _audit_state_swapped(self):
+        live = {(m, b): getattr(self, m)._buffers[b] for m, b in self.AUDIT_STATE_BUFFERS}
+        live_counts = dict(self.last_support_counts)
+        try:
+            for m, b in self.AUDIT_STATE_BUFFERS:
+                ref = live[(m, b)]
+                getattr(self, m)._buffers[b] = self._audit_state[f"{m}.{b}"].clone().to(device=ref.device, dtype=ref.dtype)
+            yield
+        finally:
+            for (m, b), t in live.items():
+                getattr(self, m)._buffers[b] = t                    # the very same tensor objects: bit-exact
+            self.last_support_counts = live_counts
 
 
 __all__ = [
