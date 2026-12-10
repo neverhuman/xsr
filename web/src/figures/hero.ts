@@ -88,6 +88,30 @@ export function wrapNames(rows: readonly Row[], maxPx: number): Map<string, stri
   return out;
 }
 
+/**
+ * Sideways offsets (px) of the markers in a score-only column. They form a staircase in score order: a better
+ * (higher) marker never sits left of a worse one, so the leaders to the label stack run monotonically and cannot
+ * cross. Only pairs whose markers or CI bars would touch pay 20 px; the rest share a position.
+ */
+export function columnOffsets(rows: readonly Row[], ys: Scale): { off: Map<string, number>; maxOff: number } {
+  const ext = (r: Row): [number, number] => {
+    const ci = r.compositeCi as readonly [number, number];
+    const v = [ys(ci[0]), ys(ci[1]), ys(r.composite as number)];
+    return [Math.min(...v) - 10, Math.max(...v) + 10];
+  };
+  const worstFirst = [...rows].sort((a, b) => (b.composite as number) - (a.composite as number) || b.engineId.localeCompare(a.engineId));
+  const off = new Map<string, number>();
+  const done: { e: [number, number]; x: number }[] = [];
+  for (const r of worstFirst) {
+    const e = ext(r);
+    let x = 0;
+    for (const q of done) x = Math.max(x, q.x + (q.e[0] < e[1] && e[0] < q.e[1] ? 20 : 0));
+    done.push({ e, x });
+    off.set(r.engineId, x);
+  }
+  return { off, maxOff: Math.max(0, ...off.values()) };
+}
+
 export function heroFigure(inp: FigureInput): Figure {
   const preview = inp.preview === true;
   const { humans, systems } = prepare(inp, "hero");
@@ -113,10 +137,6 @@ export function heroFigure(inp: FigureInput): Figure {
   const right = 28;
   const gap = 26;
   const naW = nospeed.length > 0 ? 128 : 0;
-  const otherW = other.length > 0 ? colW : 0;
-  const gpuW = gpu.length > 0 ? colW : 0;
-  const nCols = (naW ? 1 : 0) + (otherW ? 1 : 0) + (gpuW ? 1 : 0);
-  const mainW = HERO_W - left - right - naW - otherW - gpuW - nCols * gap;
   const mainX0 = left + naW + (naW ? gap : 0);
 
   // --- header
@@ -160,6 +180,14 @@ export function heroFigure(inp: FigureInput): Figure {
   const ys: Scale = br.cap === null ? linearScale(0, br.max, top, top + ph) : brokenLinearScale(0, br.cap, br.max, top, top + ph, 0.14);
   const yTicks = scoreTicks(br.cap, br.max);
   const yTitle = "Super-Loss /v3 (lower is better; axis inverted, up = better)";
+
+  // off-axis columns: marker offsets first (a dense column is widened so labels keep their room)
+  const otherCol = columnOffsets(other, ys);
+  const gpuCol = columnOffsets(gpu, ys);
+  const otherW = other.length > 0 ? colW + Math.max(0, otherCol.maxOff - 40) : 0;
+  const gpuW = gpu.length > 0 ? colW + Math.max(0, gpuCol.maxOff - 40) : 0;
+  const nCols = (naW ? 1 : 0) + (otherW ? 1 : 0) + (gpuW ? 1 : 0);
+  const mainW = HERO_W - left - right - naW - otherW - gpuW - nCols * gap;
 
   // --- main CPU panel
   const cpuDom = cpu.length > 0 ? logDomain(cpu.map((r) => r.rtfx as number), 1.6, 2.6, 1.6) : ([0.1, 100] as [number, number]);
@@ -258,39 +286,22 @@ export function heroFigure(inp: FigureInput): Figure {
 
   // off-axis columns: score only, so every label carries speed and machine
   let colX = mainX0 + mainW + gap;
-  const offColumn = (rows: readonly Row[], shape: ScatterPt["shape"], header: string[]): void => {
-    // Markers (and their CI bars) that would touch share a column position; deterministic sideways slots by rank.
-    const ranked = [...rows].sort((a, b) => (a.composite as number) - (b.composite as number) || a.engineId.localeCompare(b.engineId));
-    const ext = (r: Row): [number, number] => {
-      const ci = r.compositeCi as readonly [number, number];
-      const ys3 = [ys(ci[0]), ys(ci[1]), ys(r.composite as number)];
-      return [Math.min(...ys3) - 10, Math.max(...ys3) + 10];
-    };
-    const slotOf = new Map<string, number>();
-    const taken: { slot: number; e: [number, number] }[] = [];
-    for (const r of ranked) {
-      const e = ext(r);
-      let slot = 0;
-      while (taken.some((q) => q.slot === slot && q.e[0] < e[1] && e[0] < q.e[1])) slot++;
-      taken.push({ slot, e });
-      slotOf.set(r.engineId, slot);
-    }
-    const maxSlot = Math.max(0, ...slotOf.values());
-    const dx = (r: Row): number => 16 + (slotOf.get(r.engineId) as number) * 20;
-    const labelX = colX + 16 + maxSlot * 20 + 20;
-    const names = wrapNames(rows, colX + colW - labelX - 8);
-    const cxs = linearScale(0, 1, colX, colX + colW);
+  const offColumn = (rows: readonly Row[], shape: ScatterPt["shape"], header: string[], col: { off: Map<string, number>; maxOff: number }, w: number): void => {
+    const dx = (r: Row): number => 16 + (col.off.get(r.engineId) as number);
+    const labelX = colX + 16 + col.maxOff + 20;
+    const names = wrapNames(rows, colX + w - labelX - 8);
+    const cxs = linearScale(0, 1, colX, colX + w);
     const pts = rows.map((r) => {
       const nm = names.get(r.engineId) as string[];
-      const p = pt(r, dx(r) / colW, nm.join(" "), shape, `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}`);
+      const p = pt(r, dx(r) / w, nm.join(" "), shape, `${fmtSpeed(r.rtfx as number)}× · ${deviceOf(r)}`);
       p.nameLines = nm;
       return p;
     });
-    run({ ...common, left: colX, width: colW, xs: cxs, pts, xMajor: [], xMinor: [], xTitle: "", showYLabels: false, bandY: bandNoText, header, dashedFrame: true, allRequired: true, stackLabels: true, stackLabelX: labelX });
-    colX += colW + gap;
+    run({ ...common, left: colX, width: w, xs: cxs, pts, xMajor: [], xMinor: [], xTitle: "", showYLabels: false, bandY: bandNoText, header, dashedFrame: true, allRequired: true, stackLabels: true, stackLabelX: labelX });
+    colX += w + gap;
   };
-  if (otherW > 0) offColumn(other, "diamond", ["One core, other machine", "(not comparable)"]);
-  if (gpuW > 0) offColumn(gpu, "square", ["GPU / Metal", "(speed not comparable)"]);
+  if (otherW > 0) offColumn(other, "diamond", ["One core, other machine", "(not comparable)"], otherCol, otherW);
+  if (gpuW > 0) offColumn(gpu, "square", ["GPU / Metal", "(speed not comparable)"], gpuCol, gpuW);
 
   // --- header art
   const head: string[] = [];

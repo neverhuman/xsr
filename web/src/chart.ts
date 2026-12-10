@@ -314,21 +314,38 @@ function pxBox(cx: number, cy: number, r: number): Box {
 }
 
 /** Score-only columns: every label right of its marker, spread vertically so none overlap; leader lines when moved. */
-export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4, labelX?: number): PlaceResult {
+export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4, labelX?: number, edges: readonly number[] = []): PlaceResult {
   const items = [...reqs].sort((a, b) => a.py - b.py || a.id.localeCompare(b.id));
-  const tops: number[] = [];
-  let floor = bounds.y0;
-  for (const q of items) {
-    const top = Math.max(q.py - q.h / 2, floor);
-    tops.push(top);
-    floor = top + q.h + gap;
-  }
-  let ceil = bounds.y1;
-  for (let i = items.length - 1; i >= 0; i--) {
-    const q = items[i] as LabelRequest;
-    const top = Math.min(tops[i] as number, ceil - q.h);
-    tops[i] = top;
-    ceil = top - gap;
+  const tops = items.map((q) => q.py - q.h / 2);
+  const struck = (top: number, h: number): number | undefined => edges.find((e) => top < e + 0.6 && top + h > e - 0.6);
+  // Labels keep score order (top to bottom), never overlap, and never sit on a band edge line:
+  // alternate forward and backward passes until stable.
+  for (let pass = 0; pass < 6; pass++) {
+    let floor = bounds.y0;
+    items.forEach((q, i) => {
+      let top = Math.max(tops[i] as number, floor);
+      for (let n = 0; n < 8; n++) {
+        const e = struck(top, q.h);
+        if (e === undefined) break;
+        const up = e - q.h - 1;
+        const want = q.py - q.h / 2;
+        top = up >= floor && Math.abs(up - want) < Math.abs(e + 1 - want) ? up : e + 1;
+      }
+      tops[i] = top;
+      floor = top + q.h + gap;
+    });
+    let ceil = bounds.y1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const q = items[i] as LabelRequest;
+      let top = Math.min(tops[i] as number, ceil - q.h);
+      for (let n = 0; n < 8; n++) {
+        const e = struck(top, q.h);
+        if (e === undefined) break;
+        top = e - q.h - 1;
+      }
+      tops[i] = top;
+      ceil = top - gap;
+    }
   }
   const placed: PlacedLabel[] = [];
   const unplaced: string[] = [];
@@ -336,7 +353,7 @@ export function stackLabels(reqs: readonly LabelRequest[], bounds: Box, gap = 4,
     const y0 = tops[i] as number;
     const x0 = labelX ?? q.px + q.r + 7;
     const box = { x0, y0, x1: x0 + q.w, y1: y0 + q.h };
-    if (y0 < bounds.y0 - 0.01 || box.x1 > bounds.x1) {
+    if (y0 < bounds.y0 - 0.01 || box.y1 > bounds.y1 + 0.01 || box.x1 > bounds.x1) {
       unplaced.push(q.id);
       return;
     }
@@ -466,6 +483,14 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
 
   // frontier
   const lineSegs: { x0: number; y0: number; x1: number; y1: number }[] = [];
+  const bandEdges: number[] = [];
+  if (audit && p.bandY) {
+    for (const v of [p.bandY.lo, p.bandY.hi]) {
+      const ey = p.ys(v);
+      bandEdges.push(ey);
+      lineSegs.push({ x0, y0: ey, x1, y1: ey });
+    }
+  }
   if (audit && p.vref) {
     const vx = p.xs(p.vref.v);
     lineSegs.push({ x0: vx, y0, x1: vx, y1 });
@@ -543,7 +568,7 @@ export function renderPanel(t: Theme, p: PanelSpec, extraBlockers: readonly Box[
     q.priority += 0.9 - Math.min(near, 9) * 0.1;
   }
   const res = p.stackLabels
-    ? stackLabels(labelReqs, { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 }, 4, p.stackLabelX)
+    ? stackLabels(labelReqs, { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 }, 4, p.stackLabelX, bandEdges)
     : placeLabels(labelReqs, {
         bounds: { x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2 },
         obstacles: blockers,

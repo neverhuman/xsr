@@ -286,8 +286,39 @@ function lineGeometry(svg: string): { segs: Seg[]; vref: B | null } {
   return { segs, vref };
 }
 
+/** Human-band rectangles (x0, y0, x1, y1) in every panel. */
+function bandRects(svg: string): B[] {
+  return [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill="#[0-9a-f]{6}" opacity="0\.16"\/>/g)].map((m) => [Number(m[1]), Number(m[2]), Number(m[1]) + Number(m[3]), Number(m[2]) + Number(m[4])] as B);
+}
+
+/** Leader lines drawn right of the CPU panel (the narrow columns). */
+function columnLeaders(svg: string): Seg[] {
+  const clip = /<clipPath id="clip-[a-z]+-(\d+)-\d+"><rect x="[\d.]+" y="[\d.]+" width="([\d.]+)"/.exec(svg) as RegExpExecArray;
+  const mainRight = Number(clip[1]) + Number(clip[2]);
+  return [...svg.matchAll(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" stroke="#[0-9a-f]{6}" stroke-width="1" opacity="0\.7"\/>/g)]
+    .map((m) => ({ x0: Number(m[1]), y0: Number(m[2]), x1: Number(m[3]), y1: Number(m[4]) }))
+    .filter((l) => l.x0 > mainRight && l.x1 > mainRight);
+}
+const cross = (a: Seg, b: Seg): boolean => {
+  const o = (p: Seg, x: number, y: number): number => (p.x1 - p.x0) * (y - p.y0) - (p.y1 - p.y0) * (x - p.x0);
+  return o(a, b.x0, b.y0) * o(a, b.x1, b.y1) < 0 && o(b, a.x0, a.y0) * o(b, a.x1, a.y1) < 0;
+};
+function assertNoCrossingLeaders(svg: string, name: string): void {
+  const ls = columnLeaders(svg);
+  for (const [i, a] of ls.entries()) for (const b of ls.slice(i + 1)) assert.ok(!cross(a, b), `${name}: two leaders in a column cross (${a.x0},${a.y0}-${a.x1},${a.y1} x ${b.x0},${b.y0}-${b.x1},${b.y1})`);
+}
+
 function assertClean(svg: string, name: string): void {
   const g = geometry(svg);
+  // text sits fully inside the human band or fully outside it, never on an edge
+  const edges = bandRects(svg);
+  assert.ok(edges.length >= 2, `${name}: band drawn in several panels`);
+  const onEdge = (b: B): string | null => {
+    for (const r of edges) if (b[0] < r[2] && r[0] < b[2]) for (const y of [r[1], r[3]]) if (b[1] + 0.5 < y && y < b[3] - 0.5) return `edge y=${y}`;
+    return null;
+  };
+  for (const l of g.labels) assert.equal(onEdge(l.box), null, `${name}: label ${l.id} is struck by a band edge`);
+  if (g.bandText) assert.equal(onEdge(g.bandText), null, `${name}: band caption on a band edge`);
   const ln = lineGeometry(svg);
   assert.ok(ln.segs.length >= 2, `${name}: frontier and 1x line parsed`);
   for (const sg of ln.segs) {
@@ -433,4 +464,40 @@ test("other-machine markers that would collide are jittered sideways: every mark
   }
   for (const a of g.cis.filter((c) => col.some((m) => m.id === c.id))) for (const b of g.cis) if (a !== b) assert.ok(!hit(a.box, b.box), `CI bars of ${a.id} and ${b.id} merge`);
   assertClean(f.svg, "jittered");
+});
+
+test("leaders in the narrow columns never cross, and labels follow score order (fixtures, jittered cluster, real roster)", (t) => {
+  const cluster = variant((j) => {
+    const a = entry(j, "apple_generic").v6_super_loss;
+    for (const id of ["kokoro_82m", "special_chars"]) {
+      const b = entry(j, id).v6_super_loss;
+      b.composite_score = a.composite_score + (id === "kokoro_82m" ? 0.004 : 0.008);
+      b.composite_ci95 = a.composite_ci95;
+    }
+  });
+  const figs: [string, string][] = [
+    ["large40/light", hero(load("leaderboard_large40")).svg],
+    ["large40/dark", hero(load("leaderboard_large40"), "dark").svg],
+    ["cluster", hero(cluster).svg],
+  ];
+  const p = process.env["HERO_REAL_ROSTER"];
+  if (p && existsSync(p)) figs.push(["real", hero(parseLeaderboard(readFileSync(p, "utf8")), "light", { preview: true }).svg]);
+  else t.diagnostic("real roster not checked");
+  for (const [n, svg] of figs) {
+    
+    assertNoCrossingLeaders(svg, n);
+    // label order top to bottom equals marker order top to bottom within each column
+    const g = geometry(svg);
+    const clip = /<clipPath id="clip-[a-z]+-(\d+)-\d+"><rect x="[\d.]+" y="[\d.]+" width="([\d.]+)"/.exec(svg) as RegExpExecArray;
+    const mainRight = Number(clip[1]) + Number(clip[2]);
+    const mk = new Map(g.markers.map((m) => [m.id, (m.box[1] + m.box[3]) / 2]));
+    const cols = g.labels.filter((l) => (mk.get(l.id) !== undefined) && (g.markers.find((m) => m.id === l.id) as { box: B }).box[0] > mainRight);
+    const byLabel = [...cols].sort((a, b) => a.box[1] - b.box[1]).map((l) => l.id);
+    const inCol = (id: string): number => Math.floor(((g.markers.find((m) => m.id === id) as { box: B }).box[0] - mainRight) / 222);
+    for (const c of new Set(cols.map((l) => inCol(l.id)))) {
+      const ids = byLabel.filter((id) => inCol(id) === c);
+      const ys = ids.map((id) => mk.get(id) as number);
+      assert.deepEqual(ys, [...ys].sort((a, b) => a - b), `${n}: column ${c} labels are in marker score order`);
+    }
+  }
 });
