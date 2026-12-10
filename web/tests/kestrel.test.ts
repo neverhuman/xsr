@@ -124,3 +124,7 @@ test("rankOf excludes humans and interim checkpoints", () => {
   const field = sel.ranked.filter((r) => r.category !== "real_human" && r.engineId !== "xsr_v6_0_0_tracka_int8");
   assert.equal(a.of, field.length);
 });
+
+test("fmtSpeed prints exactly what the README table prints (27.2, 12.5, 9.52, 0.009, 68)", () => {
+  assert.deepEqual([27.16, 12.488, 9.524, 0.009, 68.03, 1.5, 226.42].map(fmtSpeed), ["27.2", "12.5", "9.52", "0.009", "68", "1.5", "226"]);
+});

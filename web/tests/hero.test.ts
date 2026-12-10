@@ -527,7 +527,8 @@ test("geometry on the real roster (set HERO_REAL_ROSTER=<leaderboard_v6_superlos
   if (!p || !existsSync(p)) return t.skip("HERO_REAL_ROSTER not set");
   const lb = parseLeaderboard(readFileSync(p, "utf8"));
   for (const th of ["light", "dark"] as const) {
-    const f = hero(lb, th, { preview: true });
+    // The real roster has a ranked xsr_v6 row since v6.0.0, so the preview (which fails closed then) is not drawn.
+    const f = hero(lb, th);
     assert.deepEqual(f.unplaced, []);
     assertClean(f.svg, `real/${th}`);
     assert.match(visible(f.svg), /One CPU core · AMD Ryzen Threadripper PRO 3995WX/);
@@ -658,7 +659,7 @@ test("leaders in the narrow columns never cross, and labels follow score order (
     ["cluster", hero(cluster).svg],
   ];
   const p = process.env["HERO_REAL_ROSTER"];
-  if (p && existsSync(p)) figs.push(["real", hero(parseLeaderboard(readFileSync(p, "utf8")), "light", { preview: true }).svg]);
+  if (p && existsSync(p)) figs.push(["real", hero(parseLeaderboard(readFileSync(p, "utf8")), "light").svg]);
   else t.diagnostic("real roster not checked");
   for (const [n, svg] of figs) {
     
@@ -810,7 +811,8 @@ test("the 27-row census leaderboard renders (set HERO_LB27=<leaderboard_v6_super
   if (!p || !existsSync(p)) return t.skip("HERO_LB27 not set");
   const lb = parseLeaderboard(readFileSync(p, "utf8"));
   for (const th of ["light", "dark"] as const) {
-    const f = hero(lb, th, { preview: true });
+    // The real roster has a ranked xsr_v6 row since v6.0.0, so the preview (which fails closed then) is not drawn.
+    const f = hero(lb, th);
     assert.deepEqual(f.unplaced, []);
     assertClean(f.svg, `lb27/${th}`);
     identified(f.svg, `lb27/${th}`);
@@ -942,7 +944,7 @@ test("paper variant: a census-shaped roster is fully clean (names, numbers, line
   assertClean(paper(dense({ axis: 12, cluster: [0.05, 0.5], other: 6, gpu: 2, nospeed: 5 }), { preview: true }).svg, "paper/census-shaped");
   const p = process.env["HERO_LB27"];
   if (!p || !existsSync(p)) return t.diagnostic("HERO_LB27 not set");
-  const f = paper(parseLeaderboard(readFileSync(p, "utf8")), { preview: true });
+  const f = paper(parseLeaderboard(readFileSync(p, "utf8")));
   assert.deepEqual(f.unplaced, []);
   assertClean(f.svg, "paper/lb27");
 });

@@ -41,10 +41,10 @@ export interface KestrelResult extends Figure {
   titleKind: "superloss" | "fastest" | "frontier" | "neutral";
 }
 
-export function fmtSpeed(x: number): string {
-  if (x >= 10) return `${Math.round(x)}`;
-  if (x >= 1) return x.toFixed(1).replace(/\.0$/, "");
-  return x.toPrecision(2);
+/** The README table's rule (readme.ts speedX), so the callout, the figure description and the table print the same number. */
+export function fmtSpeed(v: number): string {
+  const s = v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v.toFixed(3);
+  return s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
 }
 
 /** The single XSR v6 row the hero stars: the certified selection, else the only non-interim xsr_v6 row. */
