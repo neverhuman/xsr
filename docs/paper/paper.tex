@@ -23,7 +23,7 @@
 \newcommand{\PH}[1]{\textcolor{phred}{\textbf{??}}}
 \InputIfFileExists{data/metrics.tex}{}{}
 \newif\ifVSixFinal
-\InputIfFileExists{data/v6_superloss_macros.tex}{\VSixFinaltrue}{\VSixFinalfalse}
+\InputIfFileExists{data/v6_superloss_macros.tex}{\ifdefined\VSixXsrVGAAIntISuperLoss\VSixFinaltrue\else\VSixFinalfalse\fi}{\VSixFinalfalse}
 \input{sections/v6_macros.tex}
 \InputIfFileExists{sections/fallbacks.tex}{}{}
 
