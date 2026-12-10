@@ -613,7 +613,12 @@ def fast_envelope_2ms_loss(
         e_r = 0.5 * torch.log(p_r + 1e-8)
         l_lvl = (e_h - e_r).abs().mean()
         if e_h.shape[-1] > 1:
-            l_dif = ((e_h[..., 1:] - e_h[..., :-1]) - (e_r[..., 1:] - e_r[..., :-1])).abs().mean()
+            d_r = e_r[..., 1:] - e_r[..., :-1]
+            d_h = e_h[..., 1:] - e_h[..., :-1]
+            # Focus 10x weight on sharp upward attack jumps (> +3 dB/ms) so sub_env_head & burst_head
+            # receive strong unblurred gradient on plosive closures & releases rather than steady vowels.
+            w_atk = 1.0 + 10.0 * torch.sigmoid(4.0 * (d_r - 0.35))
+            l_dif = (w_atk * (d_h - d_r).abs()).mean()
         else:
             l_dif = l_lvl * 0.0
         return l_lvl + 0.5 * l_dif
