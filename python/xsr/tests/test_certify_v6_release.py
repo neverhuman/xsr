@@ -1202,3 +1202,37 @@ def test_rt64_release_requires_ranked_humans_and_checks_selection_paths(tmp_path
         text=True,
     )
     assert v_fail.returncode != 0, "validate_benchmarks --strict --require-ranked-humans must fail while Jenny is pending"
+
+
+def test_rt67_pause_gate_fail_closed_in_trainer_and_certifier():
+    """RT-67: p15_ms=None with n_pauses==0 fails closed (p15_ok=False, reason='no_pauses'), None w/o count is 'undefined' (HOLD), and certifier refuses p15_ok != True."""
+    tr_mod = _load_script("scripts/train_v6_acoustic_e2e_48k.py", "train_v6_e2e_rt67_test")
+    c_mod = _load_script("scripts/certify_v6_release.py", "certify_v6_rt67_test")
+
+    g_zero = tr_mod.gate_decision(
+        anchor_l1=0.65, anchor_base=0.70, p15_ms=None, p15_base=None, p15_n_pauses=0,
+        ctc=3.0, ctc_base=3.5, anchor_tol=0.10, p15_target_ms=150.0, p15_tol=0.20, ctc_tol=0.15, ctc_abs_max=6.0,
+    )
+    assert g_zero["p15_ok"] is False
+    assert g_zero["p15_reason"] == "no_pauses"
+    assert g_zero["anchor_ok"] is False
+
+    g_undef = tr_mod.gate_decision(
+        anchor_l1=0.65, anchor_base=0.70, p15_ms=None, p15_base=None, p15_n_pauses=None,
+        ctc=3.0, ctc_base=3.5, anchor_tol=0.10, p15_target_ms=150.0, p15_tol=0.20, ctc_tol=0.15, ctc_abs_max=6.0,
+    )
+    assert g_undef["p15_ok"] == "undefined"
+    assert g_undef["anchor_ok"] is False
+
+    g_pass = tr_mod.gate_decision(
+        anchor_l1=0.65, anchor_base=0.70, p15_ms=180.0, p15_base=170.0, p15_n_pauses=21,
+        ctc=3.0, ctc_base=3.5, anchor_tol=0.10, p15_target_ms=150.0, p15_tol=0.20, ctc_tol=0.15, ctc_abs_max=6.0,
+    )
+    assert g_pass["p15_ok"] is True
+    assert g_pass["anchor_ok"] is True
+
+    # Certifier refuses any sentinel receipt whose last gate record has p15_ok != True
+    assert c_mod.check_sentinel_p15_gate({"gates": {"p15_ok": None}})["pass"] is False
+    assert c_mod.check_sentinel_p15_gate({"gates": {"p15_ok": False}})["pass"] is False
+    assert c_mod.check_sentinel_p15_gate({"gates": {"p15_ok": "undefined"}})["pass"] is False
+    assert c_mod.check_sentinel_p15_gate({"gates": {"p15_ok": True}, "freerun_15x_n_pauses": 21})["pass"] is True

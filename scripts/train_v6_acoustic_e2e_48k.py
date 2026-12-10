@@ -582,23 +582,30 @@ def clamp_rho(sched: Any, floor: float, top: float) -> float:
 def gate_decision(
     *, anchor_l1: float, anchor_base: float | None, p15_ms: float | None, p15_base: float | None,
     ctc: float | None, ctc_base: float | None, anchor_tol: float, p15_target_ms: float, p15_tol: float,
-    ctc_tol: float, ctc_abs_max: float,
+    ctc_tol: float, ctc_abs_max: float, p15_n_pauses: int | None = None,
 ) -> dict[str, Any]:
     """Pass/fail for the anchor and content gates, relative to this run's own step-0 values.
 
     * anchor: copy-synth mel L1 may not rise more than `anchor_tol` over its step-0 value.
-    * pause: the 1.5x sentence-pause median passes when it reaches `p15_target_ms`, or when it
-      has not shrunk by more than `p15_tol` from step 0 (a warm start that begins below the
-      target is not failed for where it began).
+    * pause (RT-67 fail-closed): the 1.5x sentence-pause median passes ONLY when measured and
+      >= min(p15_target_ms, p15_base * (1 - p15_tol)). When p15_ms is None with p15_n_pauses == 0
+      (pause collapse), p15_ok=False (reason='no_pauses'); when p15_ms is None due to measurement
+      unavailability, p15_ok='undefined' (HOLD). Neither passes anchor_ok.
     * content: free-run CTC NLL may not rise more than `ctc_tol` over step 0, and never above
       `ctc_abs_max`.
-    A gate with no measurement is reported as `None` and does not fail the step.
     """
     out: dict[str, Any] = {}
     l1_ok = math.isfinite(anchor_l1) and (anchor_base is None or anchor_l1 <= anchor_base * (1.0 + anchor_tol) + 0.05)
     out["anchor_l1_ok"] = bool(l1_ok)
+    if p15_n_pauses is not None:
+        out["p15_n_pauses"] = int(p15_n_pauses)
     if p15_ms is None:
-        out["p15_ok"] = None
+        if p15_n_pauses == 0:
+            out["p15_ok"] = False
+            out["p15_reason"] = "no_pauses"
+        else:
+            out["p15_ok"] = "undefined"
+            out["p15_reason"] = "measurement_unavailable"
     else:
         floor_ms = p15_target_ms if p15_base is None else min(p15_target_ms, p15_base * (1.0 - p15_tol))
         out["p15_ok"] = bool(p15_ms >= floor_ms)
@@ -609,7 +616,7 @@ def gate_decision(
         lim = ctc_abs_max if ctc_base is None else min(ctc_abs_max, ctc_base * (1.0 + ctc_tol) + 0.10)
         out["ctc_ok"] = bool(math.isfinite(ctc) and ctc <= lim)
         out["ctc_limit"] = round(float(lim), 4)
-    out["anchor_ok"] = bool(l1_ok and out["p15_ok"] is not False)
+    out["anchor_ok"] = bool(l1_ok and out["p15_ok"] is True)
     out["wer_ok"] = bool(out["ctc_ok"] is not False)
     return out
 
@@ -2030,6 +2037,7 @@ def main() -> None:
         gates = gate_decision(
             anchor_l1=cur_anchor_l1, anchor_base=gate_base["anchor_l1"],
             p15_ms=p15_med_ms, p15_base=gate_base["p15_ms"],
+            p15_n_pauses=len(cdev_p15_ms),
             ctc=ctc_mean, ctc_base=gate_base["ctc"],
             anchor_tol=args.gate_anchor_tol, p15_target_ms=args.gate_p15_target_ms, p15_tol=args.gate_p15_tol,
             ctc_tol=args.gate_ctc_tol, ctc_abs_max=args.gate_ctc_max,
@@ -2177,6 +2185,7 @@ def main() -> None:
             "transfer_ratio_min": t_agg,
             "transfer_min": args.transfer_min,
             "anchor_mel_l1": round(cur_anchor_l1, 4) if math.isfinite(cur_anchor_l1) else None,
+            "freerun_15x_n_pauses": len(cdev_p15_ms),
             "freerun_15x_pause_median_ms": round(p15_med_ms, 1) if p15_med_ms is not None else None,
             "freerun_15x_n_pauses": len(cdev_p15_ms),
             "freerun_1x_ctc_mean": round(ctc_mean, 4) if ctc_mean is not None else None,

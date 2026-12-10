@@ -876,6 +876,51 @@ def check_audit_noise_integrity(
     }
 
 
+def check_sentinel_p15_gate(
+    sentinel_receipt: dict[str, Any] | list[dict[str, Any]] | Path | str | None,
+) -> dict[str, Any]:
+    """RT-67: Refuse a candidate whose last gate record in sentinel_receipt has `p15_ok` not True."""
+    raw: Any = None
+    if isinstance(sentinel_receipt, (str, Path)):
+        if not str(sentinel_receipt).strip():
+            return {"checked": False, "pass": True, "reason": "no_sentinel_receipt_provided"}
+        p = Path(sentinel_receipt)
+        if not p.is_file():
+            return {"checked": True, "pass": False, "reason": f"missing_sentinel_receipt:{p}"}
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    elif isinstance(sentinel_receipt, (dict, list)):
+        raw = sentinel_receipt
+    else:
+        return {"checked": False, "pass": True, "reason": "no_sentinel_receipt_provided"}
+
+    last_rec: dict[str, Any] | None = None
+    if isinstance(raw, list):
+        for item in reversed(raw):
+            if isinstance(item, dict):
+                last_rec = item
+                break
+    elif isinstance(raw, dict):
+        hist = raw.get("history")
+        if isinstance(hist, list) and hist and isinstance(hist[-1], dict):
+            last_rec = hist[-1]
+        else:
+            last_rec = raw
+    if last_rec is None:
+        return {"checked": True, "pass": False, "reason": "rt67_empty_sentinel_receipt"}
+
+    gates_obj = last_rec.get("gates") if isinstance(last_rec.get("gates"), dict) else last_rec
+    p15_ok = gates_obj.get("p15_ok") if isinstance(gates_obj, dict) else None
+    passed = p15_ok is True
+    return {
+        "checked": True,
+        "pass": passed,
+        "p15_ok": p15_ok,
+        "p15_n_pauses": last_rec.get("freerun_15x_n_pauses", gates_obj.get("p15_n_pauses") if isinstance(gates_obj, dict) else None),
+        "p15_median_ms": last_rec.get("freerun_15x_pause_median_ms"),
+        "reason": "ok" if passed else f"rt67_fail_closed:p15_ok={p15_ok!r}",
+    }
+
+
 def check_heldout_non_regression(
     cand_score: float | None,
     cand_ci95: list[float] | tuple[float, float] | None,
@@ -1697,6 +1742,7 @@ def certify_single_track(
         v3_summary=v3_res,
     )
 
+    p15_gate_check = check_sentinel_p15_gate(sentinel_receipt)
     failed_gates: list[str] = []
     if not verify_res.get("pass"):
         failed_gates.append("rust.xsr_verify")
@@ -1706,6 +1752,8 @@ def certify_single_track(
         failed_gates.append("rust.ldd_zero_python_onnx_blas")
     if not gate_res.get("pass"):
         failed_gates.append("eval_v6_gate.pass")
+    if p15_gate_check.get("checked") and not p15_gate_check.get("pass"):
+        failed_gates.append(str(p15_gate_check.get("reason") or "rt67_fail_closed:p15_ok_not_true"))
     if v3_err is not None:
         failed_gates.append(f"v3_receipt_error:{v3_err}")
 
