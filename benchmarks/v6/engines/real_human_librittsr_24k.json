@@ -38,13 +38,31 @@
     "audible_ttfa_ms": null
   },
   "v6_super_loss": {
-    "formula_version": "xsr.hpl_v6_superloss/v2",
-    "formula_version_sha256": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
-    "composite_score": null,
-    "composite_ci95": null,
-    "heldout_composite_score": null,
-    "heldout_ci95": null,
-    "term_breakdown": null,
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.1531,
+    "composite_ci95": [
+      0.1416,
+      0.1784
+    ],
+    "heldout_composite_score": 0.0424,
+    "heldout_ci95": [
+      0.027,
+      0.0597
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.0,
+      "term_cyc_clock": 0.0,
+      "term_glottal_micro": 0.044,
+      "term_onset_sharp": 0.0,
+      "term_pct_bandpass": 0.0788,
+      "term_psht": 0.0,
+      "term_midband_sharp": 0.0,
+      "term_frication_air_mod": 0.0143,
+      "term_utmos": 0.0161,
+      "term_wer": 0.0
+    },
     "tier_a_common_band": {
       "clock_s_10ms": 0.012,
       "max_clock_s_hop_sweep": 0.02034,
@@ -63,44 +81,55 @@
       "psht_periodicity_2_4k": 0.306,
       "midband_cepstral_sharpness": 4.146,
       "pct_joint_coupling_dist": 0.3153,
-      "glottal_lpr_kurtosis_dist": 0.0
+      "glottal_lpr_kurtosis_dist": 0.0,
+      "onset_rise20_ms_med": 1.556,
+      "onset_pre_echo_db_med": 0.2393,
+      "lpc_phase_var_med": 0.3756,
+      "glottal_asym_med": 0.7129,
+      "cycle_jitter_pct_med": 0.1582,
+      "cycle_shimmer_db_med": 0.059,
+      "glottal_micro_dist": 0.4395,
+      "pct_bandpass_dist": 0.7879,
+      "mod_gt_12_5hz_share": 0.1209
     },
     "tier_b_studio_fullband": null
   },
   "anti_goodhart_sentinel": {
     "excluded_from_training_target": true,
-    "sentinel_version": null,
-    "frozen_sentinel_p_human": null,
+    "sentinel_version": "sentinel_common_v6",
+    "frozen_sentinel_p_human": 0.3162,
+    "sentinel_eval_protocol": "loco_fold_holdout_librittsr",
+    "sentinel_out_of_sample": true,
     "jpc_frozen_p_human_mean": null,
     "jpc_frozen_p_human_median": null
   },
   "perceptual": {
-    "utmos22_mean": null,
-    "utmos22_median": null,
-    "utmos22_p10": null,
-    "utmos22_max": null,
-    "utmos_judge": null,
-    "utmos_judge_version": null,
-    "wer_pct": null,
-    "wer_judge": null,
-    "wer_judge_version": null
+    "utmos22_mean": 4.2579,
+    "utmos22_median": 4.3078,
+    "utmos22_p10": 3.9888,
+    "utmos22_max": 4.4969,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": "torch==2.10.0+cu128;tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": 1.55,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "faster-whisper==1.2.1;hf_rev=0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
   },
   "provenance": {
-    "measured_utc": "2026-12-09T21:42:02Z",
-    "git_sha": "0131003",
+    "measured_utc": "2026-12-10T00:19:02Z",
+    "git_sha": "1b7d49e",
     "host_os_arch": "Linux/x86_64",
-    "host_tag": "xbabe3",
-    "scoring_mode": "v5_migrated_pending_wav_rescore",
-    "source_receipt_path": "/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/real_human_librittsr_24k",
+    "host_tag": "xbabe0",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/dev/shm/xsr_v6_eval/half_a_stage/real_human_librittsr_24k",
     "wav_manifest_sha256": "7c5682f54ef07ad799ad7840a43176654e5e19cd3c1a049cb5104806661f6f59",
     "uid_list_sha256": "4327d532a15c88383fc2b2a1e6dfaa68db63187ead33ae92781ef5c0f6aac378",
-    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/real_human_librittsr_24k.sha256.tsv",
-    "anchor_set_sha256": "985c3acafb30e8b9f4100aff7cc5e0501cc4c69aad00ac90189cadafd13b4e88",
+    "clip_manifest_path": "/dev/shm/xsr_v6_eval/out_half_a/clip_manifests/real_human_librittsr_24k.sha256.tsv",
+    "anchor_set_sha256": "27d865acfd5bea3a522ef8462428f5df61048e86e697270757cf79898ca4427d",
     "anchor_corpus_ids": [
       "hifitts"
     ],
     "n_anchor_speakers": 3,
-    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (632.7s) on host 'xbabe3' (q05-q95 anchors: hifitts, 3 spk, Jenny excluded)."
+    "notes": "Ranked waveform_measured on 100 clips (632.7s) on host 'xbabe0' (q05-q95 anchors: hifitts, 3 spk, Jenny excluded)."
   },
   "economics": null
 }

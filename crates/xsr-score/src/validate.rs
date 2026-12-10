@@ -541,7 +541,7 @@ pub fn validate_receipts(
                 humans.len()
             ));
         }
-        for h in humans {
+        for h in &humans {
             let id = h.at("engine_id").py_str();
             let ta = h.path(&["v6_super_loss", "tier_a_common_band"]);
             let prov = h.at("provenance");
@@ -561,8 +561,12 @@ pub fn validate_receipts(
                     "strict: real_human {id} has no max_env_prom_db_60_250hz"
                 )),
             }
-            if opts.require_ranked_humans || any_ranked {
-                if prov.at("scoring_mode").as_str() != Some(MODE_MEASURED) {
+            // --require-ranked-humans still demands every human. Once any row is
+            // ranked, a measured human is ceiling-checked, and an explicitly
+            // unranked human may stay pending if two others are measured.
+            let measured = prov.at("scoring_mode").as_str() == Some(MODE_MEASURED);
+            if opts.require_ranked_humans || (any_ranked && measured) {
+                if !measured {
                     errors.push(format!("strict: real_human {id} must be waveform_measured once any entry is ranked"));
                     continue;
                 }
@@ -573,6 +577,22 @@ pub fn validate_receipts(
                         cs.py_str()
                     ));
                 }
+            }
+        }
+        if any_ranked && !opts.require_ranked_humans {
+            let n_measured = humans
+                .iter()
+                .filter(|h| {
+                    let measured =
+                        h.at("provenance").at("scoring_mode").as_str() == Some(MODE_MEASURED);
+                    let cs = h.path(&["v6_super_loss", "composite_score"]);
+                    measured && number(cs).is_some()
+                })
+                .count();
+            if n_measured < 2 {
+                errors.push(format!(
+                    "strict: a ranked roster needs at least 2 waveform-measured human references (found {n_measured})"
+                ));
             }
         }
         if let Some(roster) = opts.earlier_roster {

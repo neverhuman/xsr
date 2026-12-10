@@ -20,7 +20,7 @@
   },
   "performance": {
     "hardware_class": "cpu_1core",
-    "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "host_device": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))",
     "threads": 1,
     "streaming": false,
     "rtfx_med": 1.575,
@@ -30,7 +30,7 @@
     "true_ttfa_ms_med": 3343.95,
     "peak_rss_mb": 620.7,
     "artifact_mb": 188.69,
-    "speed_host_cpu_model": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX 64-Cores)",
+    "speed_host_cpu_model": "xbabe1 (AMD Ryzen Threadripper PRO 3995WX (Zen 2))",
     "speed_protocol": "1-thread taskset pinned core",
     "foreign_load_pct": null,
     "speed_run_id": null,
@@ -38,13 +38,31 @@
     "audible_ttfa_ms": 3343.95
   },
   "v6_super_loss": {
-    "formula_version": "xsr.hpl_v6_superloss/v2",
-    "formula_version_sha256": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
-    "composite_score": null,
-    "composite_ci95": null,
-    "heldout_composite_score": null,
-    "heldout_ci95": null,
-    "term_breakdown": null,
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.4143,
+    "composite_ci95": [
+      0.3755,
+      0.4699
+    ],
+    "heldout_composite_score": 0.4239,
+    "heldout_ci95": [
+      0.3003,
+      0.5393
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.0129,
+      "term_cyc_clock": 0.0,
+      "term_glottal_micro": 0.0025,
+      "term_onset_sharp": 0.0894,
+      "term_pct_bandpass": 0.0854,
+      "term_psht": 0.0,
+      "term_midband_sharp": 0.0514,
+      "term_frication_air_mod": 0.0117,
+      "term_utmos": 0.05,
+      "term_wer": 0.1111
+    },
     "tier_a_common_band": {
       "clock_s_10ms": 0.00475,
       "max_clock_s_hop_sweep": 0.00896,
@@ -63,45 +81,56 @@
       "psht_periodicity_2_4k": 0.479,
       "midband_cepstral_sharpness": 2.838,
       "pct_joint_coupling_dist": 0.6924,
-      "glottal_lpr_kurtosis_dist": 0.0
+      "glottal_lpr_kurtosis_dist": 0.0,
+      "onset_rise20_ms_med": 4.0834,
+      "onset_pre_echo_db_med": 1.7018,
+      "lpc_phase_var_med": 0.3935,
+      "glottal_asym_med": 1.2954,
+      "cycle_jitter_pct_med": 0.2354,
+      "cycle_shimmer_db_med": 0.0855,
+      "glottal_micro_dist": 0.0246,
+      "pct_bandpass_dist": 0.8537,
+      "mod_gt_12_5hz_share": 0.1042
     },
     "tier_b_studio_fullband": null
   },
   "anti_goodhart_sentinel": {
     "excluded_from_training_target": true,
-    "sentinel_version": null,
-    "frozen_sentinel_p_human": null,
+    "sentinel_version": "sentinel_common_v6",
+    "frozen_sentinel_p_human": 0.362,
+    "sentinel_eval_protocol": "group5_crossfit_fold3_held_out",
+    "sentinel_out_of_sample": true,
     "jpc_frozen_p_human_mean": null,
     "jpc_frozen_p_human_median": null
   },
   "perceptual": {
-    "utmos22_mean": null,
-    "utmos22_median": null,
-    "utmos22_p10": null,
-    "utmos22_max": null,
-    "utmos_judge": null,
-    "utmos_judge_version": null,
-    "wer_pct": null,
-    "wer_judge": null,
-    "wer_judge_version": null
+    "utmos22_mean": 4.0644,
+    "utmos22_median": 4.0886,
+    "utmos22_p10": 3.8639,
+    "utmos22_max": 4.3041,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": "torch==2.10.0+cu128;tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": 7.468,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "faster-whisper==1.2.1;hf_rev=0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
   },
   "provenance": {
-    "measured_utc": "2026-12-09T21:42:02Z",
-    "git_sha": "0131003",
+    "measured_utc": "2026-12-10T01:10:59Z",
+    "git_sha": "1b7d49e",
     "host_os_arch": "Linux/x86_64",
-    "host_tag": "xbabe3",
-    "scoring_mode": "v5_migrated_pending_wav_rescore",
-    "source_receipt_path": "/mnt/xbabe3-external/xsr/v6_studio/bench_wavs/vits_vctk_sherpa",
+    "host_tag": "xbabe0",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/dev/shm/xsr_v6_eval/half_a_stage/vits_vctk_sherpa",
     "wav_manifest_sha256": "b394e1277099acaf28d209be9156a88e195fd05a7dd8cc170e48739b97db4aa6",
     "uid_list_sha256": "3cfc50cfe5544ee94de2dab6942ba2b17d19e66e1db1e985ea637f1cec9a9a80",
-    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/vits_vctk_sherpa.sha256.tsv",
-    "anchor_set_sha256": "8b430faf547e1d2fbc6861e56e799d2df1182a277fa52521c0ce317fa03cec0b",
+    "clip_manifest_path": "/dev/shm/xsr_v6_eval/out_half_a/clip_manifests/vits_vctk_sherpa.sha256.tsv",
+    "anchor_set_sha256": "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2",
     "anchor_corpus_ids": [
       "hifitts",
       "librittsr"
     ],
     "n_anchor_speakers": 40,
-    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (485.4s) on host 'xbabe3' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
+    "notes": "Ranked waveform_measured on 100 clips (485.4s) on host 'xbabe0' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
   },
   "economics": {
     "economics_method": "modelled_assumed_platform_tdp_w",

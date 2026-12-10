@@ -1,13 +1,13 @@
 {
   "schema_version": "xsr.tts_benchmark_entry/v6",
   "engine_id": "phonon_31m",
-  "display_name": "Phonon-31M (ONNX)",
+  "display_name": "Phonon-31M (Q8 GGUF)",
   "category": "oss_cpu",
   "architecture": {
     "family": "Non-AR Compact Acoustic",
     "vocoder_type": "Neural Vocoder (24 kHz)",
     "params_m": 31.0,
-    "precision": "FP32 ONNX",
+    "precision": "Q8 GGUF",
     "license": "Apache-2.0",
     "source_id": "phonon-31m"
   },
@@ -38,13 +38,31 @@
     "audible_ttfa_ms": 156.53
   },
   "v6_super_loss": {
-    "formula_version": "xsr.hpl_v6_superloss/v2",
-    "formula_version_sha256": "a6197d19ef238a59cd0e8ad5881e53b83268f0513442f8c730aa33c027408b2e",
-    "composite_score": null,
-    "composite_ci95": null,
-    "heldout_composite_score": null,
-    "heldout_ci95": null,
-    "term_breakdown": null,
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.26,
+    "composite_ci95": [
+      0.2386,
+      0.2809
+    ],
+    "heldout_composite_score": 0.0,
+    "heldout_ci95": [
+      0.0,
+      0.0272
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.1574,
+      "term_cyc_clock": 0.0,
+      "term_glottal_micro": 0.0,
+      "term_onset_sharp": 0.0333,
+      "term_pct_bandpass": 0.0597,
+      "term_psht": 0.0,
+      "term_midband_sharp": 0.0,
+      "term_frication_air_mod": 0.0096,
+      "term_utmos": 0.0,
+      "term_wer": 0.0
+    },
     "tier_a_common_band": {
       "clock_s_10ms": 0.01023,
       "max_clock_s_hop_sweep": 0.01941,
@@ -63,14 +81,25 @@
       "psht_periodicity_2_4k": 0.2599,
       "midband_cepstral_sharpness": 4.642,
       "pct_joint_coupling_dist": 0.2146,
-      "glottal_lpr_kurtosis_dist": 0.0
+      "glottal_lpr_kurtosis_dist": 0.0,
+      "onset_rise20_ms_med": 3.1754,
+      "onset_pre_echo_db_med": -0.8002,
+      "lpc_phase_var_med": 0.3712,
+      "glottal_asym_med": 0.9885,
+      "cycle_jitter_pct_med": 0.2005,
+      "cycle_shimmer_db_med": 0.0831,
+      "glottal_micro_dist": 0.0,
+      "pct_bandpass_dist": 0.5965,
+      "mod_gt_12_5hz_share": 0.0945
     },
     "tier_b_studio_fullband": null
   },
   "anti_goodhart_sentinel": {
     "excluded_from_training_target": true,
-    "sentinel_version": null,
-    "frozen_sentinel_p_human": null,
+    "sentinel_version": "sentinel_common_v6",
+    "frozen_sentinel_p_human": 0.3473,
+    "sentinel_eval_protocol": "group5_crossfit_fold0_held_out",
+    "sentinel_out_of_sample": true,
     "jpc_frozen_p_human_mean": null,
     "jpc_frozen_p_human_median": null
   },
@@ -80,28 +109,28 @@
     "utmos22_p10": 4.3383,
     "utmos22_max": 4.4995,
     "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
-    "utmos_judge_version": "tarepan/SpeechMOS:v1.2.0",
-    "wer_pct": null,
-    "wer_judge": null,
-    "wer_judge_version": null
+    "utmos_judge_version": "torch==2.7.0;tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": 3.019,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "faster-whisper==1.2.1;hf_rev=0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
   },
   "provenance": {
-    "measured_utc": "2026-12-09T21:42:02Z",
-    "git_sha": "0131003",
+    "measured_utc": "2026-12-10T01:33:53Z",
+    "git_sha": "1b7d49e",
     "host_os_arch": "Linux/x86_64",
-    "host_tag": "xbabe3",
-    "scoring_mode": "v5_migrated_pending_wav_rescore",
-    "source_receipt_path": "/mnt/xbabe3-external/xsr/bench/wavs_m4max_cased/phonon_31m/dev_clean100_cased",
+    "host_tag": "xbabe2",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/mnt/jope-archive/xsr_v6_halfb_stage/phonon_31m",
     "wav_manifest_sha256": "c7bffe9087bcbb331972ddafcd67e3bc09fe8f0d9d22b5f97a5c27f180a356c1",
     "uid_list_sha256": "3cfc50cfe5544ee94de2dab6942ba2b17d19e66e1db1e985ea637f1cec9a9a80",
-    "clip_manifest_path": "/mnt/xbabe3-external/xsr/v6_studio/bench/clip_manifests/phonon_31m.sha256.tsv",
-    "anchor_set_sha256": "8b430faf547e1d2fbc6861e56e799d2df1182a277fa52521c0ce317fa03cec0b",
+    "clip_manifest_path": "/mnt/jope-archive/xsr_v6_halfb_scorer/clip_manifests/phonon_31m.sha256.tsv",
+    "anchor_set_sha256": "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2",
     "anchor_corpus_ids": [
       "hifitts",
       "librittsr"
     ],
     "n_anchor_speakers": 40,
-    "notes": "Waveform physics measured; pending pinned-judge perceptual rescore on 100 clips (577.5s) on host 'xbabe3' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
+    "notes": "Ranked waveform_measured on 100 clips (577.5s) on host 'xbabe2' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded)."
   },
   "economics": {
     "economics_method": "modelled_assumed_platform_tdp_w",
