@@ -732,6 +732,63 @@ def apply_decoupled_l2sp(
     return math.sqrt(max(0.0, d2))
 
 
+def apply_freeze_prefixes(
+    ac: nn.Module,
+    voc: nn.Module | None,
+    raw_prefixes: str,
+) -> dict[str, Any]:
+    """Freeze parameters matching comma-separated module/parameter prefixes (fail-closed if any matches 0).
+
+    Prefixes match either exact parameter names, dotted module prefixes (e.g. `prosody_flow` matches
+    `prosody_flow.blocks.0.weight`), or `vocoder.<prefix>` to target the vocoder explicitly.
+    """
+    prefixes = [p.strip() for p in str(raw_prefixes or "").split(",") if p.strip()]
+    if not prefixes:
+        return {"prefixes": [], "n_tensors": 0, "n_params": 0, "frozen_names": []}
+
+    def _matches(full_name: str, pref: str) -> bool:
+        p = pref.rstrip(".")
+        return full_name == p or full_name.startswith(p + ".")
+
+    frozen_names: list[str] = []
+    frozen_params = 0
+    matched_per_prefix: dict[str, int] = {p: 0 for p in prefixes}
+
+    for name, param in ac.named_parameters():
+        hits = [p for p in prefixes if not p.startswith("vocoder.") and _matches(name, p)]
+        if hits:
+            param.requires_grad_(False)
+            frozen_names.append(name)
+            frozen_params += int(param.numel())
+            for h in hits:
+                matched_per_prefix[h] += 1
+
+    if voc is not None:
+        for name, param in voc.named_parameters():
+            hits = [
+                p for p in prefixes
+                if (p.startswith("vocoder.") and _matches(name, p[len("vocoder."):]))
+            ]
+            if hits:
+                param.requires_grad_(False)
+                frozen_names.append(f"vocoder.{name}")
+                frozen_params += int(param.numel())
+                for h in hits:
+                    matched_per_prefix[h] += 1
+
+    unmatched = [p for p, cnt in matched_per_prefix.items() if cnt == 0]
+    if unmatched:
+        raise ValueError(
+            f"fail-closed: --freeze-prefixes matched 0 parameters for prefix(es): {unmatched}"
+        )
+    return {
+        "prefixes": prefixes,
+        "n_tensors": len(frozen_names),
+        "n_params": frozen_params,
+        "frozen_names": sorted(frozen_names),
+    }
+
+
 class GroupLrCoreOnlyAdamW:
     """`CoreOnlyAdamWController` with one learning-rate multiplier per parameter tensor.
 
@@ -1440,6 +1497,8 @@ def main() -> None:
                     help="v6.1: weight on 2-step student rollout + temporal mel-velocity/accel matching against mel_gt (0=off)")
     ap.add_argument("--freeze-non-flow", action="store_true",
                     help="Stage 2 only: freeze all acoustic params except flow_refiner and distill 2-step flow in strict FP32")
+    ap.add_argument("--freeze-prefixes", default="",
+                    help="Stage 2/3: comma-separated module/param prefixes to freeze bit-exact (e.g. prosody_flow,prosody_proj,dur_flow,clause_plan_flow; prefix with vocoder. for vocoder). Fail-closed if any prefix matches 0 params.")
     ap.add_argument("--gate-anchor-tol", type=float, default=0.05, help="Allowed relative rise of controller_dev copy-synth mel L1 over step 0")
     ap.add_argument("--gate-p15-target-ms", type=float, default=140.0, help="1.5x sentence-pause median that always passes the pause gate")
     ap.add_argument("--gate-p15-tol", type=float, default=0.10, help="Allowed relative shrink of the 1.5x pause median versus step 0")
@@ -1850,6 +1909,14 @@ def main() -> None:
                 n_tr += p.numel()
         print(f"[{tag}] --freeze-non-flow: training ONLY flow_refiner ({n_tr:,} params) in strict FP32", flush=True)
 
+    freeze_meta = apply_freeze_prefixes(ac, voc, args.freeze_prefixes)
+    if freeze_meta["n_tensors"] > 0:
+        print(
+            f"[{tag}] --freeze-prefixes {freeze_meta['prefixes']}: froze "
+            f"{freeze_meta['n_tensors']} tensors ({freeze_meta['n_params']:,} params) bit-exact",
+            flush=True,
+        )
+
     # FullParameterBudgetController + earned RhoSchedule over the full trainable generator union
     ac_params = [p for p in ac.parameters() if p.requires_grad]
     voc_params = [p for p in voc.parameters() if p.requires_grad] if voc is not None else []
@@ -2163,6 +2230,7 @@ def main() -> None:
         "min_phase_prior": float(args.min_phase_prior),
         "env2ms_weight": float(args.env2ms_weight),
         "l2sp": l2sp_meta,
+        "freeze": freeze_meta,
         "rho": {"rho0": rho_sched.rho, "floor": args.rho_floor, "target": rho_top, "ladder": rho_ladder,
                 "transfer_min": args.transfer_min},
         "gates": {"anchor_tol": args.gate_anchor_tol, "p15_target_ms": args.gate_p15_target_ms,
@@ -3513,6 +3581,7 @@ def main() -> None:
         aux_share = 0.0
         g0_norm_pre_clip: float | None = None
         stale_vs_fresh_cos: float | None = None
+        did_opt_step = False
         if core_only_opt is not None:
             if args.grad_clip > 0.0:
                 g0, g0_norm_pre_clip = clip_grad_list_norm(g0, args.grad_clip)
@@ -3523,6 +3592,7 @@ def main() -> None:
                 fam_grads = {k: clip_grad_list_norm(v, args.grad_clip)[0] for k, v in fam_grads.items()}
             core_only_opt.lr = args.lr * _lr_mult(step)
             co_info = core_only_opt.step(g0, fam_grads, protected=protected)
+            did_opt_step = not bool(co_info.get("skipped"))
             ctrl_reason = str(co_info.get("reason") if co_info.get("skipped") else co_info.get("cone_reason", "core_only_ok"))
             ctrl_B = float(co_info.get("B", 0.0))
             d0n = float(co_info.get("delta0_norm", 0.0))
@@ -3580,10 +3650,11 @@ def main() -> None:
                     g0_norm_pre_clip = float(torch.nn.utils.clip_grad_norm_(gen_params, args.grad_clip))
                 opt_g.step()
                 sched_g.step()
+                did_opt_step = True
 
         l2sp_ac_dist: float | None = None
         l2sp_voc_dist: float | None = None
-        if l2sp_ac_refs or l2sp_voc_refs:
+        if did_opt_step and (l2sp_ac_refs or l2sp_voc_refs):
             lr_ac_cur = (
                 float(core_only_opt.lr)
                 if core_only_opt is not None
@@ -3599,15 +3670,17 @@ def main() -> None:
             if l2sp_voc_refs:
                 l2sp_voc_dist = apply_decoupled_l2sp(l2sp_voc_refs, lr_voc_cur, args.l2sp_vocoder)
 
-        # EMA + buffer sync + Pure Convex SWA updates
+        # EMA + buffer sync + Pure Convex SWA updates (frozen params remain bit-exact to init)
         with torch.no_grad():
             ema_d = 0.995 if step < 2000 else 0.999
             for pe, p in zip(ac_ema.parameters(), ac.parameters()):
-                pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
+                if p.requires_grad:
+                    pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
             sync_ema_buffers(ac_ema, ac)
             if voc is not None and voc_ema is not None:
                 for pe, p in zip(voc_ema.parameters(), voc.parameters()):
-                    pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
+                    if p.requires_grad:
+                        pe.mul_(ema_d).add_(p, alpha=1.0 - ema_d)
                 sync_ema_buffers(voc_ema, voc)
             if args.swa_start > 0 and (step + 1) >= args.swa_start and ((step + 1) % args.swa_every == 0):
                 swa_count += 1
