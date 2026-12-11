@@ -694,6 +694,44 @@ def set_pct_weight(suite: nn.Module, w_pct: float) -> str:
     return "f5_coupling.w_pct"
 
 
+def build_l2sp_anchor_refs(
+    model: nn.Module, anchor_sd: dict[str, torch.Tensor], device: torch.device
+) -> list[tuple[torch.nn.Parameter, torch.Tensor]]:
+    """Pair every trainable floating-point parameter with its detached anchor tensor on `device`."""
+    refs: list[tuple[torch.nn.Parameter, torch.Tensor]] = []
+    for name, p in model.named_parameters():
+        if not p.requires_grad or not p.is_floating_point():
+            continue
+        t = anchor_sd.get(name)
+        if t is None or tuple(t.shape) != tuple(p.shape):
+            continue
+        refs.append((p, t.detach().to(device=device, dtype=p.dtype).clone()))
+    return refs
+
+
+@torch.no_grad()
+def apply_decoupled_l2sp(
+    refs: list[tuple[torch.nn.Parameter, torch.Tensor]],
+    lr_cur: float,
+    lam: float,
+    max_step_frac: float = 0.05,
+) -> float:
+    """Apply decoupled L2-SP elastic pullback: p <- p - min(max_step_frac, lr_cur * lam) * (p - ref).
+
+    Returns the post-update L2 distance ||theta - theta_anchor||_2 (0.0 when refs is empty).
+    """
+    if not refs:
+        return 0.0
+    step_frac = min(float(max_step_frac), max(0.0, float(lr_cur) * float(lam)))
+    d2 = 0.0
+    for p, ref in refs:
+        if step_frac > 0.0:
+            p.add_(p - ref, alpha=-step_frac)
+        diff = (p - ref).float()
+        d2 += float((diff * diff).sum().item())
+    return math.sqrt(max(0.0, d2))
+
+
 class GroupLrCoreOnlyAdamW:
     """`CoreOnlyAdamWController` with one learning-rate multiplier per parameter tensor.
 
@@ -1362,6 +1400,9 @@ def main() -> None:
     ap.add_argument("--warmstart-v5-acoustic", default="", help="Warm-start Track B acoustic from v5 champion weights")
     ap.add_argument("--warmstart-v5-vocoder", default="", help="Warm-start Track B vocoder from v5 champion weights")
     ap.add_argument("--diloco-anchor", default="", help="DiLoCo anchor E2E checkpoint for delta tracking")
+    ap.add_argument("--l2sp-anchor", default="", help="Stage 3b: anchor checkpoint (e.g. Kestrel EMA) for decoupled L2-SP elastic regularization toward anchor weights")
+    ap.add_argument("--l2sp-acoustic", type=float, default=0.0, help="Decoupled L2-SP strength on acoustic params (per-step pullback = min(0.05, lr_ac * l2sp_acoustic))")
+    ap.add_argument("--l2sp-vocoder", type=float, default=0.0, help="Decoupled L2-SP strength on vocoder params (per-step pullback = min(0.05, lr_voc * l2sp_vocoder))")
     ap.add_argument("--worker-id", default="worker0")
     ap.add_argument("--init-disc", default="", help="Stage 3: warm-start discriminators from a checkpoint holding disc_bs/disc_tri (e.g. vocos_v6_latest.pt)")
     ap.add_argument("--resume", default="", help="Checkpoint to resume (fail-closed if missing), or 'auto' = <out-dir>/e2e_stage{N}_v6_latest.pt when it exists")
@@ -1878,6 +1919,53 @@ def main() -> None:
         g_groups.append({"params": voc_params, "lr": args.voc_lr})
     opt_g = torch.optim.AdamW(g_groups, betas=adam_betas, weight_decay=1e-4)
 
+    l2sp_ac_refs: list[tuple[torch.nn.Parameter, torch.Tensor]] = []
+    l2sp_voc_refs: list[tuple[torch.nn.Parameter, torch.Tensor]] = []
+    l2sp_meta: dict[str, Any] = {
+        "anchor": "", "anchor_sha256": None,
+        "acoustic": float(args.l2sp_acoustic), "vocoder": float(args.l2sp_vocoder),
+        "matched_acoustic": 0, "matched_vocoder": 0,
+    }
+    if args.l2sp_anchor:
+        if not os.path.isfile(args.l2sp_anchor):
+            raise FileNotFoundError(f"--l2sp-anchor not found (fail-closed): {args.l2sp_anchor}")
+        l2ck = torch.load(args.l2sp_anchor, map_location="cpu", weights_only=False)
+        l2_ac_sd = next((l2ck.get(k) for k in ("ema", "acoustic", "model") if _is_state_dict(l2ck.get(k))), None)
+        l2_voc_sd = next((l2ck.get(k) for k in ("vocoder_ema", "vocoder") if _is_state_dict(l2ck.get(k))), None)
+        if args.l2sp_acoustic > 0.0:
+            if l2_ac_sd is None:
+                raise RuntimeError(f"fail-closed: --l2sp-anchor {args.l2sp_anchor} holds no acoustic state_dict")
+            l2sp_ac_refs = build_l2sp_anchor_refs(ac, l2_ac_sd, device)
+            n_ac_fp = sum(1 for p in ac.parameters() if p.requires_grad and p.is_floating_point())
+            if len(l2sp_ac_refs) < int(0.9 * max(1, n_ac_fp)):
+                raise RuntimeError(f"fail-closed: --l2sp-anchor matched only {len(l2sp_ac_refs)}/{n_ac_fp} acoustic params")
+        if voc is not None and args.l2sp_vocoder > 0.0:
+            if l2_voc_sd is None:
+                raise RuntimeError(f"fail-closed: --l2sp-anchor {args.l2sp_anchor} holds no vocoder state_dict")
+            l2sp_voc_refs = build_l2sp_anchor_refs(voc, l2_voc_sd, device)
+            n_voc_fp = sum(1 for p in voc.parameters() if p.requires_grad and p.is_floating_point())
+            if len(l2sp_voc_refs) < int(0.9 * max(1, n_voc_fp)):
+                raise RuntimeError(f"fail-closed: --l2sp-anchor matched only {len(l2sp_voc_refs)}/{n_voc_fp} vocoder params")
+        h_l2 = hashlib.sha256()
+        with open(args.l2sp_anchor, "rb") as _lf:
+            for _chunk in iter(lambda: _lf.read(1 << 20), b""):
+                h_l2.update(_chunk)
+        l2sp_meta = {
+            "anchor": args.l2sp_anchor,
+            "anchor_sha256": h_l2.hexdigest(),
+            "acoustic": float(args.l2sp_acoustic),
+            "vocoder": float(args.l2sp_vocoder),
+            "matched_acoustic": len(l2sp_ac_refs),
+            "matched_vocoder": len(l2sp_voc_refs),
+        }
+        del l2ck
+        print(
+            f"[{tag}] Enabled decoupled L2-SP anchor ({args.l2sp_anchor}, sha={l2sp_meta['anchor_sha256'][:16]}...): "
+            f"acoustic={args.l2sp_acoustic} ({len(l2sp_ac_refs)} params), "
+            f"vocoder={args.l2sp_vocoder} ({len(l2sp_voc_refs)} params)",
+            flush=True,
+        )
+
     d_params: list[torch.nn.Parameter] = []
     if disc_bs is not None:
         d_params += list(disc_bs.parameters())
@@ -2074,6 +2162,7 @@ def main() -> None:
         "mod_spec_weight": float(args.mod_spec_weight),
         "min_phase_prior": float(args.min_phase_prior),
         "env2ms_weight": float(args.env2ms_weight),
+        "l2sp": l2sp_meta,
         "rho": {"rho0": rho_sched.rho, "floor": args.rho_floor, "target": rho_top, "ladder": rho_ladder,
                 "transfer_min": args.transfer_min},
         "gates": {"anchor_tol": args.gate_anchor_tol, "p15_target_ms": args.gate_p15_target_ms,
@@ -3492,6 +3581,24 @@ def main() -> None:
                 opt_g.step()
                 sched_g.step()
 
+        l2sp_ac_dist: float | None = None
+        l2sp_voc_dist: float | None = None
+        if l2sp_ac_refs or l2sp_voc_refs:
+            lr_ac_cur = (
+                float(core_only_opt.lr)
+                if core_only_opt is not None
+                else float(opt_g.param_groups[0]["lr"])
+            )
+            lr_voc_cur = (
+                float(args.voc_lr) * _lr_mult(step)
+                if core_only_opt is not None
+                else (float(opt_g.param_groups[1]["lr"]) if len(opt_g.param_groups) > 1 else lr_ac_cur)
+            )
+            if l2sp_ac_refs:
+                l2sp_ac_dist = apply_decoupled_l2sp(l2sp_ac_refs, lr_ac_cur, args.l2sp_acoustic)
+            if l2sp_voc_refs:
+                l2sp_voc_dist = apply_decoupled_l2sp(l2sp_voc_refs, lr_voc_cur, args.l2sp_vocoder)
+
         # EMA + buffer sync + Pure Convex SWA updates
         with torch.no_grad():
             ema_d = 0.995 if step < 2000 else 0.999
@@ -3537,6 +3644,8 @@ def main() -> None:
                 "swa_count": swa_count,
                 **({"ctrl_gram": {"calls": controller.gram_stats["calls"], "fallbacks": controller.gram_stats["fallbacks"],
                                   "reasons": dict(controller.gram_stats["reasons"])}} if args.controller_gram else {}),
+                **({"l2sp_ac_dist": round(l2sp_ac_dist, 5)} if l2sp_ac_dist is not None else {}),
+                **({"l2sp_voc_dist": round(l2sp_voc_dist, 5)} if l2sp_voc_dist is not None else {}),
                 "sps": round(sps, 2),
             }
             log_f.write(json.dumps(rec) + "\n")
