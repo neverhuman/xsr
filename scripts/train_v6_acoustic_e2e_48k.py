@@ -1382,13 +1382,21 @@ def _update_convex_swa(
     swa_sd: dict[str, torch.Tensor] | None,
     model_sd: dict[str, torch.Tensor],
     swa_count: int,
+    frozen_keys: set[str] | frozenset[str] | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Pure Convex SWA running average: theta_swa = (1 - 1/n) * theta_swa + (1/n) * theta."""
+    """Pure Convex SWA running average: theta_swa = (1 - 1/n) * theta_swa + (1/n) * theta.
+
+    Keys in `frozen_keys` are copied bit-exact from `model_sd` without FP32 multiply-add,
+    avoiding ULP drift on frozen parameters.
+    """
     if swa_sd is None or swa_count <= 1:
         return {k: v.detach().cpu().float().clone() if v.is_floating_point() else v.detach().cpu().clone() for k, v in model_sd.items()}
     alpha = 1.0 / float(swa_count)
+    frozen = frozen_keys or ()
     for k, v in model_sd.items():
-        if v.is_floating_point():
+        if k in frozen:
+            swa_sd[k] = v.detach().cpu().float().clone() if v.is_floating_point() else v.detach().cpu().clone()
+        elif v.is_floating_point():
             swa_sd[k].mul_(1.0 - alpha).add_(v.detach().cpu().float(), alpha=alpha)
         else:
             swa_sd[k] = v.detach().cpu().clone()
@@ -1910,6 +1918,8 @@ def main() -> None:
         print(f"[{tag}] --freeze-non-flow: training ONLY flow_refiner ({n_tr:,} params) in strict FP32", flush=True)
 
     freeze_meta = apply_freeze_prefixes(ac, voc, args.freeze_prefixes)
+    ac_frozen_keys = frozenset(n for n in freeze_meta["frozen_names"] if not n.startswith("vocoder."))
+    voc_frozen_keys = frozenset(n[len("vocoder."):] for n in freeze_meta["frozen_names"] if n.startswith("vocoder."))
     if freeze_meta["n_tensors"] > 0:
         print(
             f"[{tag}] --freeze-prefixes {freeze_meta['prefixes']}: froze "
@@ -3684,9 +3694,9 @@ def main() -> None:
                 sync_ema_buffers(voc_ema, voc)
             if args.swa_start > 0 and (step + 1) >= args.swa_start and ((step + 1) % args.swa_every == 0):
                 swa_count += 1
-                ac_swa_sd = _update_convex_swa(ac_swa_sd, ac.state_dict(), swa_count)
+                ac_swa_sd = _update_convex_swa(ac_swa_sd, ac.state_dict(), swa_count, frozen_keys=ac_frozen_keys)
                 if voc is not None:
-                    voc_swa_sd = _update_convex_swa(voc_swa_sd, voc.state_dict(), swa_count)
+                    voc_swa_sd = _update_convex_swa(voc_swa_sd, voc.state_dict(), swa_count, frozen_keys=voc_frozen_keys)
 
         step += 1
         _poll_physio()

@@ -63,7 +63,9 @@ def test_freeze_prefixes_bit_exact_through_opt_l2sp_and_ema():
     assert len(l2_refs) == 2
 
     x = torch.randn(2, 4)
-    for _ in range(5):
+    ac_frozen_keys = frozenset(n for n in meta["frozen_names"] if not n.startswith("vocoder."))
+    ac_swa_sd = None
+    for swa_step in range(1, 21):
         opt.zero_grad(set_to_none=True)
         loss = ac(x).pow(2).mean()
         loss.backward()
@@ -73,14 +75,34 @@ def test_freeze_prefixes_bit_exact_through_opt_l2sp_and_ema():
             for pe, p in zip(ac_ema.parameters(), ac.parameters()):
                 if p.requires_grad:
                     pe.mul_(0.9).add_(p, alpha=0.1)
+            ac_swa_sd = mod._update_convex_swa(ac_swa_sd, ac.state_dict(), swa_step, frozen_keys=ac_frozen_keys)
 
+    assert ac_swa_sd is not None
     for k in meta["frozen_names"]:
         assert torch.equal(ac.state_dict()[k], init_sd[k]), f"raw frozen tensor {k} changed!"
         assert torch.equal(ac_ema.state_dict()[k], init_sd[k]), f"EMA frozen tensor {k} changed!"
+        assert torch.equal(ac_swa_sd[k], init_sd[k]), f"SWA frozen tensor {k} drifted!"
 
     for k in ("decoder.weight", "decoder.bias"):
         assert not torch.equal(ac.state_dict()[k], init_sd[k]), f"unfrozen tensor {k} did not move!"
         assert not torch.equal(ac_ema.state_dict()[k], init_sd[k]), f"unfrozen EMA {k} did not move!"
+        assert not torch.equal(ac_swa_sd[k], init_sd[k]), f"unfrozen SWA {k} did not move!"
+
+
+def test_convex_swa_large_tensor_no_ulp_drift_on_frozen_keys():
+    """Regression test: 20+ SWA averages on a large FP32 tensor must have 0-ULP drift on frozen keys."""
+    mod = _load_trainer_module()
+    torch.manual_seed(42)
+    frozen_t = torch.randn(1024, 128, dtype=torch.float32)
+    trainable_t = torch.randn(64, 64, dtype=torch.float32)
+    init_frozen = frozen_t.clone()
+    swa_sd = None
+    for n in range(1, 41):
+        cur = {"prosody_flow.weight": frozen_t, "decoder.weight": trainable_t + 0.01 * n}
+        swa_sd = mod._update_convex_swa(swa_sd, cur, n, frozen_keys=frozenset({"prosody_flow.weight"}))
+    assert swa_sd is not None
+    assert torch.equal(swa_sd["prosody_flow.weight"], init_frozen)
+    assert not torch.equal(swa_sd["decoder.weight"], trainable_t)
 
 
 def test_freeze_prefixes_cli_exposed():
