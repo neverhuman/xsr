@@ -643,7 +643,7 @@ def test_five_host_fleet_sharding_and_shard_manifest_tsv(tmp_path: Path) -> None
         assert ok is True and got_sha == j_sha
 
 
-def test_rt22_rt25_rt26_rt27_invariants() -> None:
+def test_rt22_rt25_rt26_rt27_invariants(monkeypatch: pytest.MonkeyPatch) -> None:
     """RT-22 (100/153 clip counts + bootstrap CI), RT-25 (hard-coded pins), RT-26 (/v3 bump + strict SHA), RT-27 (4-7 kHz P90 floors)."""
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
@@ -667,7 +667,28 @@ def test_rt22_rt25_rt26_rt27_invariants() -> None:
     assert vb.FORMULA_SPEC["pinned_whisper_hf_revision"] == vb.PINNED_WHISPER_HF_REVISION
     assert vb.FORMULA_SPEC["pinned_utmos_repo"] == vb.PINNED_UTMOS_REPO
     assert ev6.PINNED_WHISPER_CPU_THREADS == 4 and ev6.PINNED_WHISPER_NUM_WORKERS == 1
+    # The scorer enforces the pins against the live runtime at startup (eval_v6_competitor_superloss.py). Here we test
+    # the guard itself with patched versions, so the result does not depend on what the test host has installed.
+    import numpy as _np
+    import scipy as _sp
+    import soxr as _soxr  # type: ignore
+    import types
+
+    monkeypatch.setattr(_soxr, "__version__", vb.PINNED_SOXR_VERSION, raising=False)
+    monkeypatch.setattr(_np, "__version__", f"{vb.PINNED_NUMPY_MAJOR_MINOR}.0")
+    monkeypatch.setattr(_sp, "__version__", vb.PINNED_SCIPY_VERSION)
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(__version__=vb.PINNED_FASTER_WHISPER_VERSION))
     vb.assert_pinned_runtime_versions(check_perceptual=True)
+    for mod, bad in ((_soxr, "0.0.0"), (_np, "0.0.0"), (_sp, "0.0.0")):
+        good = mod.__version__
+        monkeypatch.setattr(mod, "__version__", bad)
+        with pytest.raises(RuntimeError, match="RT-25 pin mismatch"):
+            vb.assert_pinned_runtime_versions()
+        monkeypatch.setattr(mod, "__version__", good)
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(__version__="0.0.0"))
+    vb.assert_pinned_runtime_versions(check_perceptual=False)
+    with pytest.raises(RuntimeError, match="faster-whisper"):
+        vb.assert_pinned_runtime_versions(check_perceptual=True)
 
     # RT-27 + /v3: 4-7 kHz hinge floors & physiology anchors calibrated directly from 40 held-out speakers (no Jenny)
     hcal = vb.FORMULA_SPEC["hinge_floor_calibration"]
