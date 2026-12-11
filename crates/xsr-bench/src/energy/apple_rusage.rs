@@ -13,6 +13,9 @@ use super::{monotonic_ns, Domain, EnergySample, EnergySource, SourceInfo};
 
 pub const RUSAGE_INFO_V6: i32 = 6;
 
+/// Name of this method in receipts.
+pub const METHOD: &str = "apple_rusage_proc_pid_rusage_v6";
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RusageInfoV6 {
@@ -103,7 +106,7 @@ impl ProcessEnergy {
 
 pub fn info() -> SourceInfo {
     SourceInfo {
-        method: "apple_proc_pid_rusage_v6",
+        method: METHOD,
         includes: "CPU energy billed to the measured process on all cores; performance-core share reported separately",
         excludes: "GPU, DRAM, display, other processes, power-delivery loss",
         note: "per-process kernel accounting; accuracy not documented by Apple",

@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
+use crate::energy::apple_rusage::{self, ProcessEnergy};
 use crate::host::{self, CpuTimes};
 use crate::pin;
 use crate::probe::{self, ProbeClient, ProbeSample};
@@ -121,6 +122,15 @@ impl IdleWindow {
     }
 }
 
+/// The counter behind a session's block energies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnergyMethod {
+    /// Privileged per-core MSR probe; idle power is subtracted.
+    AmdMsr,
+    /// macOS `proc_pid_rusage`, the adapter process only; nothing is subtracted.
+    AppleRusage,
+}
+
 #[derive(Debug, Clone)]
 pub struct BlockRecord {
     pub bucket: String,
@@ -138,6 +148,8 @@ pub struct BlockRecord {
     pub core_j_gross: Option<f64>,
     /// Package joules over the active window.
     pub pkg_j: Option<f64>,
+    /// Performance-core share of `core_j_gross` (macOS per-process counter only).
+    pub pcore_j: Option<f64>,
     pub runq_wait_ms: f64,
     /// Reasons that invalidate the block's timings and energy.
     pub rejected: Vec<Reason>,
@@ -191,6 +203,8 @@ pub struct SessionResult {
     pub node_busy_at_start: Option<f64>,
     pub loadavg_at_start: Option<(f64, f64, f64)>,
     pub energy_available: bool,
+    /// Which counter produced the block energies.
+    pub energy_method: EnergyMethod,
     pub energy_unavailable_reason: Option<String>,
     pub probe_background_samples: usize,
     pub session_freq_median: Option<f64>,
@@ -277,14 +291,18 @@ fn cpu_times(snapshot: &BTreeMap<Option<u32>, CpuTimes>, cpu: u32) -> Option<Cpu
 }
 
 struct Mark {
+    t_ns: u64,
     probe: Option<ProbeSample>,
+    rusage: Option<ProcessEnergy>,
     stat: BTreeMap<Option<u32>, CpuTimes>,
 }
 
-fn mark(probe: &mut Option<ProbeClient>) -> Mark {
+fn mark(probe: &mut Option<ProbeClient>, apple_pid: Option<i32>) -> Mark {
     let sample = probe.as_mut().and_then(|p| p.mark().ok());
     Mark {
+        t_ns: crate::energy::monotonic_ns(),
         probe: sample,
+        rusage: apple_pid.and_then(|pid| apple_rusage::read(pid).ok()),
         stat: host::read_proc_stat(),
     }
 }
@@ -299,6 +317,14 @@ fn irq_between(a: &Mark, b: &Mark, cpu: u32) -> Option<f64> {
 
 fn probe_delta(a: &Mark, b: &Mark, cpu: u32) -> Option<probe::ProbeDelta> {
     probe::delta(a.probe.as_ref()?, b.probe.as_ref()?, cpu)
+}
+
+/// Active-window energy of the adapter process: seconds, joules and the performance-core joules.
+fn rusage_delta(a: &Mark, b: &Mark) -> Option<(f64, f64, f64)> {
+    let (x, y) = (a.rusage.as_ref()?, b.rusage.as_ref()?);
+    let seconds = b.t_ns.checked_sub(a.t_ns)? as f64 / 1e9;
+    let (j, pj) = (y.energy_j - x.energy_j, y.pcore_energy_j - x.pcore_energy_j);
+    (seconds > 0.0 && j >= 0.0 && pj >= 0.0).then_some((seconds, j, pj))
 }
 
 /// The core the adapter currently runs on.
@@ -431,7 +457,7 @@ fn trial_json(t: &TrialRecord) -> Value {
 }
 
 fn block_json(b: &BlockRecord) -> Value {
-    json!({
+    let mut v = json!({
         "type": "block", "bucket": b.bucket, "index": b.index, "cpu": b.cpu,
         "n_trials": b.n_trials,
         "active_s": b.active_s, "audio_s": b.audio_s, "chars": b.chars,
@@ -442,7 +468,11 @@ fn block_json(b: &BlockRecord) -> Value {
         "runq_wait_ms": b.runq_wait_ms,
         "rejected": b.rejected.iter().map(Reason::label).collect::<Vec<_>>(),
         "energy_ok": b.energy_ok, "energy_note": b.energy_note,
-    })
+    });
+    if let (Some(pj), Value::Object(m)) = (b.pcore_j, &mut v) {
+        m.insert("pcore_j".into(), pj.into());
+    }
+    v
 }
 
 fn start_probe(cfg: &SessionConfig, cpu: u32) -> (Option<ProbeClient>, Option<String>) {
@@ -471,13 +501,20 @@ pub fn run(cfg: &SessionConfig) -> io::Result<SessionResult> {
         cfg.engine_id, site.cpu, site.siblings, placement.l3_group, placement.harness_cpus
     );
 
-    let (mut probe, energy_unavailable_reason) = start_probe(cfg, site.cpu);
+    let (mut probe, mut energy_unavailable_reason) = start_probe(cfg, site.cpu);
     let mut probe_background_samples = 0usize;
 
     let mut spec = cfg.adapter.clone();
     spec.pin_cpu = Some(site.cpu);
     let ready_timeout = Duration::from_secs(cfg.ready_timeout_s);
     let mut adapter = Adapter::spawn(&spec, cfg.load_params.clone(), ready_timeout)?;
+    // Without the MSR probe on macOS, fall back to the adapter's own per-process counter.
+    let apple_pid = (cfg.energy && probe.is_none() && cfg!(target_os = "macos"))
+        .then(|| adapter.pid() as i32)
+        .filter(|&pid| apple_rusage::read(pid).is_ok());
+    if apple_pid.is_some() {
+        energy_unavailable_reason = None;
+    }
     let sr = adapter.ready.sample_rate;
     let load_ms = (adapter.startup.ready_ns - adapter.startup.spawn_ns) as f64 / 1e6;
     let imports_ms = adapter
@@ -538,9 +575,9 @@ pub fn run(cfg: &SessionConfig) -> io::Result<SessionResult> {
                     .map(|ns| ns as f64 / 1e6),
                     None => None,
                 };
-                let b0 = mark(&mut probe);
+                let b0 = mark(&mut probe, apple_pid);
                 std::thread::sleep(baseline);
-                let m0 = mark(&mut probe);
+                let m0 = mark(&mut probe, apple_pid);
                 let window = site.idle_window(&b0, &m0);
                 let may_move = cfg.cpu.is_none()
                     && cfg!(target_os = "linux")
@@ -606,27 +643,32 @@ pub fn run(cfg: &SessionConfig) -> io::Result<SessionResult> {
                     rejected,
                 });
             }
-            let m1 = mark(&mut probe);
+            let m1 = mark(&mut probe, apple_pid);
             std::thread::sleep(baseline);
-            let b3 = mark(&mut probe);
+            let b3 = mark(&mut probe, apple_pid);
 
             let active = probe_delta(&m0, &m1, site.cpu);
+            let apple = if apple_pid.is_some() {
+                rusage_delta(&m0, &m1)
+            } else {
+                None
+            };
             let signals = BlockSignals {
                 sibling_busy: site.sibling_busy(&m0, &m1),
                 irq_share: irq_between(&m0, &m1, site.cpu),
                 freq_ratio: active.and_then(|d| d.freq_ratio),
                 canary_ms,
             };
-            let active_s = active.map_or_else(
-                || {
+            let active_s = active
+                .map(|d| d.seconds)
+                .or(apple.map(|a| a.0))
+                .unwrap_or_else(|| {
                     trials[first_trial..]
                         .iter()
                         .map(|t| t.metrics.wall_ms)
                         .sum::<f64>()
                         / 1000.0
-                },
-                |d| d.seconds,
-            );
+                });
             let rejected = reject::block_reasons(&cfg.rules, &signals);
             for t in &mut trials[first_trial..] {
                 for r in &rejected {
@@ -637,7 +679,7 @@ pub fn run(cfg: &SessionConfig) -> io::Result<SessionResult> {
             }
             let wait_limit_ms =
                 (cfg.rules.runq_wait_frac * active_s * 1000.0).max(cfg.rules.runq_wait_floor_ms);
-            let (energy_ok, energy_note) = if active.is_none() {
+            let (energy_ok, energy_note) = if active.is_none() && apple.is_none() {
                 (false, Some("no_energy_reading"))
             } else if !rejected.is_empty() {
                 (false, Some("block_rejected"))
@@ -657,8 +699,9 @@ pub fn run(cfg: &SessionConfig) -> io::Result<SessionResult> {
                 signals,
                 idle_pre: site.idle_window(&b0, &m0),
                 idle_post: site.idle_window(&m1, &b3),
-                core_j_gross: active.map(|d| d.core_j),
+                core_j_gross: active.map(|d| d.core_j).or(apple.map(|a| a.1)),
                 pkg_j: active.map(|d| d.pkg_j),
+                pcore_j: apple.map(|a| a.2),
                 runq_wait_ms: wait_ms,
                 rejected,
                 energy_ok,
@@ -780,6 +823,11 @@ pub fn run(cfg: &SessionConfig) -> io::Result<SessionResult> {
         node_busy_at_start: node_busy,
         loadavg_at_start: loadavg,
         energy_available,
+        energy_method: if apple_pid.is_some() {
+            EnergyMethod::AppleRusage
+        } else {
+            EnergyMethod::AmdMsr
+        },
         energy_unavailable_reason,
         probe_background_samples,
         session_freq_median,
@@ -820,6 +868,7 @@ mod tests {
             idle_post: post,
             core_j_gross: Some(9.0),
             pkg_j: Some(500.0),
+            pcore_j: None,
             runq_wait_ms: 0.0,
             rejected: Vec::new(),
             energy_ok: true,
