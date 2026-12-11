@@ -2,6 +2,33 @@
 
 All notable changes to **XSR** are documented in this file.
 
+## [6.1.0] — 2026-12-11 ("Kestrel")
+
+### New weights on the same engine
+- **`models/xsr-v6.1.0-jenny-48k/`** (57.2 MiB INT8, `xsr.bundle/v5`, same graph, tensor layout, lexicon and OOV model as v6.0.0): the tensor-by-tensor average, at α = 0.5, of v6.0.0 and a Stage 3 fine-tune (`s3_v61_kestrel_slm_4090`: acoustic step 500 + vocoder step 1000, EMA, WavLM-feature discriminator, PCT held out of the loss). Both networks averaged; QAT INT8 export.
+- **Census (`dev_clean100_cased`, default seed, frozen scorer `9518967`):** composite **0.3669** [0.3591, 0.4011] (v6.0.0 0.3711), held-out **0.1189** [0.1024, 0.1676] (0.1797), UTMOS22 **4.0919** (3.9599), WER 3.125% (3.125%), 48 kHz air ridge **8.91 dB** (11.09 dB). Onset rise20 5.50 ms (5.35 ms) with 161 detected releases and a quieter closure floor (−60.7 dB vs −59.5 dB). Rank 20 of 31; v6.0.0 is now listed as an earlier release.
+- **Three seed sets:** composite lower than v6.0.0 at all three (mean 0.3660 vs 0.3876), held-out lower at all three (mean 0.1335 vs 0.1858), UTMOS22 higher at all three; WER mean 3.302% vs 3.178% (worse at seed 4000+i, 3.655% vs 3.019%).
+- **Locked test (`test_153`, read once after selection):** @@G5_CHANGELOG@@
+- **Speed and energy, paired A-B-A-B with v6.0.0 in one sitting per machine:** one M3 Ultra core 76.3× RT (v6.0.0 75.2×; 1.014×), 8.48 ms compute TTFA, 0.0722 J/audio-s; one 3995WX core 29.3× RT (28.5×; 1.026×), 21.78 ms compute TTFA, 0.2861 J/audio-s. Audible TTFA drops by about 6 ms because lead silence falls from 59.0 to 53.8 ms. Receipts: `benchmarks/v6/release/v6.1.0/speed/`.
+- **0-ULP parity:** 10 sentences SHA-256-identical across x86-64 AVX2, scalar and streaming and M3 Ultra NEON and scalar (digest list `73f4244ba9b8…`).
+
+### How it was selected (disclosed rule change)
+- Six gates were written down before scoring (`benchmarks/v6/release/v6.1.0/selection_decision.json`). **G1** (model_select, 118 clips) required a composite strictly below v6.0.0's 0.3966; v6.1.0 scored 0.3975 (+0.0009, inside both 95% intervals) with better held-out (0.1609 vs 0.2298), UTMOS22 and WER. **After seeing this result the project owner amended G1 to non-inferiority** (composite ≤ v6.0.0 + 0.005, held-out ≤ v6.0.0, WER ≤ v6.0.0 + 0.5 pp). No other gate changed. G2 (three seed sets) passed 3/3, G3 (verify, parity, tokenizer), G4 (speed ≥ 0.98×), G5 (locked test) and G6 (independent review) passed.
+- The selection gate G2 reads the census prompts, so the v6.1.0 census row is not independent of the decision to ship it.
+
+### Negative results (not shipped)
+- The Stage 3 fine-tune alone: held-out 0.1847 and UTMOS22 4.18 on model_select, but composite 0.4145, because physiology regressed: its vocoder worsened LP-residual kurtosis and glottal asymmetry, its acoustic model cut cycle jitter (0.099% → 0.083%) and shimmer (0.045 → 0.036 dB) below the human bands. Its step-500 checkpoint: 0.4189.
+- `hilbert_logm_v1` minimum-phase vocoder (kept fail-closed, used by no bundle): inside the human jitter/shimmer/phase bands in copy-synthesis, but −0.79 UTMOS22 and composite 0.6326 in real synthesis. Copy-synthesis diagnostics are not a release gate.
+- Single-module grafts (v6.0.0 prosody flows or vocoder into the fine-tune) and sampling temperatures 0.90–1.10: none recovered jitter and shimmer.
+- Stage 3c with the vocoder frozen bit-exact (`--freeze-prefixes`, #80): physiology held, onsets regressed at steps 250 and 500. Continues as v6.2 work.
+
+### Tooling and documentation
+- README leaderboard: with `--selection-decision`, other v6 rows print as unnumbered earlier releases (`web/src/readme.ts`); hero and paper Figure 1 star the certified v6.1.0 row ("XSR v6.1 Kestrel").
+- White paper: v6.1 section (Stage 3, weight interpolation, the six gates and the G1 amendment), and a correction: the shipped bundles trained under hvo6 partition `5d8e7019d9c5` (46 terms, 32 trained, including the RT-46 closure-floor guard), not `0c4897bb7f19` as the v6.0.0 paper stated.
+- Versioned binaries: `xsr 6.1.0` for Linux x86-64 and macOS arm64 on the GitHub release, with the model tarball, the white paper and `SHA256SUMS.txt`.
+
+---
+
 ## [6.0.0] — 2026-12-10 ("Kestrel")
 
 ### Major Release (*Physiological-True Living Speech — Pure-Rust 48 kHz INT8*)

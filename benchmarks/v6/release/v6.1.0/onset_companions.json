@@ -1,0 +1,11 @@
+{
+  "schema": "xsr.onset_companions/v1",
+  "why": "RT-46: a stop-release rise time is quoted only beside the number of detected releases and the closure floor, because faint noise in closures can shorten the measured rise without sharpening any release.",
+  "panel": "dev_clean100_cased, CLI default seed (the census renders)",
+  "n_releases_method": "frozen scorer 9518967 _extract_onset_sharpness_16k on the scorer's own 16 kHz copy (RMS-normalized to 0.1), pooled over clips",
+  "closure_floor_method": "python/xsr/xsr/hvo6/production_loss.py closure_floor_diag on the 48 kHz WAV (F3 detector, max 16 events per clip; mean > 1.5 kHz fast-envelope level inside the 40 ms closures, dB re clip RMS), median over clips with at least one detected closure",
+  "reproduces_published_v6_0_0": {"n_releases": 163, "closure_floor_db": -59.51, "published": "163 / -59.5 dB"},
+  "xsr_v6_1_0_int8": {"n_releases": 161, "rise20_ms_med": 5.5039, "closure_floor_db": -60.72, "clips_with_closures": 55},
+  "xsr_v6_0_0_int8": {"n_releases": 163, "rise20_ms_med": 5.3531, "closure_floor_db": -59.51, "clips_with_closures": 64},
+  "real_human_jenny_l0_48k_test153": {"n_releases": 253, "rise20_ms_med": 2.825, "closure_floor_db_this_method": -64.31, "published": -64.5}
+}

@@ -1,0 +1,1087 @@
+{
+  "cold_start": {
+    "definition": "new process: exec to imports_done, ready, first PCM byte and completion of one M prompt; page cache warm",
+    "exec_to_done_ms_median": 460.544674,
+    "exec_to_first_pcm_ms_median": 316.858097,
+    "exec_to_imports_ms_median": 2.562966,
+    "exec_to_ready_ms_median": 293.361978,
+    "n": 5,
+    "peak_rss_kb_median": 102784.0
+  },
+  "energy": {
+    "active_core_w": 8.287240746846448,
+    "active_s": 76.009467045,
+    "audio_hours_per_kwh": 3486.0990416280983,
+    "audio_s": 2088.67,
+    "available": true,
+    "blocks_excluded_by_reason": {
+      "block_rejected": 13
+    },
+    "blocks_total": 50,
+    "blocks_used": 37,
+    "chars": 34401,
+    "ci_unit": "block",
+    "core_j_net": 599.1424727349505,
+    "excludes": "core domain: L3, uncore, DRAM; both: VRM and PSU loss, board, fans, GPU",
+    "gross": {
+      "audio_hours_per_kwh": 3315.8294624494633,
+      "core_j": 629.9087524414062,
+      "j_per_1000_chars": 18.3107686532777,
+      "j_per_audio_s": 0.3015836644570019,
+      "j_per_audio_s_ci95": [
+        0.2986513641227629,
+        0.3049479839121686
+      ]
+    },
+    "headline_basis": "core_net_of_idle_floor",
+    "idle": {
+      "clean_window_median_w": 0.955078064744034,
+      "clean_windows": 22,
+      "floor_w": 0.40476904920595147,
+      "window_s": 1.0,
+      "windows": 100
+    },
+    "includes": "one physical core (both SMT threads); package domain = all cores, L3 and on-die uncore of every tenant",
+    "j_per_1000_chars": 17.416426055491133,
+    "j_per_audio_s": 0.28685358277513945,
+    "j_per_audio_s_ci95": [
+      0.2839627242183091,
+      0.2901657581571104
+    ],
+    "method": "amd_msr_core_energy",
+    "net_bracketed": {
+      "j_per_audio_s": 0.24588703542018234,
+      "note": "diagnostic: net of the mean of each block's own two idle windows; on a shared host those windows hold other tenants' activity, so this over-subtracts"
+    },
+    "net_definition": "block core joules minus the session idle floor times the block duration; the floor is the lowest rate in any idle window whose core and SMT sibling were verifiably idle",
+    "package_differential": {
+      "blocks_used": 3,
+      "ci95": [
+        -0.3319567882132361,
+        0.14278805304459732
+      ],
+      "j_per_audio_s": -0.034148224473116794,
+      "publishable": false,
+      "rule": "blocks whose idle windows differ by more than 2 W are dropped; quoted only when the 95 % half-width is under 15 %"
+    },
+    "probe_background_samples": 253,
+    "scope": "one physical core (both SMT threads; the sibling is verified idle), pooled over all buckets"
+  },
+  "engine_id": "xsr_v6_0_0_int8",
+  "memory": {
+    "method": "VmHWM / VmRSS of the adapter process from /proc/<pid>/status",
+    "peak_rss_kb": 110196,
+    "rss_after_load_kb": 93576,
+    "warm_session_imports_ms": 2.583005,
+    "warm_session_load_ms": 1034.853525
+  },
+  "operating_state": {
+    "boost": true,
+    "canary_iters": 64961123,
+    "canary_ms_median": 100.4542235,
+    "effective_freq_note": "APERF/MPERF of the pinned CPU over each block: effective over nominal frequency while running",
+    "effective_freq_ratio_median": 1.5070109608339615,
+    "governor": "schedutil",
+    "loadavg_at_start": [
+      21.66,
+      24.1,
+      27.53
+    ],
+    "node_busy_at_start": 0.09599056603773586,
+    "package_note": "whole-package power of every tenant while our blocks ran; energy per unit of work on one core shifts by several percent with it",
+    "package_w_during_blocks": {
+      "max": 274.0469813176437,
+      "median": 223.49001537206544,
+      "min": 202.54518199337159
+    },
+    "scaling_driver": "acpi-cpufreq"
+  },
+  "placement": {
+    "cpu": 22,
+    "cpu_over_wall_median": 0.9999798507161424,
+    "cpus_used": [
+      12,
+      19,
+      22,
+      42,
+      55,
+      62
+    ],
+    "harness_cpus": [
+      24,
+      25,
+      26,
+      27,
+      88,
+      89,
+      90,
+      91
+    ],
+    "l3_group": [
+      20,
+      21,
+      22,
+      23,
+      84,
+      85,
+      86,
+      87
+    ],
+    "l3_group_busy_at_scan": 0.08325614039585684,
+    "method": "sched_setaffinity_one_logical_cpu_quietest_core",
+    "move_busy_threshold": 0.25,
+    "move_rule": "before a block, if its leading idle window shows the core or its SMT sibling busy above the threshold, the adapter is moved to a freshly scanned core and one discarded warm-up is run",
+    "moves": [
+      {
+        "before_block": 19,
+        "core_busy": 0.0,
+        "from_cpu": 22,
+        "sibling_busy": 1.0,
+        "to_cpu": 55
+      },
+      {
+        "before_block": 24,
+        "core_busy": 0.54,
+        "from_cpu": 55,
+        "sibling_busy": 0.03,
+        "to_cpu": 21
+      },
+      {
+        "before_block": 24,
+        "core_busy": 0.4,
+        "from_cpu": 21,
+        "sibling_busy": 0.010101010101010102,
+        "to_cpu": 11
+      },
+      {
+        "before_block": 24,
+        "core_busy": 0.7244897959183674,
+        "from_cpu": 11,
+        "sibling_busy": 0.01,
+        "to_cpu": 19
+      },
+      {
+        "before_block": 25,
+        "core_busy": 0.37623762376237624,
+        "from_cpu": 19,
+        "sibling_busy": 0.0,
+        "to_cpu": 22
+      },
+      {
+        "before_block": 30,
+        "core_busy": 0.0,
+        "from_cpu": 22,
+        "sibling_busy": 0.97,
+        "to_cpu": 19
+      },
+      {
+        "before_block": 37,
+        "core_busy": 0.27,
+        "from_cpu": 19,
+        "sibling_busy": 0.09,
+        "to_cpu": 12
+      },
+      {
+        "before_block": 46,
+        "core_busy": 0.20408163265306123,
+        "from_cpu": 12,
+        "sibling_busy": 0.31,
+        "to_cpu": 42
+      },
+      {
+        "before_block": 49,
+        "core_busy": 0.3465346534653465,
+        "from_cpu": 42,
+        "sibling_busy": 0.03,
+        "to_cpu": 62
+      }
+    ],
+    "single_thread_verified": true,
+    "smt_siblings": [
+      86
+    ],
+    "thread_env": [
+      "OMP_NUM_THREADS=1",
+      "MKL_NUM_THREADS=1",
+      "OPENBLAS_NUM_THREADS=1",
+      "BLIS_NUM_THREADS=1",
+      "VECLIB_MAXIMUM_THREADS=1",
+      "NUMEXPR_NUM_THREADS=1",
+      "RAYON_NUM_THREADS=1",
+      "TOKENIZERS_PARALLELISM=false",
+      "OMP_WAIT_POLICY=PASSIVE",
+      "KMP_BLOCKTIME=0",
+      "PYTHONUNBUFFERED=1"
+    ],
+    "threads_observed_max": 1,
+    "threads_requested": 1
+  },
+  "platform": {
+    "arch": "x86_64",
+    "cpu_model": "AMD Ryzen Threadripper PRO 3995WX 64-Cores",
+    "hostname": "xbabe2",
+    "kernel": "6.8.0-155-generic",
+    "logical_cpus": 128,
+    "os": "linux"
+  },
+  "protocol": "xsr.speed_energy_protocol/v1",
+  "provenance": {
+    "adapter_argv": [
+      "./xsr",
+      "serve-bench",
+      "--model",
+      "/dev/shm/xsr_claude_speed/bundles/xsr_v6_0_0_int8"
+    ],
+    "adapter_config_sha256": "a54c97698facd1b196d1b7e7ded208a905705fd25075815cccc58520e7d24522",
+    "adapter_env": [],
+    "adapter_load_params": null,
+    "adapter_protocol": "xsr.bench_adapter/v1",
+    "adapter_ready": {
+      "config": {
+        "bundle_manifest_sha256": "8a04c7d03779b7725aa347df6515e482c0465177c6807fe547c95edfbcabc532",
+        "chunk_schedule": [
+          4,
+          8,
+          16
+        ],
+        "dur_scale": 1.0,
+        "engine": "xsr",
+        "engine_version": "6.0.0",
+        "isa": "avx2fma",
+        "max_lead_sil_ms": 0,
+        "precision": "Int8",
+        "speaker": 0,
+        "speed": 1.0
+      },
+      "t_ns": 5804754356207
+    },
+    "duration_s": 246.150168684,
+    "first_chunk_granularity": "frame_chunk",
+    "harness": "xsr-bench",
+    "harness_git": null,
+    "harness_git_dirty": null,
+    "harness_version": "6.0.0",
+    "model_files": [
+      "MANIFEST.json",
+      "acoustic.int8.safetensors",
+      "arch.json",
+      "lexicon.tsv",
+      "oov_g2p.safetensors",
+      "provenance.json",
+      "vocos.int8.safetensors"
+    ],
+    "prompts": {
+      "path": "speed_v1.json",
+      "schema": "xsr.speed_prompts/v1",
+      "sha256": "30aff545b05e073e025f0d8db56f41ff36820307ec4ddb635afc79213321749c"
+    },
+    "raw_trials": {
+      "path": "g4/A2/xsr_v6_0_0_int8.trials.jsonl",
+      "sha256": "17da6ac18bda33f0d2e01b962a3c873e029012f2cdf80316d88eca7348746578"
+    },
+    "sample_rate": 48000,
+    "seed": 1234,
+    "started_unix_s": 1797026278,
+    "streaming": true
+  },
+  "rejection": {
+    "attempted": 540,
+    "blocks": 50,
+    "blocks_rejected": 13,
+    "by_reason": {
+      "canary_drift": 2,
+      "frequency_drift": 0,
+      "irq_load": 2,
+      "run_queue_wait": 9,
+      "sibling_busy": 96
+    },
+    "rejected": 104,
+    "rules": {
+      "canary_dev_max": 0.03,
+      "freq_dev_max": 0.03,
+      "irq_share_max": 0.005,
+      "multi_thread_ratio": 1.05,
+      "runq_wait_floor_ms": 0.2,
+      "runq_wait_frac": 0.01,
+      "session_reject_max": 0.3,
+      "sibling_busy_max": 0.02
+    },
+    "rules_version": "v1",
+    "session_invalid": false
+  },
+  "schema": "xsr.speed_energy_measurement/v1",
+  "valid": true,
+  "warm": {
+    "buckets": {
+      "L": {
+        "audible_ttfa_ms": {
+          "max": 173.01523500000002,
+          "mean": 144.43190449999997,
+          "median": 147.9244675,
+          "median_ci95": [
+            137.1696538125,
+            151.27147
+          ],
+          "min": 111.411356,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 125.1764274,
+          "p95": 162.41929854999998,
+          "p99": null
+        },
+        "audio_s": {
+          "max": 31.07,
+          "mean": 23.828684210526323,
+          "median": 23.45,
+          "median_ci95": [
+            21.11,
+            25.6
+          ],
+          "min": 19.6,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 20.12,
+          "p95": 29.531499999999998,
+          "p99": null
+        },
+        "chunk_margin_ms": {
+          "max": 29500.175117000003,
+          "mean": 11398.888503333328,
+          "median": 10943.898444999999,
+          "median_ci95": [
+            10325.039926,
+            12156.9448099375
+          ],
+          "min": 107.20289000000001,
+          "n": 1440,
+          "n_prompts": 18,
+          "p05": 410.06384840000004,
+          "p95": 22687.5108139,
+          "p99": 26402.94267493
+        },
+        "cpu_over_wall": {
+          "max": 0.9999952628461897,
+          "mean": 0.9997393930434968,
+          "median": 0.9998948994798715,
+          "median_ci95": [
+            0.999869155916953,
+            0.9999099894227976
+          ],
+          "min": 0.9948732502780233,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 0.999671225664343,
+          "p95": 0.9999828557412266,
+          "p99": null
+        },
+        "energy": {
+          "active_core_w": 8.456151644225935,
+          "active_s": 33.429323148,
+          "audio_hours_per_kwh": 3364.229468047094,
+          "audio_s": 905.49,
+          "blocks_total": 30,
+          "blocks_used": 19,
+          "chars": 15507,
+          "ci_unit": "block",
+          "core_j_net": 269.1522705571059,
+          "gross": {
+            "audio_hours_per_kwh": 3203.1945173527215,
+            "core_j": 282.6834259033203,
+            "j_per_1000_chars": 18.229407745103522,
+            "j_per_audio_s": 0.31218834653427463,
+            "j_per_audio_s_ci95": [
+              0.3110706493971463,
+              0.313302949472946
+            ]
+          },
+          "j_per_1000_chars": 17.356824050887077,
+          "j_per_audio_s": 0.29724488460071996,
+          "j_per_audio_s_ci95": [
+            0.2961024523774428,
+            0.29837862948911953
+          ],
+          "net_bracketed": {
+            "j_per_audio_s": 0.25347486516864515,
+            "note": "diagnostic: net of the mean of each block's own two idle windows; on a shared host those windows hold other tenants' activity, so this over-subtracts"
+          },
+          "package_differential": {
+            "blocks_used": 1,
+            "ci95": null,
+            "j_per_audio_s": 0.14278805304459732,
+            "publishable": false,
+            "rule": "blocks whose idle windows differ by more than 2 W are dropped; quoted only when the 95 % half-width is under 15 %"
+          }
+        },
+        "lead_silence_ms": {
+          "max": 80.0,
+          "mean": 63.026315789473685,
+          "median": 65.0,
+          "median_ci95": [
+            55.0,
+            70.0
+          ],
+          "min": 45.0,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 45.0,
+          "p95": 80.0,
+          "p99": null
+        },
+        "n_accepted": 38,
+        "n_attempted": 60,
+        "rtf_wall": {
+          "max": 0.03874880571428571,
+          "mean": 0.03682733354364687,
+          "median": 0.03685026313990419,
+          "median_ci95": [
+            0.03668546774040739,
+            0.03697122563719796
+          ],
+          "min": 0.035322808913250715,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 0.03551400413202141,
+          "p95": 0.037868453375188973,
+          "p99": null
+        },
+        "rtfx_wall": {
+          "max": 28.31031933094279,
+          "mean": 27.164169535069696,
+          "median": 27.136849896196246,
+          "median_ci95": [
+            27.04815815177197,
+            27.258750169853908
+          ],
+          "min": 25.807246999391392,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 26.408045860467542,
+          "p95": 28.158000663194972,
+          "p99": null
+        },
+        "self_reported": {
+          "compute_ms": {
+            "max": 1118.484703,
+            "mean": 869.4363845789474,
+            "median": 849.3763385,
+            "median_ci95": [
+              770.034231,
+              922.224352
+            ],
+            "min": 722.3570680000001,
+            "n": 38,
+            "n_prompts": 18,
+            "p05": 735.5566674000002,
+            "p95": 1111.33879605,
+            "p99": null
+          },
+          "compute_ttfb_ms": {
+            "max": 104.716412,
+            "mean": 80.6527605,
+            "median": 78.08753250000001,
+            "median_ci95": [
+              72.574566,
+              87.313017
+            ],
+            "min": 65.65310099999999,
+            "n": 38,
+            "n_prompts": 18,
+            "p05": 66.34290200000001,
+            "p95": 103.75331145,
+            "p99": null
+          },
+          "note": "the adapter's own figures, for comparison only; never a headline",
+          "rtfx_compute": {
+            "max": 28.495767939753005,
+            "mean": 27.4251274377893,
+            "median": 27.419989370564885,
+            "median_ci95": [
+              27.237199333176253,
+              27.582663410611445
+            ],
+            "min": 25.922826536550513,
+            "n": 38,
+            "n_prompts": 18,
+            "p05": 26.541807874894666,
+            "p95": 28.374155784093652,
+            "p99": null
+          }
+        },
+        "t_first_200ms_audio_ms": {
+          "max": 116.992327,
+          "mean": 92.54246855263156,
+          "median": 90.671504,
+          "median_ci95": [
+            84.487805,
+            98.48948
+          ],
+          "min": 77.057719,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 77.6176542,
+          "p95": 116.35746805,
+          "p99": null
+        },
+        "text_chars": {
+          "max": 504.0,
+          "mean": 408.07894736842104,
+          "median": 410.0,
+          "median_ci95": [
+            374.0,
+            427.0
+          ],
+          "min": 352.0,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 352.0,
+          "p95": 477.65,
+          "p99": null
+        },
+        "ttfa_ms": {
+          "max": 105.371595,
+          "mean": 81.40558871052633,
+          "median": 78.843923,
+          "median_ci95": [
+            73.404426,
+            87.936886
+          ],
+          "min": 66.411356,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 66.81185285000001,
+          "p95": 104.36711054999999,
+          "p99": null
+        },
+        "underruns": 0,
+        "wall_ms": {
+          "max": 1128.202992,
+          "mean": 877.8183586842106,
+          "median": 862.5390685,
+          "median_ci95": [
+            781.334529,
+            928.312327
+          ],
+          "min": 725.444539,
+          "n": 38,
+          "n_prompts": 18,
+          "p05": 739.1989038,
+          "p95": 1122.5883319000002,
+          "p99": null
+        }
+      },
+      "M": {
+        "audible_ttfa_ms": {
+          "max": 99.866164,
+          "mean": 79.50215166363635,
+          "median": 81.32405,
+          "median_ci95": [
+            74.39596,
+            86.740698
+          ],
+          "min": 45.487522999999996,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 64.7527967,
+          "p95": 94.12891865,
+          "p99": null
+        },
+        "audio_s": {
+          "max": 7.78,
+          "mean": 5.848090909090908,
+          "median": 5.67,
+          "median_ci95": [
+            5.24,
+            6.51
+          ],
+          "min": 4.51,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 4.63,
+          "p95": 7.26,
+          "p99": null
+        },
+        "chunk_margin_ms": {
+          "max": 7237.695641,
+          "mean": 2623.751583571299,
+          "median": 2270.3644415,
+          "median_ci95": [
+            2267.8192779625,
+            2883.6991713625
+          ],
+          "min": 105.252721,
+          "n": 1080,
+          "n_prompts": 20,
+          "p05": 108.68494670000001,
+          "p95": 5977.423176249999,
+          "p99": 6607.32042785
+        },
+        "cpu_over_wall": {
+          "max": 1.0003361877918429,
+          "mean": 0.9999200525882648,
+          "median": 0.999995387099118,
+          "median_ci95": [
+            0.9999777691792039,
+            1.0000088449773166
+          ],
+          "min": 0.9977220888916287,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 0.9996050199892844,
+          "p95": 1.0000720484071088,
+          "p99": null
+        },
+        "energy": {
+          "active_core_w": 8.139769914392692,
+          "active_s": 23.248717596000002,
+          "audio_hours_per_kwh": 3577.2346730017384,
+          "audio_s": 643.29,
+          "blocks_total": 10,
+          "blocks_used": 10,
+          "chars": 11283,
+          "ci_unit": "block",
+          "core_j_net": 179.8288507195422,
+          "gross": {
+            "audio_hours_per_kwh": 3399.348333141294,
+            "core_j": 189.2392120361328,
+            "j_per_1000_chars": 16.772065234080724,
+            "j_per_audio_s": 0.29417403043127177,
+            "j_per_audio_s_ci95": [
+              0.2926080232846634,
+              0.2955861853587685
+            ]
+          },
+          "j_per_1000_chars": 15.9380351608209,
+          "j_per_audio_s": 0.27954554045538127,
+          "j_per_audio_s_ci95": [
+            0.2777825308304352,
+            0.2811000982929762
+          ],
+          "net_bracketed": {
+            "j_per_audio_s": 0.23758744569835072,
+            "note": "diagnostic: net of the mean of each block's own two idle windows; on a shared host those windows hold other tenants' activity, so this over-subtracts"
+          },
+          "package_differential": {
+            "blocks_used": 1,
+            "ci95": null,
+            "j_per_audio_s": -0.3319567882132361,
+            "publishable": false,
+            "rule": "blocks whose idle windows differ by more than 2 W are dropped; quoted only when the 95 % half-width is under 15 %"
+          }
+        },
+        "lead_silence_ms": {
+          "max": 75.0,
+          "mean": 55.09090909090909,
+          "median": 60.0,
+          "median_ci95": [
+            45.0,
+            62.5
+          ],
+          "min": 25.0,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 40.0,
+          "p95": 65.0,
+          "p99": null
+        },
+        "n_accepted": 110,
+        "n_attempted": 110,
+        "rtf_wall": {
+          "max": 0.0418060641221374,
+          "mean": 0.036020511516319624,
+          "median": 0.03594354797197072,
+          "median_ci95": [
+            0.035671698924533556,
+            0.036101692827586206
+          ],
+          "min": 0.033419897188755016,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 0.034128515626306206,
+          "p95": 0.03780855153571579,
+          "p99": null
+        },
+        "rtfx_wall": {
+          "max": 29.922294325204437,
+          "mean": 27.79359233619834,
+          "median": 27.821407436034686,
+          "median_ci95": [
+            27.69953211822452,
+            28.03343035679352
+          ],
+          "min": 23.919974793094045,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 26.44911687096491,
+          "p95": 29.304231245212083,
+          "p99": null
+        },
+        "self_reported": {
+          "compute_ms": {
+            "max": 290.729205,
+            "mean": 208.90951114545445,
+            "median": 201.728068,
+            "median_ci95": [
+              183.7879455375,
+              228.756855
+            ],
+            "min": 160.23332299999998,
+            "n": 110,
+            "n_prompts": 20,
+            "p05": 162.440821,
+            "p95": 265.0036755,
+            "p99": null
+          },
+          "compute_ttfb_ms": {
+            "max": 30.965348,
+            "mean": 23.807631572727264,
+            "median": 23.117065500000002,
+            "median_ci95": [
+              21.820663999999997,
+              25.397289
+            ],
+            "min": 19.000252,
+            "n": 110,
+            "n_prompts": 20,
+            "p05": 19.610228850000002,
+            "p95": 28.856993,
+            "p99": null
+          },
+          "note": "the adapter's own figures, for comparison only; never a headline",
+          "rtfx_compute": {
+            "max": 30.120440209144977,
+            "mean": 28.028078111815784,
+            "median": 28.045883270788135,
+            "median_ci95": [
+              27.930293888491274,
+              28.25791797014069
+            ],
+            "min": 24.290251483509728,
+            "n": 110,
+            "n_prompts": 20,
+            "p05": 26.742311817945385,
+            "p95": 29.509508851444856,
+            "p99": null
+          }
+        },
+        "t_first_200ms_audio_ms": {
+          "max": 43.266339,
+          "mean": 35.81331108181817,
+          "median": 35.189361500000004,
+          "median_ci95": [
+            33.801741,
+            37.531096
+          ],
+          "min": 30.092898,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 31.3032461,
+          "p95": 41.2312462,
+          "p99": null
+        },
+        "text_chars": {
+          "max": 129.0,
+          "mean": 102.57272727272728,
+          "median": 105.0,
+          "median_ci95": [
+            90.0,
+            113.5
+          ],
+          "min": 80.0,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 80.0,
+          "p95": 128.55,
+          "p99": null
+        },
+        "ttfa_ms": {
+          "max": 31.576904,
+          "mean": 24.411242572727282,
+          "median": 23.6784735,
+          "median_ci95": [
+            22.520197,
+            26.084238
+          ],
+          "min": 19.510847,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 20.19820055,
+          "p95": 29.451076349999997,
+          "p99": null
+        },
+        "underruns": 0,
+        "wall_ms": {
+          "max": 292.489515,
+          "mean": 210.66372276363637,
+          "median": 203.6802295,
+          "median_ci95": [
+            184.950461,
+            230.866372
+          ],
+          "min": 161.450098,
+          "n": 110,
+          "n_prompts": 20,
+          "p05": 163.92648875,
+          "p95": 268.29866945,
+          "p99": null
+        }
+      },
+      "S": {
+        "audible_ttfa_ms": {
+          "max": 83.726268,
+          "mean": 66.15957689930556,
+          "median": 67.0094165,
+          "median_ci95": [
+            60.89279,
+            71.264904
+          ],
+          "min": 45.64416,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 49.88519520000001,
+          "p95": 78.51607585000001,
+          "p99": 83.04790493
+        },
+        "audio_s": {
+          "max": 2.57,
+          "mean": 1.8222222222222249,
+          "median": 1.68,
+          "median_ci95": [
+            1.47,
+            2.02
+          ],
+          "min": 1.31,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 1.3170000000000002,
+          "p95": 2.43,
+          "p99": 2.57
+        },
+        "chunk_margin_ms": {
+          "max": 2284.6904879999997,
+          "mean": 697.9388603457763,
+          "median": 409.90444,
+          "median_ci95": [
+            409.765085875,
+            410.059079
+          ],
+          "min": 108.02378200000001,
+          "n": 1018,
+          "n_prompts": 20,
+          "p05": 108.93929005000001,
+          "p95": 1661.41075445,
+          "p99": 2282.7548703800003
+        },
+        "cpu_over_wall": {
+          "max": 1.0004524063308249,
+          "mean": 0.9998735302703561,
+          "median": 0.999990775892782,
+          "median_ci95": [
+            0.9999401194540483,
+            1.0000496455688705
+          ],
+          "min": 0.9949594240576092,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 0.9990346862978003,
+          "p95": 1.0002523203981628,
+          "p99": 1.000324101227826
+        },
+        "energy": {
+          "active_core_w": 8.172501710015087,
+          "active_s": 19.331426301,
+          "audio_hours_per_kwh": 3595.399180660141,
+          "audio_s": 539.89,
+          "blocks_total": 10,
+          "blocks_used": 8,
+          "chars": 7611,
+          "ci_unit": "block",
+          "core_j_net": 150.16135145830242,
+          "gross": {
+            "audio_hours_per_kwh": 3417.325640939954,
+            "core_j": 157.98611450195312,
+            "j_per_1000_chars": 20.757602746282107,
+            "j_per_audio_s": 0.29262648780668865,
+            "j_per_audio_s_ci95": [
+              0.29122439809861334,
+              0.294038481984665
+            ]
+          },
+          "j_per_1000_chars": 19.72951668089639,
+          "j_per_audio_s": 0.2781332335444302,
+          "j_per_audio_s_ci95": [
+            0.2768309517884762,
+            0.2794528510304071
+          ],
+          "net_bracketed": {
+            "j_per_audio_s": 0.24305004846584263,
+            "note": "diagnostic: net of the mean of each block's own two idle windows; on a shared host those windows hold other tenants' activity, so this over-subtracts"
+          },
+          "package_differential": {
+            "blocks_used": 1,
+            "ci95": null,
+            "j_per_audio_s": 0.12821472769722383,
+            "publishable": false,
+            "rule": "blocks whose idle windows differ by more than 2 W are dropped; quoted only when the 95 % half-width is under 15 %"
+          }
+        },
+        "lead_silence_ms": {
+          "max": 70.0,
+          "mean": 54.166666666666664,
+          "median": 55.0,
+          "median_ci95": [
+            50.0,
+            60.0
+          ],
+          "min": 35.0,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 38.500000000000014,
+          "p95": 65.0,
+          "p99": 70.0
+        },
+        "n_accepted": 288,
+        "n_attempted": 370,
+        "rtf_wall": {
+          "max": 0.03924957633587786,
+          "mean": 0.0356132721205867,
+          "median": 0.03556758819290093,
+          "median_ci95": [
+            0.03506012821247668,
+            0.036066031297709925
+          ],
+          "min": 0.03363582469135802,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 0.03422617510869565,
+          "p95": 0.03732387646616541,
+          "p99": 0.03839101378985507
+        },
+        "rtfx_wall": {
+          "max": 29.73020608758636,
+          "mean": 28.10116465313327,
+          "median": 28.1154853022814,
+          "median_ci95": [
+            27.7269209840534,
+            28.522428497376655
+          ],
+          "min": 25.477982015462025,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 26.792551420727957,
+          "p95": 29.21740648645401,
+          "p99": 29.444452658514265
+        },
+        "self_reported": {
+          "compute_ms": {
+            "max": 90.67579300000001,
+            "mean": 63.74342869791667,
+            "median": 58.61018000000001,
+            "median_ci95": [
+              52.306378,
+              72.079779
+            ],
+            "min": 46.495507999999994,
+            "n": 288,
+            "n_prompts": 20,
+            "p05": 47.61956805,
+            "p95": 84.24878530000001,
+            "p99": 89.15997488999999
+          },
+          "compute_ttfb_ms": {
+            "max": 13.961933,
+            "mean": 11.47078330555555,
+            "median": 11.394203000000001,
+            "median_ci95": [
+              10.527081500000001,
+              12.276195000000001
+            ],
+            "min": 9.856238999999999,
+            "n": 288,
+            "n_prompts": 20,
+            "p05": 10.0703504,
+            "p95": 13.370595399999997,
+            "p99": 13.656586979999998
+          },
+          "note": "the adapter's own figures, for comparison only; never a headline",
+          "rtfx_compute": {
+            "max": 30.02968861066595,
+            "mean": 28.50630996352544,
+            "median": 28.57021176780391,
+            "median_ci95": [
+              28.1369465611222,
+              28.896598419109242
+            ],
+            "min": 25.972333279280477,
+            "n": 288,
+            "n_prompts": 20,
+            "p05": 27.34686037902064,
+            "p95": 29.558828723890592,
+            "p99": 29.780670754380978
+          }
+        },
+        "t_first_200ms_audio_ms": {
+          "max": 26.494514,
+          "mean": 22.885564069444438,
+          "median": 22.8017315,
+          "median_ci95": [
+            22.073616649999998,
+            23.633758625
+          ],
+          "min": 20.851874,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 21.24769965,
+          "p95": 24.74428585,
+          "p99": 25.428924430000002
+        },
+        "text_chars": {
+          "max": 39.0,
+          "mean": 25.694444444444443,
+          "median": 22.0,
+          "median_ci95": [
+            19.0,
+            32.0
+          ],
+          "min": 14.0,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 15.050000000000004,
+          "p95": 37.0,
+          "p99": 39.0
+        },
+        "ttfa_ms": {
+          "max": 14.518716,
+          "mean": 11.992910232638875,
+          "median": 11.936748999999999,
+          "median_ci95": [
+            11.067851,
+            12.785083125
+          ],
+          "min": 10.329815,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 10.572967550000001,
+          "p95": 13.96601035,
+          "p99": 14.27348013
+        },
+        "underruns": 0,
+        "wall_ms": {
+          "max": 91.957884,
+          "mean": 64.64948305902773,
+          "median": 59.424490500000005,
+          "median_ci95": [
+            53.031478,
+            72.858236
+          ],
+          "min": 47.172991,
+          "n": 288,
+          "n_prompts": 20,
+          "p05": 48.3317203,
+          "p95": 86.69394859999996,
+          "p99": 90.52811695
+        }
+      }
+    },
+    "warmups_discarded_per_bucket": 3
+  }
+}

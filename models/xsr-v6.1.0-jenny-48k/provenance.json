@@ -1,0 +1,38 @@
+{
+  "acoustic": {
+    "key": "ema",
+    "kind": "ema",
+    "path": "/mnt/jope-build-native/xsr-v6/runs/s3_v61_kestrel_slm_4090/interp/wise_a05_kestrel_lead.pt",
+    "qat": true,
+    "sha256": "80822cd4e25feac7d96fa388ab796d50dbafdf207365b399d3af922a5cfb9a66",
+    "smoothquant_folded": false,
+    "stage": 3,
+    "step": "wise_a05",
+    "swa_count": null
+  },
+  "acoustic_preset": "XSR_V5_48K_STUDIO",
+  "actual_train_uid_sha256": "bc0e6f3a208ba0d3283c2209f8c813988a35110435ae113d8c502c48e1fe8207",
+  "arch": "v5",
+  "bundle_name": "wise_a05_int8",
+  "cmvn_max_abs_diff_acoustic_vs_vocoder": {
+    "istd": 0.0,
+    "mean": 0.0
+  },
+  "partition_sha256": "5d8e7019d9c527b4765e5ffb04a166529c175024e8efa584ad99058b016e121b",
+  "preset_diffs": {},
+  "preset_match": true,
+  "schema": "xsr.export_v6_safetensors/v1",
+  "track": "A",
+  "vocoder": {
+    "key": "vocoder_ema",
+    "kind": "ema",
+    "path": "/mnt/jope-build-native/xsr-v6/runs/s3_v61_kestrel_slm_4090/interp/wise_a05_kestrel_lead.pt",
+    "qat": true,
+    "sha256": "same file",
+    "smoothquant_folded": false,
+    "step": "wise_a05",
+    "swa_count": null
+  },
+  "vocoder_preset": "NSF_VOCOS_48K_V5",
+  "weights_mode": "ema"
+}

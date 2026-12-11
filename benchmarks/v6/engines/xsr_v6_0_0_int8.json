@@ -1,7 +1,7 @@
 {
   "schema_version": "xsr.tts_benchmark_entry/v6",
   "engine_id": "xsr_v6_0_0_int8",
-  "display_name": "XSR v6 Kestrel (Pure-Rust INT8, 48 kHz)",
+  "display_name": "XSR v6.0 Kestrel (Pure-Rust INT8, 48 kHz)",
   "category": "xsr",
   "architecture": {
     "family": "XSR (Non-AR Flow-Matching + NSF-Vocos)",

@@ -24,7 +24,7 @@ import { bandOf, figId } from "./common.ts";
 import type { Figure, FigureInput } from "./common.ts";
 import { computeClaim, isInterimXsrRow } from "./claim.ts";
 
-export const KESTREL_NAME = "XSR v6 Kestrel";
+export const KESTREL_NAME = "XSR v6.1 Kestrel";
 export const NEUTRAL_QUESTION = "How close to human speech, and how fast?";
 /** Saturated accent for the star and callout (same in both themes, so the README images match). */
 const STAR = "#ff3d00";
@@ -367,7 +367,7 @@ export function kestrelHero(inp: FigureInput, paper = false): KestrelResult {
   if (!paper) {
     let ty = 44;
     if (preview) {
-      const badge = "PREVIEW · XSR v6 Kestrel not yet scored";
+      const badge = `PREVIEW · ${KESTREL_NAME} not yet scored`;
       const bw = textWidth(badge, 16, true) + 28;
       head.push(el("rect", { x: left - 64, y: 14, width: bw, height: 30, rx: 15, fill: STAR }));
       head.push(text(left - 64 + 14, 29, badge, { size: 16, bold: true, fill: "#ffffff" }));

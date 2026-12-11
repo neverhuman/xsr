@@ -27,6 +27,30 @@ test("README table: every ranked row once, sorted by composite, humans unnumbere
   if (t.pending.length > 0) assert.match(t.markdown, /Being scored now/);
 });
 
+test("README table: with a certified release, other xsr_v6 rows are earlier releases (unnumbered, not bold)", () => {
+  const lb = load("leaderboard_ranked13");
+  const v6 = lb.rows.filter((r) => r.ranked && r.engineId.startsWith("xsr_v6_"));
+  assert.ok(v6.length >= 2, "fixture has two ranked xsr_v6 rows");
+  const release = v6.find((r) => r.engineId === "xsr_v6_0_0_int8");
+  assert.ok(release);
+  const t = renderReadmeTable(lb, { releaseEngineId: release.engineId });
+  const body = t.markdown.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| #") && !l.startsWith("| ---"));
+  const nums = body.map((l) => (l.split(" | ")[0] as string).replace("| ", "").trim()).filter((s) => s !== "");
+  assert.deepEqual(nums, nums.map((_s, i) => String(i + 1)), "numbering stays contiguous");
+  for (const r of v6) {
+    const line = body.find((l) => l.includes(r.displayName)) as string;
+    if (r === release) {
+      assert.match(line, /^\| \d+ \| \*\*/, "release row numbered and bold");
+    } else {
+      assert.match(line, /^\|\s+\| /, "earlier v6 row unnumbered");
+      assert.match(line, /earlier XSR release/);
+      assert.doesNotMatch(line, /\*\*/);
+    }
+  }
+  assert.equal(renderReadmeTable(lb).ranked, t.ranked + v6.length - 1, "without a selection every v6 row stays numbered");
+  assert.throws(() => renderReadmeTable(lb, { releaseEngineId: "xsr_v6_9_9_int8" }), FailClosedError);
+});
+
 test("README table: speeds always name their machine (RT-51)", () => {
   const lb = load("leaderboard_ranked13");
   for (const r of lb.rows.filter((r) => r.ranked && r.category !== "real_human")) {

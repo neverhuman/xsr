@@ -1,6 +1,6 @@
 # XSR v6.0.0 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard
 
-_Auto-compiled from `benchmarks/v6/engines/*.json` (37 total systems: 35 ranked waveform-measured, 2 unranked pending fleet rescore, 3 real-human references; schema `xsr.tts_benchmark_entry/v6`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `mobiuslabsgmbh/faster-whisper-large-v3-turbo`, UTMOS `tarepan/SpeechMOS:v1.2.0:utmos22_strong`. Low-RTFx (`< 0.1x`) economics are omitted (`—`)._
+_Auto-compiled from `benchmarks/v6/engines/*.json` (38 total systems: 36 ranked waveform-measured, 2 unranked pending fleet rescore, 3 real-human references; schema `xsr.tts_benchmark_entry/v6`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `mobiuslabsgmbh/faster-whisper-large-v3-turbo`, UTMOS `tarepan/SpeechMOS:v1.2.0:utmos22_strong`. Low-RTFx (`< 0.1x`) economics are omitted (`—`)._
 
 ## Ranked Leaderboard (Waveform-Measured, Pinned Judges)
 
@@ -28,7 +28,8 @@ _Auto-compiled from `benchmarks/v6/engines/*.json` (37 total systems: 35 ranked 
 | Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz) | `oss_cpu` | 24k | 1.1x | 5292.1 / 5347.4 ms | 8.86 W | $0.69 | **0.333** [0.312, 0.365] | 0.137 | +2.25 dB | 27.7% | 0.366 | 0.279 | — | 4.10 | 3.81% | 0.433 |
 | Zonos v0.1 transformer (Zyphra, 44.1 kHz) | `oss_cpu` | 44.1k | — | — | — | — | **0.346** [0.307, 0.394] | 0.225 | +8.57 dB | 25.2% | 0.596 | 0.182 | 3.4 dB | 4.03 | 4.55% | 0.149 |
 | Silero TTS v3_en (48 kHz) | `oss_cpu` | 48k | 2.9x | 1893.3 / 1918.7 ms | 3.41 W | $0.27 | **0.359** [0.344, 0.396] | 0.374 | +1.44 dB | 38.9% | 0.698 | 0.332 | 2.5 dB | 3.59 | 3.44% | 0.381 |
-| **XSR v6 Kestrel (Pure-Rust INT8, 48 kHz)** | `xsr` | 48k | 27.2x | 24.9 / 83.9 ms | 368 mW | $0.0287 | **0.371** [0.359, 0.394] | 0.180 | +1.48 dB | 24.1% | 1.349 | 0.433 | 11.1 dB | 3.96 | 3.12% | 0.061 |
+| **XSR v6.1 Kestrel (Pure-Rust INT8, 48 kHz)** | `xsr` | 48k | 29.2x | 21.8 / 75.6 ms | 342 mW | $0.0267 | **0.367** [0.359, 0.401] | 0.119 | +1.93 dB | 24.2% | 1.424 | 0.475 | 8.9 dB | 4.09 | 3.12% | 0.066 |
+| **XSR v6.0 Kestrel (Pure-Rust INT8, 48 kHz)** | `xsr` | 48k | 27.2x | 24.9 / 83.9 ms | 368 mW | $0.0287 | **0.371** [0.359, 0.394] | 0.180 | +1.48 dB | 24.1% | 1.349 | 0.433 | 11.1 dB | 3.96 | 3.12% | 0.061 |
 | XSR v5.0.0 (Pure-Rust INT8, 48 kHz) | `xsr` | 48k | 72.0x | 9.8 / 61.1 ms | 76 mW | $0.0088 | **0.391** [0.383, 0.415] | 0.191 | +1.49 dB | 24.6% | 1.355 | 0.476 | 13.7 dB | 3.94 | 3.50% | 0.077 |
 | Nano-Edge v23 (ONNX) | `oss_cpu` | 24k (16k arch) | 226.4x | 29.7 / 348.7 ms | 20 mW | $0.0028 | **0.393** [0.376, 0.417] | 0.000 | +9.80 dB | 27.6% | 0.289 | 0.381 | — | 4.46 | 2.44% | 0.256 |
 | Facebook MMS-TTS eng (VITS, 16 kHz) | `oss_cpu` | 16k | 1.8x | 3709.8 / 4009.2 ms | 5.58 W | $0.44 | **0.410** [0.368, 0.480] | 0.390 | +3.27 dB | 22.7% | 0.460 | 0.190 | — | 4.10 | 7.26% | 0.390 |

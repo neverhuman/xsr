@@ -1,0 +1,221 @@
+{
+  "schema": "xsr.selection_decision/v1",
+  "release": "v6.1.0",
+  "decided_utc": "2026-12-11T21:47:36Z",
+  "decision": {
+    "ship_ready": true,
+    "winner_engine_id": "xsr_v6_1_0_int8",
+    "display_name": "XSR v6.1 Kestrel (Pure-Rust INT8, 48 kHz)",
+    "candidate": "wise_a05",
+    "description": "Weight-space interpolation (WiSE-FT, alpha=0.5) between XSR v6.0.0 Kestrel (Stage 3 round2b step 300, EMA) and the v6.1 Stage 3 lead (s3_v61_kestrel_slm_4090, acoustic step 500 + vocoder step 1000, EMA); acoustic and vocoder both interpolated; QAT INT8 export, xsr.bundle/v5.",
+    "bundle_files_sha256": {
+      "acoustic.int8.safetensors": "646dad4755b8652148bf17ee40e35e789fa6abd6905846e7806be0101a316ba9",
+      "arch.json": "673d81919975d5fe4e608fdec43a44246588a35421ec1ff7be58bf19fcb3b63d",
+      "lexicon.tsv": "4adc19cd93cc784af96805d7d893e0fbae75e2accb81ea7e91a45aa952335c65",
+      "oov_g2p.safetensors": "dd8cab3f781858ffbeb57f7e526b37aebe0dd90958c91cea88b2920ee9c5db0c",
+      "provenance.json": "ce8636483e1f6ad018c3ae51744e0d65eb5ed36ab0295c2846d68dd8cbbd97f9",
+      "vocos.int8.safetensors": "2b27b220e90ba0e8b3269066e0e65f586c720eefa0fc54e21bd45b535219d53d"
+    },
+    "source_checkpoint": {
+      "path": "xbabe1:/mnt/jope-build-native/xsr-v6/runs/s3_v61_kestrel_slm_4090/interp/wise_a05_kestrel_lead.pt",
+      "sha256": "80822cd4e25feac7d96fa388ab796d50dbafdf207365b399d3af922a5cfb9a66"
+    },
+    "conditional_on": [
+      "G3 verify + cross-ISA 0-ULP parity + tokenizer identical",
+      "G4 paired speed >= 0.98x v6.0.0 on M3 Ultra and 3995WX",
+      "G5 locked test_153 no-regression rule (2026-12-11T14:51Z)",
+      "G6 independent review"
+    ]
+  },
+  "gate_amendment": {
+    "gate": "G1 (model_select, 118 clips, default seed)",
+    "pre_registered_rule": "composite < 0.3966 (strictly better than v6.0.0) AND held-out <= 0.2298 AND WER <= 5.226%",
+    "amended_rule": "composite <= v6.0.0 + 0.005 (non-inferiority) AND held-out <= v6.0.0 AND WER <= v6.0.0 + 0.5 pp",
+    "decided_by": "project owner (user), 2026-12-11 ~21:37Z, after the candidate's G1 result was known",
+    "reason": "wise_a05 missed the strict rule by +0.0009 composite, far inside both 95% intervals, while improving held-out judges by 30% and passing G2 on 3/3 seed sets. The owner chose to ship rather than continue iterating. Disclosed here, in CHANGELOG.md and in the release notes.",
+    "other_gates_changed": false
+  },
+  "evidence": {
+    "G1_model_select": {
+      "candidate": {
+        "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/ms_w05/engines/xsr_v61_wise05_int8.json",
+        "receipt_sha256": "85d4389b44c66decfbf215dc9ac42197b68792cc5552d6f6ba2305687c46b061",
+        "composite": 0.3975,
+        "composite_ci95": [
+          0.3649,
+          0.4673
+        ],
+        "heldout": 0.1609,
+        "heldout_ci95": [
+          0.0859,
+          0.3143
+        ],
+        "utmos22_mean": 4.128,
+        "wer_pct": 4.296
+      },
+      "v6_0_0": {
+        "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/ms_base/engines/xsr_v6_0_0_int8.json",
+        "receipt_sha256": "5ac3c681b2d17d7d7f57bd6a55ec09fd99d4bbe6e5a26ebf51b8f6db18cd389a",
+        "composite": 0.3966,
+        "composite_ci95": [
+          0.3564,
+          0.4722
+        ],
+        "heldout": 0.2298,
+        "heldout_ci95": [
+          0.1215,
+          0.3964
+        ],
+        "utmos22_mean": 4.0472,
+        "wer_pct": 4.726
+      },
+      "composite_delta": 0.0009,
+      "pre_registered_rule_pass": false,
+      "amended_rule_pass": true
+    },
+    "G2_dev_clean100_three_seeds": {
+      "rule": "composite better than v6.0.0 on >=2 of 3 seed sets with a better mean; held-out not worse on any",
+      "seeds": {
+        "default": {
+          "candidate": {
+            "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_default/engines/xsr_v61_wise05_int8.json",
+            "receipt_sha256": "7c1fd106e750d0614713a38024612f82b444558b0d769066247f6da4753f8964",
+            "composite": 0.3669,
+            "composite_ci95": [
+              0.3591,
+              0.4011
+            ],
+            "heldout": 0.1189,
+            "heldout_ci95": [
+              0.1024,
+              0.1676
+            ],
+            "utmos22_mean": 4.0919,
+            "wer_pct": 3.125
+          },
+          "v6_0_0": {
+            "composite": 0.3711,
+            "heldout": 0.1797,
+            "utmos": 3.9599,
+            "wer": 3.125,
+            "path": "/home/ubuntu/xsr/.agent/worktrees/v61-release/benchmarks/v6/engines/xsr_v6_0_0_int8.json"
+          },
+          "composite_better": true,
+          "heldout_not_worse": true
+        },
+        "4000": {
+          "candidate": {
+            "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_4000/engines/xsr_v61_wise05_int8.json",
+            "receipt_sha256": "53a379185e455698c0e8635d17ec8f5675b9339147d7b0dbaffbe15893d90f19",
+            "composite": 0.369,
+            "composite_ci95": [
+              0.3543,
+              0.4053
+            ],
+            "heldout": 0.147,
+            "heldout_ci95": [
+              0.1228,
+              0.2441
+            ],
+            "utmos22_mean": 4.0556,
+            "wer_pct": 3.655
+          },
+          "v6_0_0": {
+            "composite": 0.3925,
+            "heldout": 0.1828,
+            "utmos": 3.953,
+            "wer": 3.019,
+            "path": "/home/ubuntu/xsr/.agent/worktrees/v61-release/benchmarks/v6/seed_robustness/v6_0_0_seed4000.json"
+          },
+          "composite_better": true,
+          "heldout_not_worse": true
+        },
+        "9000": {
+          "candidate": {
+            "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_9000/engines/xsr_v61_wise05_int8.json",
+            "receipt_sha256": "06d6d33a8e23e07f4efbc6b9cb8f74fec965e700919036afa1bd98e095bd950d",
+            "composite": 0.362,
+            "composite_ci95": [
+              0.3443,
+              0.3867
+            ],
+            "heldout": 0.1345,
+            "heldout_ci95": [
+              0.1183,
+              0.1856
+            ],
+            "utmos22_mean": 4.058,
+            "wer_pct": 3.125
+          },
+          "v6_0_0": {
+            "composite": 0.3993,
+            "heldout": 0.1948,
+            "utmos": 3.9271,
+            "wer": 3.39,
+            "path": "/home/ubuntu/xsr/.agent/worktrees/v61-release/benchmarks/v6/seed_robustness/v6_0_0_seed9000.json"
+          },
+          "composite_better": true,
+          "heldout_not_worse": true
+        }
+      },
+      "better_on": 3,
+      "mean_composite_delta": -0.0217,
+      "heldout_not_worse_on_all": true,
+      "pass": true
+    },
+    "other_candidates_G1": {
+      "s3_v61_ac500_voc1000 (Stage 3 lead)": 0.4145,
+      "s3_v61_kestrel_slm_s500": 0.4189,
+      "v61_exact_w1920": "fail",
+      "zt (hilbert)": 0.6326
+    },
+    "sentinel_receipts": {
+      "s3_v61_kestrel_slm_4090": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/g5_inputs/sentinel_receipt_s3_v61_kestrel_slm_4090.json",
+      "s3_v6_round2b_4090": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/g5_inputs/sentinel_receipt_s3_v6_round2b_4090.json"
+    },
+    "screen_controller_dev": {
+      "note": "Selection heuristic only (17:28Z two-seed screen rule), not a release gate. Physiology = env_clock + cyc_clock + glottal_micro + pct_bandpass + psht terms. For comparison, the un-averaged Stage 3 lead's physiology delta at seed default is +0.0324.",
+      "seed_default": {
+        "composite": 0.4604,
+        "heldout": 0.4,
+        "utmos": 4.1424,
+        "physiology_delta_vs_v6_0_0": 0.0085,
+        "utmos_term_delta": -0.014,
+        "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/cd_w05",
+        "v6_0_0": {
+          "composite": 0.4689,
+          "heldout": 0.4368,
+          "utmos": 4.0625
+        }
+      },
+      "seed_4000": {
+        "composite": 0.4643,
+        "heldout": 0.4071,
+        "utmos": 4.1588,
+        "physiology_delta_vs_v6_0_0": 0.0109,
+        "utmos_term_delta": -0.0189,
+        "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/cd4k_w05",
+        "receipt_sha256": "865acc9774cf7c2a217c47499b9f5136360177f31695d842787837d7aceb4500",
+        "v6_0_0": {
+          "composite": 0.4911,
+          "heldout": 0.4935,
+          "utmos": 4.0503
+        }
+      },
+      "correction": "An earlier chat post (21:37Z) quoted 2-seed screen numbers (0.4803 / physiology +0.0081) that belong to screen_graft_wise05 (wise_a05 with v6.0.0 prosody flows grafted), not to wise_a05."
+    }
+  },
+  "held_out_judges_never_trained_on": [
+    "UTMOS22",
+    "SCOREQ",
+    "Whisper large-v3-turbo",
+    "NISQA"
+  ],
+  "pct_held_out_of_training": true,
+  "locked_test_touched_before_decision": false,
+  "authors": {
+    "trained": "xsr_agy",
+    "gated": "xsr_claude",
+    "independent_review": "pending (xsr_grok or xsr_claude_redteam)"
+  }
+}
