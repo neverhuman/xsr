@@ -30,13 +30,15 @@
 \providecommand{\VSixFormulaShaShort}{2265d628c72a}
 
 % ---- hvo6 sentinel partition ---------------------------------------------------
-% SENTINEL_PARTITION_V6 in python/xsr/xsr/hvo6/production_loss.py at 1b7d49e (hash recomputed from the code).
-% The partition is versioned by its hash.  If the released model trains under a later partition, change these
-% four values and \cref{tab:families} together; nothing else in the paper depends on the counts.
-\providecommand{\HvoTermCount}{45}
-\providecommand{\HvoActiveCount}{31}
+% SENTINEL_PARTITION_V6 in python/xsr/xsr/hvo6/production_loss.py with the RT-46 F3/closure_floor guard active
+% (hash recomputed from the code at 6f3d5f3; pinned in python/xsr/tests/test_rt45_audit_partition.py).  Both shipped
+% bundles, v6.0.0 and v6.1.0, record this hash in provenance.json (partition_sha256).  The pre-RT-46 partition was
+% 0c4897bb7f19 (45 terms, 31 trained).  If a release trains under a later partition, change these four values and
+% \cref{tab:families} together; nothing else in the paper depends on the counts.
+\providecommand{\HvoTermCount}{46}
+\providecommand{\HvoActiveCount}{32}
 \providecommand{\HvoSentinelCount}{14}
-\providecommand{\HvoPartitionShaShort}{0c4897bb7f19}
+\providecommand{\HvoPartitionShaShort}{5d8e7019d9c5}
 
 % ---- per-engine fallbacks ------------------------------------------------------
 \makeatletter
