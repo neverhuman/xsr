@@ -2,14 +2,14 @@
 \label{sec:training}
 
 \runin{Data and the Four Split Roles}
-\xsr{}~v6.0.0 is a single-speaker model trained on the native 48\,kHz studio recordings of one English narrator (Jenny), aligned with the Montreal Forced Aligner~\cite{mcauliffe2017mfa}. A hashed manifest gives every utterance exactly one of four roles, and each role is allowed to influence exactly one kind of decision:
+\xsr{}~v6 is a single-speaker model trained on the native 48\,kHz studio recordings of one English narrator (Jenny), aligned with the Montreal Forced Aligner~\cite{mcauliffe2017mfa}. A hashed manifest gives every utterance exactly one of four roles, and each role is allowed to influence exactly one kind of decision:
 \begin{itemize}
   \item \texttt{train} (19,782 utterances; 18,622 remain after the minimum-length filter): gradients, and the human reference bank of quantiles, robust scales, and split-half noise floors that the losses of \cref{sec:objective} compare against.
   \item \texttt{controller\_dev} (119): the sentinel audit, trust, and the budget $\rho$. Nothing else.
   \item \texttt{model\_select} (118): checkpoint selection, by a criterion fixed before training.
   \item \texttt{locked\_test} (457, of which 153 form the human reference set of the benchmark): final reporting only.
 \end{itemize}
-The reference-bank builder reads only the \texttt{train} role and fails if any utterance of another role, or a text duplicate of one, appears in its input. Trust updates are rejected by the controller unless their evidence is tagged \texttt{controller\_dev}.
+The reference-bank builder reads only the \texttt{train} role and fails if any utterance of another role, or a text duplicate of one, appears in its input. Trust updates are rejected by the controller unless their evidence is tagged \texttt{controller\_dev}. The v6.1.0 release departed from these roles in two places, both described in \cref{sec:v61}: candidate checkpoints were screened on \texttt{controller\_dev} before the release gates, and one release gate reads the benchmark's own prompts.
 
 \runin{Warm Start and Two Training Rounds}
 Both networks start from the v5.0.0 release champion archive (\texttt{ema} acoustic weights, 656/656 tensors; \texttt{vocoder\_ema} vocoder weights, 90/90 tensors). In \emph{Round~1}, we tested both the widened v6 vocoder/acoustic graph (Stage~1B + Stage~2 + Stage~3) and a frozen-v5-graph Stage~3 run; both Round~1 candidates failed closed on \texttt{model\_select} (held-out Super-Loss 0.8719 and 0.9397 against the v5.0.0 floor of 0.2583) due to Stage~2 decoder FFN pruning, unclipped \texttt{CoreOnlyAdamW} updates, training-time SmoothQuant folding, and un-annealed learning rates. In \emph{Round~2/2b}, we added \texttt{float64} gradient-norm clipping (\texttt{--grad-clip 1.0}), a core-loss spike/rollback guard, $\beta=(0.9,0.999)$, persisted cosine schedules, fail-closed refusal of training-time SmoothQuant folding, an isolated CPU \texttt{controller\_dev} UTMOS/WER non-regression guard, and internal long-pause scanning for the 1.5\x{} pause check. Starting cleanly from the v5.0.0 champion archive on the frozen v5 graph (zero FFN pruning, no DiLoCo averaging or weight soup), a 300-step cosine-annealed joint fine-tune on one NVIDIA RTX~4090 (\texttt{lr} $1.0\times 10^{-5}$, \texttt{voc-lr} $6.0\times 10^{-6}$, $\rho_0=0.08$, effective batch 8, seed \texttt{20260701}) produced our certified release candidate (\textbf{\xsr{}~v6.0.0 ``Kestrel''}).
@@ -28,15 +28,63 @@ Each stage runs on two workers with different seeds and back-ends (an NVIDIA RTX
 Route~B back-propagates a CTC loss (weight 1.5) through an in-house Conformer-CTC recognizer and protects its gradient in the cone projection. According to its training manifest, that recognizer was trained on the LibriSpeech~\cite{panayotov2015librispeech} training partitions only: it contains no Whisper weights, was not distilled from Whisper, and saw no audio or text of our narrator and none of the benchmark's \texttt{dev-clean} prompts. Whisper therefore remains an independent judge, but intelligibility \emph{is} a training target, so \cref{tab:trained_on} labels the benchmark's WER term as indirectly pressured.
 
 \runin{What Training May Not See}
-The benchmark of \cref{sec:protocol} is computed during training for logging only. Its terms never feed $\rho$, trust, early stopping, or checkpoint selection, and none of its 40 anchor speakers is our narrator.
+The benchmark of \cref{sec:protocol} is computed during training for logging only. Its terms never feed $\rho$, trust, early stopping, or checkpoint selection during training, and none of its 40 anchor speakers is our narrator. The v6.1.0 release gate G2 does read the benchmark's prompts (\cref{sec:v61}).
 
 \runin{A Gate We Set Wrong}
 In the first Stage~1B runs, the slot that the schedule reserves for an intelligibility check held a threshold on consonant-transport distance instead: at most 6.0\,ms on \texttt{controller\_dev}. At the first evaluation of the two pilot runs that distance was 22 and 35\,ms, so the check could not pass. In both runs $\rho$ began at 0.05, was halved to 0.025 at the step-1,000 audit, and reached the 0.02 floor at step 1,500. The pilot of \cref{sec:pilot} therefore never had more than a 5\% auxiliary budget and could not have earned more, whatever its sentinels did. This is a gate on the trainer and not on the benchmark. The correction refers the check to the run's own first refresh, and the release notes state which gate the released model trained under.
 
 \ifVSixFinal
-\runin{Release Checkpoint}
-The released \xsr{}~v6.0.0 ``Kestrel'' bundle (\texttt{models/xsr-v6.0.0-jenny-48k}, \VSixEngineBundleMiB\,MiB INT8, 4-way 0-ULP SHA-256 prefix \texttt{\VSixEngineParityShaShort}) was selected from a pre-registered 3-candidate Phase-1 \texttt{model\_select} slate (\texttt{r2\_s250}, \texttt{r2b\_s200}, \texttt{r2b\_s300}) against the shipped v5.0.0 floor (0.2583 held-out, 0.4209 composite). Step~300 of Round~2b (\texttt{r2b\_s300}) swept every metric on \texttt{model\_select} (0.2298 held-out, $-11.0\%$; 0.3966 composite, $-5.8\%$; UTMOS 4.0472 vs.\ 3.9852; WER 4.726\% vs.\ 4.726\%; 1.5\x{} pause median 169.0\,ms) and was promoted once to \texttt{locked\_test} and \texttt{dev\_clean100\_cased}. Step counts, seeds, split hashes, and tensor SHA-256 checksums are recorded in \texttt{MANIFEST.json} and \texttt{provenance.json} inside the shipped bundle.
+\runin{The v6.0.0 Checkpoint}
+The \xsr{}~v6.0.0 ``Kestrel'' bundle (\texttt{models/xsr-v6.0.0-jenny-48k}, 57.2\,MiB INT8, 4-way 0-ULP SHA-256 prefix \texttt{9a061a7bcda1}) was selected from a pre-registered 3-candidate Phase-1 \texttt{model\_select} slate (\texttt{r2\_s250}, \texttt{r2b\_s200}, \texttt{r2b\_s300}) against the shipped v5.0.0 floor (0.2583 held-out, 0.4209 composite). Step~300 of Round~2b (\texttt{r2b\_s300}) swept every metric on \texttt{model\_select} (0.2298 held-out, $-11.0\%$; 0.3966 composite, $-5.8\%$; UTMOS 4.0472 vs.\ 3.9852; WER 4.726\% vs.\ 4.726\%; 1.5\x{} pause median 169.0\,ms) and was promoted once to \texttt{locked\_test} and \texttt{dev\_clean100\_cased}. Step counts, seeds, split hashes, and tensor SHA-256 checksums are recorded in \texttt{MANIFEST.json} and \texttt{provenance.json} inside the shipped bundle.
 \else
 \runin{Status of This Preview}
-Stage~1B was in progress and Stages~2 and~3 had not started when this preview was built. Step counts, seeds, and checkpoint hashes of the released model will be taken from its training receipt; none are stated here.
+The receipts of the released model were not final when this preview was built. Step counts, seeds, and checkpoint hashes of the released model will be taken from its training receipt; none are stated here.
 \fi
+
+\subsection{v6.1: Stage~3 and Weight Interpolation}
+\label{sec:v61}
+
+\runin{The Stage~3 Lead}
+v6.1.0 began as a further Stage~3 fine-tune of v6.0.0 (both networks initialized from its EMA weights) on one NVIDIA RTX~4090 (run \texttt{s3\_v61\_kestrel\_slm\_4090}) that adds a discriminator on WavLM~\cite{chen2022wavlm} features, in the manner of StyleTTS~2~\cite{li2023styletts2}; the coupled-dynamics (PCT) sub-terms stayed out of the loss. Its lead checkpoint pairs the EMA acoustic weights of step~500 with the EMA vocoder weights of step~1,000. On \texttt{model\_select} the lead improved the held-out sub-score over v6.0.0 (0.1847 against 0.2298) and \texttt{UTMOS22} (4.18 against 4.05), but its composite was worse (0.4145 against 0.3966) because the physiology terms regressed. The discriminator reads self-supervised speech features, and \texttt{UTMOS22} is built on such features, so its share of the \texttt{UTMOS22} gain is indirect pressure on a held-out judge (\cref{sec:protocol}).
+
+\runin{Where the Physiology Went}
+Candidates were first screened on \texttt{controller\_dev} at two seed sets, a selection heuristic and not a release gate. Pairing each network of the lead with the other network of v6.0.0 split the regression in two. The fine-tuned vocoder worsened the LP-residual kurtosis and glottal pulse asymmetry sub-terms, which together carry 55\% of the weight of the glottal micro-structure term (0.40 and 0.15). The fine-tuned acoustic model made the voice steadier: on \texttt{controller\_dev} cycle jitter fell from 0.099\% to 0.083\%, further below the human band of 0.119--0.225\%, and shimmer fell from 0.045\,dB, inside the human band of 0.043--0.102\,dB, to 0.036\,dB, below it. Changing the prosody sampling temperature from 0.78 to 0.90, 1.00, or 1.10 moved jitter by at most 0.003 percentage points and shimmer by at most 0.001\,dB. Grafting the v6.0.0 flows into the lead's acoustic model (with the v6.0.0 vocoder) removed its harmonic-periodicity regression but worsened onsets, and no single-module graft passed the two-seed screen.
+
+\runin{Weight Interpolation}
+The released weights are $\theta = (1-\alpha)\,\theta_{\text{v6.0.0}} + \alpha\,\theta_{\text{lead}}$ with $\alpha = 0.5$, taken tensor by tensor over the EMA weights of both networks: a weight-space average of a fine-tuned model and its starting point (the WiSE-FT recipe; cf.\ weight averaging in~\cite{wortsman2022soup}). The average is exported to INT8 by the same quantization-aware export as v6.0.0 and has the same graph and tensor layout. It removes the envelope-clock and harmonic-periodicity regressions on \texttt{controller\_dev} but not all of the jitter and shimmer loss (0.088\% and 0.040\,dB).
+
+\runin{Six Gates}
+Each gate below was written down before the candidate was scored, except the amendment to G1.
+\begin{itemize}
+  \item \textbf{G1, \texttt{model\_select} (118 clips).} Pre-registered: composite strictly below v6.0.0's 0.3966, held-out sub-score at most 0.2298, WER at most 5.226\%. v6.1.0 scored 0.3975 (95\% CI $[0.365, 0.467]$; v6.0.0 $[0.356, 0.472]$), so it missed the composite clause by 0.0009 and passed the other two. \textbf{After seeing this result}, the project owner replaced the composite clause with non-inferiority (composite at most v6.0.0 $+\,0.005$, held-out at most v6.0.0, WER at most v6.0.0 $+\,0.5$\pp), which v6.1.0 passes. No other gate was changed. A rule changed after its result is known is weaker evidence than a rule fixed in advance; the amendment, its time, and its reason are recorded in \nolinkurl{benchmarks/v6/release/v6.1.0/selection_decision.json}.
+  \item \textbf{G2, \texttt{dev\_clean100\_cased} at three seed sets.} A lower composite than v6.0.0 at two of three seed sets with a lower mean, and a held-out sub-score no worse at any. v6.1.0 is lower on both at all three (\cref{tab:v61_gates}). Because these are the benchmark's prompts, G2 is a selection step on the census set: a candidate that failed it would not have shipped, so v6.1.0's census row is not independent of the decision to ship it.
+  \item \textbf{G3, integrity.} \texttt{xsr verify}, cross-ISA 0-ULP parity, and a tokenizer identical to v6.0.0's (\cref{sec:engine}).
+  \item \textbf{G4, speed.} At least 0.98\x{} the speed of v6.0.0 in paired sessions on both reference cores: \VSixSpeedRatioMThree\x{} on the M3~Ultra and \VSixSpeedRatioZenTwo\x{} on the 3995WX.
+  \item \textbf{G5, the locked test set, read once.} Every receipt gate that v6.0.0 passes must still pass (including the Track~A structural-invariance check), \texttt{UTMOS22} may fall by at most 0.03, WER may rise by at most 0.5\pp, and no failed gate may become unmeasured. Gates kept: \VSixLockedGatesPass; \texttt{UTMOS22} \VSixLockedUtmos{} (v6.0.0: \VSixLockedPrevUtmos); WER \VSixLockedWerPct\% (v6.0.0: \VSixLockedPrevWerPct\%).
+  \item \textbf{G6, review.} An independent review of the release by a reviewer who did not build it.
+\end{itemize}
+
+\begin{table*}[t]
+\centering
+\caption{\ct{v6.1.0 against v6.0.0 at the two scored selection gates.} G1 is the 118-clip \texttt{model\_select} split at the CLI default seed; G2 is the 100-prompt benchmark set at three seed sets (\texttt{default}, $4000{+}i$, $9000{+}i$). Lower is better except \texttt{UTMOS22}. Source: \texttt{benchmarks/v6/release/v6.1.0/selection\_decision.json}, which pins every receipt by SHA-256. The census rows of \cref{tab:v6_census} are rendered at the default seed.}
+\label{tab:v61_gates}
+\scriptsize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xrrrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Composite} & \multicolumn{2}{c}{Held-out} & \multicolumn{2}{c}{\texttt{UTMOS22}} & \multicolumn{2}{c}{WER (\%)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(l){8-9}
+ & v6.1.0 & v6.0.0 & v6.1.0 & v6.0.0 & v6.1.0 & v6.0.0 & v6.1.0 & v6.0.0 \\
+\midrule
+G1, \texttt{model\_select} & 0.3975 & 0.3966 & \textbf{0.1609} & 0.2298 & 4.128 & 4.047 & 4.30 & 4.73 \\
+\midrule
+G2, seed \texttt{default} & \textbf{0.3669} & 0.3711 & \textbf{0.1189} & 0.1797 & 4.092 & 3.960 & 3.12 & 3.12 \\
+G2, seeds $4000{+}i$ & \textbf{0.3690} & 0.3925 & \textbf{0.1470} & 0.1828 & 4.056 & 3.953 & 3.65 & 3.02 \\
+G2, seeds $9000{+}i$ & \textbf{0.3620} & 0.3993 & \textbf{0.1345} & 0.1948 & 4.058 & 3.927 & 3.12 & 3.39 \\
+G2, mean of three & \textbf{0.3660} & 0.3876 & \textbf{0.1335} & 0.1858 & 4.069 & 3.947 & 3.30 & 3.18 \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\runin{Candidates That Did Not Ship}
+The Stage~3 lead (0.4145 on \texttt{model\_select}) and the same run's step-500 checkpoint (0.4189) failed G1. A minimum-phase harmonic filter (\texttt{hilbert\_logm\_v1}) met the human bands in copy-synthesis but cost about 0.8 in \texttt{UTMOS22} and scored 0.6326 on \texttt{model\_select}. Pairing the lead's acoustic model with the v6.0.0 vocoder restored the vocoder's glottal sub-terms but failed the two-seed screen on physiology, because the acoustic model's jitter and shimmer loss remained. A Stage~3c run that freezes the vocoder bit for bit kept every physiology term at v6.0.0's level at step~250 but regressed onset sharpness at steps 250 and~500; it continues as v6.2 work.

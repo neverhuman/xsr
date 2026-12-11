@@ -1,14 +1,17 @@
-\section{XSR v6.0.0 Architecture}
+\section{XSR v6 Architecture}
 \label{sec:model}
 
-\xsr{}~v6.0.0 keeps the frame grid and the trunk of its predecessor: a 100\,Hz grid (480-sample hop at 48\,kHz, 1920-sample periodic Hann window, 2048-point FFT), the mirror of the 160-sample hop that the \jsr{} recognizer~\cite{taylor2026isosyll} uses at 16\,kHz, and a causal multirate Conformer~\cite{gulati2020conformer,su2024roformer}. It changes the two places where the v5 forensics located the remaining defects: how pauses and breaths are planned, and how the vocoder builds its source (\cref{fig:arch}).
+The \xsr{}~v6 graph keeps the frame grid and the trunk of its predecessor: a 100\,Hz grid (480-sample hop at 48\,kHz, 1920-sample periodic Hann window, 2048-point FFT), the mirror of the 160-sample hop that the \jsr{} recognizer~\cite{taylor2026isosyll} uses at 16\,kHz, and a causal multirate Conformer~\cite{gulati2020conformer,su2024roformer}. It changes the two places where the v5 forensics located the remaining defects: how pauses and breaths are planned, and how the vocoder builds its source (\cref{fig:arch}).
 
 \begin{diagram*}[t]
 \centering
 \input{figures/arch_v6.tex}
-\caption{\ct{\xsr{}~v6.0.0 inference chain (top) and the training-only \texttt{hvo6} control loop (bottom).} Inference is pure Rust over SafeTensors weights. The loop below it exists only in training: eight loss families compare generated and reference waveforms on four routes, a budget controller mixes their gradients into the core update under a cone projection, the optimizer's moments see only the core gradient, and a sentinel audit on a held-out controller set decides how much each family is trusted.}
+\caption{\ct{\xsr{}~v6 inference chain (top) and the training-only \texttt{hvo6} control loop (bottom).} Inference is pure Rust over SafeTensors weights. The loop below it exists only in training: eight loss families compare generated and reference waveforms on four routes, a budget controller mixes their gradients into the core update under a cone projection, the optimizer's moments see only the core gradient, and a sentinel audit on a held-out controller set decides how much each family is trusted.}
 \label{fig:arch}
 \end{diagram*}
+
+\runin{What the Releases Ship}
+Neither v6 release ships this graph. v6.0.0 and v6.1.0 both run the frozen v5 graph (\texttt{XSR\_V5\_48K\_STUDIO} acoustic model, \texttt{NSF\_VOCOS\_48K\_V5} vocoder) with weights trained by \texttt{hvo6}, as their bundle provenance records; the v6-graph candidates of Round~1 failed closed (\cref{sec:training}). Everything below the frontend paragraph describes the v6 graph, which the pilot of \cref{sec:pilot} and Round~1 trained and which the engine runs bit-exactly (\cref{sec:engine}).
 
 \runin{Text Frontend (\texttt{xsr-text})}
 The frontend is the v5.0.0 frontend: a deterministic semiotic normalizer (currencies, dates, times, units, identifiers, and 15 part-of-speech-dependent heteronyms) that emits a 96-token TextPlan, an audited 199,908-entry ARPAbet lexicon, and a 75K-parameter Conv+BiGRU CTC model for out-of-vocabulary words. Its two Python$\leftrightarrow$Rust parity suites (\texttt{semiotic\_1000} and \texttt{semiotic\_v4}) are part of the v6 release gate.
