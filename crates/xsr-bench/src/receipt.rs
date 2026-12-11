@@ -11,7 +11,9 @@ use serde_json::{json, Map, Value};
 use crate::host;
 use crate::reject::{self, Reason};
 use crate::runner::SINGLE_THREAD_ENV;
-use crate::session::{self, BlockRecord, IdleFloor, SessionConfig, SessionResult, TrialRecord};
+use crate::session::{
+    self, BlockRecord, EnergyMethod, IdleFloor, SessionConfig, SessionResult, TrialRecord,
+};
 use crate::stats::{self, Summary};
 
 pub const SCHEMA: &str = "xsr.speed_energy_measurement/v1";
@@ -206,6 +208,43 @@ fn energy_json(e: Option<EnergySummary>, blocks_total: usize) -> Value {
     })
 }
 
+/// [`energy_json`] for the session's counter.  The macOS per-process counter has no idle
+/// subtraction, so its headline is the gross figure and the idle-derived fields are dropped.
+fn energy_json_for(
+    method: EnergyMethod,
+    e: Option<EnergySummary>,
+    blocks: &[&BlockRecord],
+) -> Value {
+    let mut v = energy_json(e.clone(), blocks.len());
+    let (EnergyMethod::AppleRusage, Some(e), Value::Object(m)) = (method, e, &mut v) else {
+        return v;
+    };
+    m.insert("j_per_audio_s".into(), e.gross_j_per_audio_s.into());
+    m.insert("j_per_audio_s_ci95".into(), json!(pair(e.gross_ci95)));
+    m.insert(
+        "audio_hours_per_kwh".into(),
+        json!(audio_hours_per_kwh(e.gross_j_per_audio_s)),
+    );
+    m.insert(
+        "j_per_1000_chars".into(),
+        json!(per_1000_chars(e.core_j_gross, e.chars)),
+    );
+    for k in ["core_j_net", "net_bracketed", "package_differential"] {
+        m.remove(k);
+    }
+    let pcore: f64 = blocks
+        .iter()
+        .filter(|b| b.energy_ok)
+        .filter_map(|b| b.pcore_j)
+        .sum();
+    m.insert("pcore_j".into(), pcore.into());
+    m.insert(
+        "pcore_energy_share".into(),
+        json!((e.core_j_gross > 0.0).then(|| pcore / e.core_j_gross)),
+    );
+    v
+}
+
 fn bucket_json(result: &SessionResult, name: &str, floor: Option<IdleFloor>) -> Value {
     let trials = &result.trials;
     let b = Some(name);
@@ -246,7 +285,7 @@ fn bucket_json(result: &SessionResult, name: &str, floor: Option<IdleFloor>) -> 
             "compute_ms": summary_json(stats::summarize(&collect(trials, b, |t| self_reported(t, "compute_ms")))),
             "compute_ttfb_ms": summary_json(stats::summarize(&collect(trials, b, |t| self_reported(t, "compute_ttfb_ms")))),
         },
-        "energy": energy_json(summarize_energy(&blocks, floor), blocks.len()),
+        "energy": energy_json_for(result.energy_method, summarize_energy(&blocks, floor), &blocks),
     })
 }
 
@@ -321,42 +360,66 @@ pub fn measurement(cfg: &SessionConfig, result: &SessionResult) -> Value {
     let (git, dirty) = git_head();
     let cpu = result.placement.cpu;
     let cold = &result.cold;
-    let source = crate::energy::amd_msr::source_info();
+    let apple = result.energy_method == EnergyMethod::AppleRusage;
+    let source = if apple {
+        crate::energy::apple_rusage::info()
+    } else {
+        crate::energy::amd_msr::source_info()
+    };
     let energy = match (&pooled, result.energy_available) {
         (Some(_), true) => {
-            let mut v = energy_json(pooled.clone(), all_blocks.len());
+            let mut v = energy_json_for(result.energy_method, pooled.clone(), &all_blocks);
             if let Value::Object(m) = &mut v {
                 m.insert("available".into(), true.into());
                 m.insert("method".into(), source.method.into());
-                m.insert(
+                if apple {
+                    m.insert(
+                        "scope".into(),
+                        "the adapter process only, all cores it ran on, pooled over all buckets"
+                            .into(),
+                    );
+                    m.insert("includes".into(), source.includes.into());
+                    m.insert("excludes".into(), source.excludes.into());
+                    m.insert("headline_basis".into(), "process_gross".into());
+                    m.insert(
+                        "note".into(),
+                        "CPU-only per-process energy (proc_pid_rusage), not idle-subtracted; accuracy not documented by Apple".into(),
+                    );
+                    m.insert(
+                        "blocks_excluded_by_reason".into(),
+                        Value::Object(energy_notes),
+                    );
+                } else {
+                    m.insert(
                     "scope".into(),
                     "one physical core (both SMT threads; the sibling is verified idle), pooled over all buckets".into(),
                 );
-                m.insert("includes".into(), source.includes.into());
-                m.insert("excludes".into(), source.excludes.into());
-                m.insert("headline_basis".into(), "core_net_of_idle_floor".into());
-                m.insert(
+                    m.insert("includes".into(), source.includes.into());
+                    m.insert("excludes".into(), source.excludes.into());
+                    m.insert("headline_basis".into(), "core_net_of_idle_floor".into());
+                    m.insert(
                     "net_definition".into(),
                     "block core joules minus the session idle floor times the block duration; the floor is the lowest rate in any idle window whose core and SMT sibling were verifiably idle".into(),
                 );
-                m.insert(
-                    "idle".into(),
-                    json!({
-                        "floor_w": floor.map(|f| f.floor_w),
-                        "clean_window_median_w": floor.map(|f| f.clean_median_w),
-                        "clean_windows": floor.map(|f| f.clean_windows),
-                        "windows": 2 * result.blocks.len(),
-                        "window_s": cfg.baseline_s,
-                    }),
-                );
-                m.insert(
-                    "probe_background_samples".into(),
-                    result.probe_background_samples.into(),
-                );
-                m.insert(
-                    "blocks_excluded_by_reason".into(),
-                    Value::Object(energy_notes),
-                );
+                    m.insert(
+                        "idle".into(),
+                        json!({
+                            "floor_w": floor.map(|f| f.floor_w),
+                            "clean_window_median_w": floor.map(|f| f.clean_median_w),
+                            "clean_windows": floor.map(|f| f.clean_windows),
+                            "windows": 2 * result.blocks.len(),
+                            "window_s": cfg.baseline_s,
+                        }),
+                    );
+                    m.insert(
+                        "probe_background_samples".into(),
+                        result.probe_background_samples.into(),
+                    );
+                    m.insert(
+                        "blocks_excluded_by_reason".into(),
+                        Value::Object(energy_notes),
+                    );
+                }
             }
             v
         }
@@ -502,6 +565,7 @@ mod tests {
             idle_post: idle(0.3, 241.0),
             core_j_gross: Some(gross),
             pkg_j: Some(500.0),
+            pcore_j: None,
             runq_wait_ms: 0.0,
             rejected: Vec::new(),
             energy_ok: ok,
@@ -579,5 +643,67 @@ mod tests {
         let v = energy_json(None, 1);
         assert_eq!(v["blocks_used"], 0);
         assert!(v.get("j_per_audio_s").is_none());
+    }
+
+    fn apple_block(index: usize, gross: f64, pcore: f64, ok: bool) -> BlockRecord {
+        let none = IdleWindow {
+            core_w: None,
+            pkg_w: None,
+            core_busy: None,
+            sibling_busy: None,
+        };
+        BlockRecord {
+            idle_pre: none,
+            idle_post: none,
+            pkg_j: None,
+            pcore_j: Some(pcore),
+            ..block(index, gross, 28.0, ok)
+        }
+    }
+
+    #[test]
+    fn apple_headline_is_gross_per_process_energy() {
+        let b = [
+            apple_block(0, 1.8, 1.5, true),
+            apple_block(1, 2.0, 1.7, true),
+            apple_block(2, 99.0, 90.0, false),
+        ];
+        let refs: Vec<&BlockRecord> = b.iter().collect();
+        let e = summarize_energy(&refs, session::idle_floor(&b, &crate::reject::Rules::V1));
+        let v = energy_json_for(EnergyMethod::AppleRusage, e, &refs);
+        assert_eq!(
+            (v["blocks_total"].as_u64(), v["blocks_used"].as_u64()),
+            (Some(3), Some(2))
+        );
+        let per_s = 3.8 / 56.0;
+        assert!((v["j_per_audio_s"].as_f64().expect("j") - per_s).abs() < 1e-12);
+        assert_eq!(v["j_per_audio_s"], v["gross"]["j_per_audio_s"]);
+        assert!(v["j_per_audio_s_ci95"].is_array());
+        assert!((v["audio_hours_per_kwh"].as_f64().expect("h") - 1000.0 / per_s).abs() < 1e-9);
+        // 800 characters over the two used blocks.
+        assert!((v["j_per_1000_chars"].as_f64().expect("c") - 3.8 * 1000.0 / 800.0).abs() < 1e-9);
+        assert!((v["pcore_j"].as_f64().expect("p") - 3.2).abs() < 1e-12);
+        assert!((v["pcore_energy_share"].as_f64().expect("s") - 3.2 / 3.8).abs() < 1e-12);
+        for k in ["core_j_net", "net_bracketed", "package_differential"] {
+            assert!(v.get(k).is_none(), "{k}");
+        }
+    }
+
+    #[test]
+    fn msr_energy_json_is_unchanged_by_the_method_switch() {
+        let b = [block(0, 20.4, 28.0, true), block(1, 22.4, 28.0, true)];
+        let refs: Vec<&BlockRecord> = b.iter().collect();
+        let floor = session::idle_floor(&b, &crate::reject::Rules::V1);
+        let old = energy_json(summarize_energy(&refs, floor), refs.len());
+        let new = energy_json_for(EnergyMethod::AmdMsr, summarize_energy(&refs, floor), &refs);
+        assert_eq!(old, new);
+    }
+
+    #[test]
+    fn apple_method_name_is_stable() {
+        assert_eq!(
+            crate::energy::apple_rusage::info().method,
+            "apple_rusage_proc_pid_rusage_v6"
+        );
     }
 }
