@@ -314,18 +314,19 @@ class ComplexVocos48kV62(nn.Module):
             self.register_buffer("erb_to_bin", erb_mat, persistent=False)
             w_base = torch.hann_window(cfg.win_samples, periodic=cfg.periodic_hann)
             w_stft = torch.sqrt(w_base.clamp(min=0.0)) if cfg.sqrt_hann else w_base
-            w_pow = float(w_stft.pow(2).sum().item()) * 0.5
+            # For unit-variance real white noise en, E[|rfft(w*en)[k]|^2] == sum(w^2) for interior bins k
+            w_pow = float(w_stft.pow(2).sum().item())
             erb_w_sum = erb_mat.sum(dim=1).clamp(min=1e-6)
             self.register_buffer("erb_energy_norm", (erb_mat / erb_w_sum.unsqueeze(1)).t().contiguous(), persistent=False)
             self.register_buffer("erb_expected_pow", torch.tensor(w_pow, dtype=torch.float32), persistent=False)
             self.ap_alpha_raw = nn.Parameter(torch.full((4,), 0.8))
-            self.room_floor_log = nn.Parameter(torch.full((cfg.n_erb_noise,), -6.2))
+            self.room_floor_log = nn.Parameter(torch.full((cfg.n_erb_noise,), -11.0))
             head_out = 2 * cfg.harm_bins + cfg.n_erb_noise
             self.head = nn.Linear(cfg.d_model, head_out)
             with torch.no_grad():
                 nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
                 self.head.bias.zero_()
-                self.head.bias[2 * cfg.harm_bins :].fill_(-1.5)
+                self.head.bias[2 * cfg.harm_bins :].fill_(-4.5)
         else:
             # Predicts [log_mag (n_bins), phase_rad (n_bins)]
             self.head = nn.Linear(cfg.d_model, 2 * cfg.n_bins)
@@ -449,7 +450,7 @@ class ComplexVocos48kV62(nn.Module):
                 harm_re = m_re * eh_re_h - m_im * eh_im_h
                 harm_im = m_re * eh_im_h + m_im * eh_re_h
 
-                room_floor = torch.exp(self.room_floor_log.clamp(-12.0, -3.5)).view(1, 1, self.cfg.n_erb_noise)
+                room_floor = torch.exp(self.room_floor_log.clamp(-15.0, -3.5)).view(1, 1, self.cfg.n_erb_noise)
                 g_erb = F.softplus(g_erb_raw - 1.5) * 0.35 + room_floor
                 en_pow = en_re * en_re + en_im * en_im
                 band_pow = torch.matmul(en_pow, self.erb_energy_norm)
@@ -500,7 +501,8 @@ class ComplexVocos48kV62(nn.Module):
             win_length=self.cfg.win_samples,
             hop_length=self.istft_hop,
             periodic_hann=self.cfg.periodic_hann,
-            zero_dc_bin=self.cfg.zero_dc_bin,
+            # For fft_size=480 (100 Hz/bin), do NOT attenuate bin 1 (100 Hz F0!); bin 0 DC is already zeroed in forward_spec.
+            zero_dc_bin=(self.cfg.zero_dc_bin and self.cfg.fft_size >= 960),
             sqrt_hann=self.cfg.sqrt_hann,
         )
         bal = wav.new_zeros(())
