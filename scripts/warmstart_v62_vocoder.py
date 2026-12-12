@@ -4,7 +4,9 @@
 v6.2.0 ships v6.1's network unchanged except for the vocoder's synthesis grid: `NSF_VOCOS_48K_V6_2_KESTREL_W1440`
 (30 ms window, two 5 ms sub-hops per 10 ms frame) instead of v6.1's W1920 / 10 ms hop. The weights come from
 `warmstart_vocos_v6_from_v5` applied to v6.1's `vocoder_ema`: harmonic filter rows interpolated to the new bin grid,
-ERB noise rows transferred unchanged (no step-0 noise offset for W960/W1440, PR #85), sub-hop heads identical.
+the head's 96 ERB noise rows remapped from the hybrid to the smooth ERB band layout the sub-hop vocoder uses
+(no step-0 noise offset for W960/W1440, PR #85), sub-hop heads identical. `room_floor_log` has the same shape and is
+copied by index, not remapped.
 
 The run is CPU-only and deterministic, so anyone can rebuild the shipped `vocos.int8.safetensors` byte for byte:
 
