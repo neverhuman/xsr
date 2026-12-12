@@ -870,7 +870,7 @@ def main() -> None:
             raise FileNotFoundError(f"--warmstart-v5 not found (fail-closed): {args.warmstart_v5}")
         wck = torch.load(args.warmstart_v5, map_location="cpu", weights_only=False)
         wsd = _extract_state_dict(wck)
-        if cfg.source_true_v6:
+        if cfg.source_true_v6 or cfg.effective_stft_sub_hops > 1:
             ws_stats = warmstart_vocos_v6_from_v5(voc, wsd)
             covered = int(ws_stats.get("exact", 0)) + int(ws_stats.get("partial", 0))
             if len(wsd) == 0 or covered < int(0.90 * len(wsd)):
@@ -1280,7 +1280,7 @@ def main() -> None:
             with torch.autocast(device_type=device.type, enabled=False):
                 l_mel = ms_mel(wav_syn_s, wav_gt_s)
                 l_erb, _ = erb_ap_loss(wav_syn_s, wav_gt_s)
-                if cfg.cepstral_orders > 0 or getattr(cfg, "arch_type", "") in ("complex_vocos_v62", "pqmf4_v62"):
+                if cfg.cepstral_orders > 0 or cfg.effective_stft_sub_hops > 1 or getattr(cfg, "arch_type", "") in ("complex_vocos_v62", "pqmf4_v62"):
                     # Phase-invariant MR-STFT: essential for min-phase cepstral AND fresh v6.2 vocoders
                     # (especially with GTA mel mixing where 1-2 ms timing offsets rotate mic phase by pi).
                     l_cplx = mr_stft(wav_gt_s, wav_syn_s)
