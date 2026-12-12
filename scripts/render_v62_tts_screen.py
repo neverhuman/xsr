@@ -64,11 +64,13 @@ def load_any_vocoder(ckpt_path: str, device: torch.device, use_ema: bool = True)
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--acoustic-ckpt", required=True)
+    ap.add_argument("--acoustic-ckpt", default="")
     ap.add_argument("--vocoder-ckpt", required=True)
-    ap.add_argument("--splits-json", required=True)
-    ap.add_argument("--align-json", required=True)
-    ap.add_argument("--manifest-dev", required=True)
+    ap.add_argument("--frozen-mel-dir", default="", help="Optional dir of frozen <uid>.npz files (e.g. v62_gateB/mels/freerun_v61)")
+    ap.add_argument("--uids-file", default="", help="Optional explicit newline-delimited UIDs file (e.g. screen30_uids.txt)")
+    ap.add_argument("--splits-json", default="")
+    ap.add_argument("--align-json", default="")
+    ap.add_argument("--manifest-dev", default="")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--split", default="model_select", choices=["model_select", "controller_dev"])
     ap.add_argument("--max-clips", type=int, default=30, help="30 for quick screen, 0 for all clips in split")
@@ -82,65 +84,86 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    splits = json.loads(Path(args.splits_json).read_text())
-    uids = list(splits["splits"][args.split])
-    if args.max_clips > 0:
-        uids = uids[: args.max_clips]
-    align_map = json.loads(Path(args.align_json).read_text())
-    dev_rows = {
-        r["uid"]: r
-        for r in (json.loads(ln) for ln in Path(args.manifest_dev).read_text().splitlines() if ln.strip())
-    }
-
-    ack = torch.load(args.acoustic_ckpt, map_location="cpu", weights_only=False)
-    ac = XsrAcousticModel(AcousticConfig.from_dict(ack["cfg"]))
-    ac.load_state_dict(ack.get("ema") or ack["model"], strict=True)
-    ac.eval().to(device)
     voc = load_any_vocoder(args.vocoder_ckpt, device=device, use_ema=True)
+    dev_rows = {}
+    if args.manifest_dev and Path(args.manifest_dev).is_file():
+        dev_rows = {
+            r["uid"]: r
+            for r in (json.loads(ln) for ln in Path(args.manifest_dev).read_text().splitlines() if ln.strip())
+        }
 
     rendered = []
-    with torch.no_grad():
-        for uid in uids:
-            ent = align_map.get(uid)
-            if not ent or not ent.get("phone_ids"):
-                continue
-            p_seq = ent["phone_ids"]
-            pt = torch.tensor([p_seq], dtype=torch.long, device=device)
-            pl = torch.tensor([len(p_seq)], dtype=torch.long, device=device)
-            sp = torch.zeros(1, dtype=torch.long, device=device)
-            of = ac(pt, pl, sp, durs_100=None, use_pred_prosody=True, prosody_temp=args.prosody_temp, seed=args.seed)
-            cf = min(int(of["mel_raw"].shape[1]), 1200)
-            vp = of["vocoder_prosody"][:, :cf].float()
-            va = of["vocoder_ap"][:, :cf].float()
-            f0 = torch.exp((vp[..., 0] * ac.wh_lf0_std + ac.wh_lf0_mean).clamp(4.1, 6.4))
-            vuv = vp[..., 1].clamp(0.0, 1.0)
-            wav = voc(
-                of["mel_raw"][:, :cf].float(),
-                prosody=vp,
-                ap_4band=va,
-                f0_hz=f0,
-                vuv=vuv,
-                seed=args.seed,
-                return_result=True,
-            ).waveform[0].detach().float().cpu().numpy()
-            wav = np.clip(wav, -1.0, 1.0)
-            wp = out_dir / f"{uid}.wav"
-            sf.write(str(wp), wav, 48_000, subtype="PCM_16")
-            rendered.append({"uid": uid, "text": dev_rows.get(uid, {}).get("text", ""), "wav": str(wp), "samples": int(len(wav))})
+    if args.frozen_mel_dir:
+        fdir = Path(args.frozen_mel_dir)
+        if args.uids_file:
+            uids = [ln.strip() for ln in Path(args.uids_file).read_text().splitlines() if ln.strip()]
+        else:
+            uids = sorted(p.stem for p in fdir.glob("*.npz"))
+        with torch.no_grad():
+            for uid in uids:
+                with np.load(str(fdir / f"{uid}.npz")) as z:
+                    mel_t = torch.from_numpy(z["mel_raw"].astype(np.float32)).unsqueeze(0).to(device)
+                    vp = torch.from_numpy(z["prosody"].astype(np.float32)).unsqueeze(0).to(device)
+                    va = torch.from_numpy(z["ap_4band"].astype(np.float32)).unsqueeze(0).to(device)
+                    f0 = torch.from_numpy(z["f0_hz"].astype(np.float32)).unsqueeze(0).to(device)
+                    vuv = torch.from_numpy(z["vuv"].astype(np.float32)).unsqueeze(0).to(device)
+                wav = voc(
+                    mel_t, prosody=vp, ap_4band=va, f0_hz=f0, vuv=vuv,
+                    seed=args.seed, return_result=True,
+                ).waveform[0].detach().float().cpu().numpy()
+                wav = np.clip(wav, -1.0, 1.0)
+                wp = out_dir / f"{uid}.wav"
+                sf.write(str(wp), wav, 48_000, subtype="PCM_16")
+                rendered.append({"uid": uid, "text": dev_rows.get(uid, {}).get("text", ""), "wav": str(wp), "samples": int(len(wav))})
+    else:
+        splits = json.loads(Path(args.splits_json).read_text())
+        uids = list(splits["splits"][args.split])
+        if args.max_clips > 0:
+            uids = uids[: args.max_clips]
+        align_map = json.loads(Path(args.align_json).read_text())
+        ack = torch.load(args.acoustic_ckpt, map_location="cpu", weights_only=False)
+        ac = XsrAcousticModel(AcousticConfig.from_dict(ack["cfg"]))
+        ac.load_state_dict(ack.get("ema") or ack["model"], strict=True)
+        ac.eval().to(device)
+        with torch.no_grad():
+            for uid in uids:
+                ent = align_map.get(uid)
+                if not ent or not ent.get("phone_ids"):
+                    continue
+                p_seq = ent["phone_ids"]
+                pt = torch.tensor([p_seq], dtype=torch.long, device=device)
+                pl = torch.tensor([len(p_seq)], dtype=torch.long, device=device)
+                sp = torch.zeros(1, dtype=torch.long, device=device)
+                of = ac(pt, pl, sp, durs_100=None, use_pred_prosody=True, prosody_temp=args.prosody_temp, seed=args.seed)
+                cf = min(int(of["mel_raw"].shape[1]), 1200)
+                vp = of["vocoder_prosody"][:, :cf].float()
+                va = of["vocoder_ap"][:, :cf].float()
+                f0 = torch.exp((vp[..., 0] * ac.wh_lf0_std + ac.wh_lf0_mean).clamp(4.1, 6.4))
+                vuv = vp[..., 1].clamp(0.0, 1.0)
+                wav = voc(
+                    of["mel_raw"][:, :cf].float(),
+                    prosody=vp, ap_4band=va, f0_hz=f0, vuv=vuv,
+                    seed=args.seed, return_result=True,
+                ).waveform[0].detach().float().cpu().numpy()
+                wav = np.clip(wav, -1.0, 1.0)
+                wp = out_dir / f"{uid}.wav"
+                sf.write(str(wp), wav, 48_000, subtype="PCM_16")
+                rendered.append({"uid": uid, "text": dev_rows.get(uid, {}).get("text", ""), "wav": str(wp), "samples": int(len(wav))})
 
     meta = {
         "schema": "xsr.v62.tts_screen/v1",
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "split": args.split,
+        "split": ("frozen_mel_dir" if args.frozen_mel_dir else args.split),
         "n_clips": len(rendered),
         "acoustic_ckpt": args.acoustic_ckpt,
         "vocoder_ckpt": args.vocoder_ckpt,
+        "frozen_mel_dir": args.frozen_mel_dir,
         "seed": args.seed,
         "prosody_temp": args.prosody_temp,
         "clips": rendered,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-    print(f"[tts-screen] Rendered {len(rendered)} clips ({args.split}) in {time.time() - t0:.1f}s -> {out_dir}", flush=True)
+    print(f"[tts-screen] Rendered {len(rendered)} clips in {time.time() - t0:.1f}s -> {out_dir}", flush=True)
 
 
 if __name__ == "__main__":
