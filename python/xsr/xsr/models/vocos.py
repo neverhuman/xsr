@@ -1744,8 +1744,10 @@ def warmstart_vocos_v6_from_v5(
             elif src_erb_slice.shape[0] == voc_v6.n_erb_noise:
                 sub_b[2 * hb :].copy_(src_erb_slice)
             if n_sub > 1:
-                # Calibrate short-window noise floor bias so step-0 RMS matches v5's W1920 noise floor
-                sub_b[2 * hb :].sub_(0.7 if voc_v6.cfg.win_samples >= 720 else 1.4)
+                # Calibrate ultra-short-window (< 20 ms) noise floor bias so step-0 RMS matches v5's W1920 noise floor.
+                # W960 (20 ms, K=4) and W1440 (30 ms, K=6) preserve the v5 ERB noise gain directly without offset.
+                if voc_v6.cfg.win_samples < 960:
+                    sub_b[2 * hb :].sub_(0.7 if voc_v6.cfg.win_samples >= 720 else 1.4)
                 for s in range(n_sub):
                     dst[s * sub_stride : (s + 1) * sub_stride].copy_(sub_b)
             else:

@@ -3306,6 +3306,8 @@ def main() -> None:
                             )
                             l_sub_d2 = 3.0 * l_sub_d2_c + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
                         l_core = l_core + 10.0 * l_sub_sym + 0.05 * l_sub_d2 + 0.8 * env_clock_100_200_loss(wav_syn_a, sr=voc_cfg.sample_rate, margin_db=1.0)
+                    elif voc_cfg.effective_stft_sub_hops > 1:
+                        l_core = l_core + 3.0 * env_clock_100_200_loss(wav_syn_a, sr=voc_cfg.sample_rate, margin_db=0.5)
                     if res_a.source_aux is not None and "burst_gate" in res_a.source_aux:
                         bg_m = res_a.source_aux["burst_gate"].mean()
                         bg_l1_w = 0.15 * min(1.0, max(0.0, float(step - 400) / 400.0))
