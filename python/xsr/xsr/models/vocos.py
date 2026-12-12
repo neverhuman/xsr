@@ -78,7 +78,7 @@ class VocosConfig:
 
     @property
     def effective_stft_sub_hops(self) -> int:
-        return max(1, int(self.stft_sub_hops)) if (self.source_true_v6 and self.cepstral_orders > 0) else 1
+        return max(1, int(self.stft_sub_hops)) if (self.source_true_v5 or self.source_true_v6) else 1
 
     @property
     def effective_istft_hop(self) -> int:
@@ -106,7 +106,7 @@ class VocosConfig:
     def feature_profile(self):
         if (self.sample_rate, self.hop_samples, self.n_mels) == (
             V2_48K.sample_rate, V2_48K.hop_samples, V2_48K.n_mels
-        ) and self.fft_size in (V2_48K.fft_size, 1024):
+        ) and self.fft_size in (V2_48K.fft_size, 1024, 512, 480):
             return V2_48K
         if (self.sample_rate, self.hop_samples, self.fft_size, self.n_mels) == (
             V2_24K.sample_rate, V2_24K.hop_samples, V2_24K.fft_size, V2_24K.n_mels
@@ -1462,9 +1462,9 @@ def warmstart_vocos_v6_from_v5(
     fresh = 0
     hb = voc_v6.harm_bins
     erb_xfer: torch.Tensor | None = None
-    if voc_v6.source_true_v6 and "room_floor_log" in v5_state_dict:
+    if (voc_v6.source_true_v6 or voc_v6.stft_sub_hops > 1) and "room_floor_log" in v5_state_dict:
         src_n_erb = int(v5_state_dict["room_floor_log"].shape[0])
-        if src_n_erb == 96 and voc_v6.n_erb_noise != 96:
+        if src_n_erb == 96 and (voc_v6.n_erb_noise != 96 or voc_v6.stft_sub_hops > 1):
             erb_xfer = _build_erb_transfer_matrix(
                 _hybrid_erb96_centers(voc_v6.cfg.sample_rate),
                 _smooth_erb128_centers(voc_v6.n_erb_noise, voc_v6.cfg.sample_rate),
