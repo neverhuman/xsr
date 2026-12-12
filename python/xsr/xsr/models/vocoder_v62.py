@@ -532,7 +532,8 @@ class Pqmf4Vocoder48kV62(nn.Module):
 
 
 VOCODER_V62_PRESETS: dict[str, ComplexVocosV62Config | Pqmf4VocoderV62Config] = {
-    "NSF_VOCOS_48K_V6_2_COMPLEX": ComplexVocosV62Config(),
+    "NSF_VOCOS_48K_V6_2_COMPLEX": ComplexVocosV62Config(win_samples=720),
+    "NSF_VOCOS_48K_V6_2_COMPLEX_W960": ComplexVocosV62Config(win_samples=960),
     "PQMF4_48K_V6_2": Pqmf4VocoderV62Config(base_channels=256),
     "PQMF4_48K_V6_2_HALF": Pqmf4VocoderV62Config(base_channels=128),
 }
