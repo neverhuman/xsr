@@ -174,11 +174,12 @@ class ComplexVocosV62Config:
     sample_rate: int = 48_000
     hop_samples: int = 480        # 100 Hz mel hop
     stft_sub_hops: int = 2        # 200 Hz synthesis hop = 240 samples (5 ms)
-    win_samples: int = 720        # 15 ms periodic Hann window (exact 3x COLA!)
+    win_samples: int = 720        # 15 ms (720) or 20 ms (960) periodic Hann window (exact 3x/4x COLA!)
     fft_size: int = 1024
     periodic_hann: bool = True
     zero_dc_bin: bool = True
     use_prosody_ap: bool = True
+    phase_harmonics: int = 0      # 0 = off; 8 = 16-ch wrapped f32 F0 phase carrier [cos(k*phi), sin(k*phi)] at 200 Hz
     # Compatibility fields expected by train_v6_vocoder_48k.py
     source_true_v6: bool = False
     cepstral_orders: int = 0
@@ -270,6 +271,12 @@ class ComplexVocos48kV62(nn.Module):
         self.up2x = nn.Linear(cfg.d_model, cfg.d_model * cfg.stft_sub_hops)
         self.up_norm = nn.LayerNorm(cfg.d_model)
 
+        self.phase_proj: nn.Linear | None = None
+        if cfg.phase_harmonics > 0:
+            self.phase_proj = nn.Linear(2 * cfg.phase_harmonics, cfg.d_model)
+            nn.init.normal_(self.phase_proj.weight, mean=0.0, std=0.02)
+            nn.init.zeros_(self.phase_proj.bias)
+
         self.blocks_200 = nn.ModuleList([
             blk_cls(
                 cfg.d_model,
@@ -293,6 +300,39 @@ class ComplexVocos48kV62(nn.Module):
         self.cmvn.mean.copy_(mean.to(self.cmvn.mean.device, self.cmvn.mean.dtype))
         self.cmvn.istd.copy_(istd.to(self.cmvn.istd.device, self.cmvn.istd.dtype))
 
+    def _compute_200hz_phase_features(
+        self,
+        f0_hz: torch.Tensor,
+        vuv: torch.Tensor,
+        t_100: int,
+    ) -> torch.Tensor:
+        """Exact IEEE f32 wrapped cumulative phase at 200 Hz (streaming state = 1 float).
+
+        Matches Rust 0-ULP contract:
+          - 100 Hz f0_hz / vuv repeated 2x (`repeat_interleave(stft_sub_hops)`)
+          - per 200 Hz frame: `phi = phi + f0 * (2*pi * istft_hop / sr); phi = phi - 2*pi * floor(phi / (2*pi))`
+          - features: interleaved `[vuv * cos(k*phi), vuv * sin(k*phi)]` for k = 1..phase_harmonics
+        """
+        sub = self.cfg.stft_sub_hops
+        f0_200 = f0_hz[:, :t_100].float().clamp(min=0.0, max=1200.0).repeat_interleave(sub, dim=1)
+        vuv_200 = vuv[:, :t_100].float().clamp(min=0.0, max=1.0).repeat_interleave(sub, dim=1)
+        B, T2 = f0_200.shape
+        twopi = float(2.0 * math.pi)
+        dt_rad = float(twopi * self.istft_hop / self.cfg.sample_rate)
+        dphi = f0_200 * dt_rad
+        phi = torch.zeros(B, dtype=torch.float32, device=f0_200.device)
+        phis = []
+        for m in range(T2):
+            phi = phi + dphi[:, m]
+            phi = phi - twopi * torch.floor(phi / twopi)
+            phis.append(phi)
+        phi_seq = torch.stack(phis, dim=1)  # (B, T2)
+        ks = torch.arange(1, self.cfg.phase_harmonics + 1, dtype=torch.float32, device=f0_200.device)
+        ang = phi_seq.unsqueeze(-1) * ks[None, None, :]  # (B, T2, K)
+        # Interleaved [cos(1*phi), sin(1*phi), cos(2*phi), sin(2*phi), ...] -> (B, T2, 2*K)
+        feats = torch.stack([torch.cos(ang), torch.sin(ang)], dim=-1).reshape(B, T2, 2 * self.cfg.phase_harmonics)
+        return feats * vuv_200.unsqueeze(-1)
+
     def forward_spec(
         self,
         mel: torch.Tensor,
@@ -300,6 +340,8 @@ class ComplexVocos48kV62(nn.Module):
         *,
         prosody: torch.Tensor | None = None,
         ap_4band: torch.Tensor | None = None,
+        f0_hz: torch.Tensor | None = None,
+        vuv: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         x = mel if already_normalized else self.cmvn(mel)  # (B, T, n_mels)
         B, T, _ = x.shape
@@ -317,6 +359,13 @@ class ComplexVocos48kV62(nn.Module):
         # 100 Hz -> 200 Hz temporal expansion (no transposed-conv checkerboard)
         h2 = self.up2x(h).reshape(B, T * self.cfg.stft_sub_hops, self.cfg.d_model)
         h2 = self.up_norm(h2)
+
+        if self.phase_proj is not None and f0_hz is not None:
+            v_use = vuv if vuv is not None else (
+                prosody[:, :T, 1] if prosody is not None else torch.ones(B, T, device=x.device, dtype=torch.float32)
+            )
+            p_feats = self._compute_200hz_phase_features(f0_hz, v_use, T).to(h2.dtype)
+            h2 = h2 + self.phase_proj(p_feats)
 
         for blk in self.blocks_200:
             h2 = blk(h2)
@@ -347,7 +396,10 @@ class ComplexVocos48kV62(nn.Module):
         return_result: bool = False,
         route_id: str = "default",
     ):
-        re, im = self.forward_spec(mel, already_normalized=already_normalized, prosody=prosody, ap_4band=ap_4band)
+        re, im = self.forward_spec(
+            mel, already_normalized=already_normalized,
+            prosody=prosody, ap_4band=ap_4band, f0_hz=f0_hz, vuv=vuv,
+        )
         wav = istft_configurable(
             re,
             im,
@@ -561,6 +613,8 @@ class Pqmf4Vocoder48kV62(nn.Module):
 VOCODER_V62_PRESETS: dict[str, ComplexVocosV62Config | Pqmf4VocoderV62Config] = {
     "NSF_VOCOS_48K_V6_2_COMPLEX": ComplexVocosV62Config(win_samples=720),
     "NSF_VOCOS_48K_V6_2_COMPLEX_W960": ComplexVocosV62Config(win_samples=960),
+    "NSF_VOCOS_48K_V6_2_PHASE_W960": ComplexVocosV62Config(win_samples=960, phase_harmonics=8),
+    "NSF_VOCOS_48K_V6_2_PHASE_W720": ComplexVocosV62Config(win_samples=720, phase_harmonics=8),
     "PQMF4_48K_V6_2": Pqmf4VocoderV62Config(base_channels=256),
     "PQMF4_48K_V6_2_HALF": Pqmf4VocoderV62Config(base_channels=128),
 }
@@ -625,11 +679,12 @@ def estimate_v62_vocoder_macs_per_sec(cfg: ComplexVocosV62Config | Pqmf4VocoderV
         b100 = cfg.n_blocks_100 * fps100 * (d * k + 2 * d * (d * cfg.ffn_mult_100))
         up_m = fps100 * (d * d * cfg.stft_sub_hops)
         b200 = cfg.n_blocks_200 * fps200 * (d * k + 2 * d * (d * cfg.ffn_mult_200))
+        ph_m = fps200 * (2 * cfg.phase_harmonics * d) if cfg.phase_harmonics > 0 else 0.0
         head_m = fps200 * (d * 2 * cfg.n_bins)
-        tot = (in_m + b100 + up_m + b200 + head_m) / 1e6
+        tot = (in_m + b100 + up_m + ph_m + b200 + head_m) / 1e6
         return {
             "total_macs_m": tot,
-            "int8_trunk_macs_m": (in_m + b100 + up_m + b200) / 1e6,
+            "int8_trunk_macs_m": (in_m + b100 + up_m + ph_m + b200) / 1e6,
             "fp32_head_exc_macs_m": head_m / 1e6,
             "exc_macs_m": 0.0,
         }

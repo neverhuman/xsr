@@ -39,7 +39,9 @@ def test_v62_vocoder_shapes_grads_and_macs(preset_name: str) -> None:
     mel = torch.randn(B, T, 128)
     pros = torch.randn(B, T, 3)
     ap = torch.rand(B, T, 4)
-    res = mod(mel, prosody=pros, ap_4band=ap, return_result=True)
+    f0 = torch.full((B, T), 220.0)
+    vuv = torch.ones(B, T)
+    res = mod(mel, prosody=pros, ap_4band=ap, f0_hz=f0, vuv=vuv, return_result=True)
     assert res.waveform.shape == (B, cfg.output_samples(T))
     assert torch.isfinite(res.waveform).all()
 

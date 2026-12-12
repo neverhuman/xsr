@@ -995,7 +995,7 @@ def main() -> None:
         print("[Stage1-v6] Enabled CoreOnlyAdamWController (update-space core-only Adam moments)", flush=True)
 
     if use_diff_lr:
-        new_prefixes = ("head.", "up2x.", "up_norm.", "blocks_200.", "final_norm.", "source_ctrl_head.", "sub_env_head.", "burst_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
+        new_prefixes = ("head.", "up2x.", "up_norm.", "phase_proj.", "blocks_200.", "final_norm.", "source_ctrl_head.", "sub_env_head.", "burst_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
         bb_params = [p for n, p in voc.named_parameters() if p.requires_grad and not n.startswith(new_prefixes)]
         new_params = [p for n, p in voc.named_parameters() if p.requires_grad and n.startswith(new_prefixes)]
         opt_g = torch.optim.AdamW(
