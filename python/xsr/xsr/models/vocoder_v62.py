@@ -189,6 +189,7 @@ class ComplexVocosV62Config:
     harm_bins: int = 112          # Used when head_mode == "hns_complex": 0..11.1 kHz harmonic filter bins
     n_erb_noise: int = 64         # Used when head_mode == "hns_complex": 0..24 kHz smooth ERB noise bands
     hns_harmonics: int = 48       # Used when head_mode == "hns_complex": matches shipped v5/v6.1 48-harmonic bank
+    up2x_linear_residual: bool = False  # If True, h2 = up_norm([0.5*(h_prev+h), h] + up2x_delta(h)) (kills 100 Hz checkerboard!)
     # Compatibility fields expected by train_v6_vocoder_48k.py
     source_true_v6: bool = False
     cepstral_orders: int = 0
@@ -278,6 +279,9 @@ class ComplexVocos48kV62(nn.Module):
         ])
 
         self.up2x = nn.Linear(cfg.d_model, cfg.d_model * cfg.stft_sub_hops)
+        if cfg.up2x_linear_residual:
+            nn.init.zeros_(self.up2x.weight)
+            nn.init.zeros_(self.up2x.bias)
         self.up_norm = nn.LayerNorm(cfg.d_model)
 
         self.phase_proj: nn.Linear | None = None
@@ -396,9 +400,14 @@ class ComplexVocos48kV62(nn.Module):
         for blk in self.blocks_100:
             h = blk(h)
 
-        # 100 Hz -> 200 Hz temporal expansion (no transposed-conv checkerboard)
-        h2 = self.up2x(h).reshape(B, T * self.cfg.stft_sub_hops, self.cfg.d_model)
-        h2 = self.up_norm(h2)
+        # 100 Hz -> 200 Hz temporal expansion
+        if self.cfg.up2x_linear_residual and self.cfg.stft_sub_hops == 2:
+            h_prev = torch.cat([h[:, :1], h[:, :-1]], dim=1)
+            h_lin = torch.stack([0.5 * (h_prev + h), h], dim=2).reshape(B, T * 2, self.cfg.d_model)
+            h2 = self.up_norm(h_lin + self.up2x(h).reshape(B, T * 2, self.cfg.d_model))
+        else:
+            h2 = self.up2x(h).reshape(B, T * self.cfg.stft_sub_hops, self.cfg.d_model)
+            h2 = self.up_norm(h2)
 
         if self.phase_proj is not None and f0_hz is not None:
             v_use = vuv if vuv is not None else (
@@ -719,6 +728,17 @@ VOCODER_V62_PRESETS: dict[str, ComplexVocosV62Config | Pqmf4VocoderV62Config] = 
         harm_bins=112,
         n_erb_noise=64,
         hns_harmonics=48,
+    ),
+    "NSF_VOCOS_48K_V6_2_HNS_W480_FFT1024": ComplexVocosV62Config(
+        head_mode="hns_complex",
+        win_samples=480,
+        fft_size=1024,
+        stft_sub_hops=2,
+        sqrt_hann=True,
+        harm_bins=224,
+        n_erb_noise=64,
+        hns_harmonics=48,
+        up2x_linear_residual=True,
     ),
     "PQMF4_48K_V6_2": Pqmf4VocoderV62Config(base_channels=256),
     "PQMF4_48K_V6_2_HALF": Pqmf4VocoderV62Config(base_channels=128),
