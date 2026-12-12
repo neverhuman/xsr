@@ -159,6 +159,8 @@ class _MelCMVN(nn.Module):
 @dataclass
 class ComplexVocosV62Config:
     arch_type: str = "complex_vocos_v62"
+    activation: str = "silu"       # Matches X3 Rust fused SiLU+quantize kernels (0-ULP AVX2/NEON/scalar!)
+    head_mode: str = "polar"       # polar: [log_mag(513), phase(513)] -> exp(log_mag)*(cos, sin)
     n_mels: int = 128
     d_model: int = 256
     n_blocks_100: int = 6
@@ -213,8 +215,28 @@ class ComplexVocosV62Config:
         return dataclasses.asdict(self)
 
 
+class _SiLUConvNeXtBlock(nn.Module):
+    """Causal/bounded-lookahead ConvNeXt1d block with SiLU (matches Rust fused SiLU+quantize)."""
+
+    def __init__(self, dim: int, mult: int = 3, kernel: int = 7, ls_init: float = 0.1, lookahead: int = 0):
+        super().__init__()
+        self.pad_l = kernel - 1 - lookahead
+        self.pad_r = lookahead
+        self.dw = nn.Conv1d(dim, dim, kernel, groups=dim)
+        self.norm = nn.LayerNorm(dim)
+        self.pw1 = nn.Linear(dim, dim * mult)
+        self.pw2 = nn.Linear(dim * mult, dim)
+        self.gamma = nn.Parameter(torch.full((dim,), ls_init))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = F.pad(x.transpose(1, 2), (self.pad_l, self.pad_r))
+        y = self.dw(y).transpose(1, 2)
+        y = self.pw2(F.silu(self.pw1(self.norm(y))))
+        return x + y * self.gamma
+
+
 class ComplexVocos48kV62(nn.Module):
-    """Arm A: Full-band complex-phase 200 Hz Vocos (5 ms hop, 15 ms window)."""
+    """Arm A: Full-band complex-phase 200 Hz Vocos (5 ms hop, 15/20 ms window, SiLU, polar head)."""
 
     def __init__(self, cfg: ComplexVocosV62Config):
         super().__init__()
@@ -233,8 +255,9 @@ class ComplexVocos48kV62(nn.Module):
             nn.init.zeros_(self.pros_ap_proj.weight)
             nn.init.zeros_(self.pros_ap_proj.bias)
 
+        blk_cls = _SiLUConvNeXtBlock if cfg.activation == "silu" else CausalConvNeXtBlock
         self.blocks_100 = nn.ModuleList([
-            CausalConvNeXtBlock(
+            blk_cls(
                 cfg.d_model,
                 mult=cfg.ffn_mult_100,
                 kernel=cfg.conv_kernel,
@@ -248,7 +271,7 @@ class ComplexVocos48kV62(nn.Module):
         self.up_norm = nn.LayerNorm(cfg.d_model)
 
         self.blocks_200 = nn.ModuleList([
-            CausalConvNeXtBlock(
+            blk_cls(
                 cfg.d_model,
                 mult=cfg.ffn_mult_200,
                 kernel=cfg.conv_kernel,
@@ -261,6 +284,10 @@ class ComplexVocos48kV62(nn.Module):
         self.final_norm = nn.LayerNorm(cfg.d_model)
         # Predicts [log_mag (513), phase_rad (513)] = 1026 outputs
         self.head = nn.Linear(cfg.d_model, 2 * cfg.n_bins)
+        with torch.no_grad():
+            nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
+            self.head.bias[: cfg.n_bins].fill_(-3.0)
+            self.head.bias[cfg.n_bins :].zero_()
 
     def set_cmvn(self, mean: torch.Tensor, istd: torch.Tensor) -> None:
         self.cmvn.mean.copy_(mean.to(self.cmvn.mean.device, self.cmvn.mean.dtype))

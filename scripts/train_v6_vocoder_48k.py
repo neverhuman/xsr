@@ -1451,7 +1451,7 @@ def main() -> None:
             ctrl_min_cos = float(ctrl_step.diagnostics.get("min_protected_cos", 0.0))
             ctrl_diag = ctrl_step.diagnostics
             if step % 50 == 49 or step == 0:     # only when this step's record is written (cheap, off the hot path)
-                ctrl_total_norm = float(math.sqrt(sum(float((g.double() ** 2).sum()) for g in ctrl_step.total)))
+                ctrl_total_norm = float(math.sqrt(sum(float((g.float() ** 2).sum()) for g in ctrl_step.total)))
             if controller.apply(ctrl_step):
                 torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
                 opt_g.step()
