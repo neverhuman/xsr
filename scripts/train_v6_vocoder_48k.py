@@ -853,6 +853,13 @@ def main() -> None:
         f"FP32={macs['fp32_head_exc_macs_m']:.1f}M, exc={macs['exc_macs_m']:.1f}M)",
         flush=True,
     )
+    if cfg.effective_stft_sub_hops > 1 and float(args.gt_complex_weight) <= 0.0:
+        print(
+            "[Stage1-v6] WARNING: stft_sub_hops > 1 replaces voiced_compressed_complex_stft_loss with "
+            "phase-invariant MR-STFT and --gt-complex-weight is 0.0 (pass --gt-complex-weight > 0 for "
+            "GT-sample phase supervision).",
+            flush=True,
+        )
 
     anchor_sd: dict[str, torch.Tensor] | None = None
     use_diff_lr = False
