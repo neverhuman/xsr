@@ -2,6 +2,11 @@
 
 All notable changes to **XSR** are documented in this file.
 
+## [Unreleased]
+
+### CI
+- **CI runs only on the neverhuman self-hosted LAN runners** (ephemeral VMs on xbabe0–xbabe4, runner group `neverhuman-lan`), never on GitHub-hosted runners. `.github/workflows/ci.yml` runs `just check` and `just test-web` on every push to `main` and every same-repository pull request; pull requests from forks are skipped. `crates/xsr-core/tests/ci_runner_policy.rs` (part of `just check`) fails if any workflow names another runner, uses a matrix or expression `runs-on`, or calls a reusable workflow.
+
 ## [6.1.0] — 2026-12-11 ("Kestrel")
 
 ### New weights on the same engine
