@@ -55,7 +55,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.0
           python -m pip install numpy==1.26.4 scipy==1.17.1 safetensors==0.7.0 pyarrow==17.0.0 \
-            soundfile==0.14.0 pyworld==0.3.5 sentencepiece==0.2.3 soxr==1.1.0 pytest==9.2.0
+            soundfile==0.14.0 pyworld==0.3.5 sentencepiece==0.2.3 soxr==1.1.0 joblib==1.3.2 \
+            matplotlib==3.11.2 pytest==9.2.0
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -64,10 +65,21 @@ jobs:
       - name: Build the release CLI (used by the PyTorch-vs-Rust parity tests)
         run: cargo build --release -p xsr-cli
 
-      - name: just check (fmt, clippy, Rust tests, Python tests)
+      # The training smokes in test_stage23_export_v6.py peak near 6 GB on their own. Inside the
+      # full pytest process they exceed the 8 GB guest, so they run next in a process of their own.
+      - name: just check (fmt, clippy, Rust tests, Python tests except the training smokes)
         env:
           XSR_TEST_BIN: ${{ github.workspace }}/target/release/xsr
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          PYTEST_ADDOPTS: --ignore=python/xsr/tests/test_stage23_export_v6.py
         run: just PY="$(command -v python)" check
+
+      - name: Python training smokes (own process, scratch on disk, not /dev/shm)
+        env:
+          XSR_SMOKE_SCRATCH: ${{ runner.temp }}/xsr-smoke
+        run: |
+          mkdir -p "$XSR_SMOKE_SCRATCH"
+          PYTHONPATH=python/xsr python -m pytest python/xsr/tests/test_stage23_export_v6.py -v
 
       - name: just test-web
         run: |
