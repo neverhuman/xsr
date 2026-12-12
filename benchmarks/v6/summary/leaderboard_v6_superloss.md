@@ -1,4 +1,4 @@
-# XSR v6.0.0 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard
+# XSR v6 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard
 
 _Auto-compiled from `benchmarks/v6/engines/*.json` (38 total systems: 36 ranked waveform-measured, 2 unranked pending fleet rescore, 3 real-human references; schema `xsr.tts_benchmark_entry/v6`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `mobiuslabsgmbh/faster-whisper-large-v3-turbo`, UTMOS `tarepan/SpeechMOS:v1.2.0:utmos22_strong`. Low-RTFx (`< 0.1x`) economics are omitted (`—`)._
 

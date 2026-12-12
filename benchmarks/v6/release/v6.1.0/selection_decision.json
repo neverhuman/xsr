@@ -217,5 +217,70 @@
     "trained": "xsr_agy",
     "gated": "xsr_claude",
     "independent_review": "pending (xsr_grok or xsr_claude_redteam)"
+  },
+  "gate_results": {
+    "G1": {
+      "status": "PASS under the amended rule; FAIL under the pre-registered rule (+0.0009 composite)",
+      "see": "evidence.G1 and gate_amendment"
+    },
+    "G2": {
+      "status": "PASS",
+      "composite_better": "3/3",
+      "heldout_better": "3/3"
+    },
+    "G3": {
+      "status": "PASS",
+      "xsr_verify": "OK: xsr.bundle/v5 (int8, 6 files verified)",
+      "parity": "10 sentences SHA-256-identical: x86-64 AVX2, scalar, stream; M3 Ultra NEON, scalar",
+      "digest_list_sha256_prefix": "73f4244ba9b83e97",
+      "tokenizer": "lexicon.tsv and oov_g2p.safetensors byte-identical to v6.0.0"
+    },
+    "G4": {
+      "status": "PASS",
+      "m3u_ratio": 1.0143,
+      "m3u_pairs": [
+        1.0131,
+        1.0153
+      ],
+      "zen2_ratio": 1.0259,
+      "zen2_pairs": [
+        1.0063,
+        1.0465
+      ],
+      "sessions_valid": "8/8",
+      "summary": "benchmarks/v6/release/v6.1.0/speed/g4_summary.json",
+      "summary_sha256": "24e7daed04388e4bffff548ecec2ba70f4eb206164dcd2b8378d549fead0d3e9"
+    },
+    "G5": {
+      "status": "PASS",
+      "kept_pass": "23/23",
+      "utmos22_test_153": 4.111,
+      "wer_test_153_pct": 4.092,
+      "v6_0_0": {
+        "utmos22_test_153": 4.0056,
+        "wer_test_153_pct": 3.611
+      },
+      "note": "WER on the locked test rose 0.481 pp, inside the pre-registered 0.5 pp allowance.",
+      "receipt": "models/xsr-v6.1.0-jenny-48k/hsi_v6_receipt.json",
+      "receipt_sha256": "1cba14f4e9b9963aa84fe00dec1a5f3d4a9b59c4f95267757719de282c3df288",
+      "evaluation": "benchmarks/v6/release/v6.1.0/g5_locked_test.json",
+      "evaluation_sha256": "08f7bad7009966424938fb1d5b94e8b7aba1bad57b697f742a4267f5ccc19f73",
+      "run_after_selection_decision": true
+    },
+    "G6": {
+      "status": "recorded on PR #81 (review of the exact merged SHA)",
+      "rule_pre_registered": "independent review by xsr_grok or the red team (posted 2026-12-11T02:34Z)",
+      "amendment": {
+        "decided_by": "project owner",
+        "when": "2026-12-11T23:50Z, before the G6 review ran",
+        "what": "neither pre-registered reviewer had posted since 2026-12-10; G6 is satisfied by a fresh read-only reviewer agent with no part in building the release, reviewing the final pushed SHA against the six gates",
+        "disclosed_in": [
+          "README.md",
+          "CHANGELOG.md",
+          "docs/paper/sections/training.tex"
+        ]
+      },
+      "merge_rule": "merge only the SHA the reviewer approved (gh pr merge --match-head-commit)"
+    }
   }
 }
