@@ -137,5 +137,6 @@
       0.102
     ],
     "source": "40 anchor speakers, refbank human_ref_profiles_v6.json"
-  }
+  },
+  "engine_id_note": "stage3_lead.* receipts carry engine_id xsr_v6_1_0_int8 (the Stage 3 lead was first scored under the release id); the shipped weights are wise_a05, engine_id xsr_v61_wise05_int8 in the v6_1_0.* receipts. The census row benchmarks/v6/engines/xsr_v6_1_0_int8.json is the shipped weights."
 }

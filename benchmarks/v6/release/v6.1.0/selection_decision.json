@@ -31,9 +31,10 @@
     "gate": "G1 (model_select, 118 clips, default seed)",
     "pre_registered_rule": "composite < 0.3966 (strictly better than v6.0.0) AND held-out <= 0.2298 AND WER <= 5.226%",
     "amended_rule": "composite <= v6.0.0 + 0.005 (non-inferiority) AND held-out <= v6.0.0 AND WER <= v6.0.0 + 0.5 pp",
-    "decided_by": "project owner (user), 2026-12-11 ~21:37Z, after the candidate's G1 result was known",
+    "decided_by": "project owner (user), 2026-12-11 ~21:37Z, after the candidate's G1 result was known (recorded in the coordination log)",
     "reason": "wise_a05 missed the strict rule by +0.0009 composite, far inside both 95% intervals, while improving held-out judges by 30% and passing G2 on 3/3 seed sets. The owner chose to ship rather than continue iterating. Disclosed here, in CHANGELOG.md and in the release notes.",
-    "other_gates_changed": false
+    "other_gates_changed": false,
+    "timeline": "G1-G4 and G6 posted 02:34Z, G5 rule 14:51Z, before any Stage 3 or weight-averaged candidate was scored (the Hilbert vocoder candidate zt was scored at 01:38Z and rejected). wise_a05's model_select receipt was measured at 16:38Z and its G1 miss posted at 17:03Z. Between 17:03Z and 21:37Z, Stage 3b (L2-SP), module grafts, the Kestrel-vocoder family and Stage 3c were screened; none was eligible for G1. The owner then amended G1 (21:37Z)."
   },
   "evidence": {
     "G1_model_select": {
@@ -282,5 +283,9 @@
       },
       "merge_rule": "merge only the SHA the reviewer approved (gh pr merge --match-head-commit)"
     }
+  },
+  "evidence_notes": {
+    "engine_ids": "In diagnostics/receipts/, stage3_lead.* carry engine_id xsr_v6_1_0_int8 because the Stage 3 lead was first scored under the release id; the shipped weights (wise_a05) carry engine_id xsr_v61_wise05_int8 in their selection receipts (v6_1_0.*). The census row benchmarks/v6/engines/xsr_v6_1_0_int8.json is the shipped weights.",
+    "g3_parity": "benchmarks/v6/release/v6.1.0/parity/parity.json"
   }
 }

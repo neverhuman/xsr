@@ -1,0 +1,42 @@
+{
+  "schema": "xsr.g3_parity/v1",
+  "what": "G3 bit-exactness for v6.1.0: SHA-256 of the 48 kHz PCM16 WAV for each of 10 sentences, rendered in five runs; all five lists must be identical.",
+  "bundle": "models/xsr-v6.1.0-jenny-48k (acoustic sha256 646dad47..., vocos 2b27b220...; the runs used byte-identical copies)",
+  "sentences": "sentences.txt (10 lines, one render per line, CLI defaults)",
+  "command_x86": "for each sentence t: xsr speak --model <bundle> --isa {avx2|scalar} --text \"$t\" -o out.wav ; xsr stream --model <bundle> --text \"$t\" -o out.wav ; sha256sum out.wav",
+  "command_arm": "same with --isa {neon|scalar}; shasum -a 256",
+  "runs": {
+    "x86.avx2": {
+      "where": "x86-64 (3995WX), xsr speak --isa avx2",
+      "file": "x86.avx2.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "x86.scalar": {
+      "where": "x86-64 (3995WX), xsr speak --isa scalar",
+      "file": "x86.scalar.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "x86.stream": {
+      "where": "x86-64 (3995WX), xsr stream (dispatched ISA)",
+      "file": "x86.stream.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "arm.neon": {
+      "where": "Apple M3 Ultra (AArch64), xsr speak --isa neon",
+      "file": "arm.neon.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "arm.scalar": {
+      "where": "Apple M3 Ultra (AArch64), xsr speak --isa scalar",
+      "file": "arm.scalar.sha",
+      "identical_to_x86_avx2": "10/10"
+    }
+  },
+  "digest_list_sha256": "73f4244ba9b83e97c1cddab6b771aa6a62bbc83e7d2cb561d407b1976a37ca1e",
+  "all_identical": true,
+  "binary": {
+    "x86": "release build of this branch before the 6.1.0 version bump (prints 'xsr 6.0.0'; engine code unchanged by the bump), sha256 d6fc525842bfa7ab..., the same binary recorded as xsr_bin_sha256 in the G5 receipt",
+    "arm": "the M3 Ultra speed-session binary (prints 'xsr 6.0.0'), sha256 d2f33d724331ce57..., built on 2026-12-11 from main before the version bump",
+    "note": "the tagged 6.1.0 release binaries are re-checked against these same 10 digests before upload"
+  }
+}
