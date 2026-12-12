@@ -34,6 +34,7 @@ All notable changes to **XSR** are documented in this file.
 ### Tooling
 - New W960/W1440 presets with sub-hop synthesis and a sub-hop complex-loss warning (#84); `scripts/voc_harmonicity_diag.py` (voiced harmonic-to-interharmonic ratio, LTAS and noise floor A/B) and the v6.2 vocoder trainer options (#83).
 - **CI runs only on the neverhuman self-hosted LAN runners** (ephemeral VMs on xbabe0–xbabe4, runner group `neverhuman-lan`), never on GitHub-hosted runners. `.github/workflows/ci.yml` runs `just check` and `just test-web` on every push to `main` and every same-repository pull request; pull requests from forks are skipped. `crates/xsr-core/tests/ci_runner_policy.rs` (part of `just check`) fails if any workflow names another runner, uses a matrix or expression `runs-on`, or calls a reusable workflow.
+- `LICENSE` (Apache-2.0 text, as declared in `Cargo.toml`) added at the repository root; same bytes as the LICENSE shipped in the v6.1.0 binary tarballs.
 - Hero and paper Figure 1 star the certified v6.2.0 row ("XSR v6.2 Kestrel"); README sample re-rendered with v6.2.0.
 
 ## [6.1.0] — 2026-12-11 ("Kestrel")
