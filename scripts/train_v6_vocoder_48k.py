@@ -143,6 +143,11 @@ from xsr.models.vocos import (
     estimate_vocos_macs_per_sec,
     warmstart_vocos_v6_from_v5,
 )
+from xsr.models.vocoder_v62 import (
+    VOCODER_V62_PRESETS,
+    build_v62_vocoder,
+    estimate_v62_vocoder_macs_per_sec,
+)
 from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_gen_fm_loss
 
 # Clean v6 hvo6 imports (Lanes 1 & 2) — imported at module level with explicit diagnostic on missing merge
@@ -202,6 +207,8 @@ ARCH_TO_PRESET = {
     "v5": "NSF_VOCOS_48K_V5",
     "v6": "NSF_VOCOS_48K_V6",
     "v6_1": "NSF_VOCOS_48K_V6_1",
+    "v6_2_complex": "NSF_VOCOS_48K_V6_2_COMPLEX",
+    "v6_2_pqmf": "PQMF4_48K_V6_2",
 }
 
 
@@ -220,8 +227,12 @@ class JennyVocoderDatasetV6(Dataset):
         preload_ram: bool = True,
         exclude_uids: set[str] | None = None,
         allowed_uids: set[str] | None = None,
+        gta_mel_dir: Path | None = None,
+        gta_prob: float = 0.5,
     ):
         self.cache_dir = cache_dir
+        self.gta_mel_dir = gta_mel_dir
+        self.gta_prob = float(gta_prob)
         self.wh_lf0_mean = float(wh["log_f0_mean"])
         self.wh_lf0_std = max(float(wh["log_f0_std"]), 0.05)
         self.wh_le_mean = float(wh["log_e_mean"])
@@ -291,6 +302,14 @@ class JennyVocoderDatasetV6(Dataset):
                 ap_4band = z["ap_4band"].astype(np.float32)
 
         T = mel.shape[0]
+        if self.gta_mel_dir is not None and self.gta_prob > 0.0 and random.random() < self.gta_prob:
+            gp = self.gta_mel_dir / f"{r['uid']}.npy"
+            if gp.is_file():
+                gmel = np.load(str(gp)).astype(np.float32)
+                if gmel.shape[0] >= T:
+                    mel = gmel[:T]
+                elif gmel.shape[0] > 0:
+                    mel = np.concatenate([gmel, np.repeat(gmel[-1:, :], T - gmel.shape[0], axis=0)], axis=0)
         cf = self.crop_frames
         f0_start = random.randint(0, max(0, T - cf))
         f0_end = f0_start + cf
@@ -675,8 +694,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cache-dir", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A v5, Track B v6, or Track C v6.1 sub-frame-gated")
-    ap.add_argument("--preset", default="", help="Optional explicit Vocos preset override")
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1", "v6_2_complex", "v6_2_pqmf"], help="Vocoder architecture track")
+    ap.add_argument("--preset", default="", help="Optional explicit Vocos/v6.2 vocoder preset override")
+    ap.add_argument("--gta-mel-dir", default="", help="Optional dir of <uid>.npy teacher-forced Kestrel GTA mels for GT+GTA mixed training")
+    ap.add_argument("--gta-prob", type=float, default=0.5, help="Probability of sampling GTA mel instead of GT mel per crop (when --gta-mel-dir is set)")
+    ap.add_argument("--pqmf-subband-weight", type=float, default=2.0, help="Auxiliary PQMF subband L1+STFT loss weight for v6_2_pqmf")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     ap.add_argument("--steps", type=int, default=20_000)
     ap.add_argument("--batch-size", type=int, default=4)
@@ -796,9 +818,14 @@ def main() -> None:
 
     cmvn = json.loads((cache_dir / "cmvn_48k.json").read_text(encoding="utf-8"))
     preset_name = args.preset or ARCH_TO_PRESET[args.arch]
-    cfg = VOCOS_PRESETS[preset_name]
-    voc = XsrVocos(cfg).to(device)
-    macs = estimate_vocos_macs_per_sec(cfg)
+    if preset_name in VOCODER_V62_PRESETS:
+        cfg, voc = build_v62_vocoder(preset_name)
+        voc = voc.to(device)
+        macs = estimate_v62_vocoder_macs_per_sec(cfg)
+    else:
+        cfg = VOCOS_PRESETS[preset_name]
+        voc = XsrVocos(cfg).to(device)
+        macs = estimate_vocos_macs_per_sec(cfg)
     print(
         f"[Stage1-v6] Arch={args.arch} preset={preset_name} | params={voc.num_params():,} | "
         f"MACs/s={macs['total_macs_m']:.1f}M (INT8={macs['int8_trunk_macs_m']:.1f}M, "
@@ -1010,11 +1037,15 @@ def main() -> None:
         print(f"[Stage1-v6] Resumed from {args.resume} at step {start_step}", flush=True)
 
     wh = cmvn["prosody_whitening"]
+    gta_dir = Path(args.gta_mel_dir) if args.gta_mel_dir else None
+    if gta_dir is not None and not gta_dir.is_dir():
+        raise FileNotFoundError(f"--gta-mel-dir not found (fail-closed): {gta_dir}")
     ds_short = JennyVocoderDatasetV6(
         str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
         crop_frames=args.crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
         istft_hop=cfg.effective_istft_hop,
         preload_ram=not args.no_preload, exclude_uids=excl_uids, allowed_uids=allowed_uids,
+        gta_mel_dir=gta_dir, gta_prob=args.gta_prob,
     )
     if splits_payload is not None:
         assert_train_eval_disjoint([r["uid"] for r in ds_short.rows], splits_payload, label="vocoder_ds_short")
@@ -1133,6 +1164,7 @@ def main() -> None:
             crop_frames=args.long_crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
             istft_hop=cfg.effective_istft_hop,
             preload_ram=False, exclude_uids=excl_uids, allowed_uids=allowed_uids,
+            gta_mel_dir=gta_dir, gta_prob=args.gta_prob,
         )
         if splits_payload is not None:
             assert_train_eval_disjoint([r["uid"] for r in ds_long.rows], splits_payload, label="vocoder_ds_long")
@@ -1232,9 +1264,9 @@ def main() -> None:
             with torch.autocast(device_type=device.type, enabled=False):
                 l_mel = ms_mel(wav_syn_s, wav_gt_s)
                 l_erb, _ = erb_ap_loss(wav_syn_s, wav_gt_s)
-                if cfg.cepstral_orders > 0:
-                    # Causal min-phase vocal tract cannot rotate arg(H) to match arbitrary recording-mic phase;
-                    # paired complex STFT L1 crushes min-phase harmonics to -38 dB. Use phase-invariant MR-STFT!
+                if cfg.cepstral_orders > 0 or getattr(cfg, "arch_type", "") in ("complex_vocos_v62", "pqmf4_v62"):
+                    # Phase-invariant MR-STFT: essential for min-phase cepstral AND fresh v6.2 vocoders
+                    # (especially with GTA mel mixing where 1-2 ms timing offsets rotate mic phase by pi).
                     l_cplx = mr_stft(wav_gt_s, wav_syn_s)
                     w_cplx = 1.5
                 else:
@@ -1245,6 +1277,17 @@ def main() -> None:
                     v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
                 )
                 l_core = 10.0 * l_mel + 4.0 * l_erb + w_cplx * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
+                if (
+                    args.pqmf_subband_weight > 0.0
+                    and res1.source_aux is not None
+                    and "pqmf_subbands" in res1.source_aux
+                    and hasattr(voc, "pqmf")
+                ):
+                    sub_pred = res1.source_aux["pqmf_subbands"].float()
+                    sub_gt = voc.pqmf.analysis(wav_gt_s).float()  # type: ignore[operator]
+                    Sm = min(sub_pred.shape[-1], sub_gt.shape[-1])
+                    l_sub = F.l1_loss(sub_pred[..., :Sm], sub_gt[..., :Sm])
+                    l_core = l_core + float(args.pqmf_subband_weight) * l_sub
 
                 if res1.source_aux is not None and "b_depth" in res1.source_aux:
                     l_core = l_core + F.relu(res1.source_aux["b_depth"].mean() - 0.03) * 4.0
