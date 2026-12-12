@@ -5,6 +5,7 @@ import copy
 import csv
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -504,7 +505,10 @@ def test_rt7_strict_v6_only_enforcement_and_42_system_zero_overlap(tmp_path: Pat
             assert not hero._boxes_overlap(bi, p1[j]["box"], pad=2.0)
 
     # Render SVG & PNG/PDF via ofmplot and assert ZERO XSR v3/v4/v5 or pending rows appear!
-    ofmplot_py = Path("/home/ubuntu/venvs/ofmplot/bin/python")
+    # Same interpreter order as test_plot_v6_suite: XSR_PLOT_PYTHON, the host's ofmplot venv, this one.
+    ofmplot_py = Path(os.environ.get("XSR_PLOT_PYTHON") or "/home/ubuntu/venvs/ofmplot/bin/python")
+    if not os.access(ofmplot_py, os.X_OK):  # not Path.exists: it raises if /home/ubuntu is unreadable
+        ofmplot_py = Path(sys.executable)
     csv_tmp = tmp_path / "stress42.csv"
     with open(csv_tmp, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=[
