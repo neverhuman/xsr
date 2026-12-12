@@ -304,14 +304,17 @@ class JennyVocoderDatasetV6(Dataset):
                 ap_4band = z["ap_4band"].astype(np.float32)
 
         T = mel.shape[0]
+        used_gta = False
         if self.gta_mel_dir is not None and self.gta_prob > 0.0 and random.random() < self.gta_prob:
             gp = self.gta_mel_dir / f"{r['uid']}.npy"
             if gp.is_file():
                 gmel = np.load(str(gp)).astype(np.float32)
                 if gmel.shape[0] >= T:
                     mel = gmel[:T]
+                    used_gta = True
                 elif gmel.shape[0] > 0:
                     mel = np.concatenate([gmel, np.repeat(gmel[-1:, :], T - gmel.shape[0], axis=0)], axis=0)
+                    used_gta = True
         cf = self.crop_frames
         f0_start = random.randint(0, max(0, T - cf))
         f0_end = f0_start + cf
@@ -333,6 +336,7 @@ class JennyVocoderDatasetV6(Dataset):
             "ap": torch.from_numpy(ap_4band[f0_start:f0_end].copy()),
             "f0_hz": torch.from_numpy(f0_hz[f0_start:f0_end].copy()),
             "vuv": torch.from_numpy(vuv[f0_start:f0_end].copy()),
+            "is_gta": torch.tensor(used_gta, dtype=torch.bool),
         }
 
 
@@ -772,6 +776,11 @@ def main() -> None:
                     help="v6.2: voiced+global sub-hop symmetry weight for source_true_v5 stft_sub_hops==2 (kills 100 Hz ripple)")
     ap.add_argument("--sub-smooth-weight", type=float, default=0.0,
                     help="v6.2: voiced-only 2nd-diff temporal smoothness on (m_re, m_im, log g_erb) for stft_sub_hops==2")
+    ap.add_argument("--gt-complex-weight", type=float, default=0.0,
+                    help="v6.2: additional voiced_compressed_complex_stft_loss weight strictly on non-GTA (~is_gta) samples "
+                         "(restores <5 kHz harmonic phase coherence on stft_sub_hops>1 runs while keeping MR-STFT for GTA)")
+    ap.add_argument("--sub40hz-weight", type=float, default=0.0,
+                    help="v6.2: excess sub-50 Hz rFFT log-power guard vs GT (eliminates short-window sub-40 Hz rumble)")
     ap.add_argument("--controller-gram", action="store_true",
                     help="Opt-in Gram-matrix FullParameterBudgetController.combine (no parameter-sized FP64 / host transfers; "
                          "falls back to the reference path, counted, on any doubt). Default OFF = reference path.")
@@ -1100,6 +1109,10 @@ def main() -> None:
         "controller_refresh_every": int(args.controller_refresh_every),
         "min_phase_prior": float(args.min_phase_prior),
         "env2ms_weight": float(args.env2ms_weight),
+        "gt_complex_weight": float(args.gt_complex_weight),
+        "sub40hz_weight": float(args.sub40hz_weight),
+        "sub_sym_weight": float(args.sub_sym_weight),
+        "sub_smooth_weight": float(args.sub_smooth_weight),
         "physio_diag": {"enabled": not args.no_physio_diag and args.physio_diag_max_clips > 0,
                         "max_clips": args.physio_diag_max_clips, "timeout_s": args.physio_diag_timeout_s,
                         "diagnostic_only": True},
@@ -1249,6 +1262,9 @@ def main() -> None:
             ap = batch["ap"].to(device, non_blocking=True)
             f0_hz = batch["f0_hz"].to(device, non_blocking=True)
             vuv = batch["vuv"].to(device, non_blocking=True)
+            is_gta = batch["is_gta"].to(device, non_blocking=True) if "is_gta" in batch else torch.zeros(
+                wav_gt.shape[0], dtype=torch.bool, device=device
+            )
 
             # 1. Immutable per-call SynthesisTrainingResult (ZERO two-draw overwrite race!)
             seed_1 = random.randint(1, 0x7FFF_FF00)
@@ -1299,6 +1315,24 @@ def main() -> None:
                     v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
                 )
                 l_core = float(args.mel_weight) * l_mel + 4.0 * l_erb + w_cplx * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
+                if args.gt_complex_weight > 0.0:
+                    gt_mask = ~is_gta
+                    if bool(gt_mask.any().item()):
+                        gt_frac = float(gt_mask.float().mean().item())
+                        l_gt_cplx = voiced_compressed_complex_stft_loss(
+                            wav_syn_s[gt_mask], wav_gt_s[gt_mask], vuv=vuv[gt_mask], sr=cfg.sample_rate
+                        )
+                        l_core = l_core + (float(args.gt_complex_weight) * gt_frac) * l_gt_cplx
+                if args.sub40hz_weight > 0.0 and wav_syn_s.shape[-1] >= 4096:
+                    # Excess sub-50 Hz log-power guard vs GT (zeros out short-window 0-40 Hz rumble without touching speech)
+                    w_hp = torch.hann_window(wav_syn_s.shape[-1], device=wav_syn_s.device, dtype=torch.float32)
+                    X_syn = torch.fft.rfft(wav_syn_s * w_hp, dim=-1)
+                    X_gt = torch.fft.rfft(wav_gt_s.detach() * w_hp, dim=-1)
+                    n_lo = max(2, int(round(50.0 * wav_syn_s.shape[-1] / float(cfg.sample_rate))))
+                    p_syn = (X_syn[..., :n_lo].real.pow(2) + X_syn[..., :n_lo].imag.pow(2)).clamp(min=1e-10)
+                    p_gt = (X_gt[..., :n_lo].real.pow(2) + X_gt[..., :n_lo].imag.pow(2)).clamp(min=1e-10)
+                    l_sub40 = F.relu(torch.log(p_syn) - torch.log(p_gt) - 0.25).mean()
+                    l_core = l_core + float(args.sub40hz_weight) * l_sub40
                 if (
                     args.pqmf_subband_weight > 0.0
                     and res1.source_aux is not None
@@ -1369,6 +1403,18 @@ def main() -> None:
                                 + (((mi[:, 0::2] - mi[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
                                 + (((ge[:, 0::2] - ge[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
                             )
+                            # Per-frame interior-voiced symmetry: locks sub0==sub1 on steady vowels (kills 100 Hz
+                            # harmonic phase/amplitude chatter) while leaving voiced/voiceless plosive attacks free!
+                            if vm.shape[1] >= 3:
+                                vm_int = vm[:, :-2] * vm[:, 1:-1] * vm[:, 2:]
+                                vi_den = vm_int.sum().clamp(min=1.0)
+                                dm_r = mr[:, 0::2][:, 1:-1] - mr[:, 1::2][:, 1:-1]
+                                dm_i = mi[:, 0::2][:, 1:-1] - mi[:, 1::2][:, 1:-1]
+                                dm_g = ge[:, 0::2][:, 1:-1] - ge[:, 1::2][:, 1:-1]
+                                l_sub_sym = l_sub_sym + (
+                                    ((dm_r.pow(2) + dm_i.pow(2)) * vm_int).sum() / (vi_den * float(2 * mr.shape[-1]))
+                                    + (dm_g.pow(2) * vm_int).sum() / (vi_den * float(ge.shape[-1]))
+                                )
                             l_core = l_core + float(args.sub_sym_weight) * l_sub_sym
                         if args.sub_smooth_weight > 0.0 and mr.shape[1] >= 3:
                             vm2 = (vuv.repeat_interleave(2, dim=1) > 0.5).float().unsqueeze(-1)
