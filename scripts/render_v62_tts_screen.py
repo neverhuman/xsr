@@ -29,6 +29,7 @@ from xsr.models.vocoder_v62 import (
     Pqmf4VocoderV62Config,
 )
 from xsr.models.vocos import VocosConfig, XsrVocos
+from xsr.qat import apply_int8_qat
 
 
 def load_any_vocoder(ckpt_path: str, device: torch.device, use_ema: bool = True) -> torch.nn.Module:
@@ -77,6 +78,7 @@ def main() -> None:
     ap.add_argument("--prosody-temp", type=float, default=0.78)
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--int8-sim", action="store_true", help="Apply Rust-exact INT8 fake-quant (xsr.qat.apply_int8_qat) before rendering")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -85,6 +87,9 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     voc = load_any_vocoder(args.vocoder_ckpt, device=device, use_ema=True)
+    if args.int8_sim:
+        qnames = apply_int8_qat(voc, is_vocos=True)
+        print(f"[tts-screen] Applied Rust-exact INT8 simulation to {len(qnames)} vocoder layers", flush=True)
     dev_rows = {}
     if args.manifest_dev and Path(args.manifest_dev).is_file():
         dev_rows = {

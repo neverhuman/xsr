@@ -566,6 +566,47 @@ VOCODER_V62_PRESETS: dict[str, ComplexVocosV62Config | Pqmf4VocoderV62Config] = 
 }
 
 
+def warmstart_complex_vocos_v62_from_v61(
+    voc: ComplexVocos48kV62,
+    v61_sd: dict[str, torch.Tensor],
+) -> dict[str, int]:
+    """Warm-start Arm A's 100 Hz trunk (in_conv, pros_ap_proj, in_norm, blocks_100[0..5], cmvn) from v6.1 vocoder."""
+    copied = 0
+    partial = 0
+    with torch.no_grad():
+        # in_conv: v6.1 has (256, 135, 7) = [128 mels, 7 pros+ap]
+        if "in_conv.weight" in v61_sd:
+            w_src = v61_sd["in_conv.weight"]
+            if w_src.shape[1] >= voc.cfg.n_mels and w_src.shape[0] == voc.cfg.d_model and w_src.shape[2] == voc.cfg.conv_kernel:
+                voc.in_conv.weight.copy_(w_src[:, : voc.cfg.n_mels, :].to(voc.in_conv.weight.device, voc.in_conv.weight.dtype))
+                partial += 1
+                if voc.pros_ap_proj is not None and w_src.shape[1] >= voc.cfg.n_mels + 7:
+                    # Exact temporal sum of the 7 pros+ap input taps
+                    w_pa = w_src[:, voc.cfg.n_mels : voc.cfg.n_mels + 7, :].sum(dim=-1)
+                    voc.pros_ap_proj.weight.copy_(w_pa.to(voc.pros_ap_proj.weight.device, voc.pros_ap_proj.weight.dtype))
+                    voc.pros_ap_proj.bias.zero_()
+                    partial += 1
+        if "in_conv.bias" in v61_sd and v61_sd["in_conv.bias"].shape == voc.in_conv.bias.shape:
+            voc.in_conv.bias.copy_(v61_sd["in_conv.bias"].to(voc.in_conv.bias.device, voc.in_conv.bias.dtype))
+            copied += 1
+        for k in ("in_norm.weight", "in_norm.bias", "cmvn.mean", "cmvn.istd"):
+            if k in v61_sd:
+                dst = voc.state_dict()[k]
+                if v61_sd[k].shape == dst.shape:
+                    dst.copy_(v61_sd[k].to(dst.device, dst.dtype))
+                    copied += 1
+        # First n_blocks_100 ConvNeXt blocks (identical SiLU + shapes!)
+        dst_sd = voc.state_dict()
+        for bi in range(voc.cfg.n_blocks_100):
+            for sub in ("dw.weight", "dw.bias", "norm.weight", "norm.bias", "pw1.weight", "pw1.bias", "pw2.weight", "pw2.bias", "gamma"):
+                sk = f"blocks.{bi}.{sub}"
+                dk = f"blocks_100.{bi}.{sub}"
+                if sk in v61_sd and dk in dst_sd and v61_sd[sk].shape == dst_sd[dk].shape:
+                    dst_sd[dk].copy_(v61_sd[sk].to(dst_sd[dk].device, dst_sd[dk].dtype))
+                    copied += 1
+    return {"exact": copied, "partial": partial}
+
+
 def build_v62_vocoder(preset_name: str) -> tuple[ComplexVocosV62Config | Pqmf4VocoderV62Config, nn.Module]:
     cfg = VOCODER_V62_PRESETS[preset_name]
     if isinstance(cfg, ComplexVocosV62Config):

@@ -145,8 +145,10 @@ from xsr.models.vocos import (
 )
 from xsr.models.vocoder_v62 import (
     VOCODER_V62_PRESETS,
+    ComplexVocos48kV62,
     build_v62_vocoder,
     estimate_v62_vocoder_macs_per_sec,
+    warmstart_complex_vocos_v62_from_v61,
 )
 from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_gen_fm_loss
 
@@ -744,6 +746,10 @@ def main() -> None:
     ap.add_argument("--save-every", type=int, default=1_500)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--warmstart-v5", default="", help="Warm-start Track B v6 cleanly from NSF_VOCOS_48K_V5 checkpoint")
+    ap.add_argument("--warmstart-v61", default="", help="Warm-start Arm A (ComplexVocos48kV62) 100 Hz trunk from v6.1 vocoder checkpoint")
+    ap.add_argument("--mel-weight", type=float, default=10.0, help="Weight on MultiScaleMelLoss in l_core (default 10.0)")
+    ap.add_argument("--mpd-weight", type=float, default=0.5, help="Relative weight on disc_tri (MPD+MRD+HF) vs disc_bs (default 0.5)")
+    ap.add_argument("--grad-clip", type=float, default=2.0, help="Generator gradient clip max_norm (default 2.0)")
     ap.add_argument("--diloco-anchor", default="", help="DiLoCo round anchor checkpoint (initializes weights & saves delta)")
     ap.add_argument("--worker-id", default="worker0", help="DiLoCo worker identifier")
     ap.add_argument("--init-disc", default="", help="Optional warm-start discriminator checkpoint")
@@ -849,6 +855,16 @@ def main() -> None:
             )
         anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
         print(f"[Stage1-v6] Loaded DiLoCo anchor {args.diloco_anchor} (matched={matched}/{len(voc.state_dict())}, missing={len(miss)}, unexp={len(unexp)})", flush=True)
+    elif args.warmstart_v61 and isinstance(voc, ComplexVocos48kV62) and not args.resume:
+        if not os.path.exists(args.warmstart_v61):
+            raise FileNotFoundError(f"--warmstart-v61 not found (fail-closed): {args.warmstart_v61}")
+        wck = torch.load(args.warmstart_v61, map_location="cpu", weights_only=False)
+        wsd = wck.get("vocoder_ema") or _extract_state_dict(wck)
+        ws_stats = warmstart_complex_vocos_v62_from_v61(voc, wsd)
+        if ws_stats["exact"] < 40:
+            raise RuntimeError(f"Arm A warmstart from {args.warmstart_v61} copied too few tensors: {ws_stats}")
+        print(f"[Stage1-v6] Warm-started Arm A 100 Hz trunk from {args.warmstart_v61}: {ws_stats}", flush=True)
+        use_diff_lr = True
     elif args.warmstart_v5 and not args.resume:
         if not os.path.exists(args.warmstart_v5):
             raise FileNotFoundError(f"--warmstart-v5 not found (fail-closed): {args.warmstart_v5}")
@@ -979,7 +995,7 @@ def main() -> None:
         print("[Stage1-v6] Enabled CoreOnlyAdamWController (update-space core-only Adam moments)", flush=True)
 
     if use_diff_lr:
-        new_prefixes = ("head.", "source_ctrl_head.", "sub_env_head.", "burst_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
+        new_prefixes = ("head.", "up2x.", "up_norm.", "blocks_200.", "final_norm.", "source_ctrl_head.", "sub_env_head.", "burst_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
         bb_params = [p for n, p in voc.named_parameters() if p.requires_grad and not n.startswith(new_prefixes)]
         new_params = [p for n, p in voc.named_parameters() if p.requires_grad and n.startswith(new_prefixes)]
         opt_g = torch.optim.AdamW(
@@ -1256,7 +1272,7 @@ def main() -> None:
                 with torch.autocast(device_type=device.type, enabled=False):
                     yr_bs, yf_bs, _, _ = _call_disc(disc_bs, wav_gt_s, wav_syn_s.detach())
                     yr_tr, yf_tr, _, _ = _call_disc(disc_tri, wav_gt_s, wav_syn_s.detach())
-                    loss_d = (hinge_disc_loss(yr_bs, yf_bs) + 0.5 * hinge_disc_loss(yr_tr, yf_tr)) / float(args.grad_accum)
+                    loss_d = (hinge_disc_loss(yr_bs, yf_bs) + float(args.mpd_weight) * hinge_disc_loss(yr_tr, yf_tr)) / float(args.grad_accum)
                 loss_d.backward()
                 acc_d += float(loss_d.item())
 
@@ -1276,7 +1292,7 @@ def main() -> None:
                     wav_gt_s, wav_syn_s, f0_hz, vuv,
                     v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
                 )
-                l_core = 10.0 * l_mel + 4.0 * l_erb + w_cplx * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
+                l_core = float(args.mel_weight) * l_mel + 4.0 * l_erb + w_cplx * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
                 if (
                     args.pqmf_subband_weight > 0.0
                     and res1.source_aux is not None
@@ -1349,7 +1365,7 @@ def main() -> None:
                     _, yf_g_tr, fmr_tr, fmg_tr = _call_disc(disc_tri, wav_gt_s, wav_syn_s, no_grad_real=True)
                     l_adv_bs, l_fm_bs = hinge_gen_fm_loss(yf_g_bs, fmr_bs, fmg_bs)
                     l_adv_tr, l_fm_tr = hinge_gen_fm_loss(yf_g_tr, fmr_tr, fmg_tr)
-                    l_core = l_core + 1.0 * (l_adv_bs + 0.5 * l_adv_tr) + 2.0 * (l_fm_bs + 0.5 * l_fm_tr)
+                    l_core = l_core + 1.0 * (l_adv_bs + float(args.mpd_weight) * l_adv_tr) + 2.0 * (l_fm_bs + float(args.mpd_weight) * l_fm_tr)
                     acc_adv += float(l_adv_bs.item()) / float(args.grad_accum)
 
                 if use_wavlm and (step % 2 == 0):
@@ -1453,7 +1469,7 @@ def main() -> None:
             if step % 50 == 49 or step == 0:     # only when this step's record is written (cheap, off the hot path)
                 ctrl_total_norm = float(math.sqrt(sum(float((g.float() ** 2).sum()) for g in ctrl_step.total)))
             if controller.apply(ctrl_step):
-                torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
+                torch.nn.utils.clip_grad_norm_(gen_params, float(args.grad_clip))
                 opt_g.step()
                 sched_g.step()
 
