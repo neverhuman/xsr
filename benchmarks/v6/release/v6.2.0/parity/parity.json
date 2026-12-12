@@ -1,0 +1,59 @@
+{
+  "schema": "xsr.g3_parity/v1",
+  "what": "G3 bit-exactness for v6.2.0: SHA-256 of the 48 kHz PCM16 WAV for each of 10 sentences, rendered in eight runs; all eight lists must be identical.",
+  "bundle": "models/xsr-v6.2.0-jenny-48k (acoustic sha256 646dad47... = v6.1.0, vocos 59a4f899...; the runs used byte-identical copies)",
+  "sentences": "sentences.txt (10 lines, the same as v6.1.0's; one render per line, CLI defaults)",
+  "command_x86": "for each sentence t: xsr speak --model <bundle> --isa {avx2|scalar} --text \"$t\" -o out.wav ; xsr stream --model <bundle> --text \"$t\" -o out.wav ; sha256sum out.wav",
+  "command_arm": "same with --isa {neon|scalar} and xsr stream; shasum -a 256",
+  "runs": {
+    "x86.avx2": {
+      "where": "x86-64 (3995WX), glibc build, xsr speak --isa avx2",
+      "file": "x86.avx2.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "x86.scalar": {
+      "where": "x86-64 (3995WX), glibc build, xsr speak --isa scalar",
+      "file": "x86.scalar.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "x86.stream": {
+      "where": "x86-64 (3995WX), glibc build, xsr stream (dispatched ISA)",
+      "file": "x86.stream.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "x86_musl.avx2": {
+      "where": "x86-64 (3995WX), static musl build (x86_64-unknown-linux-musl), xsr speak --isa avx2",
+      "file": "x86_musl.avx2.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "x86_musl.scalar": {
+      "where": "x86-64 (3995WX), static musl build, xsr speak --isa scalar",
+      "file": "x86_musl.scalar.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "arm.neon": {
+      "where": "Apple M3 Ultra (AArch64), xsr speak --isa neon",
+      "file": "arm.neon.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "arm.scalar": {
+      "where": "Apple M3 Ultra (AArch64), xsr speak --isa scalar",
+      "file": "arm.scalar.sha",
+      "identical_to_x86_avx2": "10/10"
+    },
+    "arm.stream": {
+      "where": "Apple M3 Ultra (AArch64), xsr stream (dispatched ISA)",
+      "file": "arm.stream.sha",
+      "identical_to_x86_avx2": "10/10"
+    }
+  },
+  "digest_list_sha256": "376ab226d11a9062e7c1316532ffe5c82a2b7773138729a8026c29e8da8484b7",
+  "all_identical": true,
+  "pass": true,
+  "binary": {
+    "x86": "release build of main 01f7315 (prints 'xsr 6.1.0'; engine code identical to the 6.2.0 tag apart from the version string), sha256 442682869e1152a7..., the same binary recorded as xsr_bin_sha256 in the G5 receipt",
+    "x86_musl": "static musl build of the same commit, sha256 36b6bde0859cb2f4...",
+    "arm": "the M3 Ultra speed-session binary built from main 01f7315 on xbabe4, sha256 136ae235bd4a7b6c...",
+    "note": "the tagged 6.2.0 release binaries are re-checked against these same 10 digests before upload"
+  }
+}

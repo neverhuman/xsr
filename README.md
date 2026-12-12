@@ -69,9 +69,10 @@ Every row was scored by the frozen `/v3` scorer (commits `1b7d49e` and `9518967`
 | 15 | Kokoro-82M (FP32 RTX 4090 GPU) | 0.265 (0.250–0.295) | 0.000 | 4.51 | 2.60 | 28.83 | 24 kHz | 67.1× (RTX 4090, GPU) |
 | 16 | Microsoft SpeechT5 + HiFi-GAN (16 kHz) | 0.283 (0.261–0.311) | 0.052 | 4.24 | 2.33 | 27.94 | 16 kHz | 0.74× (3995WX, 1 core) |
 | 17 | Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz) | 0.333 (0.312–0.365) | 0.137 | 4.10 | 3.81 | 27.69 | 24 kHz | 1.13× (3995WX, 1 core) |
-| 18 | Zonos v0.1 transformer (Zyphra, 44.1 kHz) | 0.346 (0.307–0.394) | 0.225 | 4.03 | 4.55 | 25.20 | 44.1 kHz | not measured |
-| 19 | Silero TTS v3_en (48 kHz) | 0.359 (0.344–0.396) | 0.374 | 3.59 | 3.44 | 38.87 | 48 kHz | 2.93× (3995WX, 1 core) |
-| 20 | **XSR v6.1 Kestrel (Pure-Rust INT8, 48 kHz)** | **0.367 (0.359–0.401)** | 0.119 | 4.09 | 3.13 | 24.25 | 48 kHz | 29.3× (3995WX, 1 core) |
+| 18 | **XSR v6.2 Kestrel (Pure-Rust INT8, 48 kHz)** | **0.342 (0.332–0.367)** | 0.110 | 4.11 | 3.02 | 23.82 | 48 kHz | 27× (3995WX, 1 core) |
+| 19 | Zonos v0.1 transformer (Zyphra, 44.1 kHz) | 0.346 (0.307–0.394) | 0.225 | 4.03 | 4.55 | 25.20 | 44.1 kHz | not measured |
+| 20 | Silero TTS v3_en (48 kHz) | 0.359 (0.344–0.396) | 0.374 | 3.59 | 3.44 | 38.87 | 48 kHz | 2.93× (3995WX, 1 core) |
+|  | XSR v6.1 Kestrel (Pure-Rust INT8, 48 kHz) *(earlier XSR release: unnumbered, not drawn on the hero, RT-7)* | 0.367 (0.359–0.401) | 0.119 | 4.09 | 3.13 | 24.25 | 48 kHz | 29.3× (3995WX, 1 core) |
 |  | XSR v6.0 Kestrel (Pure-Rust INT8, 48 kHz) *(earlier XSR release: unnumbered, not drawn on the hero, RT-7)* | 0.371 (0.359–0.394) | 0.180 | 3.96 | 3.13 | 24.11 | 48 kHz | 27.2× (3995WX, 1 core) |
 |  | XSR v5.0.0 (Pure-Rust INT8, 48 kHz) *(earlier XSR release: unnumbered, not drawn on the hero, RT-7)* | 0.391 (0.383–0.415) | 0.191 | 3.94 | 3.50 | 24.56 | 48 kHz | 72× (M3 Ultra, 1 core) |
 | 21 | Nano-Edge v23 (ONNX) | 0.393 (0.376–0.417) | 0.000 | 4.46 | 2.44 | 27.65 | 24 kHz | 226× (M4 Max, 1 core) |

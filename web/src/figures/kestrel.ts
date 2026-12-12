@@ -25,7 +25,7 @@ import type { Figure, FigureInput } from "./common.ts";
 import { computeClaim, isInterimXsrRow } from "./claim.ts";
 
 /** The name shown only while no release row exists (preview); a starred row is named by its own display name. */
-export const KESTREL_NAME = "XSR v6.1 Kestrel";
+export const KESTREL_NAME = "XSR v6.2 Kestrel";
 export const NEUTRAL_QUESTION = "How close to human speech, and how fast?";
 /** Saturated accent for the star and callout (same in both themes, so the README images match). */
 const STAR = "#ff3d00";
@@ -62,7 +62,7 @@ export function releaseRow(rows: readonly Row[], inp: Pick<FigureInput, "selecte
   return candidates[0] ?? null;
 }
 
-/** The starred row's display name without its trailing parenthetical ("XSR v6.1 Kestrel (Pure-Rust INT8, 48 kHz)" -> "XSR v6.1 Kestrel"). */
+/** The starred row's display name without its trailing parenthetical ("XSR v6.2 Kestrel (Pure-Rust INT8, 48 kHz)" -> "XSR v6.2 Kestrel"). */
 export function releaseName(release: Row | null): string {
   if (release === null) return KESTREL_NAME;
   const name = release.displayName.replace(/\s*\([^()]*\)\s*$/, "").trim();

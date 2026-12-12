@@ -10,7 +10,7 @@ const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** The starred fixture row is "XSR v6.0.0 (INT8, 1 core)", so the star reads "XSR v6.0.0 (ours)". */
 const KN = esc("XSR v6.0.0");
 /** A preview has no row, so it uses the release name. */
-const PN = esc("XSR v6.1 Kestrel");
+const PN = esc("XSR v6.2 Kestrel");
 
 /** large40 with a mutation applied; counts kept consistent so the loader accepts it. */
 function variant(mut: (j: J) => void) {
@@ -136,7 +136,7 @@ test("fmtSpeed prints exactly what the README table prints (27.2, 12.5, 9.52, 0.
 });
 
 test("kestrel: the star is labelled with the starred row's own name, never a hard-coded one", () => {
-  assert.equal(KESTREL_NAME, "XSR v6.1 Kestrel");
+  assert.equal(KESTREL_NAME, "XSR v6.2 Kestrel");
   const lb = variant((j: J) => {
     oneRelease(j);
     const e = j.entries.find((x: J) => x.engine_id === "xsr_v6_0_0_int8");
@@ -145,6 +145,6 @@ test("kestrel: the star is labelled with the starred row's own name, never a har
   const f = buildKestrel(lb, "light", { selectedEngineId: "xsr_v6_0_0_int8", requireSelectionDecision: true });
   assert.equal(releaseName(f.release), "XSR v6.2 Merlin");
   assert.match(visible(f.svg), /XSR v6\.2 Merlin \(ours\)/);
-  assert.ok(!visible(f.svg).includes("XSR v6.1 Kestrel"), "no other release name on the figure");
-  assert.equal(releaseName(null), "XSR v6.1 Kestrel");
+  assert.ok(!visible(f.svg).includes("XSR v6.2 Kestrel"), "no other release name on the figure");
+  assert.equal(releaseName(null), "XSR v6.2 Kestrel");
 });

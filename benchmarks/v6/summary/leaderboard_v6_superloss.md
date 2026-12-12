@@ -1,6 +1,6 @@
 # XSR v6 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard
 
-_Auto-compiled from `benchmarks/v6/engines/*.json` (38 total systems: 36 ranked waveform-measured, 2 unranked pending fleet rescore, 3 real-human references; schema `xsr.tts_benchmark_entry/v6`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `mobiuslabsgmbh/faster-whisper-large-v3-turbo`, UTMOS `tarepan/SpeechMOS:v1.2.0:utmos22_strong`. Low-RTFx (`< 0.1x`) economics are omitted (`—`)._
+_Auto-compiled from `benchmarks/v6/engines/*.json` (39 total systems: 37 ranked waveform-measured, 2 unranked pending fleet rescore, 3 real-human references; schema `xsr.tts_benchmark_entry/v6`, formula `xsr.hpl_v6_superloss/v3`, sha `2265d628c72a`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `mobiuslabsgmbh/faster-whisper-large-v3-turbo`, UTMOS `tarepan/SpeechMOS:v1.2.0:utmos22_strong`. Low-RTFx (`< 0.1x`) economics are omitted (`—`)._
 
 ## Ranked Leaderboard (Waveform-Measured, Pinned Judges)
 
@@ -26,6 +26,7 @@ _Auto-compiled from `benchmarks/v6/engines/*.json` (38 total systems: 36 ranked 
 | Kokoro-82M (FP32 RTX 4090 GPU) | `oss_gpu` | 24k (16k arch) | 67.1x | 99.2 / 421.0 ms | 2.83 W | $0.26 | **0.265** [0.250, 0.295] | 0.000 | +4.13 dB | 28.8% | 0.354 | 0.315 | — | 4.51 | 2.60% | 0.245 |
 | Microsoft SpeechT5 + HiFi-GAN (16 kHz) | `oss_cpu` | 16k | 0.7x | 9713.9 / 9773.2 ms | 13.44 W | $1.05 | **0.283** [0.261, 0.311] | 0.052 | +2.42 dB | 27.9% | 1.092 | 0.210 | — | 4.24 | 2.33% | 0.238 |
 | Kokoro v1.0 Multi-Lang FP32 (Sherpa-ONNX, 24 kHz) | `oss_cpu` | 24k | 1.1x | 5292.1 / 5347.4 ms | 8.86 W | $0.69 | **0.333** [0.312, 0.365] | 0.137 | +2.25 dB | 27.7% | 0.366 | 0.279 | — | 4.10 | 3.81% | 0.433 |
+| **XSR v6.2 Kestrel (Pure-Rust INT8, 48 kHz)** | `xsr` | 48k | 27.0x | 22.2 / 73.6 ms | 371 mW | $0.0290 | **0.342** [0.332, 0.367] | 0.110 | +1.93 dB | 23.8% | 1.424 | 0.486 | 9.3 dB | 4.11 | 3.02% | 0.070 |
 | Zonos v0.1 transformer (Zyphra, 44.1 kHz) | `oss_cpu` | 44.1k | — | — | — | — | **0.346** [0.307, 0.394] | 0.225 | +8.57 dB | 25.2% | 0.596 | 0.182 | 3.4 dB | 4.03 | 4.55% | 0.149 |
 | Silero TTS v3_en (48 kHz) | `oss_cpu` | 48k | 2.9x | 1893.3 / 1918.7 ms | 3.41 W | $0.27 | **0.359** [0.344, 0.396] | 0.374 | +1.44 dB | 38.9% | 0.698 | 0.332 | 2.5 dB | 3.59 | 3.44% | 0.381 |
 | **XSR v6.1 Kestrel (Pure-Rust INT8, 48 kHz)** | `xsr` | 48k | 29.2x | 21.8 / 75.6 ms | 342 mW | $0.0267 | **0.367** [0.359, 0.401] | 0.119 | +1.93 dB | 24.2% | 1.424 | 0.475 | 8.9 dB | 4.09 | 3.12% | 0.066 |
