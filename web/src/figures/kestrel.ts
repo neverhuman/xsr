@@ -24,7 +24,8 @@ import { bandOf, figId } from "./common.ts";
 import type { Figure, FigureInput } from "./common.ts";
 import { computeClaim, isInterimXsrRow } from "./claim.ts";
 
-export const KESTREL_NAME = "XSR v6 Kestrel";
+/** The name shown only while no release row exists (preview); a starred row is named by its own display name. */
+export const KESTREL_NAME = "XSR v6.1 Kestrel";
 export const NEUTRAL_QUESTION = "How close to human speech, and how fast?";
 /** Saturated accent for the star and callout (same in both themes, so the README images match). */
 const STAR = "#ff3d00";
@@ -59,6 +60,14 @@ export function releaseRow(rows: readonly Row[], inp: Pick<FigureInput, "selecte
     throw new FailClosedError("selection", `${candidates.length} ranked xsr_v6 rows (${candidates.map((r) => r.engineId).join(", ")}): pass --selection-decision to name the release`);
   }
   return candidates[0] ?? null;
+}
+
+/** The starred row's display name without its trailing parenthetical ("XSR v6.1 Kestrel (Pure-Rust INT8, 48 kHz)" -> "XSR v6.1 Kestrel"). */
+export function releaseName(release: Row | null): string {
+  if (release === null) return KESTREL_NAME;
+  const name = release.displayName.replace(/\s*\([^()]*\)\s*$/, "").trim();
+  if (name === "") throw new FailClosedError("selection", `${release.engineId} has no display name to label the star with`);
+  return name;
 }
 
 /** Rank among ranked systems: humans, interim checkpoints and (already removed) earlier XSR releases excluded. */
@@ -104,6 +113,7 @@ export function kestrelHero(inp: FigureInput, paper = false): KestrelResult {
 
   assertFigureRows(inp.rows, "hero");
   const release = preview ? null : releaseRow(inp.rows, inp);
+  const starName = releaseName(release);
   if (!preview && release === null) throw new FailClosedError("no-release-row", "the Kestrel hero needs the ranked XSR v6 release row (or --preview)");
   if (preview && inp.rows.some((r) => isXsrV6(r) && !isInterimXsrRow(r, inp.interimIds ?? null))) {
     throw new FailClosedError("preview-with-v6", "--preview refused: a ranked xsr_v6 release row exists, so the real figure must be drawn");
@@ -138,13 +148,13 @@ export function kestrelHero(inp: FigureInput, paper = false): KestrelResult {
     const dominated = comp.some((r) => (r.rtfx as number) >= (release.rtfx as number) && (r.composite as number) <= (release.composite as number));
     if (claim.kind !== "none") {
       titleKind = "superloss";
-      title = claim.title.replace(/^XSR v6\.0\.0/, KESTREL_NAME);
+      title = claim.title.replace(/^XSR v6\.0\.0/, starName);
     } else if (gated && (release.rtfx as number) >= 1.2 * fastestOther) {
       titleKind = "fastest";
-      title = `${KESTREL_NAME}: the fastest of the ${n} systems timed on one CPU core`;
+      title = `${starName}: the fastest of the ${n} systems timed on one CPU core`;
     } else if (gated && !dominated) {
       titleKind = "frontier";
-      title = `${KESTREL_NAME} is on the speed–quality frontier of the ${n} systems timed on one CPU core`;
+      title = `${starName} is on the speed–quality frontier of the ${n} systems timed on one CPU core`;
     }
   }
 
@@ -263,7 +273,7 @@ export function kestrelHero(inp: FigureInput, paper = false): KestrelResult {
     const sy = yAt(release.composite as number);
     starBox = { x0: sx - SR, y0: sy - SR, x1: sx + SR, y1: sy + SR };
     obstacles.push(starBox);
-    const l1 = `${KESTREL_NAME} (ours)`;
+    const l1 = `${starName} (ours)`;
     const l2 = `rank ${rank} of ${of} · Super-Loss ${(release.composite as number).toFixed(3)} · ${fmtSpeed(release.rtfx as number)}× real time`;
     const bw = Math.max(textWidth(l1, fs.call1, true), textWidth(l2, fs.call2, true)) + 32;
     const bh = fs.call1 + fs.call2 + 34;
@@ -367,7 +377,7 @@ export function kestrelHero(inp: FigureInput, paper = false): KestrelResult {
   if (!paper) {
     let ty = 44;
     if (preview) {
-      const badge = "PREVIEW · XSR v6 Kestrel not yet scored";
+      const badge = `PREVIEW · ${KESTREL_NAME} not yet scored`;
       const bw = textWidth(badge, 16, true) + 28;
       head.push(el("rect", { x: left - 64, y: 14, width: bw, height: 30, rx: 15, fill: STAR }));
       head.push(text(left - 64 + 14, 29, badge, { size: 16, bold: true, fill: "#ffffff" }));
@@ -388,7 +398,7 @@ export function kestrelHero(inp: FigureInput, paper = false): KestrelResult {
   const descParts = [
     `${title}.`,
     `Super-Loss against one-core speed on ${axis.model}.`,
-    release ? `${KESTREL_NAME} (${release.engineId}): Super-Loss ${(release.composite as number).toFixed(4)}, ${fmtSpeed(release.rtfx as number)}x real time, rank ${rank} of ${of}.` : `${KESTREL_NAME} is not yet scored.`,
+    release ? `${starName} (${release.engineId}): Super-Loss ${(release.composite as number).toFixed(4)}, ${fmtSpeed(release.rtfx as number)}x real time, rank ${rank} of ${of}.` : `${KESTREL_NAME} is not yet scored.`,
     `Other systems: ${comp.map((r) => `${r.displayName} ${(r.composite as number).toFixed(3)} at ${fmtSpeed(r.rtfx as number)}x`).join("; ")}.`,
     band ? `Human recordings ${band.lo.toFixed(3)} to ${band.hi.toFixed(3)}.` : "",
     offScale.length > 0 ? `Off the bottom of the scale: ${offScale.map((r) => `${r.displayName} ${(r.composite as number).toFixed(2)}`).join("; ")}.` : "",

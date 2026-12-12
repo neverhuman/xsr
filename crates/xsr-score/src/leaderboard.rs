@@ -504,7 +504,7 @@ pub fn compile(entries: &[Value], formula: &Formula, compiled_utc: &str) -> Outp
 
     // 3. Markdown: the ranked table, then the pending table.
     let mut md = vec![
-        "# XSR v6.0.0 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard".to_owned(),
+        "# XSR v6 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard".to_owned(),
         String::new(),
         format!(
             "_Auto-compiled from `benchmarks/v6/engines/*.json` ({} total systems: {} ranked waveform-measured, {} unranked pending fleet rescore, {n_human} real-human references; schema `{ENTRY_SCHEMA}`, formula `{}`, sha `{sha_short}`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `{wer_judge}`, UTMOS `{utmos_judge}`. Low-RTFx (`< {}x`) economics are omitted (`—`)._",

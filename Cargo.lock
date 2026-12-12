@@ -1670,14 +1670,14 @@ dependencies = [
 
 [[package]]
 name = "xsr-audio"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "xsr-core",
 ]
 
 [[package]]
 name = "xsr-bench"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "libc",
  "serde",
@@ -1688,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "xsr-cli"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "cpal",
  "crossterm",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "xsr-core"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "xsr-engine"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1729,14 +1729,14 @@ dependencies = [
 
 [[package]]
 name = "xsr-kernels"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "xsr-core",
 ]
 
 [[package]]
 name = "xsr-metrics"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "claxon",
  "rustfft",
@@ -1748,14 +1748,14 @@ dependencies = [
 
 [[package]]
 name = "xsr-score"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "xsr-text"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "xsr-core",
 ]

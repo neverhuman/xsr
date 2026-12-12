@@ -1,0 +1,206 @@
+{
+  "schema": "xsr.g4_paired_speed_summary/v1",
+  "rule": "G4: v6.1 / v6.0.0 >= 0.98 on each machine, mean of the two B sessions over the mean of the two A sessions, Bucket M rtfx_wall median, A-B-A-B back to back in one sitting, every session valid (xsr.speed_energy_protocol/v1)",
+  "prompts": "benchmarks/v6/speed/speed_v1.json",
+  "machines": {
+    "3995wx": {
+      "label": "AMD Ryzen Threadripper PRO 3995WX, 1 pinned core (xbabe2)",
+      "sessions": {
+        "A1": {
+          "engine_id": "xsr_v6_0_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/3995wx/A1/xsr_v6_0_0_int8.measurement.json",
+          "sha256": "6ac307a7d41c2075b003de758ce8434531494888e284e6bff85d8058a200696f",
+          "rtfx_wall_M_median": 29.204,
+          "compute_ttfa_ms_M_median": 22.774,
+          "lead_silence_ms_M_median": 60.0,
+          "audible_ttfa_ms_M_median": 80.896,
+          "n_M": 84,
+          "j_per_audio_s_session": 0.28496,
+          "energy_method": "amd_msr_core_energy",
+          "peak_rss_kb": 110084,
+          "started_unix_s": 1797025835,
+          "raw_trials_sha256": "7866130f243f2ab0736fd32b9a71b33083af644981037af6d90da1f673999f5f",
+          "harness_version": "6.0.0"
+        },
+        "B1": {
+          "engine_id": "xsr_v6_1_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/3995wx/B1/xsr_v6_1_0_int8.measurement.json",
+          "sha256": "d1fd9f65854cde146154ccd041e10029a27c1008eaf95eefb4a7ae9e833b5795",
+          "rtfx_wall_M_median": 29.388,
+          "compute_ttfa_ms_M_median": 21.597,
+          "lead_silence_ms_M_median": 50.0,
+          "audible_ttfa_ms_M_median": 74.495,
+          "n_M": 96,
+          "j_per_audio_s_session": 0.27852,
+          "energy_method": "amd_msr_core_energy",
+          "peak_rss_kb": 110540,
+          "started_unix_s": 1797026055,
+          "raw_trials_sha256": "d5a653855c6ad77dccbdd5a9faae0755af248fc83d02e181e516ca44ab62d9bd",
+          "harness_version": "6.0.0"
+        },
+        "A2": {
+          "engine_id": "xsr_v6_0_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/3995wx/A2/xsr_v6_0_0_int8.measurement.json",
+          "sha256": "5062e27c4b3563b2e31e1a14366eb91b3595ec97efa797d8ddef1ae90946b64e",
+          "rtfx_wall_M_median": 27.821,
+          "compute_ttfa_ms_M_median": 23.678,
+          "lead_silence_ms_M_median": 60.0,
+          "audible_ttfa_ms_M_median": 81.324,
+          "n_M": 110,
+          "j_per_audio_s_session": 0.28685,
+          "energy_method": "amd_msr_core_energy",
+          "peak_rss_kb": 110196,
+          "started_unix_s": 1797026278,
+          "raw_trials_sha256": "17da6ac18bda33f0d2e01b962a3c873e029012f2cdf80316d88eca7348746578",
+          "harness_version": "6.0.0"
+        },
+        "B2": {
+          "engine_id": "xsr_v6_1_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/3995wx/B2/xsr_v6_1_0_int8.measurement.json",
+          "sha256": "40f3c62d11a197b0499cc5dc0a90f527e2bc9265268a2b723b911f0b7ecd99ae",
+          "rtfx_wall_M_median": 29.116,
+          "compute_ttfa_ms_M_median": 21.962,
+          "lead_silence_ms_M_median": 50.0,
+          "audible_ttfa_ms_M_median": 74.725,
+          "n_M": 116,
+          "j_per_audio_s_session": 0.29374,
+          "energy_method": "amd_msr_core_energy",
+          "peak_rss_kb": 110476,
+          "started_unix_s": 1797026525,
+          "raw_trials_sha256": "7b0eab74b575e916f522b9d18e94eee033466d37bb4b68b36273a314f044ef31",
+          "harness_version": "6.0.0"
+        }
+      },
+      "v6_0_0": {
+        "rtfx_wall_M_median": 28.5125,
+        "compute_ttfa_ms_M_median": 23.226,
+        "lead_silence_ms_M_median": 60.0,
+        "audible_ttfa_ms_M_median": 81.11,
+        "j_per_audio_s_session": 0.2859
+      },
+      "v6_1_0": {
+        "rtfx_wall_M_median": 29.252,
+        "compute_ttfa_ms_M_median": 21.7795,
+        "lead_silence_ms_M_median": 50.0,
+        "audible_ttfa_ms_M_median": 74.61,
+        "j_per_audio_s_session": 0.2861,
+        "peak_rss_kb_max": 110540
+      },
+      "ratio_mean": 1.0259,
+      "ratio_pairs": [
+        1.0063,
+        1.0465
+      ],
+      "all_valid": true,
+      "pass": true
+    },
+    "m3u": {
+      "label": "Apple M3 Ultra, xsr-bench --cpu 0 (xbabe4)",
+      "sessions": {
+        "A1": {
+          "engine_id": "xsr_v6_0_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/m3u/A1/xsr_v6_0_0_int8.measurement.json",
+          "sha256": "7f787444508ad7beedf841077596b272a846fbf907b20b35ba99e334d07d8f26",
+          "rtfx_wall_M_median": 73.409,
+          "compute_ttfa_ms_M_median": 8.832,
+          "lead_silence_ms_M_median": 60.0,
+          "audible_ttfa_ms_M_median": 68.498,
+          "n_M": 261,
+          "j_per_audio_s_session": 0.06465,
+          "energy_method": "apple_rusage_proc_pid_rusage_v6",
+          "peak_rss_kb": null,
+          "started_unix_s": 1797025936,
+          "raw_trials_sha256": "cd6834a4d3b42adc4ad8411a6e8c154fd745eb9d35d75a48d30eca498919a618",
+          "harness_version": "6.0.0"
+        },
+        "B1": {
+          "engine_id": "xsr_v6_1_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/m3u/B1/xsr_v6_1_0_int8.measurement.json",
+          "sha256": "959d0a8e597791285f9b77a43b0aef84b546144a5a3fb4e5e8c868ba1aba15ad",
+          "rtfx_wall_M_median": 74.371,
+          "compute_ttfa_ms_M_median": 8.653,
+          "lead_silence_ms_M_median": 50.0,
+          "audible_ttfa_ms_M_median": 59.831,
+          "n_M": 279,
+          "j_per_audio_s_session": 0.06857,
+          "energy_method": "apple_rusage_proc_pid_rusage_v6",
+          "peak_rss_kb": null,
+          "started_unix_s": 1797026080,
+          "raw_trials_sha256": "3ea1f9f5c0dad1cee08baaa5a4eadf5662b783114b98760766c1731a5aa2c611",
+          "harness_version": "6.0.0"
+        },
+        "A2": {
+          "engine_id": "xsr_v6_0_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/m3u/A2/xsr_v6_0_0_int8.measurement.json",
+          "sha256": "508e0b578d5a481771eae7d7d8aa9d97a9bc533f85475c1fb879c5b66c379c6c",
+          "rtfx_wall_M_median": 77.087,
+          "compute_ttfa_ms_M_median": 8.454,
+          "lead_silence_ms_M_median": 60.0,
+          "audible_ttfa_ms_M_median": 68.133,
+          "n_M": 210,
+          "j_per_audio_s_session": 0.07341,
+          "energy_method": "apple_rusage_proc_pid_rusage_v6",
+          "peak_rss_kb": null,
+          "started_unix_s": 1797026223,
+          "raw_trials_sha256": "447433ba1062023936025359814e7b4a89e6b7f526161f7b44543d1d6dfc4843",
+          "harness_version": "6.0.0"
+        },
+        "B2": {
+          "engine_id": "xsr_v6_1_0_int8",
+          "valid": true,
+          "session_invalid": false,
+          "file": "benchmarks/v6/release/v6.1.0/speed/m3u/B2/xsr_v6_1_0_int8.measurement.json",
+          "sha256": "a8e1541bf9faa6669a3eb22b389b99dbac5f58109140dbb5c66cc699670e9bb0",
+          "rtfx_wall_M_median": 78.27,
+          "compute_ttfa_ms_M_median": 8.317,
+          "lead_silence_ms_M_median": 50.0,
+          "audible_ttfa_ms_M_median": 59.68,
+          "n_M": 231,
+          "j_per_audio_s_session": 0.07579,
+          "energy_method": "apple_rusage_proc_pid_rusage_v6",
+          "peak_rss_kb": null,
+          "started_unix_s": 1797026366,
+          "raw_trials_sha256": "88e34e731bf3e28e22a7ccf69e8a62d1e98238077f5106d0906abd318cf96729",
+          "harness_version": "6.0.0"
+        }
+      },
+      "v6_0_0": {
+        "rtfx_wall_M_median": 75.248,
+        "compute_ttfa_ms_M_median": 8.643,
+        "lead_silence_ms_M_median": 60.0,
+        "audible_ttfa_ms_M_median": 68.3155,
+        "j_per_audio_s_session": 0.069
+      },
+      "v6_1_0": {
+        "rtfx_wall_M_median": 76.3205,
+        "compute_ttfa_ms_M_median": 8.485,
+        "lead_silence_ms_M_median": 50.0,
+        "audible_ttfa_ms_M_median": 59.7555,
+        "j_per_audio_s_session": 0.0722,
+        "peak_rss_kb_max": null
+      },
+      "ratio_mean": 1.0143,
+      "ratio_pairs": [
+        1.0131,
+        1.0153
+      ],
+      "all_valid": true,
+      "pass": true
+    }
+  },
+  "G4_pass": true
+}

@@ -7,7 +7,7 @@
 //   starred callout, at most four competitors named. The dense every-system hero stays in `build` (docs/plots/v6).
 //   --selection-decision FILE names the certified release row (required before the title makes any claim).
 //   --preview draws the pre-release hero (only when no ranked xsr_v6 row exists); --speed-host picks the CPU axis machine.
-//        node src/cli.ts readme-table [--input FILE] [--readme FILE] [--check]
+//        node src/cli.ts readme-table [--input FILE] [--readme FILE] [--selection-decision FILE] [--check]
 //   rewrites the ranked leaderboard between the V6_LEADERBOARD markers in README.md; --check only verifies it is current.
 // Fails closed (exit 2) before writing anything if any rule is violated.
 import { spawnSync } from "node:child_process";
@@ -93,7 +93,9 @@ function readmeTable(argv: readonly string[]): void {
   if (lb.synthetic && readmePath === resolve(`${repo}/README.md`)) {
     throw new FailClosedError("synthetic", "input is a synthetic fixture: refusing to write the repository README. Pass --readme elsewhere.");
   }
-  const table = renderReadmeTable(lb);
+  const selPath = arg("selection-decision", argv);
+  const releaseEngineId = selPath ? parseSelectionDecision(readFileSync(resolve(selPath), "utf8")) : null;
+  const table = renderReadmeTable(lb, { releaseEngineId });
   const before = readFileSync(readmePath, "utf8");
   const after = spliceReadme(before, table.markdown);
   if (argv.includes("--check")) {
@@ -107,7 +109,7 @@ function readmeTable(argv: readonly string[]): void {
 
 function main(argv: readonly string[]): void {
   if (argv[0] === "readme-table") return readmeTable(argv);
-  if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only] | readme-table [--input F] [--readme F] [--check]");
+  if (argv[0] !== "build") throw new FailClosedError("usage", "usage: node src/cli.ts build [--input F] [--out D] [--only a,b] [--pdf] [--png-dir D] [--png-width N] [--page F|--page-only] | readme-table [--input F] [--readme F] [--selection-decision F] [--check]");
   if (argv.includes("--readme")) return readmeBuild(argv);
   const preview = argv.includes("--preview");
   if (preview && !argv.includes("--only")) throw new FailClosedError("usage", "--preview draws the hero only: pass --only hero (and --page-only is not allowed)");

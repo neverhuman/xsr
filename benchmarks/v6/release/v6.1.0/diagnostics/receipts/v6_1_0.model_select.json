@@ -1,0 +1,144 @@
+{
+  "schema_version": "xsr.tts_benchmark_entry/v6",
+  "engine_id": "xsr_v61_wise05_int8",
+  "display_name": "xsr_v61_wise05_int8",
+  "category": "oss_cpu",
+  "architecture": {
+    "family": "Open-Source Neural TTS",
+    "vocoder_type": "Neural Vocoder (48.0 kHz)",
+    "params_m": null,
+    "precision": "FP32",
+    "license": "unknown",
+    "source_id": "xsr_v61_wise05_int8"
+  },
+  "audio_format": {
+    "native_sr_hz": 48000,
+    "archive_sr_hz": 48000,
+    "panel_name": "dev_clean100_cased",
+    "n_utts": 118,
+    "total_audio_sec": 257.87
+  },
+  "performance": {
+    "hardware_class": "cpu_1core",
+    "host_device": "xbabe0 (x86_64 1T)",
+    "threads": 1,
+    "streaming": false,
+    "rtfx_med": null,
+    "rtfx_pooled": null,
+    "ttfb_ms_med": null,
+    "compute_ttfa_ms": null,
+    "lead_silence_ms_med": 53.16,
+    "audible_ttfa_ms": null,
+    "true_ttfa_ms_med": null,
+    "peak_rss_mb": null,
+    "artifact_mb": null,
+    "foreign_load_pct": null,
+    "speed_run_id": null,
+    "speed_host_cpu_model": "x86_64 1T",
+    "speed_protocol": "1-thread taskset pinned core"
+  },
+  "v6_super_loss": {
+    "formula_version": "xsr.hpl_v6_superloss/v3",
+    "formula_version_sha256": "2265d628c72a6663f21816614190674dd846212f5d69408c78b64153b34df959",
+    "composite_score": 0.3975,
+    "composite_ci95": [
+      0.3649,
+      0.4673
+    ],
+    "heldout_composite_score": 0.1609,
+    "heldout_ci95": [
+      0.0859,
+      0.3143
+    ],
+    "term_breakdown": {
+      "term_tile": 0.0,
+      "term_env_clock": 0.0104,
+      "term_cyc_clock": 0.0,
+      "term_glottal_micro": 0.0328,
+      "term_onset_sharp": 0.1538,
+      "term_pct_bandpass": 0.1275,
+      "term_psht": 0.0022,
+      "term_midband_sharp": 0.0,
+      "term_frication_air_mod": 0.0098,
+      "term_utmos": 0.0388,
+      "term_wer": 0.0223
+    },
+    "tier_a_common_band": {
+      "clock_s_10ms": 0.01744,
+      "max_clock_s_hop_sweep": 0.03167,
+      "worst_clock_hop_ms": 20.0,
+      "env_100hz_db": 1.463,
+      "env_200hz_db": 0.274,
+      "env_300hz_db": 1.173,
+      "max_env_prom_db_60_250hz": 2.513,
+      "peak_env_freq_hz": 112.79,
+      "tile_8pc_10ms_pct": 26.02,
+      "max_tile_8pc_hop_sweep_pct": 29.94,
+      "fric_erb_dist": 0.2221,
+      "tract_slope_dist": 0.385,
+      "gci_r_med": 0.4268,
+      "pause_grid_db": 0.0,
+      "psht_periodicity_2_4k": 0.4982,
+      "midband_cepstral_sharpness": 3.716,
+      "pct_joint_coupling_dist": 0.4306,
+      "glottal_lpr_kurtosis_dist": 0.3378,
+      "onset_rise20_ms_med": 5.6188,
+      "onset_pre_echo_db_med": -0.421,
+      "lpc_phase_var_med": 0.3455,
+      "glottal_asym_med": 0.668,
+      "cycle_jitter_pct_med": 0.0819,
+      "cycle_shimmer_db_med": 0.0373,
+      "glottal_micro_dist": 0.3275,
+      "pct_bandpass_dist": 1.2746,
+      "mod_gt_12_5hz_share": 0.1358
+    },
+    "tier_b_studio_fullband": {
+      "air_12khz_ridge_db": 8.785,
+      "tile_8pc_8_12k_pct": 22.55,
+      "tile_8pc_12_16k_pct": 31.23,
+      "clock_s_8_12k": 0.01876,
+      "env_100hz_8_12k_db": 0.738
+    }
+  },
+  "anti_goodhart_sentinel": {
+    "excluded_from_training_target": true,
+    "sentinel_version": "jpc_frozen_v5+sentinel_common_v6",
+    "frozen_sentinel_p_human": 0.0697,
+    "sentinel_eval_protocol": "strict_unseen_full_ensemble",
+    "sentinel_out_of_sample": true,
+    "jpc_frozen_p_human_mean": 0.9163,
+    "jpc_frozen_p_human_median": 0.996
+  },
+  "perceptual": {
+    "utmos22_mean": 4.128,
+    "utmos22_median": 4.2186,
+    "utmos22_p10": 3.8322,
+    "utmos22_max": 4.3987,
+    "utmos_judge": "tarepan/SpeechMOS:v1.2.0:utmos22_strong",
+    "utmos_judge_version": "torch==2.10.0+cu128;tarepan/SpeechMOS:v1.2.0",
+    "wer_pct": 4.296,
+    "wer_judge": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "wer_judge_version": "faster-whisper==1.2.1;hf_rev=0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
+  },
+  "provenance": {
+    "measured_utc": "2026-12-11T16:37:59Z",
+    "git_sha": "9518967",
+    "host_os_arch": "Linux/x86_64",
+    "host_tag": "xbabe0",
+    "scoring_mode": "waveform_measured",
+    "source_receipt_path": "/dev/shm/xsr_claude_v61/ms_w05/wavs/xsr_v61_wise05_int8",
+    "wav_manifest_sha256": "7dff7913f034831f87819f95eeb0d2e27809553ffcef65d55e41a0d36283d7ed",
+    "uid_list_sha256": "605f648457b30d565b6f1f9a168cc036b4d7c8495c26fc19efcc3f3870e1a46d",
+    "clip_manifest_path": "/dev/shm/xsr_claude_v61/ms_w05/out/clip_manifests/xsr_v61_wise05_int8.sha256.tsv",
+    "anchor_set_sha256": "c1618c0f64b862d8fa7ebbc831b1244a95d8fbc10390eb162555b3bf6f8e3df2",
+    "anchor_corpus_ids": [
+      "hifitts",
+      "librittsr"
+    ],
+    "n_anchor_speakers": 40,
+    "notes": "Ranked waveform_measured on 118 clips (257.9s) on host 'xbabe0' (q05-q95 anchors: hifitts,librittsr, 40 spk, Jenny excluded).",
+    "clips_json_path": "xsr_v61_wise05_int8.clips.json",
+    "clips_json_sha256": "db00f5f35ed061a6e1f31dd978c0b985d5af9f6be2f57d6423fbd8b12747822d"
+  },
+  "economics": null
+}

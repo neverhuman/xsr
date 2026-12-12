@@ -915,7 +915,7 @@ def compile_outputs(
         )
 
     md_lines = [
-        "# XSR v6.0.0 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard",
+        "# XSR v6 Cross-Engine `v6 Super-Loss`, Physiology, Intelligibility & Economics Leaderboard",
         "",
         f"_Auto-compiled from `benchmarks/v6/engines/*.json` ({len(all_enriched)} total systems: {len(ranked_enriched)} ranked waveform-measured, {len(pending_enriched)} unranked pending fleet rescore, {master['n_real_human']} real-human references; schema `{SCHEMA_VERSION}`, formula `{FORMULA_VERSION}`, sha `{FORMULA_VERSION_SHA256[:12]}`). Anchors: per-speaker 5–95% quantiles over LibriTTS-R + HiFi-TTS (Jenny excluded). Pinned judges: WER `{DEFAULT_WER_JUDGE}`, UTMOS `{DEFAULT_UTMOS_JUDGE}`. Low-RTFx (`< {MIN_CREDIBLE_ECONOMICS_RTFX}x`) economics are omitted (`—`)._",
         "",

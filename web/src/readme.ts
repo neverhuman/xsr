@@ -2,6 +2,8 @@
 // README.md so the table is regenerated, never hand-edited. Speeds keep the machine they were measured on
 // (RT-51): a speed is only comparable with speeds from the same machine. Human recordings are listed in
 // place, unnumbered, so a reader sees where they fall. Rows still being scored are named below the table.
+// With a certified release (selection_decision.json), every other xsr_v6 row is an earlier release: listed,
+// unnumbered and not bold, so the numbering matches the hero's "rank N of M" (RT-7, kestrel.ts rankOf).
 
 import { FailClosedError, isHuman, isLegacyXsr, isXsrV6 } from "./loader.ts";
 import { normalizeCpuModel, shortMachine } from "./speedhost.ts";
@@ -37,7 +39,18 @@ export interface ReadmeTable {
   pending: string[];
 }
 
-export function renderReadmeTable(lb: Leaderboard): ReadmeTable {
+export interface ReadmeTableOptions {
+  /** Engine id certified by selection_decision.json; other xsr_v6 rows become earlier releases. */
+  releaseEngineId?: string | null;
+}
+
+export function renderReadmeTable(lb: Leaderboard, opts: ReadmeTableOptions = {}): ReadmeTable {
+  const releaseId = opts.releaseEngineId ?? null;
+  if (releaseId !== null && !lb.rows.some((r) => r.ranked && r.engineId === releaseId && isXsrV6(r))) {
+    throw new FailClosedError("selection", `README table: selection_decision names ${releaseId}, which is not a ranked xsr_v6 row`);
+  }
+  const earlierV6 = (r: Row): boolean => releaseId !== null && isXsrV6(r) && r.engineId !== releaseId;
+  const earlier = (r: Row): boolean => isLegacyXsr(r) || earlierV6(r);
   const ranked = lb.rows
     .filter((r) => r.ranked)
     .map((r) => {
@@ -61,15 +74,15 @@ export function renderReadmeTable(lb: Leaderboard): ReadmeTable {
     const ci = r.compositeCi as readonly [number, number];
     let name = cell(r.displayName);
     if (human) name = `*Human recording: ${name.replace(/^Real Human\s+/i, "")}*${majority !== null && r.nClips !== majority ? " †" : ""}`;
-    else if (isXsrV6(r)) name = `**${name}**`;
-    else if (isLegacyXsr(r)) name = `${name} *(earlier XSR release: unnumbered, not drawn on the hero, RT-7)*`;
+    else if (isXsrV6(r) && !earlierV6(r)) name = `**${name}**`;
+    else if (earlier(r)) name = `${name} *(earlier XSR release: unnumbered, not drawn on the hero, RT-7)*`;
     const score = `${f3(r.composite as number)} (${f3(ci[0])}–${f3(ci[1])})`;
     lines.push(
       [
         // humans and earlier XSR releases are unnumbered, so the numbering matches the hero's "rank N of M"
-        human || isLegacyXsr(r) ? "" : String(++n),
+        human || earlier(r) ? "" : String(++n),
         name,
-        isXsrV6(r) ? `**${score}**` : score,
+        isXsrV6(r) && !earlierV6(r) ? `**${score}**` : score,
         f3(r.heldout as number),
         r.utmos === null ? "n/a" : r.utmos.toFixed(2),
         r.werPct === null ? "n/a" : r.werPct.toFixed(2),

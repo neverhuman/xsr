@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildKestrel } from "../src/figures/index.ts";
-import { fmtSpeed, NEUTRAL_QUESTION, rankOf } from "../src/figures/kestrel.ts";
+import { fmtSpeed, KESTREL_NAME, NEUTRAL_QUESTION, rankOf, releaseName } from "../src/figures/kestrel.ts";
 import { FailClosedError, parseLeaderboard, selectFigureRows } from "../src/loader.ts";
 import { raw } from "./helpers.ts";
 import type { J } from "./helpers.ts";
+
+const esc = (x: string): string => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** The starred fixture row is "XSR v6.0.0 (INT8, 1 core)", so the star reads "XSR v6.0.0 (ours)". */
+const KN = esc("XSR v6.0.0");
+/** A preview has no row, so it uses the release name. */
+const PN = esc("XSR v6.1 Kestrel");
 
 /** large40 with a mutation applied; counts kept consistent so the loader accepts it. */
 function variant(mut: (j: J) => void) {
@@ -33,7 +39,7 @@ test("kestrel: one star, the callout states the computed rank, score and speed",
   assert.equal(stars(f.svg), 1);
   const s = visible(f.svg);
   const r = f.release as NonNullable<typeof f.release>;
-  assert.match(s, new RegExp(`XSR v6 Kestrel \\(ours\\)`));
+  assert.match(s, new RegExp(`${KN} \\(ours\\)`));
   assert.match(s, new RegExp(`rank ${f.rank} of ${f.rankOf} · Super-Loss ${(r.composite as number).toFixed(3)} · ${fmtSpeed(r.rtfx as number)}× real time`));
   // rank counts systems only: humans and earlier XSR releases are not in the field
   const sel = selectFigureRows(lb);
@@ -71,8 +77,8 @@ test("kestrel: with the certified selection the title is the computed claim, nev
   const lb = variant(oneRelease);
   const f = buildKestrel(lb, "light", { selectedEngineId: "xsr_v6_0_0_int8", requireSelectionDecision: true });
   assert.notEqual(f.titleKind, "neutral");
-  if (f.titleKind === "fastest") assert.match(f.svg, /XSR v6 Kestrel: the fastest of the \d+ systems timed on one CPU core/);
-  if (f.titleKind === "superloss") assert.match(f.svg, /XSR v6 Kestrel/);
+  if (f.titleKind === "fastest") assert.match(f.svg, new RegExp(`${KN}: the fastest of the \\d+ systems timed on one CPU core`));
+  if (f.titleKind === "superloss") assert.match(f.svg, new RegExp(KN));
 });
 
 test("kestrel: the speed title needs a clear margin; a slower release gets no speed claim", () => {
@@ -101,8 +107,8 @@ test("kestrel preview: no star, neutral title, a badge, and refused once a relea
   assert.equal(f.release, null);
   assert.equal(stars(f.svg), 0);
   assert.equal(f.titleKind, "neutral");
-  assert.match(visible(f.svg), /PREVIEW · XSR v6 Kestrel not yet scored/);
-  assert.match(visible(f.svg), /XSR v6 Kestrel: being scored now/);
+  assert.match(visible(f.svg), new RegExp(`PREVIEW · ${PN} not yet scored`));
+  assert.match(visible(f.svg), new RegExp(`${PN}: being scored now`));
   assert.ok(!/rank \d+ of/.test(visible(f.svg)));
   assert.throws(() => buildKestrel(variant(oneRelease), "light", { preview: true }), FailClosedError);
 });
@@ -112,7 +118,7 @@ test("kestrel paper variant: no title, caption or badge text in the figure; byte
   const a = buildKestrel(lb, "light", { selectedEngineId: "xsr_v6_0_0_int8" }, true);
   const s = visible(a.svg);
   for (const forbidden of [/How close/, /fastest of the/, /PREVIEW/, /Each grey dot/, /Earlier XSR releases/]) assert.ok(!forbidden.test(s), String(forbidden));
-  assert.match(s, /XSR v6 Kestrel \(ours\)/);
+  assert.match(s, new RegExp(`${KN} \\(ours\\)`));
   assert.equal(buildKestrel(lb, "light", { selectedEngineId: "xsr_v6_0_0_int8" }, true).svg, a.svg);
 });
 
@@ -127,4 +133,18 @@ test("rankOf excludes humans and interim checkpoints", () => {
 
 test("fmtSpeed prints exactly what the README table prints (27.2, 12.5, 9.52, 0.009, 68)", () => {
   assert.deepEqual([27.16, 12.488, 9.524, 0.009, 68.03, 1.5, 226.42].map(fmtSpeed), ["27.2", "12.5", "9.52", "0.009", "68", "1.5", "226"]);
+});
+
+test("kestrel: the star is labelled with the starred row's own name, never a hard-coded one", () => {
+  assert.equal(KESTREL_NAME, "XSR v6.1 Kestrel");
+  const lb = variant((j: J) => {
+    oneRelease(j);
+    const e = j.entries.find((x: J) => x.engine_id === "xsr_v6_0_0_int8");
+    e.display_name = "XSR v6.2 Merlin (Pure-Rust INT8, 48 kHz)";
+  });
+  const f = buildKestrel(lb, "light", { selectedEngineId: "xsr_v6_0_0_int8", requireSelectionDecision: true });
+  assert.equal(releaseName(f.release), "XSR v6.2 Merlin");
+  assert.match(visible(f.svg), /XSR v6\.2 Merlin \(ours\)/);
+  assert.ok(!visible(f.svg).includes("XSR v6.1 Kestrel"), "no other release name on the figure");
+  assert.equal(releaseName(null), "XSR v6.1 Kestrel");
 });
