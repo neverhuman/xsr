@@ -28,7 +28,12 @@ import torch.nn.functional as F
 
 from xsr.audio_profile import V2_48K
 from xsr.features import istft_configurable
-from xsr.models.vocos import CausalConvNeXtBlock, SynthesisTrainingResult
+from xsr.hns import CausalHarmonicSourceTorch
+from xsr.models.vocos import (
+    CausalConvNeXtBlock,
+    SynthesisTrainingResult,
+    build_smooth_erb128_to_bin_matrix,
+)
 
 
 def _design_pqmf_prototype(n_bands: int = 4, taps: int = 64, beta: float = 9.0) -> np.ndarray:
@@ -180,6 +185,10 @@ class ComplexVocosV62Config:
     zero_dc_bin: bool = True
     use_prosody_ap: bool = True
     phase_harmonics: int = 0      # 0 = off; 8 = 16-ch wrapped f32 F0 phase carrier [cos(k*phi), sin(k*phi)] at 200 Hz
+    sqrt_hann: bool = False       # True for win=480, hop=240 (exact 2x COLA: sqrt(Hann)^2 + shifted = 1.0)
+    harm_bins: int = 112          # Used when head_mode == "hns_complex": 0..11.1 kHz harmonic filter bins
+    n_erb_noise: int = 64         # Used when head_mode == "hns_complex": 0..24 kHz smooth ERB noise bands
+    hns_harmonics: int = 48       # Used when head_mode == "hns_complex": matches shipped v5/v6.1 48-harmonic bank
     # Compatibility fields expected by train_v6_vocoder_48k.py
     source_true_v6: bool = False
     cepstral_orders: int = 0
@@ -289,12 +298,41 @@ class ComplexVocos48kV62(nn.Module):
         ])
 
         self.final_norm = nn.LayerNorm(cfg.d_model)
-        # Predicts [log_mag (513), phase_rad (513)] = 1026 outputs
-        self.head = nn.Linear(cfg.d_model, 2 * cfg.n_bins)
-        with torch.no_grad():
-            nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
-            self.head.bias[: cfg.n_bins].fill_(-3.0)
-            self.head.bias[cfg.n_bins :].zero_()
+        self.hns: CausalHarmonicSourceTorch | None = None
+        if cfg.head_mode == "hns_complex":
+            self.hns = CausalHarmonicSourceTorch(
+                sample_rate=cfg.sample_rate,
+                hop_samples=cfg.hop_samples,
+                win_samples=cfg.win_samples,
+                fft_size=cfg.fft_size,
+                n_harmonics=cfg.hns_harmonics,
+                periodic_hann=cfg.periodic_hann,
+                sqrt_hann=cfg.sqrt_hann,
+                smooth_gv_ramp=True,
+            )
+            erb_mat = build_smooth_erb128_to_bin_matrix(cfg.n_erb_noise, cfg.n_bins, cfg.sample_rate)
+            self.register_buffer("erb_to_bin", erb_mat, persistent=False)
+            w_base = torch.hann_window(cfg.win_samples, periodic=cfg.periodic_hann)
+            w_stft = torch.sqrt(w_base.clamp(min=0.0)) if cfg.sqrt_hann else w_base
+            w_pow = float(w_stft.pow(2).sum().item()) * 0.5
+            erb_w_sum = erb_mat.sum(dim=1).clamp(min=1e-6)
+            self.register_buffer("erb_energy_norm", (erb_mat / erb_w_sum.unsqueeze(1)).t().contiguous(), persistent=False)
+            self.register_buffer("erb_expected_pow", torch.tensor(w_pow, dtype=torch.float32), persistent=False)
+            self.ap_alpha_raw = nn.Parameter(torch.full((4,), 0.8))
+            self.room_floor_log = nn.Parameter(torch.full((cfg.n_erb_noise,), -6.2))
+            head_out = 2 * cfg.harm_bins + cfg.n_erb_noise
+            self.head = nn.Linear(cfg.d_model, head_out)
+            with torch.no_grad():
+                nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
+                self.head.bias.zero_()
+                self.head.bias[2 * cfg.harm_bins :].fill_(-1.5)
+        else:
+            # Predicts [log_mag (n_bins), phase_rad (n_bins)]
+            self.head = nn.Linear(cfg.d_model, 2 * cfg.n_bins)
+            with torch.no_grad():
+                nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
+                self.head.bias[: cfg.n_bins].fill_(-3.0)
+                self.head.bias[cfg.n_bins :].zero_()
 
     def set_cmvn(self, mean: torch.Tensor, istd: torch.Tensor) -> None:
         self.cmvn.mean.copy_(mean.to(self.cmvn.mean.device, self.cmvn.mean.dtype))
@@ -342,6 +380,7 @@ class ComplexVocos48kV62(nn.Module):
         ap_4band: torch.Tensor | None = None,
         f0_hz: torch.Tensor | None = None,
         vuv: torch.Tensor | None = None,
+        seed: int = 0x5853_5233,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         x = mel if already_normalized else self.cmvn(mel)  # (B, T, n_mels)
         B, T, _ = x.shape
@@ -371,14 +410,68 @@ class ComplexVocos48kV62(nn.Module):
             h2 = blk(h2)
 
         h2 = self.final_norm(h2)
-        out = self.head(h2).float()  # (B, 2*T, 2*n_bins)
-        log_mag, phase = out.chunk(2, dim=-1)
-        mag = torch.exp(log_mag.clamp(-12.0, 6.0))
-        re = mag * torch.cos(phase)
-        im = mag * torch.sin(phase)
-        if self.cfg.zero_dc_bin:
-            re = torch.cat([torch.zeros_like(re[..., :1]), re[..., 1:]], dim=-1)
-            im = torch.cat([torch.zeros_like(im[..., :1]), im[..., 1:-1], torch.zeros_like(im[..., -1:])], dim=-1)
+        with torch.autocast(device_type=h2.device.type, enabled=False):
+            out = self.head(h2.float())
+            if self.cfg.head_mode == "hns_complex":
+                assert self.hns is not None
+                hb = self.cfg.harm_bins
+                f0_use = f0_hz[:, :T].float() if f0_hz is not None else torch.full((B, T), 200.0, device=x.device)
+                vuv_use = vuv[:, :T].float() if vuv is not None else (
+                    prosody[:, :T, 1].float() if prosody is not None else torch.ones(B, T, device=x.device)
+                )
+                ap_use = ap_4band[:, :T].float() if ap_4band is not None else None
+                ap_alpha = 0.25 + 0.70 * torch.sigmoid(self.ap_alpha_raw)
+                f_hmax = float(hb - 1) * (float(self.cfg.sample_rate) / float(self.cfg.fft_size))
+                exc_harm, exc_noise_raw, _, _ = self.hns.forward_v5(
+                    f0_use,
+                    vuv_use,
+                    ap_4band=ap_use,
+                    ap_alpha=ap_alpha,
+                    f_harm_max_hz=f_hmax,
+                    deterministic_noise=not self.training,
+                    seed=seed,
+                    triangular_noise=True,
+                )
+                eh_re, eh_im = self.hns.exc_centered_stft_subhop(exc_harm, self.istft_hop)
+                en_re, en_im = self.hns.exc_centered_stft_subhop(exc_noise_raw, self.istft_hop)
+
+                m_re_raw = out[..., 0:hb]
+                m_im_raw = out[..., hb : 2 * hb]
+                g_erb_raw = out[..., 2 * hb : 2 * hb + self.cfg.n_erb_noise]
+
+                r_m = torch.sqrt(m_re_raw * m_re_raw + m_im_raw * m_im_raw + 1e-6)
+                h_scale = torch.exp((0.5 * (r_m - 1.0)).clamp(-4.0, 2.2))
+                m_re = h_scale * m_re_raw
+                m_im = h_scale * m_im_raw
+
+                eh_re_h = eh_re[..., :hb]
+                eh_im_h = eh_im[..., :hb]
+                harm_re = m_re * eh_re_h - m_im * eh_im_h
+                harm_im = m_re * eh_im_h + m_im * eh_re_h
+
+                room_floor = torch.exp(self.room_floor_log.clamp(-12.0, -3.5)).view(1, 1, self.cfg.n_erb_noise)
+                g_erb = F.softplus(g_erb_raw - 1.5) * 0.35 + room_floor
+                en_pow = en_re * en_re + en_im * en_im
+                band_pow = torch.matmul(en_pow, self.erb_energy_norm)
+                band_scale = torch.rsqrt((band_pow / self.erb_expected_pow).clamp(min=0.0625, max=16.0))
+                g_eff_bins = torch.matmul(g_erb * band_scale, self.erb_to_bin)
+                noise_re = g_eff_bins * en_re
+                noise_im = g_eff_bins * en_im
+
+                if hb < self.cfg.n_bins:
+                    pad_bins = self.cfg.n_bins - hb
+                    harm_re = F.pad(harm_re, (0, pad_bins))
+                    harm_im = F.pad(harm_im, (0, pad_bins))
+                re = harm_re + noise_re
+                im = harm_im + noise_im
+            else:
+                log_mag, phase = out.chunk(2, dim=-1)
+                mag = torch.exp(log_mag.clamp(-12.0, 6.0))
+                re = mag * torch.cos(phase)
+                im = mag * torch.sin(phase)
+            if self.cfg.zero_dc_bin:
+                re = torch.cat([torch.zeros_like(re[..., :1]), re[..., 1:]], dim=-1)
+                im = torch.cat([torch.zeros_like(im[..., :1]), im[..., 1:-1], torch.zeros_like(im[..., -1:])], dim=-1)
         return re, im
 
     def forward(
@@ -398,7 +491,7 @@ class ComplexVocos48kV62(nn.Module):
     ):
         re, im = self.forward_spec(
             mel, already_normalized=already_normalized,
-            prosody=prosody, ap_4band=ap_4band, f0_hz=f0_hz, vuv=vuv,
+            prosody=prosody, ap_4band=ap_4band, f0_hz=f0_hz, vuv=vuv, seed=seed,
         )
         wav = istft_configurable(
             re,
@@ -408,7 +501,7 @@ class ComplexVocos48kV62(nn.Module):
             hop_length=self.istft_hop,
             periodic_hann=self.cfg.periodic_hann,
             zero_dc_bin=self.cfg.zero_dc_bin,
-            sqrt_hann=False,
+            sqrt_hann=self.cfg.sqrt_hann,
         )
         bal = wav.new_zeros(())
         if return_result:
@@ -615,6 +708,16 @@ VOCODER_V62_PRESETS: dict[str, ComplexVocosV62Config | Pqmf4VocoderV62Config] = 
     "NSF_VOCOS_48K_V6_2_COMPLEX_W960": ComplexVocosV62Config(win_samples=960),
     "NSF_VOCOS_48K_V6_2_PHASE_W960": ComplexVocosV62Config(win_samples=960, phase_harmonics=8),
     "NSF_VOCOS_48K_V6_2_PHASE_W720": ComplexVocosV62Config(win_samples=720, phase_harmonics=8),
+    "NSF_VOCOS_48K_V6_2_HNS_W480": ComplexVocosV62Config(
+        head_mode="hns_complex",
+        win_samples=480,
+        fft_size=480,
+        stft_sub_hops=2,
+        sqrt_hann=True,
+        harm_bins=112,
+        n_erb_noise=64,
+        hns_harmonics=48,
+    ),
     "PQMF4_48K_V6_2": Pqmf4VocoderV62Config(base_channels=256),
     "PQMF4_48K_V6_2_HALF": Pqmf4VocoderV62Config(base_channels=128),
 }
@@ -680,7 +783,8 @@ def estimate_v62_vocoder_macs_per_sec(cfg: ComplexVocosV62Config | Pqmf4VocoderV
         up_m = fps100 * (d * d * cfg.stft_sub_hops)
         b200 = cfg.n_blocks_200 * fps200 * (d * k + 2 * d * (d * cfg.ffn_mult_200))
         ph_m = fps200 * (2 * cfg.phase_harmonics * d) if cfg.phase_harmonics > 0 else 0.0
-        head_m = fps200 * (d * 2 * cfg.n_bins)
+        head_out = (2 * cfg.harm_bins + cfg.n_erb_noise) if cfg.head_mode == "hns_complex" else (2 * cfg.n_bins)
+        head_m = fps200 * (d * head_out)
         tot = (in_m + b100 + up_m + ph_m + b200 + head_m) / 1e6
         return {
             "total_macs_m": tot,
