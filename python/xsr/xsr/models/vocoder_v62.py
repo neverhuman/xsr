@@ -32,6 +32,7 @@ from xsr.hns import CausalHarmonicSourceTorch
 from xsr.models.vocos import (
     CausalConvNeXtBlock,
     SynthesisTrainingResult,
+    build_hilbert_logm_tables,
     build_smooth_erb128_to_bin_matrix,
 )
 
@@ -303,7 +304,7 @@ class ComplexVocos48kV62(nn.Module):
 
         self.final_norm = nn.LayerNorm(cfg.d_model)
         self.hns: CausalHarmonicSourceTorch | None = None
-        if cfg.head_mode == "hns_complex":
+        if cfg.head_mode in ("hns_complex", "hns_minphase"):
             self.hns = CausalHarmonicSourceTorch(
                 sample_rate=cfg.sample_rate,
                 hop_samples=cfg.hop_samples,
@@ -325,12 +326,24 @@ class ComplexVocos48kV62(nn.Module):
             self.register_buffer("erb_expected_pow", torch.tensor(w_pow, dtype=torch.float32), persistent=False)
             self.ap_alpha_raw = nn.Parameter(torch.full((4,), 0.8))
             self.room_floor_log = nn.Parameter(torch.full((cfg.n_erb_noise,), -11.0))
-            head_out = 2 * cfg.harm_bins + cfg.n_erb_noise
-            self.head = nn.Linear(cfg.d_model, head_out)
-            with torch.no_grad():
-                nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
-                self.head.bias.zero_()
-                self.head.bias[2 * cfg.harm_bins :].fill_(-4.5)
+            if cfg.head_mode == "hns_minphase":
+                q_ord = cfg.cepstral_orders if cfg.cepstral_orders > 0 else 48
+                h_in, h_out = build_hilbert_logm_tables(cfg.harm_bins, q_ord, cfg.fft_size)
+                self.register_buffer("hilbert_in", h_in, persistent=False)
+                self.register_buffer("hilbert_out", h_out, persistent=False)
+                head_out = cfg.harm_bins + cfg.n_erb_noise
+                self.head = nn.Linear(cfg.d_model, head_out)
+                with torch.no_grad():
+                    nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
+                    self.head.bias[: cfg.harm_bins].fill_(-2.5)
+                    self.head.bias[cfg.harm_bins :].fill_(-4.5)
+            else:
+                head_out = 2 * cfg.harm_bins + cfg.n_erb_noise
+                self.head = nn.Linear(cfg.d_model, head_out)
+                with torch.no_grad():
+                    nn.init.normal_(self.head.weight, mean=0.0, std=0.01)
+                    self.head.bias.zero_()
+                    self.head.bias[2 * cfg.harm_bins :].fill_(-4.5)
         else:
             # Predicts [log_mag (n_bins), phase_rad (n_bins)]
             self.head = nn.Linear(cfg.d_model, 2 * cfg.n_bins)
@@ -422,7 +435,7 @@ class ComplexVocos48kV62(nn.Module):
         h2 = self.final_norm(h2)
         with torch.autocast(device_type=h2.device.type, enabled=False):
             out = self.head(h2.float())
-            if self.cfg.head_mode == "hns_complex":
+            if self.cfg.head_mode in ("hns_complex", "hns_minphase"):
                 assert self.hns is not None
                 hb = self.cfg.harm_bins
                 f0_use = f0_hz[:, :T].float() if f0_hz is not None else torch.full((B, T), 200.0, device=x.device)
@@ -445,14 +458,22 @@ class ComplexVocos48kV62(nn.Module):
                 eh_re, eh_im = self.hns.exc_centered_stft_subhop(exc_harm, self.istft_hop)
                 en_re, en_im = self.hns.exc_centered_stft_subhop(exc_noise_raw, self.istft_hop)
 
-                m_re_raw = out[..., 0:hb]
-                m_im_raw = out[..., hb : 2 * hb]
-                g_erb_raw = out[..., 2 * hb : 2 * hb + self.cfg.n_erb_noise]
+                if self.cfg.head_mode == "hns_minphase":
+                    log_m = out[..., :hb].clamp(-9.0, 5.0)
+                    ph = torch.matmul(torch.matmul(log_m, self.hilbert_in), self.hilbert_out)
+                    mag = torch.exp(log_m)
+                    m_re = mag * torch.cos(ph)
+                    m_im = mag * torch.sin(ph)
+                    g_erb_raw = out[..., hb : hb + self.cfg.n_erb_noise]
+                else:
+                    m_re_raw = out[..., 0:hb]
+                    m_im_raw = out[..., hb : 2 * hb]
+                    g_erb_raw = out[..., 2 * hb : 2 * hb + self.cfg.n_erb_noise]
 
-                r_m = torch.sqrt(m_re_raw * m_re_raw + m_im_raw * m_im_raw + 1e-6)
-                h_scale = torch.exp((0.5 * (r_m - 1.0)).clamp(-4.0, 2.2))
-                m_re = h_scale * m_re_raw
-                m_im = h_scale * m_im_raw
+                    r_m = torch.sqrt(m_re_raw * m_re_raw + m_im_raw * m_im_raw + 1e-6)
+                    h_scale = torch.exp((0.5 * (r_m - 1.0)).clamp(-4.0, 2.2))
+                    m_re = h_scale * m_re_raw
+                    m_im = h_scale * m_im_raw
 
                 eh_re_h = eh_re[..., :hb]
                 eh_im_h = eh_im[..., :hb]
@@ -740,6 +761,18 @@ VOCODER_V62_PRESETS: dict[str, ComplexVocosV62Config | Pqmf4VocoderV62Config] = 
         hns_harmonics=48,
         up2x_linear_residual=True,
     ),
+    "NSF_VOCOS_48K_V6_2_HNS_W480_MINPHASE": ComplexVocosV62Config(
+        head_mode="hns_minphase",
+        win_samples=480,
+        fft_size=480,
+        stft_sub_hops=2,
+        sqrt_hann=True,
+        harm_bins=112,
+        n_erb_noise=64,
+        hns_harmonics=48,
+        cepstral_orders=48,
+        up2x_linear_residual=True,
+    ),
     "PQMF4_48K_V6_2": Pqmf4VocoderV62Config(base_channels=256),
     "PQMF4_48K_V6_2_HALF": Pqmf4VocoderV62Config(base_channels=128),
 }
@@ -805,8 +838,17 @@ def estimate_v62_vocoder_macs_per_sec(cfg: ComplexVocosV62Config | Pqmf4VocoderV
         up_m = fps100 * (d * d * cfg.stft_sub_hops)
         b200 = cfg.n_blocks_200 * fps200 * (d * k + 2 * d * (d * cfg.ffn_mult_200))
         ph_m = fps200 * (2 * cfg.phase_harmonics * d) if cfg.phase_harmonics > 0 else 0.0
-        head_out = (2 * cfg.harm_bins + cfg.n_erb_noise) if cfg.head_mode == "hns_complex" else (2 * cfg.n_bins)
-        head_m = fps200 * (d * head_out)
+        if cfg.head_mode == "hns_minphase":
+            head_out = cfg.harm_bins + cfg.n_erb_noise
+            q_ord = cfg.cepstral_orders if cfg.cepstral_orders > 0 else 48
+            hilb_m = fps200 * (2 * cfg.harm_bins * max(0, q_ord - 1))
+        elif cfg.head_mode == "hns_complex":
+            head_out = 2 * cfg.harm_bins + cfg.n_erb_noise
+            hilb_m = 0.0
+        else:
+            head_out = 2 * cfg.n_bins
+            hilb_m = 0.0
+        head_m = fps200 * (d * head_out) + hilb_m
         tot = (in_m + b100 + up_m + ph_m + b200 + head_m) / 1e6
         return {
             "total_macs_m": tot,
