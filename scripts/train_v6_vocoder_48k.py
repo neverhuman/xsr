@@ -711,6 +711,8 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=1.5e-4)
     ap.add_argument("--disc-start", type=int, default=500)
     ap.add_argument("--wavlm-start", type=int, default=1_000)
+    ap.add_argument("--wavlm-weight", type=float, default=4.0,
+                    help="Weight on FrozenWavLMCritic feature-matching loss (default 4.0)")
     ap.add_argument("--wavlm-model", default="microsoft/wavlm-base-plus")
     ap.add_argument("--no-wavlm", action="store_true")
     ap.add_argument("--two-draw-every", type=int, default=4, help="Run isolated two-draw diversity every N steps (0=off)")
@@ -766,6 +768,10 @@ def main() -> None:
                     help="v6.1: Fant cepstral minimum-phase vocal-tract prior weight on (m_re, m_im) (0=off; training-only)")
     ap.add_argument("--env2ms-weight", type=float, default=0.0,
                     help="v6.1: paired 2 ms pre-emphasized log-RMS envelope L1 + attack-slope weight in l_core (0=off)")
+    ap.add_argument("--sub-sym-weight", type=float, default=0.0,
+                    help="v6.2: voiced+global sub-hop symmetry weight for source_true_v5 stft_sub_hops==2 (kills 100 Hz ripple)")
+    ap.add_argument("--sub-smooth-weight", type=float, default=0.0,
+                    help="v6.2: voiced-only 2nd-diff temporal smoothness on (m_re, m_im, log g_erb) for stft_sub_hops==2")
     ap.add_argument("--controller-gram", action="store_true",
                     help="Opt-in Gram-matrix FullParameterBudgetController.combine (no parameter-sized FP64 / host transfers; "
                          "falls back to the reference path, counted, on any doubt). Default OFF = reference path.")
@@ -1341,7 +1347,47 @@ def main() -> None:
                         l_sub_d2 = 3.0 * l_sub_d2_c + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
                     l_core = l_core + 10.0 * l_sub_sym + 0.05 * l_sub_d2 + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
                 elif cfg.effective_stft_sub_hops > 1:
-                    l_core = l_core + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
+                    if (
+                        cfg.effective_stft_sub_hops == 2
+                        and res1.source_aux is not None
+                        and "m_re" in res1.source_aux
+                        and "m_im" in res1.source_aux
+                        and "g_erb" in res1.source_aux
+                        and (args.sub_sym_weight > 0.0 or args.sub_smooth_weight > 0.0)
+                    ):
+                        mr = res1.source_aux["m_re"]
+                        mi = res1.source_aux["m_im"]
+                        ge = torch.log(res1.source_aux["g_erb"].clamp(min=1e-5))
+                        if args.sub_sym_weight > 0.0:
+                            vm = (vuv > 0.5).float().unsqueeze(-1)
+                            v_den = vm.sum(dim=1).clamp(min=1.0)
+                            l_sub_sym = (
+                                (mr[:, 0::2].mean(dim=1) - mr[:, 1::2].mean(dim=1)).pow(2).mean()
+                                + (mi[:, 0::2].mean(dim=1) - mi[:, 1::2].mean(dim=1)).pow(2).mean()
+                                + (ge[:, 0::2].mean(dim=1) - ge[:, 1::2].mean(dim=1)).pow(2).mean()
+                                + (((mr[:, 0::2] - mr[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
+                                + (((mi[:, 0::2] - mi[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
+                                + (((ge[:, 0::2] - ge[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
+                            )
+                            l_core = l_core + float(args.sub_sym_weight) * l_sub_sym
+                        if args.sub_smooth_weight > 0.0 and mr.shape[1] >= 3:
+                            vm2 = (vuv.repeat_interleave(2, dim=1) > 0.5).float().unsqueeze(-1)
+                            vm_mid = vm2[:, :-2] * vm2[:, 1:-1] * vm2[:, 2:]
+                            d2_r = mr[:, :-2] - 2.0 * mr[:, 1:-1] + mr[:, 2:]
+                            d2_i = mi[:, :-2] - 2.0 * mi[:, 1:-1] + mi[:, 2:]
+                            d2_g = ge[:, :-2] - 2.0 * ge[:, 1:-1] + ge[:, 2:]
+                            l_sub_d2_h = (
+                                (
+                                    F.smooth_l1_loss(d2_r, torch.zeros_like(d2_r), beta=0.15, reduction="none")
+                                    + F.smooth_l1_loss(d2_i, torch.zeros_like(d2_i), beta=0.15, reduction="none")
+                                )
+                                * vm_mid
+                            ).sum() / (vm_mid.sum().clamp(min=1.0) * float(2 * mr.shape[-1]))
+                            l_sub_d2 = 4.0 * l_sub_d2_h + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
+                            l_core = l_core + float(args.sub_smooth_weight) * l_sub_d2
+                        l_core = l_core + 1.2 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=0.5)
+                    else:
+                        l_core = l_core + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
                     bg_m = res1.source_aux["burst_gate"].mean()
                     # Ramp L1 sparsity after step 400 so burst_head learns plosive locations before pruning non-plosives
@@ -1370,7 +1416,7 @@ def main() -> None:
 
                 if use_wavlm and (step % 2 == 0):
                     l_wlm = wavlm.feature_matching_loss(wav_gt_s, wav_syn_s).float()
-                    l_core = l_core + 4.0 * l_wlm
+                    l_core = l_core + float(args.wavlm_weight) * l_wlm
                     acc_wlm += float(l_wlm.item()) / float(args.grad_accum)
 
                 # Protected auditory gradient (for 2-normal cone projection: core + auditory)
