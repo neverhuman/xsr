@@ -1018,9 +1018,9 @@ impl XsrStream {
     /// with ZERO quiet-frame smoothing wait, ZERO deterministic T, and ZERO post-iSTFT bursts.
     fn drain_v5_source_true_frames(&mut self, flush: bool) {
         let vc = &self.engine.model.arch.vocos;
-        let hop = vc.effective_hop_samples();
+        let istft_hop = vc.effective_istft_hop();
         let win_len = vc.effective_win_samples();
-        let pad_r = (win_len - hop) - (win_len - hop) / 2;
+        let pad_r = (win_len - istft_hop) - (win_len - istft_hop) / 2;
         let hb = vc.effective_harm_bins();
         let n_erb = vc.effective_n_erb_noise();
         let spec_stride = 2 * hb + n_erb;
@@ -1047,7 +1047,7 @@ impl XsrStream {
                 room_floor,
                 &mut self.ws.pcm_f32,
             );
-            h_off += hop;
+            h_off += istft_hop;
             s_off += 1;
         }
         if h_off > 0 {
@@ -3596,7 +3596,9 @@ impl XsrEngine {
         let is_v5 = vc.is_source_true_v5();
         let is_v4 = vc.is_four_comp_v4();
         let is_v3 = vc.is_three_comp_v3();
-        let erb_table = if is_v6 || (is_v5 && vc.effective_n_erb_noise() != 96) {
+        let erb_table = if is_v6
+            || (is_v5 && (vc.effective_n_erb_noise() != 96 || vc.effective_stft_sub_hops() > 1))
+        {
             PortableIstft::build_smooth_erb128_to_bin_table(
                 vc.effective_n_erb_noise(),
                 vc.n_bins,

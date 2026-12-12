@@ -353,7 +353,9 @@ impl VocosArch {
 
     #[inline]
     pub fn effective_stft_sub_hops(&self) -> usize {
-        if self.effective_cepstral_orders() > 0 && self.stft_sub_hops > 1 {
+        if (self.effective_cepstral_orders() > 0 || self.is_source_true_v5())
+            && self.stft_sub_hops > 1
+        {
             self.stft_sub_hops
         } else {
             1
@@ -541,15 +543,17 @@ impl ArchConfig {
         let hop = v.effective_hop_samples();
         let exc_stride = v.effective_exc_stride();
         let sub_hops = v.effective_stft_sub_hops();
+        let istft_hop = hop / sub_hops;
         if self.acoustic.n_mels != v.n_mels
             || v.n_mels == 0
             || !matches!(fft, 512 | 1024 | 2048)
             || v.n_bins != fft / 2 + 1
-            || !(1..win).contains(&hop)
+            || hop == 0
+            || hop % sub_hops != 0
+            || !(1..win).contains(&istft_hop)
             || win > fft
             || v.lookahead >= v.conv_kernel
             || (v.use_hns && hop % exc_stride != 0)
-            || hop % sub_hops != 0
             || v.effective_cepstral_orders() > fft / 2
         {
             return Err(XsrError::Format(
@@ -601,6 +605,7 @@ impl ArchConfig {
                     | (24_000, 240, 1024, 960, 100)
                     | (48_000, 480, 2048, 1920, 128)
                     | (48_000, 480, 1024, 960, 128)
+                    | (48_000, 480, 512, 480, 128)
             );
             if !valid_v2_geom || !v.periodic_hann || !v.soft_cubic_head || !self.folded_layerscale {
                 return Err(XsrError::Format("invalid v2 native audio profile".into()));
@@ -904,5 +909,25 @@ mod tests {
         assert!(c.vocos.is_cepstral_flat_v1());
         assert_eq!(c.vocos.head_out_dim(), 384);
         assert_eq!(c.vocos.spec_sub_stride(), 192);
+
+        // Valid v6.2 Kestrel W480 (source_true_v5 + win=480/fft=512/hop=480/sub=2/sqrt_hann)
+        let mut kw = c.clone();
+        kw.schema = BUNDLE_SCHEMA_V5.to_string();
+        kw.vocos.source_true_v6 = false;
+        kw.vocos.cepstral_orders = 0;
+        kw.vocos.harm_filter_mode.clear();
+        kw.vocos.win_samples = 480;
+        kw.vocos.fft_size = 512;
+        kw.vocos.n_bins = 257;
+        kw.vocos.harm_bins = 108;
+        kw.vocos.n_erb_noise = 96;
+        kw.vocos.stft_sub_hops = 2;
+        kw.vocos.sqrt_hann = true;
+        kw.vocos.exc_stride = 1;
+        kw.validate().expect("kestrel_w480 valid");
+        assert_eq!(kw.vocos.effective_stft_sub_hops(), 2);
+        assert_eq!(kw.vocos.effective_istft_hop(), 240);
+        assert_eq!(kw.vocos.spec_sub_stride(), 312);
+        assert_eq!(kw.vocos.head_out_dim(), 624);
     }
 }

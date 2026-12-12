@@ -1052,9 +1052,14 @@ impl XsrModel {
                 }
                 let n_erb = vc.effective_n_erb_noise();
                 let rf_log = voc_st.f32("room_floor_log", &[n_erb])?;
+                let rf_min = if vc.effective_stft_sub_hops() > 1 {
+                    -14.0
+                } else {
+                    -12.0
+                };
                 let rf: Vec<f32> = rf_log
                     .into_iter()
-                    .map(|v| exp_portable(v.clamp(-12.0, -3.5)))
+                    .map(|v| exp_portable(v.clamp(rf_min, -3.5)))
                     .collect();
                 let sc_out = if vc.is_source_true_v6() { 10 } else { 8 };
                 let sch = load_linear(
