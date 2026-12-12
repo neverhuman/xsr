@@ -52,7 +52,9 @@ def _plot_python() -> str:
     """First interpreter that can import matplotlib."""
     candidates = [os.environ.get("XSR_PLOT_PYTHON"), "/home/ubuntu/venvs/ofmplot/bin/python", sys.executable]
     for cand in candidates:
-        if cand and Path(cand).exists():
+        # os.access, not Path.exists: on a host where /home/ubuntu exists but is unreadable (CI guests),
+        # Path.exists raises PermissionError instead of returning False.
+        if cand and os.access(cand, os.X_OK):
             probe = subprocess.run([cand, "-c", "import matplotlib, numpy"], capture_output=True)
             if probe.returncode == 0:
                 return cand

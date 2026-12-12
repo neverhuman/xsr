@@ -72,7 +72,7 @@ jobs:
           XSR_TEST_BIN: ${{ github.workspace }}/target/release/xsr
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           PYTEST_ADDOPTS: --ignore=python/xsr/tests/test_stage23_export_v6.py
-        run: just PY="$(command -v python)" check
+        run: XSR_PLOT_PYTHON="$(command -v python)" just PY="$(command -v python)" check
 
       - name: Python training smokes (own process, scratch on disk, not /dev/shm)
         env:
