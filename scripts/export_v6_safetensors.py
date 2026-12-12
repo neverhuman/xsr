@@ -360,6 +360,7 @@ def validate_arch(arch: dict[str, Any], *, bundle_schema: str = BUNDLE_SCHEMA) -
         (24_000, 240, 1024, 960, 100),
         (48_000, 480, 2048, 1920, 128),
         (48_000, 480, 1024, 960, 128),
+        (48_000, 480, 1024, 720, 128),
         (48_000, 480, 512, 480, 128),
     ):
         problems.append(f"audio geometry {geom} is not a native profile")

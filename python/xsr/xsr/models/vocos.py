@@ -508,6 +508,35 @@ VOCOS_PRESETS: dict[str, VocosConfig] = {
         zero_dc_bin=True,
         fp32_weights=False,
     ),
+    "NSF_VOCOS_48K_V6_2_KESTREL_W720": VocosConfig(
+        d_model=256,
+        ffn_mult=3,
+        n_blocks=8,
+        lookahead=2,
+        sample_rate=V2_48K.sample_rate,
+        hop_samples=V2_48K.hop_samples,
+        win_samples=720,
+        fft_size=1024,
+        n_bins=513,
+        n_mels=V2_48K.n_mels,
+        periodic_hann=True,
+        sqrt_hann=False,
+        stft_sub_hops=2,
+        soft_cubic_head=True,
+        prosody_conditioning=True,
+        ap_conditioning=True,
+        use_hns=True,
+        hns_harmonics=48,
+        hns_spectral_residual=False,
+        three_comp_v3=False,
+        four_comp_v4=False,
+        source_true_v5=True,
+        no_quiet_smooth=True,
+        harm_bins=214,
+        n_erb_noise=96,
+        zero_dc_bin=True,
+        fp32_weights=False,
+    ),
 }
 
 
@@ -1657,8 +1686,8 @@ def warmstart_vocos_v6_from_v5(
             elif src_erb_slice.shape[0] == voc_v6.n_erb_noise:
                 sub_b[2 * hb :].copy_(src_erb_slice)
             if n_sub > 1:
-                # Calibrate W480 noise floor bias down ~-1.4 so step-0 RMS matches v5's W1920 noise floor
-                sub_b[2 * hb :].sub_(1.4)
+                # Calibrate short-window noise floor bias so step-0 RMS matches v5's W1920 noise floor
+                sub_b[2 * hb :].sub_(0.7 if voc_v6.cfg.win_samples >= 720 else 1.4)
                 for s in range(n_sub):
                     dst[s * sub_stride : (s + 1) * sub_stride].copy_(sub_b)
             else:
