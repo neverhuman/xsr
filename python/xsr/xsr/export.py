@@ -247,7 +247,7 @@ def export_bundle(
         prof = cfg.feature_profile
         valid_win = (
             cfg.win_samples == prof.synthesis_window
-            or (prof == V2_48K and cfg.win_samples == 960 and cfg.fft_size == 1024)
+            or (prof == V2_48K and (cfg.win_samples, cfg.fft_size) in ((960, 1024), (720, 1024), (480, 512)))
         )
         if (
             prof in (NATIVE_V2, V2_24K, V2_48K)
@@ -267,7 +267,7 @@ def export_bundle(
         prof = cfg.feature_profile
         valid_win = (
             cfg.win_samples == prof.synthesis_window
-            or (prof == V2_48K and cfg.win_samples == 960 and cfg.fft_size == 1024)
+            or (prof == V2_48K and (cfg.win_samples, cfg.fft_size) in ((960, 1024), (720, 1024), (480, 512)))
         )
         if (prof not in (NATIVE_V2, V2_24K, V2_48K) or not valid_win
                 or not cfg.periodic_hann or not cfg.soft_cubic_head):
@@ -315,7 +315,7 @@ def export_bundle(
         prof = cfg.feature_profile
         valid_win = (
             cfg.win_samples == prof.synthesis_window
-            or (prof == V2_48K and cfg.win_samples == 960 and cfg.fft_size == 1024)
+            or (prof == V2_48K and (cfg.win_samples, cfg.fft_size) in ((960, 1024), (720, 1024), (480, 512)))
         )
         if (
             prof in (NATIVE_V2, V2_24K, V2_48K)

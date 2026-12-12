@@ -143,6 +143,13 @@ from xsr.models.vocos import (
     estimate_vocos_macs_per_sec,
     warmstart_vocos_v6_from_v5,
 )
+from xsr.models.vocoder_v62 import (
+    VOCODER_V62_PRESETS,
+    ComplexVocos48kV62,
+    build_v62_vocoder,
+    estimate_v62_vocoder_macs_per_sec,
+    warmstart_complex_vocos_v62_from_v61,
+)
 from xsr.super_authentic_loss import FrozenWavLMCritic, hinge_disc_loss, hinge_gen_fm_loss
 
 # Clean v6 hvo6 imports (Lanes 1 & 2) — imported at module level with explicit diagnostic on missing merge
@@ -202,6 +209,8 @@ ARCH_TO_PRESET = {
     "v5": "NSF_VOCOS_48K_V5",
     "v6": "NSF_VOCOS_48K_V6",
     "v6_1": "NSF_VOCOS_48K_V6_1",
+    "v6_2_complex": "NSF_VOCOS_48K_V6_2_COMPLEX",
+    "v6_2_pqmf": "PQMF4_48K_V6_2",
 }
 
 
@@ -220,8 +229,12 @@ class JennyVocoderDatasetV6(Dataset):
         preload_ram: bool = True,
         exclude_uids: set[str] | None = None,
         allowed_uids: set[str] | None = None,
+        gta_mel_dir: Path | None = None,
+        gta_prob: float = 0.5,
     ):
         self.cache_dir = cache_dir
+        self.gta_mel_dir = gta_mel_dir
+        self.gta_prob = float(gta_prob)
         self.wh_lf0_mean = float(wh["log_f0_mean"])
         self.wh_lf0_std = max(float(wh["log_f0_std"]), 0.05)
         self.wh_le_mean = float(wh["log_e_mean"])
@@ -291,6 +304,17 @@ class JennyVocoderDatasetV6(Dataset):
                 ap_4band = z["ap_4band"].astype(np.float32)
 
         T = mel.shape[0]
+        used_gta = False
+        if self.gta_mel_dir is not None and self.gta_prob > 0.0 and random.random() < self.gta_prob:
+            gp = self.gta_mel_dir / f"{r['uid']}.npy"
+            if gp.is_file():
+                gmel = np.load(str(gp)).astype(np.float32)
+                if gmel.shape[0] >= T:
+                    mel = gmel[:T]
+                    used_gta = True
+                elif gmel.shape[0] > 0:
+                    mel = np.concatenate([gmel, np.repeat(gmel[-1:, :], T - gmel.shape[0], axis=0)], axis=0)
+                    used_gta = True
         cf = self.crop_frames
         f0_start = random.randint(0, max(0, T - cf))
         f0_end = f0_start + cf
@@ -312,6 +336,7 @@ class JennyVocoderDatasetV6(Dataset):
             "ap": torch.from_numpy(ap_4band[f0_start:f0_end].copy()),
             "f0_hz": torch.from_numpy(f0_hz[f0_start:f0_end].copy()),
             "vuv": torch.from_numpy(vuv[f0_start:f0_end].copy()),
+            "is_gta": torch.tensor(used_gta, dtype=torch.bool),
         }
 
 
@@ -675,8 +700,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cache-dir", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1"], help="Track A v5, Track B v6, or Track C v6.1 sub-frame-gated")
-    ap.add_argument("--preset", default="", help="Optional explicit Vocos preset override")
+    ap.add_argument("--arch", default="v6", choices=["v5", "v6", "v6_1", "v6_2_complex", "v6_2_pqmf"], help="Vocoder architecture track")
+    ap.add_argument("--preset", default="", help="Optional explicit Vocos/v6.2 vocoder preset override")
+    ap.add_argument("--gta-mel-dir", default="", help="Optional dir of <uid>.npy teacher-forced Kestrel GTA mels for GT+GTA mixed training")
+    ap.add_argument("--gta-prob", type=float, default=0.5, help="Probability of sampling GTA mel instead of GT mel per crop (when --gta-mel-dir is set)")
+    ap.add_argument("--pqmf-subband-weight", type=float, default=2.0, help="Auxiliary PQMF subband L1+STFT loss weight for v6_2_pqmf")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     ap.add_argument("--steps", type=int, default=20_000)
     ap.add_argument("--batch-size", type=int, default=4)
@@ -687,6 +715,8 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=1.5e-4)
     ap.add_argument("--disc-start", type=int, default=500)
     ap.add_argument("--wavlm-start", type=int, default=1_000)
+    ap.add_argument("--wavlm-weight", type=float, default=4.0,
+                    help="Weight on FrozenWavLMCritic feature-matching loss (default 4.0)")
     ap.add_argument("--wavlm-model", default="microsoft/wavlm-base-plus")
     ap.add_argument("--no-wavlm", action="store_true")
     ap.add_argument("--two-draw-every", type=int, default=4, help="Run isolated two-draw diversity every N steps (0=off)")
@@ -722,6 +752,10 @@ def main() -> None:
     ap.add_argument("--save-every", type=int, default=1_500)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--warmstart-v5", default="", help="Warm-start Track B v6 cleanly from NSF_VOCOS_48K_V5 checkpoint")
+    ap.add_argument("--warmstart-v61", default="", help="Warm-start Arm A (ComplexVocos48kV62) 100 Hz trunk from v6.1 vocoder checkpoint")
+    ap.add_argument("--mel-weight", type=float, default=10.0, help="Weight on MultiScaleMelLoss in l_core (default 10.0)")
+    ap.add_argument("--mpd-weight", type=float, default=0.5, help="Relative weight on disc_tri (MPD+MRD+HF) vs disc_bs (default 0.5)")
+    ap.add_argument("--grad-clip", type=float, default=2.0, help="Generator gradient clip max_norm (default 2.0)")
     ap.add_argument("--diloco-anchor", default="", help="DiLoCo round anchor checkpoint (initializes weights & saves delta)")
     ap.add_argument("--worker-id", default="worker0", help="DiLoCo worker identifier")
     ap.add_argument("--init-disc", default="", help="Optional warm-start discriminator checkpoint")
@@ -738,6 +772,15 @@ def main() -> None:
                     help="v6.1: Fant cepstral minimum-phase vocal-tract prior weight on (m_re, m_im) (0=off; training-only)")
     ap.add_argument("--env2ms-weight", type=float, default=0.0,
                     help="v6.1: paired 2 ms pre-emphasized log-RMS envelope L1 + attack-slope weight in l_core (0=off)")
+    ap.add_argument("--sub-sym-weight", type=float, default=0.0,
+                    help="v6.2: voiced+global sub-hop symmetry weight for source_true_v5 stft_sub_hops==2 (kills 100 Hz ripple)")
+    ap.add_argument("--sub-smooth-weight", type=float, default=0.0,
+                    help="v6.2: voiced-only 2nd-diff temporal smoothness on (m_re, m_im, log g_erb) for stft_sub_hops==2")
+    ap.add_argument("--gt-complex-weight", type=float, default=0.0,
+                    help="v6.2: additional voiced_compressed_complex_stft_loss weight strictly on non-GTA (~is_gta) samples "
+                         "(restores <5 kHz harmonic phase coherence on stft_sub_hops>1 runs while keeping MR-STFT for GTA)")
+    ap.add_argument("--sub40hz-weight", type=float, default=0.0,
+                    help="v6.2: excess sub-50 Hz rFFT log-power guard vs GT (eliminates short-window sub-40 Hz rumble)")
     ap.add_argument("--controller-gram", action="store_true",
                     help="Opt-in Gram-matrix FullParameterBudgetController.combine (no parameter-sized FP64 / host transfers; "
                          "falls back to the reference path, counted, on any doubt). Default OFF = reference path.")
@@ -796,9 +839,14 @@ def main() -> None:
 
     cmvn = json.loads((cache_dir / "cmvn_48k.json").read_text(encoding="utf-8"))
     preset_name = args.preset or ARCH_TO_PRESET[args.arch]
-    cfg = VOCOS_PRESETS[preset_name]
-    voc = XsrVocos(cfg).to(device)
-    macs = estimate_vocos_macs_per_sec(cfg)
+    if preset_name in VOCODER_V62_PRESETS:
+        cfg, voc = build_v62_vocoder(preset_name)
+        voc = voc.to(device)
+        macs = estimate_v62_vocoder_macs_per_sec(cfg)
+    else:
+        cfg = VOCOS_PRESETS[preset_name]
+        voc = XsrVocos(cfg).to(device)
+        macs = estimate_vocos_macs_per_sec(cfg)
     print(
         f"[Stage1-v6] Arch={args.arch} preset={preset_name} | params={voc.num_params():,} | "
         f"MACs/s={macs['total_macs_m']:.1f}M (INT8={macs['int8_trunk_macs_m']:.1f}M, "
@@ -822,12 +870,22 @@ def main() -> None:
             )
         anchor_sd = {k: v.detach().cpu().clone() for k, v in voc.state_dict().items()}
         print(f"[Stage1-v6] Loaded DiLoCo anchor {args.diloco_anchor} (matched={matched}/{len(voc.state_dict())}, missing={len(miss)}, unexp={len(unexp)})", flush=True)
+    elif args.warmstart_v61 and isinstance(voc, ComplexVocos48kV62) and not args.resume:
+        if not os.path.exists(args.warmstart_v61):
+            raise FileNotFoundError(f"--warmstart-v61 not found (fail-closed): {args.warmstart_v61}")
+        wck = torch.load(args.warmstart_v61, map_location="cpu", weights_only=False)
+        wsd = wck.get("vocoder_ema") or _extract_state_dict(wck)
+        ws_stats = warmstart_complex_vocos_v62_from_v61(voc, wsd)
+        if ws_stats["exact"] < 40:
+            raise RuntimeError(f"Arm A warmstart from {args.warmstart_v61} copied too few tensors: {ws_stats}")
+        print(f"[Stage1-v6] Warm-started Arm A 100 Hz trunk from {args.warmstart_v61}: {ws_stats}", flush=True)
+        use_diff_lr = True
     elif args.warmstart_v5 and not args.resume:
         if not os.path.exists(args.warmstart_v5):
             raise FileNotFoundError(f"--warmstart-v5 not found (fail-closed): {args.warmstart_v5}")
         wck = torch.load(args.warmstart_v5, map_location="cpu", weights_only=False)
         wsd = _extract_state_dict(wck)
-        if cfg.source_true_v6:
+        if cfg.source_true_v6 or cfg.effective_stft_sub_hops > 1:
             ws_stats = warmstart_vocos_v6_from_v5(voc, wsd)
             covered = int(ws_stats.get("exact", 0)) + int(ws_stats.get("partial", 0))
             if len(wsd) == 0 or covered < int(0.90 * len(wsd)):
@@ -952,7 +1010,7 @@ def main() -> None:
         print("[Stage1-v6] Enabled CoreOnlyAdamWController (update-space core-only Adam moments)", flush=True)
 
     if use_diff_lr:
-        new_prefixes = ("head.", "source_ctrl_head.", "sub_env_head.", "burst_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
+        new_prefixes = ("head.", "up2x.", "up_norm.", "phase_proj.", "blocks_200.", "final_norm.", "source_ctrl_head.", "sub_env_head.", "burst_head.", "room_floor_log", "ap_alpha_raw", "exc_in.", "exc_mid.")
         bb_params = [p for n, p in voc.named_parameters() if p.requires_grad and not n.startswith(new_prefixes)]
         new_params = [p for n, p in voc.named_parameters() if p.requires_grad and n.startswith(new_prefixes)]
         opt_g = torch.optim.AdamW(
@@ -1010,11 +1068,15 @@ def main() -> None:
         print(f"[Stage1-v6] Resumed from {args.resume} at step {start_step}", flush=True)
 
     wh = cmvn["prosody_whitening"]
+    gta_dir = Path(args.gta_mel_dir) if args.gta_mel_dir else None
+    if gta_dir is not None and not gta_dir.is_dir():
+        raise FileNotFoundError(f"--gta-mel-dir not found (fail-closed): {gta_dir}")
     ds_short = JennyVocoderDatasetV6(
         str(cache_dir / "manifest_train.jsonl"), cache_dir, wh,
         crop_frames=args.crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
         istft_hop=cfg.effective_istft_hop,
         preload_ram=not args.no_preload, exclude_uids=excl_uids, allowed_uids=allowed_uids,
+        gta_mel_dir=gta_dir, gta_prob=args.gta_prob,
     )
     if splits_payload is not None:
         assert_train_eval_disjoint([r["uid"] for r in ds_short.rows], splits_payload, label="vocoder_ds_short")
@@ -1047,6 +1109,10 @@ def main() -> None:
         "controller_refresh_every": int(args.controller_refresh_every),
         "min_phase_prior": float(args.min_phase_prior),
         "env2ms_weight": float(args.env2ms_weight),
+        "gt_complex_weight": float(args.gt_complex_weight),
+        "sub40hz_weight": float(args.sub40hz_weight),
+        "sub_sym_weight": float(args.sub_sym_weight),
+        "sub_smooth_weight": float(args.sub_smooth_weight),
         "physio_diag": {"enabled": not args.no_physio_diag and args.physio_diag_max_clips > 0,
                         "max_clips": args.physio_diag_max_clips, "timeout_s": args.physio_diag_timeout_s,
                         "diagnostic_only": True},
@@ -1133,6 +1199,7 @@ def main() -> None:
             crop_frames=args.long_crop_frames, hop=cfg.hop_samples, win=cfg.win_samples,
             istft_hop=cfg.effective_istft_hop,
             preload_ram=False, exclude_uids=excl_uids, allowed_uids=allowed_uids,
+            gta_mel_dir=gta_dir, gta_prob=args.gta_prob,
         )
         if splits_payload is not None:
             assert_train_eval_disjoint([r["uid"] for r in ds_long.rows], splits_payload, label="vocoder_ds_long")
@@ -1195,6 +1262,9 @@ def main() -> None:
             ap = batch["ap"].to(device, non_blocking=True)
             f0_hz = batch["f0_hz"].to(device, non_blocking=True)
             vuv = batch["vuv"].to(device, non_blocking=True)
+            is_gta = batch["is_gta"].to(device, non_blocking=True) if "is_gta" in batch else torch.zeros(
+                wav_gt.shape[0], dtype=torch.bool, device=device
+            )
 
             # 1. Immutable per-call SynthesisTrainingResult (ZERO two-draw overwrite race!)
             seed_1 = random.randint(1, 0x7FFF_FF00)
@@ -1224,7 +1294,7 @@ def main() -> None:
                 with torch.autocast(device_type=device.type, enabled=False):
                     yr_bs, yf_bs, _, _ = _call_disc(disc_bs, wav_gt_s, wav_syn_s.detach())
                     yr_tr, yf_tr, _, _ = _call_disc(disc_tri, wav_gt_s, wav_syn_s.detach())
-                    loss_d = (hinge_disc_loss(yr_bs, yf_bs) + 0.5 * hinge_disc_loss(yr_tr, yf_tr)) / float(args.grad_accum)
+                    loss_d = (hinge_disc_loss(yr_bs, yf_bs) + float(args.mpd_weight) * hinge_disc_loss(yr_tr, yf_tr)) / float(args.grad_accum)
                 loss_d.backward()
                 acc_d += float(loss_d.item())
 
@@ -1232,9 +1302,9 @@ def main() -> None:
             with torch.autocast(device_type=device.type, enabled=False):
                 l_mel = ms_mel(wav_syn_s, wav_gt_s)
                 l_erb, _ = erb_ap_loss(wav_syn_s, wav_gt_s)
-                if cfg.cepstral_orders > 0:
-                    # Causal min-phase vocal tract cannot rotate arg(H) to match arbitrary recording-mic phase;
-                    # paired complex STFT L1 crushes min-phase harmonics to -38 dB. Use phase-invariant MR-STFT!
+                if cfg.cepstral_orders > 0 or cfg.effective_stft_sub_hops > 1 or getattr(cfg, "arch_type", "") in ("complex_vocos_v62", "pqmf4_v62"):
+                    # Phase-invariant MR-STFT: essential for min-phase cepstral AND fresh v6.2 vocoders
+                    # (especially with GTA mel mixing where 1-2 ms timing offsets rotate mic phase by pi).
                     l_cplx = mr_stft(wav_gt_s, wav_syn_s)
                     w_cplx = 1.5
                 else:
@@ -1244,7 +1314,36 @@ def main() -> None:
                     wav_gt_s, wav_syn_s, f0_hz, vuv,
                     v4_aux=res1.source_aux, anchor=res1.anchor, update_dual=(step >= 500 and micro == 0),
                 )
-                l_core = 10.0 * l_mel + 4.0 * l_erb + w_cplx * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
+                l_core = float(args.mel_weight) * l_mel + 4.0 * l_erb + w_cplx * l_cplx + 0.5 * l_lvl4 + 0.05 * l_bal
+                if args.gt_complex_weight > 0.0:
+                    gt_mask = ~is_gta
+                    if bool(gt_mask.any().item()):
+                        gt_frac = float(gt_mask.float().mean().item())
+                        l_gt_cplx = voiced_compressed_complex_stft_loss(
+                            wav_syn_s[gt_mask], wav_gt_s[gt_mask], vuv=vuv[gt_mask], sr=cfg.sample_rate
+                        )
+                        l_core = l_core + (float(args.gt_complex_weight) * gt_frac) * l_gt_cplx
+                if args.sub40hz_weight > 0.0 and wav_syn_s.shape[-1] >= 4096:
+                    # Excess sub-50 Hz log-power guard vs GT (zeros out short-window 0-40 Hz rumble without touching speech)
+                    w_hp = torch.hann_window(wav_syn_s.shape[-1], device=wav_syn_s.device, dtype=torch.float32)
+                    X_syn = torch.fft.rfft(wav_syn_s * w_hp, dim=-1)
+                    X_gt = torch.fft.rfft(wav_gt_s.detach() * w_hp, dim=-1)
+                    n_lo = max(2, int(round(50.0 * wav_syn_s.shape[-1] / float(cfg.sample_rate))))
+                    p_syn = (X_syn[..., :n_lo].real.pow(2) + X_syn[..., :n_lo].imag.pow(2)).clamp(min=1e-10)
+                    p_gt = (X_gt[..., :n_lo].real.pow(2) + X_gt[..., :n_lo].imag.pow(2)).clamp(min=1e-10)
+                    l_sub40 = F.relu(torch.log(p_syn) - torch.log(p_gt) - 0.25).mean()
+                    l_core = l_core + float(args.sub40hz_weight) * l_sub40
+                if (
+                    args.pqmf_subband_weight > 0.0
+                    and res1.source_aux is not None
+                    and "pqmf_subbands" in res1.source_aux
+                    and hasattr(voc, "pqmf")
+                ):
+                    sub_pred = res1.source_aux["pqmf_subbands"].float()
+                    sub_gt = voc.pqmf.analysis(wav_gt_s).float()  # type: ignore[operator]
+                    Sm = min(sub_pred.shape[-1], sub_gt.shape[-1])
+                    l_sub = F.l1_loss(sub_pred[..., :Sm], sub_gt[..., :Sm])
+                    l_core = l_core + float(args.pqmf_subband_weight) * l_sub
 
                 if res1.source_aux is not None and "b_depth" in res1.source_aux:
                     l_core = l_core + F.relu(res1.source_aux["b_depth"].mean() - 0.03) * 4.0
@@ -1282,7 +1381,59 @@ def main() -> None:
                         l_sub_d2 = 3.0 * l_sub_d2_c + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
                     l_core = l_core + 10.0 * l_sub_sym + 0.05 * l_sub_d2 + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
                 elif cfg.effective_stft_sub_hops > 1:
-                    l_core = l_core + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
+                    if (
+                        cfg.effective_stft_sub_hops == 2
+                        and res1.source_aux is not None
+                        and "m_re" in res1.source_aux
+                        and "m_im" in res1.source_aux
+                        and "g_erb" in res1.source_aux
+                        and (args.sub_sym_weight > 0.0 or args.sub_smooth_weight > 0.0)
+                    ):
+                        mr = res1.source_aux["m_re"]
+                        mi = res1.source_aux["m_im"]
+                        ge = torch.log(res1.source_aux["g_erb"].clamp(min=1e-5))
+                        if args.sub_sym_weight > 0.0:
+                            vm = (vuv > 0.5).float().unsqueeze(-1)
+                            v_den = vm.sum(dim=1).clamp(min=1.0)
+                            l_sub_sym = (
+                                (mr[:, 0::2].mean(dim=1) - mr[:, 1::2].mean(dim=1)).pow(2).mean()
+                                + (mi[:, 0::2].mean(dim=1) - mi[:, 1::2].mean(dim=1)).pow(2).mean()
+                                + (ge[:, 0::2].mean(dim=1) - ge[:, 1::2].mean(dim=1)).pow(2).mean()
+                                + (((mr[:, 0::2] - mr[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
+                                + (((mi[:, 0::2] - mi[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
+                                + (((ge[:, 0::2] - ge[:, 1::2]) * vm).sum(dim=1) / v_den).pow(2).mean()
+                            )
+                            # Per-frame interior-voiced symmetry: locks sub0==sub1 on steady vowels (kills 100 Hz
+                            # harmonic phase/amplitude chatter) while leaving voiced/voiceless plosive attacks free!
+                            if vm.shape[1] >= 3:
+                                vm_int = vm[:, :-2] * vm[:, 1:-1] * vm[:, 2:]
+                                vi_den = vm_int.sum().clamp(min=1.0)
+                                dm_r = mr[:, 0::2][:, 1:-1] - mr[:, 1::2][:, 1:-1]
+                                dm_i = mi[:, 0::2][:, 1:-1] - mi[:, 1::2][:, 1:-1]
+                                dm_g = ge[:, 0::2][:, 1:-1] - ge[:, 1::2][:, 1:-1]
+                                l_sub_sym = l_sub_sym + (
+                                    ((dm_r.pow(2) + dm_i.pow(2)) * vm_int).sum() / (vi_den * float(2 * mr.shape[-1]))
+                                    + (dm_g.pow(2) * vm_int).sum() / (vi_den * float(ge.shape[-1]))
+                                )
+                            l_core = l_core + float(args.sub_sym_weight) * l_sub_sym
+                        if args.sub_smooth_weight > 0.0 and mr.shape[1] >= 3:
+                            vm2 = (vuv.repeat_interleave(2, dim=1) > 0.5).float().unsqueeze(-1)
+                            vm_mid = vm2[:, :-2] * vm2[:, 1:-1] * vm2[:, 2:]
+                            d2_r = mr[:, :-2] - 2.0 * mr[:, 1:-1] + mr[:, 2:]
+                            d2_i = mi[:, :-2] - 2.0 * mi[:, 1:-1] + mi[:, 2:]
+                            d2_g = ge[:, :-2] - 2.0 * ge[:, 1:-1] + ge[:, 2:]
+                            l_sub_d2_h = (
+                                (
+                                    F.smooth_l1_loss(d2_r, torch.zeros_like(d2_r), beta=0.15, reduction="none")
+                                    + F.smooth_l1_loss(d2_i, torch.zeros_like(d2_i), beta=0.15, reduction="none")
+                                )
+                                * vm_mid
+                            ).sum() / (vm_mid.sum().clamp(min=1.0) * float(2 * mr.shape[-1]))
+                            l_sub_d2 = 4.0 * l_sub_d2_h + F.smooth_l1_loss(d2_g, torch.zeros_like(d2_g), beta=0.25)
+                            l_core = l_core + float(args.sub_smooth_weight) * l_sub_d2
+                        l_core = l_core + 1.2 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=0.5)
+                    else:
+                        l_core = l_core + 0.8 * env_clock_100_200_loss(wav_syn_s, sr=cfg.sample_rate, margin_db=1.0)
                 if res1.source_aux is not None and "burst_gate" in res1.source_aux:
                     bg_m = res1.source_aux["burst_gate"].mean()
                     # Ramp L1 sparsity after step 400 so burst_head learns plosive locations before pruning non-plosives
@@ -1306,12 +1457,12 @@ def main() -> None:
                     _, yf_g_tr, fmr_tr, fmg_tr = _call_disc(disc_tri, wav_gt_s, wav_syn_s, no_grad_real=True)
                     l_adv_bs, l_fm_bs = hinge_gen_fm_loss(yf_g_bs, fmr_bs, fmg_bs)
                     l_adv_tr, l_fm_tr = hinge_gen_fm_loss(yf_g_tr, fmr_tr, fmg_tr)
-                    l_core = l_core + 1.0 * (l_adv_bs + 0.5 * l_adv_tr) + 2.0 * (l_fm_bs + 0.5 * l_fm_tr)
+                    l_core = l_core + 1.0 * (l_adv_bs + float(args.mpd_weight) * l_adv_tr) + 2.0 * (l_fm_bs + float(args.mpd_weight) * l_fm_tr)
                     acc_adv += float(l_adv_bs.item()) / float(args.grad_accum)
 
                 if use_wavlm and (step % 2 == 0):
                     l_wlm = wavlm.feature_matching_loss(wav_gt_s, wav_syn_s).float()
-                    l_core = l_core + 4.0 * l_wlm
+                    l_core = l_core + float(args.wavlm_weight) * l_wlm
                     acc_wlm += float(l_wlm.item()) / float(args.grad_accum)
 
                 # Protected auditory gradient (for 2-normal cone projection: core + auditory)
@@ -1408,9 +1559,9 @@ def main() -> None:
             ctrl_min_cos = float(ctrl_step.diagnostics.get("min_protected_cos", 0.0))
             ctrl_diag = ctrl_step.diagnostics
             if step % 50 == 49 or step == 0:     # only when this step's record is written (cheap, off the hot path)
-                ctrl_total_norm = float(math.sqrt(sum(float((g.double() ** 2).sum()) for g in ctrl_step.total)))
+                ctrl_total_norm = float(math.sqrt(sum(float((g.float() ** 2).sum()) for g in ctrl_step.total)))
             if controller.apply(ctrl_step):
-                torch.nn.utils.clip_grad_norm_(gen_params, 2.0)
+                torch.nn.utils.clip_grad_norm_(gen_params, float(args.grad_clip))
                 opt_g.step()
                 sched_g.step()
 

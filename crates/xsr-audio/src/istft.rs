@@ -2273,7 +2273,7 @@ impl PortableIstft {
         if self.zero_dc_bin {
             self.re_f32[0] = 0.0;
             self.im_f32[0] = 0.0;
-            if nb > 1 {
+            if nb > 1 && n >= 1024 {
                 self.re_f32[1] *= 0.25;
                 self.im_f32[1] *= 0.25;
             }
@@ -2628,7 +2628,7 @@ impl PortableIstft {
         if self.zero_dc_bin {
             self.re_buf[0] = 0.0;
             self.im_buf[0] = 0.0;
-            if nb > 1 {
+            if nb > 1 && n >= 1024 {
                 self.re_buf[1] *= 0.25;
                 self.im_buf[1] *= 0.25;
             }
@@ -4008,5 +4008,100 @@ mod tests {
         istft.flush_f32(&mut out);
         assert_eq!(out.len(), 3 * hop + win);
         assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn source_true_v5_kestrel_w480_fft512_preserves_bin1_and_exact_cola() {
+        let fft = 512usize;
+        let win = 480usize;
+        let hop = 240usize;
+        let nb = fft / 2 + 1;
+        let hb = 108usize;
+        let n_erb = 96usize;
+        let sr = 48_000u32;
+
+        let mut istft = PortableIstft::new(fft, win, hop, true, true)
+            .with_sqrt_hann(true)
+            .with_zero_dc_bin(true);
+        let erb = PortableIstft::build_smooth_erb128_to_bin_table(n_erb, nb, sr);
+        let inv_w = PortableIstft::build_erb_inv_w_sum(n_erb, &erb);
+        let room_floor = vec![exp_portable(-14.0); n_erb];
+        // Unit real harmonic gain (m_re=1, m_im=0 -> h_scale=1.0), silenced ERB noise
+        let mut head_out = vec![0.0f32; 2 * hb + n_erb];
+        head_out[..hb].fill(1.0);
+        head_out[2 * hb..].fill(-20.0);
+        // 1. 468.75 Hz (bin 5 of 512-pt FFT @ 48 kHz) -> exact sqrt_hann COLA unity gain (< 0.005 error)
+        let f_bin5 = 5.0 * f64::from(sr) / (fft as f64);
+        let n_frames = 8usize;
+        let total_exc = (n_frames - 1) * hop + win;
+        let exc_h: Vec<f32> = (0..total_exc)
+            .map(|i| (std::f64::consts::TAU * f_bin5 * (i as f64) / f64::from(sr)).sin() as f32)
+            .collect();
+        let zeros = vec![0.0f32; win];
+        let mut out = Vec::new();
+        for f in 0..n_frames {
+            istft.push_source_true_v5_f32(
+                &head_out,
+                &exc_h[f * hop..f * hop + win],
+                &zeros,
+                hb,
+                &erb,
+                &inv_w,
+                &room_floor,
+                &mut out,
+            );
+        }
+        istft.flush_f32(&mut out);
+        assert_eq!(out.len(), total_exc);
+        assert!(out.iter().all(|v| v.is_finite()));
+        let interior = &out[win..total_exc - win];
+        let ref_int = &exc_h[win..total_exc - win];
+        let max_err = interior
+            .iter()
+            .zip(ref_int.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 0.005,
+            "Kestrel W480 exact COLA reconstruction error at 468.75 Hz too large: {max_err}"
+        );
+
+        // 2. 93.75 Hz (exact bin 1) must NOT be crushed by 0.25x (RMS ratio > 0.80 vs ~0.25 if crushed)
+        istft.reset();
+        let f_bin1 = f64::from(sr) / (fft as f64);
+        let exc_b1: Vec<f32> = (0..total_exc)
+            .map(|i| (std::f64::consts::TAU * f_bin1 * (i as f64) / f64::from(sr)).sin() as f32)
+            .collect();
+        let mut out_b1 = Vec::new();
+        for f in 0..n_frames {
+            istft.push_source_true_v5_f32(
+                &head_out,
+                &exc_b1[f * hop..f * hop + win],
+                &zeros,
+                hb,
+                &erb,
+                &inv_w,
+                &room_floor,
+                &mut out_b1,
+            );
+        }
+        istft.flush_f32(&mut out_b1);
+        let rms_in = (exc_b1[win..total_exc - win]
+            .iter()
+            .map(|v| v * v)
+            .sum::<f32>()
+            / (total_exc - 2 * win) as f32)
+            .sqrt();
+        let rms_out = (out_b1[win..total_exc - win]
+            .iter()
+            .map(|v| v * v)
+            .sum::<f32>()
+            / (total_exc - 2 * win) as f32)
+            .sqrt();
+        assert!(
+            rms_out / rms_in > 0.80,
+            "Kestrel W480 bin-1 (93.75 Hz) attenuated unexpectedly: ratio={}",
+            rms_out / rms_in
+        );
     }
 }

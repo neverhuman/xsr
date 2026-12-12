@@ -328,19 +328,22 @@ def validate_arch(arch: dict[str, Any], *, bundle_schema: str = BUNDLE_SCHEMA) -
         problems.append("acoustic/vocoder n_mels differ")
     if fft not in (512, 1024, 2048) or v["n_bins"] != fft // 2 + 1:
         problems.append(f"fft {fft} / n_bins {v['n_bins']}")
-    if not (1 <= hop < win) or win > fft:
-        problems.append(f"hop {hop} / win {win} / fft {fft}")
+    cep_orders = int(v.get("cepstral_orders", 0) or 0) if v.get("source_true_v6") else 0
+    sub_hops = (
+        max(int(v.get("stft_sub_hops", 1) or 1), 1)
+        if (cep_orders > 0 or v.get("source_true_v5") or v.get("source_true_v6"))
+        else 1
+    )
+    istft_hop = hop // sub_hops if sub_hops > 0 else 0
+    if hop <= 0 or hop % sub_hops != 0 or not (1 <= istft_hop < win) or win > fft:
+        problems.append(f"hop {hop} / sub_hops {sub_hops} / win {win} / fft {fft}")
     if v["lookahead"] >= v["conv_kernel"]:
         problems.append("lookahead >= conv_kernel")
     if v.get("use_hns") and hop % exc_stride != 0:
         problems.append(f"hop {hop} is not a multiple of exc_stride {exc_stride}")
-    cep_orders = int(v.get("cepstral_orders", 0) or 0) if v.get("source_true_v6") else 0
-    sub_hops = max(int(v.get("stft_sub_hops", 1) or 1), 1) if cep_orders > 0 else 1
     harm_mode = str(v.get("harm_filter_mode") or "")
     if cep_orders > fft // 2:
         problems.append(f"cepstral_orders {cep_orders} exceeds fft/2 {fft // 2}")
-    if hop % sub_hops != 0:
-        problems.append(f"hop {hop} is not a multiple of stft_sub_hops {sub_hops}")
     if cep_orders > 0:
         if harm_mode not in ("hilbert_logm_v1", "cepstral_flat_v1"):
             problems.append(
@@ -357,6 +360,8 @@ def validate_arch(arch: dict[str, Any], *, bundle_schema: str = BUNDLE_SCHEMA) -
         (24_000, 240, 1024, 960, 100),
         (48_000, 480, 2048, 1920, 128),
         (48_000, 480, 1024, 960, 128),
+        (48_000, 480, 1024, 720, 128),
+        (48_000, 480, 512, 480, 128),
     ):
         problems.append(f"audio geometry {geom} is not a native profile")
     if not v.get("periodic_hann") or not v.get("soft_cubic_head") or not arch.get("folded_layerscale"):
