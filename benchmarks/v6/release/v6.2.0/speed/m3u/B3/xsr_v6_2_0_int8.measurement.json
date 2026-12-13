@@ -1,0 +1,903 @@
+{
+  "cold_start": {
+    "definition": "new process: exec to imports_done, ready, first PCM byte and completion of one M prompt; page cache warm",
+    "exec_to_done_ms_median": 341.679,
+    "exec_to_first_pcm_ms_median": 276.869,
+    "exec_to_imports_ms_median": 5.165,
+    "exec_to_ready_ms_median": 267.899,
+    "n": 5,
+    "peak_rss_kb_median": null
+  },
+  "energy": {
+    "active_core_w": 4.70287771273952,
+    "active_s": 47.843978,
+    "audio_hours_per_kwh": 12531.978387518744,
+    "audio_s": 2819.7500000000005,
+    "available": true,
+    "blocks_excluded_by_reason": {
+      "block_rejected": 11
+    },
+    "blocks_total": 32,
+    "blocks_used": 21,
+    "chars": 48338,
+    "ci_unit": "block",
+    "excludes": "GPU, DRAM, display, other processes, power-delivery loss",
+    "gross": {
+      "audio_hours_per_kwh": 12531.978387518744,
+      "core_j": 225.00437782499992,
+      "j_per_1000_chars": 4.654813559208074,
+      "j_per_audio_s": 0.07979586056387973,
+      "j_per_audio_s_ci95": [
+        0.07864536784903808,
+        0.08099465992908694
+      ]
+    },
+    "headline_basis": "process_gross",
+    "includes": "CPU energy billed to the measured process on all cores; performance-core share reported separately",
+    "j_per_1000_chars": 4.654813559208074,
+    "j_per_audio_s": 0.07979586056387973,
+    "j_per_audio_s_ci95": [
+      0.07864536784903808,
+      0.08099465992908694
+    ],
+    "method": "apple_rusage_proc_pid_rusage_v6",
+    "note": "CPU-only per-process energy (proc_pid_rusage), not idle-subtracted; accuracy not documented by Apple",
+    "pcore_energy_share": 0.9990562411849377,
+    "pcore_j": 224.79202795999998,
+    "scope": "the adapter process only, all cores it ran on, pooled over all buckets"
+  },
+  "engine_id": "xsr_v6_2_0_int8",
+  "memory": {
+    "method": "VmHWM / VmRSS of the adapter process from /proc/<pid>/status",
+    "peak_rss_kb": null,
+    "rss_after_load_kb": null,
+    "warm_session_imports_ms": 8.501,
+    "warm_session_load_ms": 274.696
+  },
+  "operating_state": {
+    "boost": null,
+    "canary_iters": 61711253,
+    "canary_ms_median": 132.803,
+    "effective_freq_note": "APERF/MPERF of the pinned CPU over each block: effective over nominal frequency while running",
+    "effective_freq_ratio_median": null,
+    "governor": null,
+    "loadavg_at_start": null,
+    "node_busy_at_start": null,
+    "package_note": "whole-package power of every tenant while our blocks ran; energy per unit of work on one core shifts by several percent with it",
+    "package_w_during_blocks": {
+      "max": null,
+      "median": null,
+      "min": null
+    },
+    "scaling_driver": null
+  },
+  "placement": {
+    "cpu": 0,
+    "cpu_over_wall_median": null,
+    "cpus_used": [
+      0
+    ],
+    "harness_cpus": [],
+    "l3_group": [
+      0
+    ],
+    "l3_group_busy_at_scan": null,
+    "method": "unpinned",
+    "move_busy_threshold": 0.25,
+    "move_rule": "before a block, if its leading idle window shows the core or its SMT sibling busy above the threshold, the adapter is moved to a freshly scanned core and one discarded warm-up is run",
+    "moves": [],
+    "single_thread_verified": null,
+    "smt_siblings": [],
+    "thread_env": [
+      "OMP_NUM_THREADS=1",
+      "MKL_NUM_THREADS=1",
+      "OPENBLAS_NUM_THREADS=1",
+      "BLIS_NUM_THREADS=1",
+      "VECLIB_MAXIMUM_THREADS=1",
+      "NUMEXPR_NUM_THREADS=1",
+      "RAYON_NUM_THREADS=1",
+      "TOKENIZERS_PARALLELISM=false",
+      "OMP_WAIT_POLICY=PASSIVE",
+      "KMP_BLOCKTIME=0",
+      "PYTHONUNBUFFERED=1"
+    ],
+    "threads_observed_max": null,
+    "threads_requested": 1
+  },
+  "platform": {
+    "arch": "aarch64",
+    "cpu_model": null,
+    "hostname": null,
+    "kernel": null,
+    "logical_cpus": 0,
+    "os": "macos"
+  },
+  "protocol": "xsr.speed_energy_protocol/v1",
+  "provenance": {
+    "adapter_argv": [
+      "/Users/agent/xsr-claude-v62/src/target/release/xsr",
+      "serve-bench",
+      "--model",
+      "/Users/agent/xsr-claude-v62/bundles/xsr_v6_2_0_int8"
+    ],
+    "adapter_config_sha256": "b190ea950ea77c686d37020f60b0c6bb12120cecd5c66b9a8e6df40e0b653eaa",
+    "adapter_env": [],
+    "adapter_load_params": null,
+    "adapter_protocol": "xsr.bench_adapter/v1",
+    "adapter_ready": {
+      "config": {
+        "bundle_manifest_sha256": "b1abc3613542c1092e136113f477c3094894648e248209d658a78664830f63c5",
+        "chunk_schedule": [
+          4,
+          8,
+          16
+        ],
+        "dur_scale": 1.0,
+        "engine": "xsr",
+        "engine_version": "6.1.0",
+        "isa": "neon",
+        "max_lead_sil_ms": 0,
+        "precision": "Int8",
+        "speaker": 0,
+        "speed": 1.0
+      },
+      "t_ns": 1894471321807000
+    },
+    "duration_s": 146.790169,
+    "first_chunk_granularity": "frame_chunk",
+    "harness": "xsr-bench",
+    "harness_git": null,
+    "harness_git_dirty": null,
+    "harness_version": "6.1.0",
+    "model_files": [
+      "MANIFEST.json",
+      "acoustic.int8.safetensors",
+      "arch.json",
+      "lexicon.tsv",
+      "oov_g2p.safetensors",
+      "provenance.json",
+      "vocos.int8.safetensors"
+    ],
+    "prompts": {
+      "path": "/Users/agent/xsr-claude-v62/src/benchmarks/v6/speed/speed_v1.json",
+      "schema": "xsr.speed_prompts/v1",
+      "sha256": "30aff545b05e073e025f0d8db56f41ff36820307ec4ddb635afc79213321749c"
+    },
+    "raw_trials": {
+      "path": "g4f/B3/xsr_v6_2_0_int8.trials.jsonl",
+      "sha256": "a79e310ce590913163ef0576ef51ed6e10b80a926fddb852d03a47f6d55446ce"
+    },
+    "sample_rate": 48000,
+    "seed": 1234,
+    "started_unix_s": 1797113907,
+    "streaming": true
+  },
+  "rejection": {
+    "attempted": 1200,
+    "blocks": 32,
+    "blocks_rejected": 11,
+    "by_reason": {
+      "canary_drift": 388,
+      "frequency_drift": 0,
+      "irq_load": 0,
+      "run_queue_wait": 0,
+      "sibling_busy": 0
+    },
+    "rejected": 388,
+    "rules": {
+      "canary_dev_max": 0.03,
+      "freq_dev_max": 0.03,
+      "irq_share_max": 0.005,
+      "multi_thread_ratio": 1.05,
+      "runq_wait_floor_ms": 0.2,
+      "runq_wait_frac": 0.01,
+      "session_reject_max": 0.3,
+      "sibling_busy_max": 0.02
+    },
+    "rules_version": "v1",
+    "session_invalid": true
+  },
+  "schema": "xsr.speed_energy_measurement/v1",
+  "valid": false,
+  "warm": {
+    "buckets": {
+      "L": {
+        "audible_ttfa_ms": {
+          "max": 155.095,
+          "mean": 103.92932499999999,
+          "median": 100.3895,
+          "median_ci95": [
+            91.179,
+            116.505
+          ],
+          "min": 69.037,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 77.64955,
+          "p95": 136.08524999999997,
+          "p99": null
+        },
+        "audio_s": {
+          "max": 29.325,
+          "mean": 22.458000000000002,
+          "median": 22.005,
+          "median_ci95": [
+            20.035,
+            22.785
+          ],
+          "min": 18.475,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 19.175,
+          "p95": 27.614999999999995,
+          "p99": null
+        },
+        "chunk_margin_ms": {
+          "max": 28781.302,
+          "mean": 10966.551914982576,
+          "median": 10514.1,
+          "median_ci95": [
+            10507.468,
+            11143.950775
+          ],
+          "min": 118.94500000000002,
+          "n": 1435,
+          "n_prompts": 20,
+          "p05": 431.083,
+          "p95": 21846.8095,
+          "p99": 25624.18582
+        },
+        "cpu_over_wall": null,
+        "energy": {
+          "active_core_w": 4.696915639171007,
+          "active_s": 16.039565,
+          "audio_hours_per_kwh": 11924.103116476426,
+          "audio_s": 898.3199999999999,
+          "blocks_total": 12,
+          "blocks_used": 8,
+          "chars": 16350,
+          "ci_unit": "block",
+          "gross": {
+            "audio_hours_per_kwh": 11924.103116476426,
+            "core_j": 75.33648369399992,
+            "j_per_1000_chars": 4.6077360057492305,
+            "j_per_audio_s": 0.08386374977068298,
+            "j_per_audio_s_ci95": [
+              0.08373469442823347,
+              0.08401288529884073
+            ]
+          },
+          "j_per_1000_chars": 4.6077360057492305,
+          "j_per_audio_s": 0.08386374977068298,
+          "j_per_audio_s_ci95": [
+            0.08373469442823347,
+            0.08401288529884073
+          ],
+          "pcore_energy_share": 0.9989653647850553,
+          "pcore_j": 75.258537915
+        },
+        "lead_silence_ms": {
+          "max": 80.0,
+          "mean": 57.25,
+          "median": 60.0,
+          "median_ci95": [
+            45.0,
+            65.0
+          ],
+          "min": 35.0,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 40.0,
+          "p95": 80.0,
+          "p99": null
+        },
+        "n_accepted": 40,
+        "n_attempted": 60,
+        "rtf_wall": {
+          "max": 0.01968198136787094,
+          "mean": 0.017811337259572062,
+          "median": 0.017422742829762014,
+          "median_ci95": [
+            0.01732902090209021,
+            0.017562652134423252
+          ],
+          "min": 0.017152856175208852,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 0.01721928830922821,
+          "p95": 0.019569447127490536,
+          "p99": null
+        },
+        "rtfx_wall": {
+          "max": 58.299328682374615,
+          "mean": 56.259427637858096,
+          "median": 57.396420692757076,
+          "median_ci95": [
+            56.93900854757433,
+            57.70666477062077
+          ],
+          "min": 50.80789282894099,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 51.100087305167406,
+          "p95": 58.07442239060765,
+          "p99": null
+        },
+        "self_reported": {
+          "compute_ms": {
+            "max": 562.111418,
+            "mean": 399.43377772499997,
+            "median": 389.74433350000004,
+            "median_ci95": [
+              372.6279160000001,
+              425.775034
+            ],
+            "min": 319.003374,
+            "n": 40,
+            "n_prompts": 20,
+            "p05": 331.84547789999993,
+            "p95": 492.0525318499998,
+            "p99": null
+          },
+          "compute_ttfb_ms": {
+            "max": 99.492167,
+            "mean": 46.42684800000001,
+            "median": 36.973749,
+            "median_ci95": [
+              34.13737400000001,
+              43.406
+            ],
+            "min": 30.444959,
+            "n": 40,
+            "n_prompts": 20,
+            "p05": 31.02155655,
+            "p95": 89.87164709999998,
+            "p99": null
+          },
+          "note": "the adapter's own figures, for comparison only; never a headline",
+          "rtfx_compute": {
+            "max": 58.4394529055964,
+            "mean": 56.409661382402454,
+            "median": 57.537314178139724,
+            "median_ci95": [
+              57.0699033976242,
+              57.84395459912637
+            ],
+            "min": 50.989009404178404,
+            "n": 40,
+            "n_prompts": 20,
+            "p05": 51.27636321185919,
+            "p95": 58.220325068592565,
+            "p99": null
+          }
+        },
+        "t_first_200ms_audio_ms": {
+          "max": 104.749,
+          "mean": 51.577374999999996,
+          "median": 41.805,
+          "median_ci95": [
+            38.969,
+            48.194
+          ],
+          "min": 35.24,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 36.0881,
+          "p95": 95.58514999999998,
+          "p99": null
+        },
+        "text_chars": {
+          "max": 504.0,
+          "mean": 408.75,
+          "median": 408.5,
+          "median_ci95": [
+            374.0,
+            427.0
+          ],
+          "min": 352.0,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 360.55,
+          "p95": 474.5499999999999,
+          "p99": null
+        },
+        "ttfa_ms": {
+          "max": 100.118,
+          "mean": 46.679325000000006,
+          "median": 37.1335,
+          "median_ci95": [
+            34.285,
+            43.556
+          ],
+          "min": 30.58,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 31.167949999999998,
+          "p95": 90.38389999999998,
+          "p99": null
+        },
+        "underruns": 0,
+        "wall_ms": {
+          "max": 563.822,
+          "mean": 400.5081750000001,
+          "median": 391.144,
+          "median_ci95": [
+            373.587,
+            427.195
+          ],
+          "min": 319.844,
+          "n": 40,
+          "n_prompts": 20,
+          "p05": 332.62945,
+          "p95": 493.24974999999984,
+          "p99": null
+        }
+      },
+      "M": {
+        "audible_ttfa_ms": {
+          "max": 103.937,
+          "mean": 62.24134615384615,
+          "median": 59.004,
+          "median_ci95": [
+            52.628,
+            71.248
+          ],
+          "min": 33.532,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 48.315,
+          "p95": 79.53999999999999,
+          "p99": null
+        },
+        "audio_s": {
+          "max": 7.345,
+          "mean": 5.540833333333336,
+          "median": 5.375,
+          "median_ci95": [
+            4.935,
+            6.1
+          ],
+          "min": 4.275,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 4.385,
+          "p95": 6.97,
+          "p99": null
+        },
+        "chunk_margin_ms": {
+          "max": 6737.717000000001,
+          "mean": 2515.0854494150017,
+          "median": 2322.868,
+          "median_ci95": [
+            2322.467,
+            2323.2909999999997
+          ],
+          "min": 114.52100000000002,
+          "n": 1453,
+          "n_prompts": 20,
+          "p05": 120.3736,
+          "p95": 5474.8542,
+          "p99": 6108.70664
+        },
+        "cpu_over_wall": null,
+        "energy": {
+          "active_core_w": 4.724509189003069,
+          "active_s": 14.381756,
+          "audio_hours_per_kwh": 12721.287594656798,
+          "audio_s": 864.37,
+          "blocks_total": 10,
+          "blocks_used": 6,
+          "chars": 16006,
+          "ci_unit": "block",
+          "gross": {
+            "audio_hours_per_kwh": 12721.287594656798,
+            "core_j": 67.94673837600001,
+            "j_per_1000_chars": 4.245079243783581,
+            "j_per_audio_s": 0.07860839498825736,
+            "j_per_audio_s_ci95": [
+              0.0785038345527608,
+              0.07875833487321149
+            ]
+          },
+          "j_per_1000_chars": 4.245079243783581,
+          "j_per_audio_s": 0.07860839498825736,
+          "j_per_audio_s_ci95": [
+            0.0785038345527608,
+            0.07875833487321149
+          ],
+          "pcore_energy_share": 0.9991070398013178,
+          "pcore_j": 67.88606464299997
+        },
+        "lead_silence_ms": {
+          "max": 70.0,
+          "mean": 50.96153846153846,
+          "median": 50.0,
+          "median_ci95": [
+            40.0,
+            60.0
+          ],
+          "min": 25.0,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 40.0,
+          "p95": 66.25,
+          "p99": null
+        },
+        "n_accepted": 156,
+        "n_attempted": 260,
+        "rtf_wall": {
+          "max": 0.02652041025641026,
+          "mean": 0.016585502574387803,
+          "median": 0.01626854424320575,
+          "median_ci95": [
+            0.016209929078014187,
+            0.016337679558011048
+          ],
+          "min": 0.01598380843785633,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 0.01604737535740078,
+          "p95": 0.016706073533348686,
+          "p99": null
+        },
+        "rtfx_wall": {
+          "max": 62.56331235999943,
+          "mean": 60.66886527726568,
+          "median": 61.46831508262987,
+          "median_ci95": [
+            61.20820257547884,
+            61.69058452922646
+          ],
+          "min": 37.706807335617654,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 59.858508561085515,
+          "p95": 62.31548745920152,
+          "p99": null
+        },
+        "self_reported": {
+          "compute_ms": {
+            "max": 160.565582,
+            "mean": 91.70612730769233,
+            "median": 86.69681250000001,
+            "median_ci95": [
+              79.70987600000001,
+              99.37104199999999
+            ],
+            "min": 68.614501,
+            "n": 156,
+            "n_prompts": 20,
+            "p05": 69.83330175,
+            "p95": 119.9761285,
+            "p99": null
+          },
+          "compute_ttfb_ms": {
+            "max": 47.190876,
+            "mean": 11.124751923076929,
+            "median": 9.557042,
+            "median_ci95": [
+              9.028544987499998,
+              10.735250000000002
+            ],
+            "min": 7.7777080000000005,
+            "n": 156,
+            "n_prompts": 20,
+            "p05": 7.98699925,
+            "p95": 12.8888325,
+            "p99": null
+          },
+          "note": "the adapter's own figures, for comparison only; never a headline",
+          "rtfx_compute": {
+            "max": 62.80753940843662,
+            "mean": 60.89774272576867,
+            "median": 61.7004381169409,
+            "median_ci95": [
+              61.42421962853424,
+              61.93838530081002
+            ],
+            "min": 37.94251715655554,
+            "n": 156,
+            "n_prompts": 20,
+            "p05": 60.059002505891165,
+            "p95": 62.557377218518894,
+            "p99": null
+          }
+        },
+        "t_first_200ms_audio_ms": {
+          "max": 56.736,
+          "mean": 16.149987179487173,
+          "median": 14.5815,
+          "median_ci95": [
+            13.814,
+            15.554124999999996
+          ],
+          "min": 12.52,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 12.785,
+          "p95": 18.103250000000003,
+          "p99": null
+        },
+        "text_chars": {
+          "max": 129.0,
+          "mean": 102.6025641025641,
+          "median": 105.0,
+          "median_ci95": [
+            91.0,
+            113.5
+          ],
+          "min": 80.0,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 80.0,
+          "p95": 128.25,
+          "p99": null
+        },
+        "ttfa_ms": {
+          "max": 47.816,
+          "mean": 11.279807692307694,
+          "median": 9.6935,
+          "median_ci95": [
+            9.16,
+            10.862
+          ],
+          "min": 7.907,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 8.124,
+          "p95": 13.01775,
+          "p99": null
+        },
+        "underruns": 0,
+        "wall_ms": {
+          "max": 161.426,
+          "mean": 92.05338461538464,
+          "median": 87.02600000000001,
+          "median_ci95": [
+            80.003,
+            99.725
+          ],
+          "min": 68.919,
+          "n": 156,
+          "n_prompts": 20,
+          "p05": 70.10775000000001,
+          "p95": 120.41725,
+          "p99": null
+        }
+      },
+      "S": {
+        "audible_ttfa_ms": {
+          "max": 83.8,
+          "mean": 53.390462662337676,
+          "median": 53.9055,
+          "median_ci95": [
+            44.607,
+            64.04705
+          ],
+          "min": 34.038,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 39.0445,
+          "p95": 70.02275,
+          "p99": 70.94030000000001
+        },
+        "audio_s": {
+          "max": 2.365,
+          "mean": 1.7160064935064994,
+          "median": 1.745,
+          "median_ci95": [
+            1.375,
+            2.085
+          ],
+          "min": 1.235,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 1.245,
+          "p95": 2.2675,
+          "p99": 2.365
+        },
+        "chunk_margin_ms": {
+          "max": 1700.23,
+          "mean": 675.6586776347169,
+          "median": 431.113,
+          "median_ci95": [
+            431.09499999999997,
+            431.1315125
+          ],
+          "min": 108.21300000000001,
+          "n": 2097,
+          "n_prompts": 20,
+          "p05": 120.1858,
+          "p95": 1695.6642000000002,
+          "p99": 1699.7058399999999
+        },
+        "cpu_over_wall": null,
+        "energy": {
+          "active_core_w": 4.6905105091031745,
+          "active_s": 17.422657,
+          "audio_hours_per_kwh": 12934.961458071715,
+          "audio_s": 1057.0600000000004,
+          "blocks_total": 10,
+          "blocks_used": 7,
+          "chars": 15982,
+          "ci_unit": "block",
+          "gross": {
+            "audio_hours_per_kwh": 12934.961458071715,
+            "core_j": 81.721155755,
+            "j_per_1000_chars": 5.113324725003128,
+            "j_per_audio_s": 0.07730985540555878,
+            "j_per_audio_s_ci95": [
+              0.07719165391569388,
+              0.07750255544386529
+            ]
+          },
+          "j_per_1000_chars": 5.113324725003128,
+          "j_per_audio_s": 0.07730985540555878,
+          "j_per_audio_s_ci95": [
+            0.07719165391569388,
+            0.07750255544386529
+          ],
+          "pcore_energy_share": 0.9990977813233449,
+          "pcore_j": 81.647425402
+        },
+        "lead_silence_ms": {
+          "max": 65.0,
+          "mean": 48.53896103896104,
+          "median": 50.0,
+          "median_ci95": [
+            40.0,
+            60.0
+          ],
+          "min": 30.0,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 35.0,
+          "p95": 65.0,
+          "p99": 65.0
+        },
+        "n_accepted": 616,
+        "n_attempted": 880,
+        "rtf_wall": {
+          "max": 0.051551417004048576,
+          "mean": 0.016492559912790843,
+          "median": 0.016087724696356276,
+          "median_ci95": [
+            0.01601864801864802,
+            0.01616626506024096
+          ],
+          "min": 0.015502389078498291,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 0.01568309352517986,
+          "p95": 0.017083963972601278,
+          "p99": 0.033360325342056234
+        },
+        "rtfx_wall": {
+          "max": 64.50618642948352,
+          "mean": 61.38182084957786,
+          "median": 62.15919399213327,
+          "median_ci95": [
+            61.85720673721867,
+            62.42724097788126
+          ],
+          "min": 19.398108880721264,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 58.53442762966781,
+          "p95": 63.76293089038349,
+          "p99": 64.3065371408384
+        },
+        "self_reported": {
+          "compute_ms": {
+            "max": 84.01079200000001,
+            "mean": 28.0190602353896,
+            "median": 27.2716685,
+            "median_ci95": [
+              22.557211,
+              32.589932187500004
+            ],
+            "min": 19.641165,
+            "n": 616,
+            "n_prompts": 20,
+            "p05": 20.142385,
+            "p95": 36.9665295,
+            "p99": 46.2333248500002
+          },
+          "compute_ttfb_ms": {
+            "max": 27.113249,
+            "mean": 4.7130754139610405,
+            "median": 4.4846455,
+            "median_ci95": [
+              4.07173495,
+              4.8993827875
+            ],
+            "min": 3.708875,
+            "n": 616,
+            "n_prompts": 20,
+            "p05": 3.7715002500000003,
+            "p95": 5.54077,
+            "p99": 13.333028450000175
+          },
+          "note": "the adapter's own figures, for comparison only; never a headline",
+          "rtfx_compute": {
+            "max": 65.00842668957566,
+            "mean": 61.84609891494393,
+            "median": 62.632301110042846,
+            "median_ci95": [
+              62.34988763748964,
+              62.89948954952763
+            ],
+            "min": 19.635497124838547,
+            "n": 616,
+            "n_prompts": 20,
+            "p05": 59.045446056316834,
+            "p95": 64.23483061307412,
+            "p99": 64.83361069496374
+          }
+        },
+        "t_first_200ms_audio_ms": {
+          "max": 41.49,
+          "mean": 9.711176948051945,
+          "median": 9.298,
+          "median_ci95": [
+            8.962,
+            9.675
+          ],
+          "min": 8.445,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 8.51975,
+          "p95": 10.85675,
+          "p99": 28.622000000000412
+        },
+        "text_chars": {
+          "max": 39.0,
+          "mean": 25.944805194805195,
+          "median": 28.0,
+          "median_ci95": [
+            19.0,
+            33.0
+          ],
+          "min": 14.0,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 17.0,
+          "p95": 37.5,
+          "p99": 39.0
+        },
+        "ttfa_ms": {
+          "max": 27.726,
+          "mean": 4.851501623376626,
+          "median": 4.609500000000001,
+          "median_ci95": [
+            4.21,
+            5.027
+          ],
+          "min": 3.829,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 3.89275,
+          "p95": 5.70575,
+          "p99": 13.758600000000177
+        },
+        "underruns": 0,
+        "wall_ms": {
+          "max": 84.76,
+          "mean": 28.227003246753227,
+          "median": 27.46,
+          "median_ci95": [
+            22.73,
+            32.795025
+          ],
+          "min": 19.805,
+          "n": 616,
+          "n_prompts": 20,
+          "p05": 20.31075,
+          "p95": 37.1835,
+          "p99": 46.83460000000021
+        }
+      }
+    },
+    "warmups_discarded_per_bucket": 3
+  }
+}

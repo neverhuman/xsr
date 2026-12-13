@@ -28,7 +28,7 @@ Each stage runs on two workers with different seeds and back-ends (an NVIDIA RTX
 Route~B back-propagates a CTC loss (weight 1.5) through an in-house Conformer-CTC recognizer and protects its gradient in the cone projection. According to its training manifest, that recognizer was trained on the LibriSpeech~\cite{panayotov2015librispeech} training partitions only: it contains no Whisper weights, was not distilled from Whisper, and saw no audio or text of our narrator and none of the benchmark's \texttt{dev-clean} prompts. Whisper therefore remains an independent judge, but intelligibility \emph{is} a training target, so \cref{tab:trained_on} labels the benchmark's WER term as indirectly pressured.
 
 \runin{What Training May Not See}
-The benchmark of \cref{sec:protocol} is computed during training for logging only. Its terms never feed $\rho$, trust, early stopping, or checkpoint selection during training, and none of its 40 anchor speakers is our narrator. The v6.1.0 release gate G2 does read the benchmark's prompts (\cref{sec:v61}).
+The benchmark of \cref{sec:protocol} is computed during training for logging only. Its terms never feed $\rho$, trust, early stopping, or checkpoint selection during training, and none of its 40 anchor speakers is our narrator. The v6.1.0 and v6.2.0 release gates G2 do read the benchmark's prompts (\cref{sec:v61,sec:v62}).
 
 \runin{A Gate We Set Wrong}
 In the first Stage~1B runs, the slot that the schedule reserves for an intelligibility check held a threshold on consonant-transport distance instead: at most 6.0\,ms on \texttt{controller\_dev}. At the first evaluation of the two pilot runs that distance was 22 and 35\,ms, so the check could not pass. In both runs $\rho$ began at 0.05, was halved to 0.025 at the step-1,000 audit, and reached the 0.02 floor at step 1,500. The pilot of \cref{sec:pilot} therefore never had more than a 5\% auxiliary budget and could not have earned more, whatever its sentinels did. This is a gate on the trainer and not on the benchmark. The correction refers the check to the run's own first refresh, and the release notes state which gate the released model trained under.
@@ -60,7 +60,7 @@ Each gate below was posted to the project's coordination log before any Stage~3 
   \item \textbf{G2, \texttt{dev\_clean100\_cased} at three seed sets.} A lower composite than v6.0.0 at two of three seed sets with a lower mean, and a held-out sub-score no worse at any. v6.1.0 is lower on both at all three (\cref{tab:v61_gates}). Because these are the benchmark's prompts, G2 is a selection step on the census set: a candidate that failed it would not have shipped, so v6.1.0's census row is not independent of the decision to ship it.
   \item \textbf{G3, integrity.} \texttt{xsr verify}, cross-ISA 0-ULP parity, and a tokenizer identical to v6.0.0's (\cref{sec:engine}).
   \item \textbf{G4, speed.} At least 0.98\x{} the speed of v6.0.0 in paired sessions on both reference cores: \VSixSpeedRatioMThree\x{} on the M3~Ultra and \VSixSpeedRatioZenTwo\x{} on the 3995WX.
-  \item \textbf{G5, the locked test set, read once.} Every receipt gate that v6.0.0 passes must still pass (including the Track~A structural-invariance check), \texttt{UTMOS22} may fall by at most 0.03, WER may rise by at most 0.5\pp, and no failed gate may become unmeasured. Gates kept: \VSixLockedGatesPass; \texttt{UTMOS22} \VSixLockedUtmos{} (v6.0.0: \VSixLockedPrevUtmos); WER \VSixLockedWerPct\% (v6.0.0: \VSixLockedPrevWerPct\%).
+  \item \textbf{G5, the locked test set, read once.} Every receipt gate that v6.0.0 passes must still pass (including the Track~A structural-invariance check), \texttt{UTMOS22} may fall by at most 0.03, WER may rise by at most 0.5\pp, and no failed gate may become unmeasured. v6.1.0 passed: \texttt{UTMOS22} \VSixLockedPrevUtmos{}, WER \VSixLockedPrevWerPct\%, which is 0.48\pp above v6.0.0's against an allowance of 0.5.
   \item \textbf{G6, review.} An independent review of the commit to be merged by a reviewer who did not build it. The pre-registered reviewers were unavailable on the day of release; the project owner substituted a fresh reviewer agent with no part in building the release, before the review ran. This is the second change to a gate, and unlike the first it was made before the gate's result was known.
 \end{itemize}
 
@@ -87,4 +87,53 @@ G2, mean of three & \textbf{0.3660} & 0.3876 & \textbf{0.1335} & 0.1858 & 4.069 
 \end{table*}
 
 \runin{Candidates That Did Not Ship}
-The Stage~3 lead (0.4145 on \texttt{model\_select}) and the same run's step-500 checkpoint (0.4189) failed G1. A minimum-phase harmonic filter (\texttt{hilbert\_logm\_v1}) met the human bands in copy-synthesis but cost about 0.8 in \texttt{UTMOS22} and scored 0.6326 on \texttt{model\_select}. Pairing the lead's acoustic model with the v6.0.0 vocoder restored the vocoder's glottal sub-terms but failed the two-seed screen on physiology, because the acoustic model's jitter and shimmer loss remained. A Stage~3c run that freezes the vocoder bit for bit kept every physiology term at v6.0.0's level at step~250 but regressed onset sharpness at steps 250 and~500; it continues as v6.2 work.
+The Stage~3 lead (0.4145 on \texttt{model\_select}) and the same run's step-500 checkpoint (0.4189) failed G1. A minimum-phase harmonic filter (\texttt{hilbert\_logm\_v1}) met the human bands in copy-synthesis but cost about 0.8 in \texttt{UTMOS22} and scored 0.6326 on \texttt{model\_select}. Pairing the lead's acoustic model with the v6.0.0 vocoder restored the vocoder's glottal sub-terms but failed the two-seed screen on physiology, because the acoustic model's jitter and shimmer loss remained. A Stage~3c run that freezes the vocoder bit for bit kept every physiology term at v6.0.0's level at step~250 but regressed onset sharpness at steps 250 and~500; v6.2.0 does not use it (\cref{sec:v62}).
+
+\subsection{v6.2: A Finer Vocoder Grid, Without Training}
+\label{sec:v62}
+
+\runin{What Changed and What Did Not}
+v6.2.0 trains nothing. The acoustic model, the lexicon, and the out-of-vocabulary model are byte-identical to v6.1.0's. Only the vocoder changes, from the v5 grid (40\,ms window, 10\,ms hop, W1920) to a 30\,ms window with two 5\,ms sub-hops per 10\,ms acoustic frame (\texttt{NSF\_VOCOS\_48K\_V6\_2\_KESTREL\_W1440}, W1440; \cref{sec:model}). The weights come from \texttt{warmstart\_vocos\_v6\_from\_v5} applied to v6.1.0's vocoder: harmonic filter rows interpolated to the finer bin grid, the head's ERB noise rows remapped from the hybrid to the smooth ERB band layout, and identical heads for the two sub-hops. The recipe runs on CPU, is deterministic, and is in \texttt{scripts/warmstart\_v62\_vocoder.py}; it rebuilds the shipped \texttt{vocos.int8.safetensors} byte for byte.
+
+\runin{A Warm-Start Bug}
+The warm-start used to subtract a fixed $0.7$ from the ERB noise bias, an offset calibrated for an earlier W720 grid. At W960 and W1440 it cut the noise path by about 7\,dB, and the untrained W960 and W1440 vocoders rendered 4--5\,dB too dark above 4\,kHz. The fix (PR~\#85) skips the offset for W960 and W1440. With it, the re-gridded vocoder's long-term spectrum is within 0.14\,dB of v6.1.0's below 12\,kHz and within 0.55\,dB above, on both the 118 \texttt{model\_select} clips and the 100 census prompts, and that is the vocoder that shipped. Its pauses are noisier: in frames more than 50\,dB below the clip peak, the median level is $-55.6$\,dB re peak against $-63.7$\,dB for v6.1.0 on the census prompts ($-52.7$ against $-55.2$\,dB on \texttt{model\_select}), while the closure floor inside stop consonants is unchanged ($-61.0$ against $-60.7$\,dB). We have not tested the cause; the room-floor table, copied by index rather than remapped, is the first suspect. Receipts: \texttt{benchmarks/v6/release/v6.2.0/diagnostics/}.
+
+\runin{The Selection Rule, and Its Amendment}
+The rule was posted to the project's coordination log at 20:53~UTC on 2026-12-12, before any v6.2 candidate touched the locked test set. The candidate pool was the Stage~1 vocoder fine-tunes A5a and A5b. A candidate was \emph{eligible} if on \texttt{model\_select} its composite was below v6.1.0's 0.3975, its held-out sub-score at most 0.1609, and its WER at most 4.796\% (v6.1.0's $+\,0.5$\pp). An eligible candidate then had to beat v6.1.0 at all three census seed sets (lower composite, held-out no worse, WER at most $0.5$\pp higher), keep cross-ISA 0-ULP parity, and meet the speed floor, and then be read once on the locked test set. About 20:15~UTC the owner had replaced a planned absolute composite target ($\le 0.3475$) with ``beat v6.1.0 everywhere'', which this rule encodes.
+
+No trained candidate qualified. The Stage~1 vocoder fine-tunes at W960 and W1440 (A5a and A5b) scored 0.471--0.482 on \texttt{model\_select}, with a 100\,Hz frame-clock split between the two sub-hops and lower \texttt{UTMOS22}; a W720 vocoder had been retired earlier. From 20:56~UTC we also scored the zero-training W960 and W1440 vocoders, which were outside the rule's pool. The zero-training W1440 vocoder beat v6.1.0 at all three census seed sets, but on \texttt{model\_select} it missed the held-out and WER clauses (\cref{tab:v62_gates}); its composite, 0.4007, was also above 0.3975, inside both 95\% intervals ($[0.355, 0.491]$ for v6.2.0). \textbf{After seeing those results}, at about 22:00~UTC the project owner amended the rule to non-inferiority on \texttt{model\_select} (composite at most v6.1.0 $+\,0.005 = 0.4025$) moved the held-out and WER clauses to the census, judged at all three seed sets, and admitted the zero-training vocoders to the candidate pool. No other gate changed, and the amended rule is the one v6.2.0 passed. A rule changed after its result is known is weaker evidence than one fixed in advance. The census is also the data that the amended rule uses to judge held-out and WER, so v6.2.0's census row is not independent of the decision to ship it; the locked test (G5) is the comparison that no selection step saw. The record is \nolinkurl{benchmarks/v6/release/v6.2.0/selection_decision.json}.
+
+\runin{Gates}
+\begin{itemize}
+  \item \textbf{G1, \texttt{model\_select} (118 clips).} Amended rule: composite at most 0.4025. v6.2.0 scored 0.4007 and passes; the original clauses on held-out (0.2091 against 0.1609) and WER (5.05\% against 4.30\%) are not met on this split.
+  \item \textbf{G2, \texttt{dev\_clean100\_cased} at three seed sets.} Lower composite, held-out no worse, WER at most $0.5$\pp higher than v6.1.0, at each of the three. v6.2.0 is lower on composite and on held-out and has a lower WER at every set (\cref{tab:v62_gates}).
+  \item \textbf{G3, integrity.} \texttt{xsr verify}, a lexicon and out-of-vocabulary model byte-identical to v6.1.0's, and 0-ULP parity on eight runs (\cref{sec:engine}; \texttt{parity/verify.txt}).
+  \item \textbf{G4, speed.} At least 20\x{} on one 3995WX core and 50\x{} on one M3~Ultra core: \VSixEngineRtfxZenTwo\x{} and \VSixEngineRtfxMThree\x{}, met (\cref{sec:census}).
+  \item \textbf{G5, the locked test set, read once.} Every receipt gate that v6.1.0 passes must still pass, \texttt{UTMOS22} at least 4.081 (v6.1.0's less 0.03), and WER at most 4.592\% (v6.1.0's plus $0.5$\pp). Receipt gates kept (of those v6.1.0 passes): \VSixLockedGatesPass; \texttt{UTMOS22} \VSixLockedUtmos{} (v6.1.0: \VSixLockedPrevUtmos); WER \VSixLockedWerPct\% (v6.1.0: \VSixLockedPrevWerPct\%).
+  \item \textbf{G6, review.} As for v6.1.0, a fresh read-only reviewer agent with no part in building the release reviews the final commit before it merges. The agent that co-produced the candidate also reviews it; that review is not counted as independent.
+\end{itemize}
+
+\begin{table*}[t]
+\centering
+\caption{\ct{v6.2.0 against v6.1.0 at the two scored selection gates.} G1 is the 118-clip \texttt{model\_select} split at the CLI default seed; G2 is the 100-prompt benchmark set at three seed sets (\texttt{default}, $4000{+}i$, $9000{+}i$), frozen scorer \texttt{9518967}. Lower is better except \texttt{UTMOS22}. Source: \texttt{benchmarks/v6/release/v6.2.0/selection\_decision.json}. The census rows of \cref{tab:v6_census} are rendered at the default seed.}
+\label{tab:v62_gates}
+\scriptsize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}Xrrrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Composite} & \multicolumn{2}{c}{Held-out} & \multicolumn{2}{c}{\texttt{UTMOS22}} & \multicolumn{2}{c}{WER (\%)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(l){8-9}
+ & v6.2.0 & v6.1.0 & v6.2.0 & v6.1.0 & v6.2.0 & v6.1.0 & v6.2.0 & v6.1.0 \\
+\midrule
+G1, \texttt{model\_select} & 0.4007 & 0.3975 & 0.2091 & 0.1609 & 4.144 & 4.128 & 5.05 & 4.30 \\
+\midrule
+G2, seed \texttt{default} & \textbf{0.3417} & 0.3669 & \textbf{0.1102} & 0.1189 & 4.111 & 4.092 & 3.019 & 3.125 \\
+G2, seeds $4000{+}i$ & \textbf{0.3417} & 0.3690 & \textbf{0.1291} & 0.1470 & 4.070 & 4.056 & 3.125 & 3.655 \\
+G2, seeds $9000{+}i$ & \textbf{0.3453} & 0.3620 & \textbf{0.1223} & 0.1345 & 4.084 & 4.058 & 3.072 & 3.125 \\
+G2, mean of three & \textbf{0.3429} & 0.3660 & \textbf{0.1205} & 0.1335 & 4.09 & 4.07 & 3.07 & 3.30 \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\runin{Candidates That Did Not Ship}
+Beyond the trained candidates above: a W720 vocoder (retired); W960 and W1440 vocoders at step~0 with the $-0.7$ offset (too dark above 4\,kHz); and a zero-training W960 vocoder, which scored 0.3711 on \texttt{model\_select} but 0.2093 held-out there, and was worse than v6.1.0 on the census held-out sub-score at all three seed sets. A Stage~3 joint fine-tune at W960 was stopped at step~500 and has not been scored; nothing in this report depends on it.

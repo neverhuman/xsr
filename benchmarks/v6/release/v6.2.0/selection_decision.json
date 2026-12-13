@@ -1,0 +1,324 @@
+{
+  "schema": "xsr.selection_decision/v1",
+  "release": "v6.2.0",
+  "decided_utc": "2026-12-12T22:32:09Z",
+  "decision": {
+    "ship_ready": true,
+    "winner_engine_id": "xsr_v6_2_0_int8",
+    "display_name": "XSR v6.2 Kestrel (Pure-Rust INT8, 48 kHz)",
+    "candidate": "w1440_step0_nobias (CPU rebuild)",
+    "description": "v6.1.0's networks, unchanged and untrained, with the vocoder re-gridded from a 40 ms window / 10 ms hop (NSF_VOCOS_48K_V5, W1920) to a 30 ms window with two 5 ms sub-hops per 10 ms frame (NSF_VOCOS_48K_V6_2_KESTREL_W1440). Weights: warmstart_vocos_v6_from_v5 applied to v6.1.0's vocoder_ema (harmonic filter rows interpolated to the new bin grid, ERB noise rows transferred unchanged, both sub-hop heads identical), computed on CPU by scripts/warmstart_v62_vocoder.py. Acoustic model, lexicon and OOV model are byte-identical to v6.1.0.",
+    "bundle_files_sha256": {
+      "MANIFEST.json": "b1abc3613542c1092e136113f477c3094894648e248209d658a78664830f63c5",
+      "acoustic.int8.safetensors": "646dad4755b8652148bf17ee40e35e789fa6abd6905846e7806be0101a316ba9",
+      "arch.json": "9677acb526cf1bb26ba6076759de156aa555c2c22402aef801369cfc8599c409",
+      "lexicon.tsv": "4adc19cd93cc784af96805d7d893e0fbae75e2accb81ea7e91a45aa952335c65",
+      "oov_g2p.safetensors": "dd8cab3f781858ffbeb57f7e526b37aebe0dd90958c91cea88b2920ee9c5db0c",
+      "provenance.json": "a9002ec199714fc5c03f1ef686d26db5018b92a86b118a60e759498b2581a88f",
+      "vocos.int8.safetensors": "59a4f899662a42884a51469bab265378744bea348000655210bce65b14b6b6c2"
+    },
+    "source_checkpoint": {
+      "path": "xbabe1:/mnt/jope-build-native/xsr-v6/runs/s3_v61_kestrel_slm_4090/interp/wise_a05_kestrel_lead.pt",
+      "sha256": "80822cd4e25feac7d96fa388ab796d50dbafdf207365b399d3af922a5cfb9a66",
+      "note": "the v6.1.0 source checkpoint; acoustic `ema` and vocoder `vocoder_ema` both come from it"
+    },
+    "vocoder_recipe": {
+      "script": "scripts/warmstart_v62_vocoder.py --source wise_a05_kestrel_lead.pt --out w1440_v620.pt",
+      "warmstart_code": "python/xsr/xsr/models/vocos.py warmstart_vocos_v6_from_v5 at main f2357ba (PR #85: no step-0 ERB noise offset for W960/W1440)",
+      "output_sha256": "cff2b53d9eaf0a5341633ee691556a47d958a4f2192a32ecedf803997e314178",
+      "stats": {
+        "exact": 88,
+        "partial": 2,
+        "fresh": 0
+      },
+      "export": "scripts/export_v6_safetensors.py --arch v5 --bundle-schema xsr.bundle/v5 --acoustic-ckpt wise_a05_kestrel_lead.pt --vocoder-ckpt w1440_v620.pt --weights ema --allow-custom-preset --lexicon/--oov-g2p from models/xsr-v6.1.0-jenny-48k --name xsr_v6_2_0_int8",
+      "reproduced": "vocos.int8.safetensors 59a4f899\u2026 rebuilt byte-identically by the script + export (xbabe0, 2026-12-12)",
+      "gpu_original": "The candidate first scored, w1440_step0_nobias.pt (sha256 0370bf26\u2026, xsr_agy), was made on CUDA with the pre-PR-#85 code (-0.7 ERB offset) and the offset added back. It differs from the CPU rebuild by float rounding only (head.weight max |d| 3.0e-8, head.bias 6.0e-8; 118 model_select renders within 1 LSB, SNR >= 113 dB). v6.2.0 ships the CPU rebuild; every gate below was re-run on its bytes."
+    },
+    "conditional_on": [
+      "G5 locked test (run once, after this file)",
+      "G6 independent review"
+    ]
+  },
+  "gate_amendment": {
+    "gate": "G1 (model_select, 118 clips, default seed) and the candidate pool",
+    "pre_registered_rule": "2026-12-12T20:53Z (coordination log): eligible = composite < 0.3975 AND held-out <= 0.1609 AND WER <= 4.796% on model_select, among the A5a/A5b 1000-step checkpoints; the lowest-composite eligible checkpoint must then beat v6.1.0 on dev_clean100 at all three seed sets (composite lower, held-out not worse, WER <= v6.1.0 + 0.5 pp), pass G3 parity and G4 speed (>= 20x 3995WX core, >= 50x M3 Ultra core)",
+    "earlier_owner_change": "2026-12-12 ~20:15Z: the owner replaced the plan's Gate C (composite <= 0.3475) with 'beat v6.1 everywhere', which the 20:53Z rule encodes",
+    "amended_rule": "model_select composite <= v6.1.0 + 0.005 = 0.4025 (non-inferiority); the model_select held-out and WER clauses are replaced by held-out and WER on dev_clean100 at all three seed sets (unchanged clauses); candidate pool extended to the zero-training step-0 W960/W1440 vocoders (xsr_agy, 21:06Z)",
+    "decided_by": "project owner (user), 2026-12-12 ~22:00Z, after this candidate's model_select and dev_clean100 results were known (question and answer recorded in the coordination log at 22:02Z)",
+    "reason": "The candidate beats v6.1.0 at all three dev_clean100 seed sets on composite, held-out, UTMOS22 and WER, and is within the 95% interval on model_select (0.4007 vs 0.3975), where it fails the held-out and WER clauses (held-out 0.2091 vs 0.1609; WER 5.05% vs 4.30%, a few words on 118 clips). No trained candidate met the pre-registered rule (A5a/A5b 0.471-0.482).",
+    "other_gates_changed": false,
+    "timeline": "G5 rule and selection rule posted 20:53Z, before any v6.2 locked-test read; step-0 nobias candidates scored 21:13-21:53Z; owner decision ~22:00Z; CPU rebuild re-scored 22:03-22:45Z"
+  },
+  "evidence": {
+    "G1_model_select": {
+      "candidate": {
+        "receipt": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/ms_w1440_cpu/w1440_cpu.json",
+        "receipt_sha256": "c90f101d1e47a096edf9335146826cba3c47b8be6c413a6dd5876ea463b80914",
+        "composite": 0.4007,
+        "composite_ci95": [
+          0.355,
+          0.4908
+        ],
+        "heldout": 0.2091,
+        "heldout_ci95": [
+          0.0833,
+          0.3977
+        ],
+        "utmos22_mean": 4.1436,
+        "wer_pct": 5.048,
+        "n_clips": 118
+      },
+      "v6_1_0": {
+        "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/ms_w05/engines/xsr_v61_wise05_int8.json",
+        "receipt_sha256": "85d4389b44c66decfbf215dc9ac42197b68792cc5552d6f6ba2305687c46b061",
+        "composite": 0.3975,
+        "composite_ci95": [
+          0.3649,
+          0.4673
+        ],
+        "heldout": 0.1609,
+        "heldout_ci95": [
+          0.0859,
+          0.3143
+        ],
+        "utmos22_mean": 4.128,
+        "wer_pct": 4.296
+      },
+      "composite_delta": 0.0032,
+      "pre_registered_rule_pass": false,
+      "amended_rule_pass": true,
+      "noninferiority_bound": 0.4025
+    },
+    "G2_dev_clean100_three_seeds": {
+      "rule": "at each of default, 4000+i, 9000+i: composite lower than v6.1.0, held-out not worse, WER <= v6.1.0 + 0.5 pp",
+      "seeds": {
+        "default": {
+          "candidate": {
+            "receipt": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/dev_w1440_cpu_default/w1440_cpu.json",
+            "receipt_sha256": "e2489b8847679164d8bebf33b0d9b165b6c3f18ac4f9c360ac00fd7e07feba2f",
+            "composite": 0.3417,
+            "composite_ci95": [
+              0.3315,
+              0.3671
+            ],
+            "heldout": 0.1102,
+            "heldout_ci95": [
+              0.0931,
+              0.1534
+            ],
+            "utmos22_mean": 4.1107,
+            "wer_pct": 3.019,
+            "n_clips": 100
+          },
+          "v6_1_0": {
+            "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_default/engines/xsr_v61_wise05_int8.json",
+            "receipt_sha256": "7c1fd106e750d0614713a38024612f82b444558b0d769066247f6da4753f8964",
+            "composite": 0.3669,
+            "heldout": 0.1189,
+            "utmos22_mean": 4.0919,
+            "wer_pct": 3.125
+          },
+          "composite_better": true,
+          "heldout_not_worse": true,
+          "wer_within_0_5pp": true
+        },
+        "4000": {
+          "candidate": {
+            "receipt": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/dev_w1440_cpu_4000/w1440_cpu.json",
+            "receipt_sha256": "1ab72cb1a75492f6af37fea6ca4da2092597bb04d4b4347ce146bdf04a89fcc4",
+            "composite": 0.3417,
+            "composite_ci95": [
+              0.3322,
+              0.3633
+            ],
+            "heldout": 0.1291,
+            "heldout_ci95": [
+              0.1085,
+              0.1735
+            ],
+            "utmos22_mean": 4.0697,
+            "wer_pct": 3.125,
+            "n_clips": 100
+          },
+          "v6_1_0": {
+            "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_4000/engines/xsr_v61_wise05_int8.json",
+            "receipt_sha256": "53a379185e455698c0e8635d17ec8f5675b9339147d7b0dbaffbe15893d90f19",
+            "composite": 0.369,
+            "heldout": 0.147,
+            "utmos22_mean": 4.0556,
+            "wer_pct": 3.655
+          },
+          "composite_better": true,
+          "heldout_not_worse": true,
+          "wer_within_0_5pp": true
+        },
+        "9000": {
+          "candidate": {
+            "receipt": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/dev_w1440_cpu_9000/w1440_cpu.json",
+            "receipt_sha256": "6ee651b01774b370e00b02ac57a49bb7c213582e31b2f12675996af672ba77ed",
+            "composite": 0.3453,
+            "composite_ci95": [
+              0.3306,
+              0.3663
+            ],
+            "heldout": 0.1223,
+            "heldout_ci95": [
+              0.1035,
+              0.1748
+            ],
+            "utmos22_mean": 4.0844,
+            "wer_pct": 3.072,
+            "n_clips": 100
+          },
+          "v6_1_0": {
+            "receipt": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_9000/engines/xsr_v61_wise05_int8.json",
+            "receipt_sha256": "06d6d33a8e23e07f4efbc6b9cb8f74fec965e700919036afa1bd98e095bd950d",
+            "composite": 0.362,
+            "heldout": 0.1345,
+            "utmos22_mean": 4.058,
+            "wer_pct": 3.125
+          },
+          "composite_better": true,
+          "heldout_not_worse": true,
+          "wer_within_0_5pp": true
+        }
+      },
+      "better_on": 3,
+      "mean_composite_delta": -0.0231,
+      "pass": true
+    },
+    "G3_parity": {
+      "digest_list_sha256": "376ab226d11a9062e7c1316532ffe5c82a2b7773138729a8026c29e8da8484b7",
+      "runs": {
+        "x86.avx2": {
+          "where": "x86-64 (3995WX), glibc build, xsr speak --isa avx2",
+          "file": "x86.avx2.sha",
+          "identical_to_x86_avx2": "10/10"
+        },
+        "x86.scalar": {
+          "where": "x86-64 (3995WX), glibc build, xsr speak --isa scalar",
+          "file": "x86.scalar.sha",
+          "identical_to_x86_avx2": "10/10"
+        },
+        "x86.stream": {
+          "where": "x86-64 (3995WX), glibc build, xsr stream (dispatched ISA)",
+          "file": "x86.stream.sha",
+          "identical_to_x86_avx2": "10/10"
+        },
+        "x86_musl.avx2": {
+          "where": "x86-64 (3995WX), static musl build (x86_64-unknown-linux-musl), xsr speak --isa avx2",
+          "file": "x86_musl.avx2.sha",
+          "identical_to_x86_avx2": "10/10"
+        },
+        "x86_musl.scalar": {
+          "where": "x86-64 (3995WX), static musl build, xsr speak --isa scalar",
+          "file": "x86_musl.scalar.sha",
+          "identical_to_x86_avx2": "10/10"
+        },
+        "arm.neon": {
+          "where": "Apple M3 Ultra (AArch64), xsr speak --isa neon",
+          "file": "arm.neon.sha",
+          "identical_to_x86_avx2": "10/10"
+        },
+        "arm.scalar": {
+          "where": "Apple M3 Ultra (AArch64), xsr speak --isa scalar",
+          "file": "arm.scalar.sha",
+          "identical_to_x86_avx2": "10/10"
+        },
+        "arm.stream": {
+          "where": "Apple M3 Ultra (AArch64), xsr stream (dispatched ISA)",
+          "file": "arm.stream.sha",
+          "identical_to_x86_avx2": "10/10"
+        }
+      },
+      "pass": true
+    },
+    "G4_speed": {
+      "3995wx": {
+        "v6_2_0_rtfx": 26.962,
+        "v6_1_0_rtfx": 29.4717,
+        "ratio": 0.9148,
+        "floor": 20.0,
+        "pass": true
+      },
+      "m3u": {
+        "v6_2_0_rtfx": 61.392,
+        "v6_1_0_rtfx": 71.1553,
+        "ratio": 0.8628,
+        "floor": 50.0,
+        "pass": true
+      }
+    },
+    "other_candidates_G1": {
+      "w960_step0_nobias (W960, zero training)": "0.3711, held-out 0.2093 (fails held-out); dev_clean100 0.3786 / 0.3651 / 0.3696, held-out 0.1615 / 0.1787 / 0.1751 (fails dev)",
+      "w1440_step0 / w960_step0 (pre-PR-#85 -0.7 offset)": "rejected on the 118-clip spectrum screen (LTAS -4 to -5 dB above 4 kHz); not fully scored",
+      "A5a s1000 (W960, Stage 1 trained)": "0.4818, held-out 0.2992",
+      "A5a s2000": "0.4752, held-out 0.3491",
+      "A5b s2000 (W1440, Stage 1 trained)": "0.4710, held-out 0.3019",
+      "s3_v62_w960_slm_4090 (Stage 3)": "not scored for v6.2 (scoring stopped at the owner's decision)"
+    }
+  },
+  "held_out_judges_never_trained_on": [
+    "UTMOS22",
+    "Whisper-v3-turbo WER",
+    "frozen sentinel (term_tile)",
+    "PCT"
+  ],
+  "pct_held_out_of_training": true,
+  "training_in_this_release": "none (vocoder re-gridded from v6.1.0 weights; acoustic byte-identical)",
+  "locked_test_touched_before_decision": false,
+  "authors": {
+    "vocoder_regrid_and_fix": "xsr_agy",
+    "gated": "xsr_claude",
+    "independent_review": "pending (xsr_agy, G6)"
+  },
+  "gate_results": {
+    "G5": {
+      "status": "PASS",
+      "kept_pass": "23/23",
+      "utmos22_test_153": 4.1338,
+      "wer_test_153_pct": 3.996,
+      "v6_1_0": {
+        "utmos22_test_153": 4.111,
+        "wer_test_153_pct": 4.092
+      },
+      "rule_pre_registered_utc": "2026-12-12T20:53Z",
+      "receipt": "models/xsr-v6.2.0-jenny-48k/hsi_v6_receipt.json",
+      "receipt_sha256": "15f0b185613a439da14cfadfb5f66f43dcbb04b1ef9bb995288d190049dcf122",
+      "evaluation": "benchmarks/v6/release/v6.2.0/g5_locked_test.json",
+      "evaluation_sha256": "9c9b29025e09f6755ed5ae76077c22a659d686555b5e1088002ed29f8a909d03",
+      "run_after_selection_decision": true,
+      "status_changes_outside_kept_gates": [
+        {
+          "gate": "v6.d3_stop_rise20_ms",
+          "v6_1_0": "FAIL",
+          "v6_2_0": "PASS",
+          "observed": 4.364
+        }
+      ]
+    },
+    "G6": {
+      "status": "recorded on PR #86 (review of the exact merged SHA; merge only with gh pr merge --match-head-commit on the approved SHA)",
+      "rule": "independent review of the final pushed commit before merge, as for v6.1.0: a fresh read-only reviewer agent with no part in building the release",
+      "not_independent": "xsr_agy co-produced the candidate (PR #85 warm-start fix, the original step-0 checkpoint); its review is recorded but not counted as the independent review. authors.independent_review below names xsr_agy and is superseded by this entry."
+    }
+  },
+  "errata_after_decision": [
+    {
+      "field": "decision.description",
+      "says": "ERB noise rows transferred unchanged",
+      "correct": "warmstart_vocos_v6_from_v5 remaps the head's 96 ERB noise rows (weight and bias) from v6.1.0's hybrid ERB-96 layout to the smooth ERB-96 layout that XsrVocos uses when stft_sub_hops > 1 (erb_xfer, vocos.py); the 96-entry room_floor_log has the same shape and is copied by index, not remapped. The shipped bytes are unchanged; only the description was wrong.",
+      "found_by": "G6 reviewer, 2026-12-12T23:20Z"
+    },
+    {
+      "field": "gate_amendment.amended_rule (pool extension attributed to 'xsr_agy, 21:06Z')",
+      "correct": "the untrained step-0 W960/W1440 vocoders were outside the 20:53Z rule's pool (the A5a/A5b fine-tunes); xsr_claude scored them from 20:56Z, xsr_agy's no-offset versions from 21:13Z; the owner's ~22:00Z amendment admitted them to the pool"
+    },
+    {
+      "field": "gate_amendment.timeline ('CPU rebuild re-scored 22:03-22:45Z')",
+      "correct": "every G1/G2 receipt cited in evidence was complete by 22:31Z (copied to the evidence directory 22:29-22:31Z), before decided_utc 22:32:09Z; '22:45Z' was an estimate written before scoring ended. The release-id census receipt benchmarks/v6/engines/xsr_v6_2_0_int8.json was assembled at 22:35Z from the same WAVs. Copies of the G1/G2 receipts: benchmarks/v6/release/v6.2.0/selection/ (sha256-verified)."
+    }
+  ],
+  "post_decision_note": "gate_results was appended after G5 ran; every other field is unchanged from the pre-G5 file (sha256 bb76be55bbe11ad2f7983f28296a3ef55152f5fd1cfef5576555ec188f0f748e)."
+}

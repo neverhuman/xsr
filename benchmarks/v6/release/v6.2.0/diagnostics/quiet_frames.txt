@@ -1,0 +1,6 @@
+model_select_default clips 118
+  ref   frac_quiet(<-50dB) 0.0207  median_quiet_rel  -55.15 dB  frac<-80dB 0.0000  p5_rel  -32.68 dB  frac_samples<1LSB 0.0080
+  test  frac_quiet(<-50dB) 0.0176  median_quiet_rel  -52.69 dB  frac<-80dB 0.0000  p5_rel  -31.24 dB  frac_samples<1LSB 0.0046
+dev_clean100_default clips 100
+  ref   frac_quiet(<-50dB) 0.0644  median_quiet_rel  -63.68 dB  frac<-80dB 0.0000  p5_rel  -51.66 dB  frac_samples<1LSB 0.0107
+  test  frac_quiet(<-50dB) 0.0629  median_quiet_rel  -55.55 dB  frac<-80dB 0.0000  p5_rel  -48.36 dB  frac_samples<1LSB 0.0041

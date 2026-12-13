@@ -1,0 +1,9 @@
+clips: 118  ref: v61
+band LTAS (test - ref, dB): 50-1k  1-2k  2-4k  4-8k  8-12k  12-20k
+  w1440_cpu                           -0.11   +0.04   -0.08   -0.09   -0.01   +0.47
+harmonic-to-interharmonic ratio, voiced frames (dB):
+  ref v61                            50-1000: 30.86  1000-2000: 11.22  2000-4000:  5.24  4000-8000:  3.30
+  w1440_cpu                          50-1000: 30.61  1000-2000: 11.19  2000-4000:  5.32  4000-8000:  3.50
+noise floor in frames >50 dB below clip peak (frame energy dB):
+  ref                                  -3.85
+  w1440_cpu                            -1.32

@@ -1,0 +1,9 @@
+# xsr verify on models/xsr-v6.2.0-jenny-48k (G3 integrity check)
+# binary: xsr 6.1.0, sha256 442682869e1152a7e5403622a01dd1af404a818a7aa36eff3d4f105f2e68d47e, built from main 01f7315 (same Rust sources as v6.2.0 except the version string)
+$ xsr verify --model models/xsr-v6.2.0-jenny-48k
+OK: xsr.bundle/v5 (int8, 6 files verified)
+# exit 0
+# lexicon.tsv / oov_g2p.safetensors / acoustic.int8.safetensors vs models/xsr-v6.1.0-jenny-48k:
+lexicon.tsv identical (4adc19cd93cc784af96805d7d893e0fbae75e2accb81ea7e91a45aa952335c65)
+oov_g2p.safetensors identical (dd8cab3f781858ffbeb57f7e526b37aebe0dd90958c91cea88b2920ee9c5db0c)
+acoustic.int8.safetensors identical (646dad4755b8652148bf17ee40e35e789fa6abd6905846e7806be0101a316ba9)

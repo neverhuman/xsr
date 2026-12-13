@@ -1,0 +1,63 @@
+{
+  "schema": "xsr.selection_receipts_index/v1",
+  "release": "v6.2.0",
+  "note": "Copies of the G1/G2 score receipts cited by ../selection_decision.json (sha256 verified equal at copy time). Frozen scorer 9518967. v6_2_0 = the CPU-rebuilt candidate (engine label w1440_cpu), byte-identical bundle to models/xsr-v6.2.0-jenny-48k; v6_1_0 = the shipped v6.1.0 weights (engine label xsr_v61_wise05_int8).",
+  "receipts": [
+    {
+      "file": "g1_model_select.v6_2_0.json",
+      "sha256": "c90f101d1e47a096edf9335146826cba3c47b8be6c413a6dd5876ea463b80914",
+      "cited_in_selection_decision_as": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/ms_w1440_cpu/w1440_cpu.json",
+      "clips": "g1_model_select.v6_2_0.clips.json",
+      "clips_sha256": "20660eb90547e158d275e997bbde431a8e42b41cdacf7490170c1e1a36263bdd"
+    },
+    {
+      "file": "g1_model_select.v6_1_0.json",
+      "sha256": "85d4389b44c66decfbf215dc9ac42197b68792cc5552d6f6ba2305687c46b061",
+      "cited_in_selection_decision_as": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/ms_w05/engines/xsr_v61_wise05_int8.json",
+      "clips": "g1_model_select.v6_1_0.clips.json",
+      "clips_sha256": "db00f5f35ed061a6e1f31dd978c0b985d5af9f6be2f57d6423fbd8b12747822d"
+    },
+    {
+      "file": "g2_dev_clean100_default.v6_2_0.json",
+      "sha256": "e2489b8847679164d8bebf33b0d9b165b6c3f18ac4f9c360ac00fd7e07feba2f",
+      "cited_in_selection_decision_as": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/dev_w1440_cpu_default/w1440_cpu.json",
+      "clips": "g2_dev_clean100_default.v6_2_0.clips.json",
+      "clips_sha256": "b017048a33bc53bb7c5e1eced806793798776dd17319449e23213ee96c915bf0"
+    },
+    {
+      "file": "g2_dev_clean100_default.v6_1_0.json",
+      "sha256": "7c1fd106e750d0614713a38024612f82b444558b0d769066247f6da4753f8964",
+      "cited_in_selection_decision_as": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_default/engines/xsr_v61_wise05_int8.json",
+      "clips": "g2_dev_clean100_default.v6_1_0.clips.json",
+      "clips_sha256": "2569d2ecd019a1fbeb17686f4a01067c5eb92a8159145fb02723205ed3542a2f"
+    },
+    {
+      "file": "g2_dev_clean100_4000.v6_2_0.json",
+      "sha256": "1ab72cb1a75492f6af37fea6ca4da2092597bb04d4b4347ce146bdf04a89fcc4",
+      "cited_in_selection_decision_as": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/dev_w1440_cpu_4000/w1440_cpu.json",
+      "clips": "g2_dev_clean100_4000.v6_2_0.clips.json",
+      "clips_sha256": "1a5f826e472965fb360fe7a43928ec8424d510e4f1a1a725e26f3e6fb1df9ff5"
+    },
+    {
+      "file": "g2_dev_clean100_4000.v6_1_0.json",
+      "sha256": "53a379185e455698c0e8635d17ec8f5675b9339147d7b0dbaffbe15893d90f19",
+      "cited_in_selection_decision_as": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_4000/engines/xsr_v61_wise05_int8.json",
+      "clips": "g2_dev_clean100_4000.v6_1_0.clips.json",
+      "clips_sha256": "c4011a6fef5ed1b8a11a79c4867f1df212e53887fc176d47bb750595e919166a"
+    },
+    {
+      "file": "g2_dev_clean100_9000.v6_2_0.json",
+      "sha256": "6ee651b01774b370e00b02ac57a49bb7c213582e31b2f12675996af672ba77ed",
+      "cited_in_selection_decision_as": "xbabe3:/home/ubuntu/xsr-v62-evidence/scores/dev_w1440_cpu_9000/w1440_cpu.json",
+      "clips": "g2_dev_clean100_9000.v6_2_0.clips.json",
+      "clips_sha256": "b1f586b0de5efeb584960ec8d1ab8e5f350b3918b7625a430b97bd4e92a1804d"
+    },
+    {
+      "file": "g2_dev_clean100_9000.v6_1_0.json",
+      "sha256": "06d6d33a8e23e07f4efbc6b9cb8f74fec965e700919036afa1bd98e095bd950d",
+      "cited_in_selection_decision_as": "/mnt/xbabe3-external/xsr/v6_studio/v61_release/scores/dev_w05_9000/engines/xsr_v61_wise05_int8.json",
+      "clips": "g2_dev_clean100_9000.v6_1_0.clips.json",
+      "clips_sha256": "0c903057fd13ff510ecc2f9138c68f560957fa1e56407be258430fc4918b46e4"
+    }
+  ]
+}

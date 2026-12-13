@@ -1,0 +1,86 @@
+{
+  "schema": "xsr.release_diagnostics/v1",
+  "release": "v6.2.0",
+  "status": "diagnostic only; not a gate, not part of the composite",
+  "inputs": {
+    "renders": "Rust INT8 renders at the CLI default seed; model_select_default/* are the 118 G1 clips, dev_clean100_default/* the census renders. v61 = models/xsr-v6.1.0-jenny-48k, w1440_cpu / xsr_v6_2_0_int8 = models/xsr-v6.2.0-jenny-48k (same bytes; the dev set was rendered under the release id).",
+    "wav_sets": {
+      "model_select_default/v61": {
+        "n_wavs": 118,
+        "sha256_of_sorted_sha256sum_list": "1a5b26868f59ec90bea62701f708aa1b912de26fb6359dabd04fb9c5495b62fb"
+      },
+      "model_select_default/w1440_cpu": {
+        "n_wavs": 118,
+        "sha256_of_sorted_sha256sum_list": "74c291fa731e1f0efc2b8606c7eef14866f210cd11966eb5e6bf64121cce45f1"
+      },
+      "dev_clean100_default/v61": {
+        "n_wavs": 100,
+        "sha256_of_sorted_sha256sum_list": "d1b5c468fad5764b0230ca4174be13714c0bea3c8d073aa414951565130de6f1"
+      },
+      "dev_clean100_default/xsr_v6_2_0_int8": {
+        "n_wavs": 100,
+        "sha256_of_sorted_sha256sum_list": "4942d9ebdf08a43afd3ad7fab5257b3f55e5614f36890449bbbee66e76f93fbd"
+      }
+    }
+  },
+  "ltas_hir": {
+    "script": "scripts/voc_harmonicity_diag.py",
+    "script_sha256": "8295f31c540f6e3f03e0932134c9fd4fa607a83611586f2926d86ce9d131a361",
+    "command": "python3 scripts/voc_harmonicity_diag.py <v61 dir> <v6.2.0 dir>",
+    "model_select": "ltas_hir_model_select.txt",
+    "dev_clean100_default": "ltas_hir_dev_clean100_default.txt",
+    "band_ltas_db_v620_minus_v610": {
+      "bands_hz": [
+        "50-1k",
+        "1-2k",
+        "2-4k",
+        "4-8k",
+        "8-12k",
+        "12-20k"
+      ],
+      "model_select": [
+        -0.11,
+        0.04,
+        -0.08,
+        -0.09,
+        -0.01,
+        0.47
+      ],
+      "dev_clean100_default": [
+        -0.12,
+        0.03,
+        -0.14,
+        -0.08,
+        -0.03,
+        0.55
+      ]
+    }
+  },
+  "quiet_frames": {
+    "script": "quiet_frames.py (this directory; uses frames() from scripts/voc_harmonicity_diag.py)",
+    "script_sha256": "6ff6a1809eace8b9d35c74003bb5c32421d7d4061804928c50f61fc4b2a206a5",
+    "definition": "per clip: 4096-point Hann frames, hop 480; frame level in dB relative to the clip's loudest frame; 'quiet' = more than 50 dB below it. median_quiet_rel = median over clips of the per-clip median quiet-frame level.",
+    "output": "quiet_frames.txt",
+    "median_quiet_rel_db": {
+      "model_select": {
+        "v6_1_0": -55.15,
+        "v6_2_0": -52.69
+      },
+      "dev_clean100_default": {
+        "v6_1_0": -63.68,
+        "v6_2_0": -55.55
+      }
+    },
+    "frac_samples_below_1_lsb": {
+      "model_select": {
+        "v6_1_0": 0.008,
+        "v6_2_0": 0.0046
+      },
+      "dev_clean100_default": {
+        "v6_1_0": 0.0107,
+        "v6_2_0": 0.0041
+      }
+    },
+    "reading": "v6.2.0's quietest frames (pauses, leading and trailing silence) are louder than v6.1.0's; cause untested. Candidate: warmstart_vocos_v6_from_v5 copies the 96-entry room_floor_log by index (same shape) while it remaps the head's ERB rows from the hybrid to the smooth ERB layout."
+  }
+}

@@ -4,8 +4,38 @@ All notable changes to **XSR** are documented in this file.
 
 ## [Unreleased]
 
-### CI
+## [6.2.0] — 2026-12-13 ("Kestrel")
+
+### Same networks, a finer vocoder grid
+- **`models/xsr-v6.2.0-jenny-48k/`** (58.2 MiB INT8, `xsr.bundle/v5`): v6.1.0's acoustic model, lexicon and OOV model byte-identical, with no new training. The vocoder is v6.1.0's, re-gridded from one 40 ms window per 10 ms frame (`NSF_VOCOS_48K_V5`, W1920) to a 30 ms window with two 5 ms sub-hops (`NSF_VOCOS_48K_V6_2_KESTREL_W1440`) by `warmstart_vocos_v6_from_v5`: harmonic rows interpolated, the head's 96 noise-band rows remapped from the hybrid to the smooth ERB band layout, sub-hop heads identical (`room_floor_log`, same shape, is copied by index). Vocoder 3.91 M → 4.16 M parameters.
+- **Rebuilt from code:** `scripts/warmstart_v62_vocoder.py` (CPU, deterministic) plus `scripts/export_v6_safetensors.py` rebuild `vocos.int8.safetensors` (`59a4f899…`) byte for byte from v6.1.0's source checkpoint (`80822cd4…`).
+- **Census (`dev_clean100_cased`, default seed, frozen scorer `9518967`):** composite **0.3417** [0.3315, 0.3671] (v6.1.0 0.3669), held-out **0.1102** [0.0931, 0.1534] (0.1189), UTMOS22 **4.1107** (4.0919), WER **3.019%** (3.125%), onset rise20 **5.08 ms** (5.50 ms) with 162 detected releases and closure floor −61.0 dB (−60.7 dB), `maxTile` 23.82% (24.25%); 12 kHz air ridge 9.31 dB (8.91 dB, outside the composite). Rank 18 of 31; v6.1.0 is now listed as an earlier release.
+- **Three seed sets:** composite lower at all three (mean 0.3429 vs 0.3660), held-out lower at all three (mean 0.1205 vs 0.1335), WER lower at all three (mean 3.072% vs 3.302%), UTMOS22 higher at all three (mean 4.088 vs 4.069).
+- **Model-selection split (118 clips):** composite 0.4007 [0.355, 0.491] (v6.1.0 0.3975), held-out 0.2091 (0.1609), UTMOS22 4.144 (4.128), WER 5.05% (4.30%).
+- **Locked test (`test_153`, read once after selection):** **PASS**: 23/23 v6.1.0 receipt gates kept; outside those, `v6.d3_stop_rise20_ms` FAIL → PASS, UTMOS22 4.134 (v6.1.0 4.111; floor 4.081), WER 3.996% (4.092%; ceiling 4.592%). The receipt's own fail-closed verdict stays false, as for v6.1.0, because of absolute gates neither release passes (24 PASS / 13 FAIL / 3 MISSING vs 23 / 14 / 3) (`benchmarks/v6/release/v6.2.0/g5_locked_test.json`; receipt `models/xsr-v6.2.0-jenny-48k/hsi_v6_receipt.json`).
+- **Speed and energy, paired A-B-A-B-A-B with v6.1.0 in one sitting per machine (valid sessions only):** one M3 Ultra core **61.4×** RT (v6.1.0 71.2×; 0.863×), 9.65 ms compute TTFA, 0.0799 J/audio-s (0.0667); one 3995WX core **27.0×** RT (29.5×; 0.915×), 22.17 ms compute TTFA, 0.318 J/audio-s (0.281). Slower because the vocoder synthesises two sub-hops per frame; above the release floor (20× / 50×). Receipts: `benchmarks/v6/release/v6.2.0/speed/`.
+- **Spectrum and pauses (diagnostic, `benchmarks/v6/release/v6.2.0/diagnostics/`):** long-term spectrum within 0.14 dB of v6.1.0 below 12 kHz (+0.47 / +0.55 dB at 12–20 kHz on model_select / census). Pauses are noisier: median level of frames more than 50 dB below the clip peak −55.6 dB re peak vs −63.7 dB (census), −52.7 vs −55.2 dB (model_select); cause untested (first suspect: `room_floor_log` copied by index, not remapped).
+- **0-ULP parity:** 10 sentences SHA-256-identical in eight runs: x86-64 glibc AVX2, scalar, streaming; x86-64 static musl AVX2, scalar; M3 Ultra NEON, scalar, streaming (digest list `376ab226d11a…`; `benchmarks/v6/release/v6.2.0/parity/`, with `xsr verify` and byte-identity in `parity/verify.txt`). G1/G2 score receipts for both versions are in `benchmarks/v6/release/v6.2.0/selection/`.
+
+### Fixed
+- **Warm-start noise bias (#85):** `warmstart_vocos_v6_from_v5` subtracted 0.7 from the ERB noise bias for every window ≥ 720 samples, a calibration tuned for W720; at W960/W1440 it cut the noise path by about 7 dB (4–5 dB too dark above 4 kHz at step 0). It now applies only below 960 samples; `python/xsr/tests/test_v62_warmstart_nobias.py` pins both cases. The Stage 3 trainer gains a sub-hop env-clock guard for multi-sub-hop vocoders.
+
+### How it was selected (disclosed rule change)
+- The selection rule and G5's rule were posted to the coordination log at 2026-12-12 20:53 UTC, before any v6.2 locked-test read; the owner had earlier (~20:15 UTC) replaced the plan's absolute target (composite ≤ 0.3475) with "beat v6.1 everywhere". **G1** (model_select): composite < 0.3975, held-out ≤ 0.1609, WER ≤ 4.796%; **G2**: at all three census seed sets composite lower, held-out no worse, WER ≤ +0.5 pp; **G3** parity; **G4** ≥ 20× (3995WX core) and ≥ 50× (M3 Ultra core); **G5** locked test once (23 v6.1.0 gates kept, UTMOS22 ≥ 4.081, WER ≤ 4.592%); **G6** review.
+- No trained candidate passed G1 (Stage 1 vocoder fine-tunes A5a W960 / A5b W1440: 0.471–0.482). The untrained W1440 candidate passed G2 3/3 but failed all three G1 clauses (composite 0.4007, inside the 95% interval; held-out 0.2091; WER 5.05%). The untrained grids were outside the 20:53 UTC rule's pool (the A5a/A5b fine-tunes) and were scored from 20:56 UTC. **After seeing these results the project owner (~22:00 UTC) replaced G1 with non-inferiority** (composite ≤ 0.4025), with held-out and WER judged at G2's three census seed sets instead, and admitted the untrained step-0 grids to the candidate pool. No other gate changed. Decision, amendment and receipts: `benchmarks/v6/release/v6.2.0/selection_decision.json`. The census prompts are G2's selection set, so the v6.2.0 census row is not independent of the decision to ship it. **G6:** the exact merged commit was reviewed on PR #86 by a fresh read-only reviewer with no part in the build, as for v6.1.0; the co-producing agent's review is recorded there but not counted as independent.
+
+### Negative results (not shipped)
+- Stage 1 vocoder fine-tunes on the new grids (A5a W960, A5b W1440; 1–2k steps): composite 0.471–0.482; a 100 Hz frame-clock split between the two sub-hops (env_100hz up to 6 dB) and UTMOS22 3.82–3.89.
+- W720 grid: retired (env-clock and UTMOS regressions).
+- Untrained W960/W1440 with the old −0.7 offset: 4–5 dB dark above 4 kHz.
+- Untrained W960 (`w960_step0_nobias`): model_select composite 0.3711, but held-out 0.2093 and census held-out worse than v6.1.0 at all three seed sets (0.16–0.18).
+- Stage 3 joint fine-tune at W960 (`s3_v62_w960_slm_4090`): stopped at step 500; not scored for v6.2.
+
+### Tooling
+- New W960/W1440 presets with sub-hop synthesis and a sub-hop complex-loss warning (#84); `scripts/voc_harmonicity_diag.py` (voiced harmonic-to-interharmonic ratio, LTAS and noise floor A/B) and the v6.2 vocoder trainer options (#83).
 - **CI runs only on the neverhuman self-hosted LAN runners** (ephemeral VMs on xbabe0–xbabe4, runner group `neverhuman-lan`), never on GitHub-hosted runners. `.github/workflows/ci.yml` runs `just check` and `just test-web` on every push to `main` and every same-repository pull request; pull requests from forks are skipped. `crates/xsr-core/tests/ci_runner_policy.rs` (part of `just check`) fails if any workflow names another runner, uses a matrix or expression `runs-on`, or calls a reusable workflow.
+- `LICENSE` (Apache-2.0 text, as declared in `Cargo.toml`) added at the repository root; same bytes as the LICENSE shipped in the v6.1.0 binary tarballs.
+- Hero and paper Figure 1 star the certified v6.2.0 row ("XSR v6.2 Kestrel"); README sample re-rendered with v6.2.0.
 
 ## [6.1.0] — 2026-12-11 ("Kestrel")
 
