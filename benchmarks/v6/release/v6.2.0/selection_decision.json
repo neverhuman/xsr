@@ -272,5 +272,53 @@
     "vocoder_regrid_and_fix": "xsr_agy",
     "gated": "xsr_claude",
     "independent_review": "pending (xsr_agy, G6)"
-  }
+  },
+  "gate_results": {
+    "G5": {
+      "status": "PASS",
+      "kept_pass": "23/23",
+      "utmos22_test_153": 4.1338,
+      "wer_test_153_pct": 3.996,
+      "v6_1_0": {
+        "utmos22_test_153": 4.111,
+        "wer_test_153_pct": 4.092
+      },
+      "rule_pre_registered_utc": "2026-12-12T20:53Z",
+      "receipt": "models/xsr-v6.2.0-jenny-48k/hsi_v6_receipt.json",
+      "receipt_sha256": "15f0b185613a439da14cfadfb5f66f43dcbb04b1ef9bb995288d190049dcf122",
+      "evaluation": "benchmarks/v6/release/v6.2.0/g5_locked_test.json",
+      "evaluation_sha256": "9c9b29025e09f6755ed5ae76077c22a659d686555b5e1088002ed29f8a909d03",
+      "run_after_selection_decision": true,
+      "status_changes_outside_kept_gates": [
+        {
+          "gate": "v6.d3_stop_rise20_ms",
+          "v6_1_0": "FAIL",
+          "v6_2_0": "PASS",
+          "observed": 4.364
+        }
+      ]
+    },
+    "G6": {
+      "status": "recorded on PR #86 (review of the exact merged SHA; merge only with gh pr merge --match-head-commit on the approved SHA)",
+      "rule": "independent review of the final pushed commit before merge, as for v6.1.0: a fresh read-only reviewer agent with no part in building the release",
+      "not_independent": "xsr_agy co-produced the candidate (PR #85 warm-start fix, the original step-0 checkpoint); its review is recorded but not counted as the independent review. authors.independent_review below names xsr_agy and is superseded by this entry."
+    }
+  },
+  "errata_after_decision": [
+    {
+      "field": "decision.description",
+      "says": "ERB noise rows transferred unchanged",
+      "correct": "warmstart_vocos_v6_from_v5 remaps the head's 96 ERB noise rows (weight and bias) from v6.1.0's hybrid ERB-96 layout to the smooth ERB-96 layout that XsrVocos uses when stft_sub_hops > 1 (erb_xfer, vocos.py); the 96-entry room_floor_log has the same shape and is copied by index, not remapped. The shipped bytes are unchanged; only the description was wrong.",
+      "found_by": "G6 reviewer, 2026-12-12T23:20Z"
+    },
+    {
+      "field": "gate_amendment.amended_rule (pool extension attributed to 'xsr_agy, 21:06Z')",
+      "correct": "the untrained step-0 W960/W1440 vocoders were outside the 20:53Z rule's pool (the A5a/A5b fine-tunes); xsr_claude scored them from 20:56Z, xsr_agy's no-offset versions from 21:13Z; the owner's ~22:00Z amendment admitted them to the pool"
+    },
+    {
+      "field": "gate_amendment.timeline ('CPU rebuild re-scored 22:03-22:45Z')",
+      "correct": "every G1/G2 receipt cited in evidence was complete by 22:31Z (copied to the evidence directory 22:29-22:31Z), before decided_utc 22:32:09Z; '22:45Z' was an estimate written before scoring ended. The release-id census receipt benchmarks/v6/engines/xsr_v6_2_0_int8.json was assembled at 22:35Z from the same WAVs. Copies of the G1/G2 receipts: benchmarks/v6/release/v6.2.0/selection/ (sha256-verified)."
+    }
+  ],
+  "post_decision_note": "gate_results was appended after G5 ran; every other field is unchanged from the pre-G5 file (sha256 bb76be55bbe11ad2f7983f28296a3ef55152f5fd1cfef5576555ec188f0f748e)."
 }

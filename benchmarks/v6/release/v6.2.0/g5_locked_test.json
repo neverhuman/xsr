@@ -1,0 +1,386 @@
+{
+  "schema": "xsr.g5_locked_test/v1",
+  "rule_pre_registered_utc": "2026-12-12T20:53Z",
+  "rule": "(a) every gate that PASSed for v6.1.0 still PASSes; (b) utmos22.test_153 >= 4.111 - 0.03; (c) whisper_v3_turbo.wer_test_153 <= 4.092 + 0.5 pp; (d) no gate goes FAIL -> MISSING",
+  "receipt": "models/xsr-v6.2.0-jenny-48k/hsi_v6_receipt.json",
+  "receipt_sha256": "15f0b185613a439da14cfadfb5f66f43dcbb04b1ef9bb995288d190049dcf122",
+  "v6_1_0_receipt": "models/xsr-v6.1.0-jenny-48k/hsi_v6_receipt.json",
+  "v6_1_0_receipt_sha256": "1cba14f4e9b9963aa84fe00dec1a5f3d4a9b59c4f95267757719de282c3df288",
+  "eval_split": "locked_test",
+  "splits_manifest_sha256": "873ff55dfe2858f981bc8eecf70c127e0f2a5d4d3b3365619d3cfb6ffd2e3172",
+  "a_kept_pass": true,
+  "b_utmos": true,
+  "c_wer": true,
+  "d_no_fail_to_missing": true,
+  "pass": true,
+  "kept_pass": 23,
+  "required_pass": 23,
+  "utmos22_test_153": 4.1338,
+  "wer_test_153_pct": 3.996,
+  "v6_1_0": {
+    "utmos22_test_153": 4.111,
+    "wer_test_153_pct": 4.092
+  },
+  "a_rows": [
+    {
+      "gate": "audit.band_hnr_6000_8000_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": -7.04,
+      "observed_v6_1_0": -6.9,
+      "threshold": "<= -6.0 dB"
+    },
+    {
+      "gate": "audit.band_hnr_80_1000_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 21.48,
+      "observed_v6_1_0": 22.0,
+      "threshold": ">= 15.0 dB"
+    },
+    {
+      "gate": "audit.clock_score_S_4_8k",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 0.0071,
+      "observed_v6_1_0": 0.00681,
+      "threshold": "<= 0.020"
+    },
+    {
+      "gate": "audit.clock_score_S_8_12k",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 0.00949,
+      "observed_v6_1_0": 0.0091,
+      "threshold": "<= 0.025"
+    },
+    {
+      "gate": "audit.env_200hz_4_8k_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 1.26,
+      "observed_v6_1_0": 0.6,
+      "threshold": "<= 2.0 dB"
+    },
+    {
+      "gate": "audit.env_200hz_8_12k_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 0.66,
+      "observed_v6_1_0": 0.54,
+      "threshold": "<= 2.0 dB"
+    },
+    {
+      "gate": "audit.pause_floor_p50_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": -64.18,
+      "observed_v6_1_0": -65.79,
+      "threshold": "[-68.0, -44.0] dB"
+    },
+    {
+      "gate": "audit.pause_floor_sd_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 9.21,
+      "observed_v6_1_0": 12.81,
+      "threshold": ">= 4.0 dB"
+    },
+    {
+      "gate": "audit.tile_8pc_4_8k_pct",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 14.77,
+      "observed_v6_1_0": 15.14,
+      "threshold": "<= 35.0%"
+    },
+    {
+      "gate": "audit.tile_8pc_8_12k_pct",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 19.16,
+      "observed_v6_1_0": 19.07,
+      "threshold": "<= 40.0%"
+    },
+    {
+      "gate": "rust.xsr_verify",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": true,
+      "observed_v6_1_0": true,
+      "threshold": "exit 0"
+    },
+    {
+      "gate": "semiotic_1000.pass_100pct",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": true,
+      "observed_v6_1_0": true,
+      "threshold": "True (100%)"
+    },
+    {
+      "gate": "semiotic_v4.pass_100pct",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": true,
+      "observed_v6_1_0": true,
+      "threshold": "True (100%)"
+    },
+    {
+      "gate": "two_draw.cos_sq_4_12k",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 0.01839,
+      "observed_v6_1_0": 0.01957,
+      "threshold": "<= 0.05"
+    },
+    {
+      "gate": "v6.corruption_bank_14probe",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": "16/16",
+      "observed_v6_1_0": "16/16",
+      "threshold": ">= 75% sensitive"
+    },
+    {
+      "gate": "v6.d1_sibilant_air_ratio_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": -19.166,
+      "observed_v6_1_0": -19.838,
+      "threshold": ">= -22.0 dB"
+    },
+    {
+      "gate": "v6.d3_stop_pre_echo_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": -0.298,
+      "observed_v6_1_0": -0.5,
+      "threshold": "<= 2.5 dB"
+    },
+    {
+      "gate": "v6.d7_ceiling_contacts_max",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 0,
+      "observed_v6_1_0": 0,
+      "threshold": "<= 50 (v5: 421)"
+    },
+    {
+      "gate": "v6.ridge_12khz_median_db",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": -0.925,
+      "observed_v6_1_0": -1.141,
+      "threshold": "<= 1.50 dB"
+    },
+    {
+      "gate": "v6.sentinel_common_p_human",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 0.07545,
+      "observed_v6_1_0": 0.0711,
+      "threshold": "finite OOS (sentinel_common_v6)"
+    },
+    {
+      "gate": "v6.speed15x_cycle_jitter_ratio",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": 1.2,
+      "observed_v6_1_0": 1.219,
+      "threshold": "<= 1.35x"
+    },
+    {
+      "gate": "v6.splits_test153_verified",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": "153/153 (0 leak)",
+      "observed_v6_1_0": "153/153 (0 leak)",
+      "threshold": "splits_v6 locked test_153"
+    },
+    {
+      "gate": "v6.track_a_structural_invariance",
+      "v6_1_0": "PASS",
+      "v6_2_0": "PASS",
+      "observed_v6_2_0": true,
+      "observed_v6_1_0": true,
+      "threshold": "True"
+    }
+  ],
+  "d_rows": [
+    {
+      "gate": "transport.w1_ms_4_8k (two_se)",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "v6.breath_pairwise_cos_multi30",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "v6.speed15x_pause_median_ms",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "v6.d3_stop_rise20_ms",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "PASS"
+    },
+    {
+      "gate": "utmos22.test_153",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "utmos22.dev_20",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "utmos22.multi_30",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_test_153",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_clean100",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_complex_1x",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_complex_15x",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "rust.stdin_eq_text_0ulp",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "bench_1core.rtfx_median",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    },
+    {
+      "gate": "bench_1core.ttfa_ms_median",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL"
+    }
+  ],
+  "other_gates": [
+    {
+      "gate": "transport.w1_ms_4_8k (two_se)",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 59.423
+    },
+    {
+      "gate": "v6.breath_pairwise_cos_multi30",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 0.971
+    },
+    {
+      "gate": "v6.speed15x_pause_median_ms",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 80.0
+    },
+    {
+      "gate": "v6.d3_stop_rise20_ms",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "PASS",
+      "observed": 4.364
+    },
+    {
+      "gate": "v6.sentinel_30pct_transfer_ratio",
+      "v6_1_0": "MISSING",
+      "v6_2_0": "MISSING",
+      "observed": null
+    },
+    {
+      "gate": "v6.jpc_frozen_p_human",
+      "v6_1_0": "MISSING",
+      "v6_2_0": "MISSING",
+      "observed": null
+    },
+    {
+      "gate": "v6.speed15x_p_human_delta",
+      "v6_1_0": "MISSING",
+      "v6_2_0": "MISSING",
+      "observed": null
+    },
+    {
+      "gate": "utmos22.test_153",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 4.1338
+    },
+    {
+      "gate": "utmos22.dev_20",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 4.1328
+    },
+    {
+      "gate": "utmos22.multi_30",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 3.998
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_test_153",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 3.996
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_clean100",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 3.231
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_complex_1x",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 5.068
+    },
+    {
+      "gate": "whisper_v3_turbo.wer_complex_15x",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 5.653
+    },
+    {
+      "gate": "rust.stdin_eq_text_0ulp",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": false
+    },
+    {
+      "gate": "bench_1core.rtfx_median",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 27.73
+    },
+    {
+      "gate": "bench_1core.ttfa_ms_median",
+      "v6_1_0": "FAIL",
+      "v6_2_0": "FAIL",
+      "observed": 24.01
+    }
+  ]
+}
